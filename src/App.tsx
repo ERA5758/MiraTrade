@@ -1114,7 +1114,26 @@ export default function App() {
       await signInWithPopup(auth, googleProvider);
       showToast(t(language, 'cloudSynced'));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Sign-in cancelled');
+      const code = (err as { code?: string })?.code || '';
+      const rawMsg = err instanceof Error ? err.message : '';
+      if (code === 'auth/unauthorized-domain' || rawMsg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'domain-ini';
+        showToast(
+          language === 'id'
+            ? `Domain "${host}" belum diizinkan di Firebase Console → Authentication → Authorized domains.`
+            : `Domain "${host}" is not authorized in Firebase Console → Authentication → Authorized domains.`
+        );
+        return;
+      }
+      if (code === 'auth/popup-blocked' || rawMsg.includes('popup-blocked')) {
+        showToast(
+          language === 'id'
+            ? 'Popup login diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.'
+            : 'Login popup was blocked by your browser. Allow popups for this site and try again.'
+        );
+        return;
+      }
+      showToast(rawMsg || 'Sign-in cancelled');
     }
   };
 
@@ -1465,7 +1484,7 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0">
         {/* Clean Top Header Bar (Single Row) */}
         <header className="h-14 px-3 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1521] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 overflow-hidden">
             {/* Account Metrics Strip */}
             <div className="flex items-center gap-2 text-xs font-mono-num min-w-0">
               <div className="flex flex-col leading-tight whitespace-nowrap">
@@ -1486,9 +1505,11 @@ export default function App() {
                 </span>
               </div>
               <span className="text-slate-300 dark:text-slate-700">·</span>
-              <div className="whitespace-nowrap">
-                <span className="text-slate-500 dark:text-slate-400 mr-1">{t(language, 'floatingPnl')}</span>
-                <span className={`font-semibold ${floatingPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+              <div className="flex flex-col leading-tight whitespace-nowrap">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                  P&L
+                </span>
+                <span className={`font-semibold text-[11px] ${floatingPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
                   {floatingPnl >= 0 ? `+${floatingPnl.toFixed(2)}` : floatingPnl.toFixed(2)}
                 </span>
               </div>
@@ -1749,7 +1770,7 @@ export default function App() {
 
       {/* Transient Confirmation Toast */}
       {toastMsg && (
-        <div className="fixed bottom-4 right-4 z-50 px-4 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg text-xs font-medium text-slate-900 dark:text-slate-100">
+        <div className="fixed bottom-20 inset-x-4 max-w-md mx-auto z-50 px-4 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg text-xs font-medium text-slate-900 dark:text-slate-100">
           {toastMsg}
         </div>
       )}
