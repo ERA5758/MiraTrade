@@ -1,0 +1,6 @@
+{
+  "name": "AurumGrid AI",
+  "description": "Precision AI Grid Autotrade terminal for Forex (XAUUSD) and Crypto with Exness Bridge, Smart Protection news filters, and deep backtesting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

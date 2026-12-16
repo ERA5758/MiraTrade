@@ -1,0 +1,248 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'theme', 'language', 'activeMode', 'demoBalance',
+        'planId', 'billingCycle', 'aiAgentUsedCount', 'aiUsageDate', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+        'uid', 'displayName', 'theme', 'language', 'activeMode', 'demoBalance',
+        'planId', 'billingCycle', 'aiAgentUsedCount', 'aiUsageDate', 'updatedAt'
+      ])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.theme in ['dark', 'light']
+        && data.language in ['id', 'en']
+        && data.activeMode in ['demo', 'exness_bridge']
+        && data.demoBalance is number
+        && data.demoBalance >= 0 && data.demoBalance <= 100000000
+        && data.planId in ['BASIC', 'ADVANCED', 'PRO']
+        && data.billingCycle in ['1M', '12M']
+        && data.aiAgentUsedCount is int
+        && data.aiAgentUsedCount >= 0 && data.aiAgentUsedCount <= 1000
+        && data.aiUsageDate is string
+        && data.aiUsageDate.size() >= 1 && data.aiUsageDate.size() <= 16
+        && data.aiUsageDate.matches('^[0-9\\-]+$')
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidBotConfig(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'name', 'botType', 'symbol', 'direction', 'baseVolumeLot',
+        'strategyMode', 'dynamicGridEnabled', 'gridLevels', 'orderPerLevelLot',
+        'gridStepPoints', 'takeProfitPoints', 'stopLossPoints', 'stopLossPercent',
+        'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
+        'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
+        'maxDailyDrawdownPct', 'maxSpreadPoints', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+        'ownerId', 'name', 'botType', 'symbol', 'direction', 'baseVolumeLot',
+        'strategyMode', 'dynamicGridEnabled', 'gridLevels', 'orderPerLevelLot',
+        'gridStepPoints', 'takeProfitPoints', 'stopLossPoints', 'stopLossPercent',
+        'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
+        'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
+        'maxDailyDrawdownPct', 'maxSpreadPoints', 'customRuleJson', 'createdAt', 'updatedAt'
+      ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.botType in ['GRID', 'CUSTOM']
+        && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 16 && data.symbol.matches('^[A-Z0-9]+$')
+        && data.direction in ['REVERSAL', 'TREND', 'NEUTRAL']
+        && data.baseVolumeLot is number && data.baseVolumeLot >= 0.01 && data.baseVolumeLot <= 100
+        && data.strategyMode in ['CUSTOM', 'CONSERVATIVE', 'OPTIMAL', 'AGGRESSIVE']
+        && data.dynamicGridEnabled is bool
+        && data.gridLevels is int && data.gridLevels >= 1 && data.gridLevels <= 25
+        && data.orderPerLevelLot is number && data.orderPerLevelLot >= 0.01 && data.orderPerLevelLot <= 50
+        && data.gridStepPoints is number && data.gridStepPoints >= 1 && data.gridStepPoints <= 100000
+        && data.takeProfitPoints is number && data.takeProfitPoints >= 1 && data.takeProfitPoints <= 200000
+        && data.stopLossPoints is number && data.stopLossPoints >= 0 && data.stopLossPoints <= 200000
+        && data.stopLossPercent is number && data.stopLossPercent >= 0.5 && data.stopLossPercent <= 100
+        && data.smartProtectionEnabled is bool
+        && data.highImpactBeforeMin is int && data.highImpactBeforeMin >= 0 && data.highImpactBeforeMin <= 240
+        && data.highImpactAfterMin is int && data.highImpactAfterMin >= 0 && data.highImpactAfterMin <= 240
+        && data.medImpactBeforeMin is int && data.medImpactBeforeMin >= 0 && data.medImpactBeforeMin <= 240
+        && data.medImpactAfterMin is int && data.medImpactAfterMin >= 0 && data.medImpactAfterMin <= 240
+        && data.noTradingBeforeMin is int && data.noTradingBeforeMin >= 0 && data.noTradingBeforeMin <= 240
+        && data.noTradingAfterMin is int && data.noTradingAfterMin >= 0 && data.noTradingAfterMin <= 240
+        && data.maxDailyDrawdownPct is number && data.maxDailyDrawdownPct >= 0.5 && data.maxDailyDrawdownPct <= 100
+        && data.maxSpreadPoints is number && data.maxSpreadPoints >= 1 && data.maxSpreadPoints <= 5000
+        && (!('customRuleJson' in data) || (data.customRuleJson is string && data.customRuleJson.size() <= 800))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidBacktestRun(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'symbol', 'timeframe', 'strategyMode', 'initialBalance',
+        'finalBalance', 'netProfit', 'winRate', 'profitFactor', 'maxDrawdownPct',
+        'sharpeRatio', 'totalTrades', 'newsSpikesAvoided', 'smartProtectionEnabled', 'createdAt'
+      ])
+        && data.keys().hasOnly([
+        'ownerId', 'symbol', 'timeframe', 'strategyMode', 'initialBalance',
+        'finalBalance', 'netProfit', 'winRate', 'profitFactor', 'maxDrawdownPct',
+        'sharpeRatio', 'totalTrades', 'newsSpikesAvoided', 'smartProtectionEnabled', 'createdAt'
+      ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 16 && data.symbol.matches('^[A-Z0-9]+$')
+        && data.timeframe in ['M5', 'M15', 'H1', 'H4']
+        && data.strategyMode in ['CUSTOM', 'CONSERVATIVE', 'OPTIMAL', 'AGGRESSIVE']
+        && data.initialBalance is number && data.initialBalance >= 10 && data.initialBalance <= 100000000
+        && data.finalBalance is number && data.finalBalance >= 0 && data.finalBalance <= 1000000000
+        && data.netProfit is number && data.netProfit >= -100000000 && data.netProfit <= 1000000000
+        && data.winRate is number && data.winRate >= 0 && data.winRate <= 100
+        && data.profitFactor is number && data.profitFactor >= 0 && data.profitFactor <= 1000
+        && data.maxDrawdownPct is number && data.maxDrawdownPct >= 0 && data.maxDrawdownPct <= 100
+        && data.sharpeRatio is number && data.sharpeRatio >= -50 && data.sharpeRatio <= 50
+        && data.totalTrades is int && data.totalTrades >= 0 && data.totalTrades <= 100000
+        && data.newsSpikesAvoided is int && data.newsSpikesAvoided >= 0 && data.newsSpikesAvoided <= 10000
+        && data.smartProtectionEnabled is bool
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidRiskLog(data, userId) {
+      return data.keys().hasAll(['ownerId', 'symbol', 'eventType', 'severity', 'message', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'symbol', 'eventType', 'severity', 'message', 'createdAt'])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 16 && data.symbol.matches('^[A-Z0-9]+$')
+        && data.eventType in ['NEWS_PAUSE', 'NO_TRADE_WINDOW', 'DYNAMIC_GRID_SHIFT', 'DRAWDOWN_GUARD', 'SPREAD_GUARD', 'BOT_START', 'BOT_STOP']
+        && data.severity in ['INFO', 'WARNING', 'CRITICAL']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 280
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidBrokerProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'label', 'serverName', 'accountLogin', 'accountType', 'bridgeEndpoint', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'label', 'serverName', 'accountLogin', 'accountType', 'bridgeEndpoint', 'createdAt', 'updatedAt'])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 60
+        && data.serverName is string && data.serverName.size() >= 1 && data.serverName.size() <= 64
+        && data.accountLogin is string && data.accountLogin.size() >= 1 && data.accountLogin.size() <= 32
+        && data.accountType in ['REAL', 'TRIAL']
+        && data.bridgeEndpoint is string && data.bridgeEndpoint.size() >= 1 && data.bridgeEndpoint.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUserProfile(incoming(), userId);
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'theme', 'language', 'activeMode', 'demoBalance',
+          'planId', 'billingCycle', 'aiAgentUsedCount', 'aiUsageDate', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /botConfigs/{configId} {
+        allow get: if isValidId(userId) && isValidId(configId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(configId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidBotConfig(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(configId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidBotConfig(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'botType', 'symbol', 'direction', 'baseVolumeLot',
+            'strategyMode', 'dynamicGridEnabled', 'gridLevels', 'orderPerLevelLot',
+            'gridStepPoints', 'takeProfitPoints', 'stopLossPoints', 'stopLossPercent',
+            'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
+            'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
+            'maxDailyDrawdownPct', 'maxSpreadPoints', 'customRuleJson', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(configId) && isOwner(userId);
+      }
+
+      match /backtestRuns/{runId} {
+        allow get: if isValidId(userId) && isValidId(runId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(runId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidBacktestRun(incoming(), userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(runId) && isOwner(userId);
+      }
+
+      match /riskLogs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(logId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidRiskLog(incoming(), userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+      }
+
+      match /brokerProfiles/{profileId} {
+        allow get: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(profileId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidBrokerProfile(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(profileId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidBrokerProfile(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'label', 'serverName', 'accountLogin', 'accountType', 'bridgeEndpoint', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
+      }
+    }
+  }
+}

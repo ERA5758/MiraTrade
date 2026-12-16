@@ -1,0 +1,905 @@
+export type Language = 'id' | 'en';
+export type ThemeMode = 'dark' | 'light';
+export type ExecutionMode = 'demo' | 'exness_bridge';
+
+export type SymbolCode = string;
+
+export type AssetClass = 'FOREX' | 'METAL' | 'CRYPTO' | 'INDEX' | 'COMMODITY' | 'STOCK';
+export type Timeframe = 'M5' | 'M15' | 'H1' | 'H4';
+export type TradeDirection = 'REVERSAL' | 'TREND' | 'NEUTRAL';
+export type StrategyMode = 'CUSTOM' | 'CONSERVATIVE' | 'OPTIMAL' | 'AGGRESSIVE';
+export type BotType = 'GRID' | 'CUSTOM';
+export type IndicatorKind =
+  | 'PRICE'
+  | 'EMA'
+  | 'SMA'
+  | 'MACD_LINE'
+  | 'MACD_SIGNAL'
+  | 'RSI'
+  | 'BB_UPPER'
+  | 'BB_MIDDLE'
+  | 'BB_LOWER';
+export type CustomCrossDirection = 'BOTH' | 'BUY_ONLY' | 'SELL_ONLY';
+
+export interface CustomIndicatorRule {
+  fastIndicator: IndicatorKind;
+  fastPeriod: number;
+  slowIndicator: IndicatorKind;
+  slowPeriod: number;
+  crossDirection: CustomCrossDirection;
+  rsiOversold: number;
+  rsiOverbought: number;
+  maxPositions: number;
+}
+
+export interface SymbolMeta {
+  symbol: SymbolCode;
+  tvSymbol: string;
+  name: string;
+  assetClass: AssetClass;
+  decimals: number;
+  pointSize: number;
+  contractSize: number; // e.g., 100 oz for XAUUSD, 100000 for FX, 1 for Crypto
+  typicalSpreadPoints: number;
+  basePrice: number;
+}
+
+export interface BotConfig {
+  id: string;
+  name: string;
+  botType: BotType;
+  symbol: SymbolCode;
+  direction: TradeDirection;
+  customRule?: CustomIndicatorRule;
+  baseVolumeLot: number; // Default 0.02
+  strategyMode: StrategyMode;
+  dynamicGridEnabled: boolean; // Default true
+  gridLevels: number; // Default 2
+  orderPerLevelLot: number; // Default 0.01
+  gridStepPoints: number; // e.g., 250 points ($2.50 on XAUUSD)
+  takeProfitPoints: number; // e.g., 350 points
+  stopLossPoints: number; // Per-order SL in points (0 = disabled / equity SL only)
+  stopLossPercent: number; // Equity stop %
+  smartProtectionEnabled: boolean; // Default true
+  highImpactEnabled: boolean;
+  highImpactBeforeMin: number; // Default 10
+  highImpactAfterMin: number; // Default 40
+  medImpactEnabled: boolean;
+  medImpactBeforeMin: number; // Default 5
+  medImpactAfterMin: number; // Default 20
+  noTradingWindowEnabled: boolean;
+  noTradingBeforeMin: number; // Default 30
+  noTradingAfterMin: number; // Default 30
+  maxDailyDrawdownPct: number; // Real-account guard e.g., 5%
+  maxSpreadPoints: number; // Spread spike guard e.g., 45
+}
+
+export interface Candle {
+  time: number; // unix seconds
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface MarketQuote {
+  symbol: SymbolCode;
+  bid: number;
+  ask: number;
+  mid: number;
+  spreadPoints: number;
+  change24hPct: number;
+  timestamp: number;
+  source: 'binance_live' | 'fx_live' | 'precision_sim';
+}
+
+export interface NewsEvent {
+  id: string;
+  title: string;
+  currency: 'USD' | 'EUR' | 'GBP' | 'JPY' | 'CRYPTO';
+  impact: 'HIGH' | 'MEDIUM' | 'NO_TRADE_WINDOW';
+  timestamp: number; // unix ms
+  forecast?: string;
+  previous?: string;
+}
+
+export interface ProtectionStatus {
+  isLocked: boolean;
+  reasonCode:
+    | 'ACTIVE'
+    | 'HIGH_IMPACT_NEWS'
+    | 'MEDIUM_IMPACT_NEWS'
+    | 'NO_TRADING_WINDOW'
+    | 'SPREAD_SPIKE'
+    | 'DAILY_DRAWDOWN_LIMIT'
+    | 'EQUITY_STOP';
+  activeEventTitle?: string;
+  unlockAt?: number; // unix ms
+}
+
+export interface GridLevelOrder {
+  level: number;
+  side: 'BUY' | 'SELL';
+  price: number;
+  lot: number;
+  takeProfitPrice: number;
+  stopLossPrice: number;
+  status: 'PENDING' | 'FILLED';
+}
+
+export interface OpenPosition {
+  id: string;
+  symbol: SymbolCode;
+  side: 'BUY' | 'SELL';
+  lot: number;
+  entryPrice: number;
+  currentPrice: number;
+  takeProfit: number;
+  stopLoss: number;
+  gridLevel: number;
+  unrealizedPnl: number;
+  openedAt: number;
+  mode: ExecutionMode;
+  botId?: string;
+}
+
+export interface ClosedTrade {
+  id: string;
+  symbol: SymbolCode;
+  side: 'BUY' | 'SELL';
+  lot: number;
+  entryPrice: number;
+  exitPrice: number;
+  pnl: number;
+  gridLevel: number;
+  openedAt: number;
+  closedAt: number;
+  reason: 'TP_HIT' | 'GRID_CYCLE' | 'STOP_LOSS' | 'KILL_SWITCH' | 'SMART_CLOSE';
+  botId?: string;
+}
+
+export interface ActiveBot {
+  id: string;
+  config: BotConfig;
+  running: boolean;
+  startedAt: number;
+}
+
+export interface EquityPoint {
+  time: number;
+  equity: number;
+  baselineEquity: number;
+  drawdownPct: number;
+}
+
+export interface BacktestResult {
+  id: string;
+  symbol: SymbolCode;
+  timeframe: Timeframe;
+  strategyMode: StrategyMode;
+  initialBalance: number;
+  finalBalance: number;
+  netProfit: number;
+  netProfitPct: number;
+  winRate: number;
+  profitFactor: number;
+  maxDrawdownPct: number;
+  baselineMaxDrawdownPct: number;
+  sharpeRatio: number;
+  totalTrades: number;
+  gridCyclesCompleted: number;
+  newsSpikesAvoided: number;
+  smartProtectionEnabled: boolean;
+  equityCurve: EquityPoint[];
+  trades: ClosedTrade[];
+  createdAt: number;
+}
+
+export interface RiskLogEntry {
+  id: string;
+  symbol: SymbolCode;
+  eventType:
+    | 'NEWS_PAUSE'
+    | 'NO_TRADE_WINDOW'
+    | 'DYNAMIC_GRID_SHIFT'
+    | 'DRAWDOWN_GUARD'
+    | 'SPREAD_GUARD'
+    | 'BOT_START'
+    | 'BOT_STOP';
+  severity: 'INFO' | 'WARNING' | 'CRITICAL';
+  message: string;
+  createdAt: number;
+}
+
+export type PlanId = 'BASIC' | 'ADVANCED' | 'PRO';
+export type BillingCycle = '1M' | '12M';
+
+export interface PlanQuota {
+  id: PlanId;
+  name: string;
+  popular?: boolean;
+  promoFreeFirstMonth?: boolean;
+  price1MIdr: number;
+  regularPrice1MIdr: number;
+  price12MIdr: number;
+  maxTraderAccounts: number;
+  maxActiveBots: number;
+  maxAiAgentUses: number;
+  canCreateGridBot: boolean;
+  canConnectAnyBroker: boolean;
+}
+
+export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
+  BASIC: {
+    id: 'BASIC',
+    name: 'Basic',
+    promoFreeFirstMonth: true,
+    price1MIdr: 0,
+    regularPrice1MIdr: 309000,
+    price12MIdr: 249000,
+    maxTraderAccounts: 2,
+    maxActiveBots: 2,
+    maxAiAgentUses: 2,
+    canCreateGridBot: true,
+    canConnectAnyBroker: true,
+  },
+  ADVANCED: {
+    id: 'ADVANCED',
+    name: 'Advanced',
+    popular: true,
+    price1MIdr: 590000,
+    regularPrice1MIdr: 590000,
+    price12MIdr: 472000,
+    maxTraderAccounts: 5,
+    maxActiveBots: 5,
+    maxAiAgentUses: 5,
+    canCreateGridBot: true,
+    canConnectAnyBroker: true,
+  },
+  PRO: {
+    id: 'PRO',
+    name: 'Pro',
+    price1MIdr: 1590000,
+    regularPrice1MIdr: 1590000,
+    price12MIdr: 1272000,
+    maxTraderAccounts: 10,
+    maxActiveBots: 25,
+    maxAiAgentUses: 20,
+    canCreateGridBot: true,
+    canConnectAnyBroker: true,
+  },
+};
+
+export const EXNESS_PARTNER_REGISTER_URL = 'https://one.exnessonelink.com/a/2ciz2nspcv';
+
+export interface BrokerProfile {
+  id: string;
+  brokerName?: 'Exness';
+  connectionMethod?: 'metaapi' | 'exness_api';
+  metaApiAccountId?: string;
+  region?: string;
+  accessPoint?: string;
+  accountName?: string;
+  tradeMode?: string;
+  label: string;
+  serverName: string;
+  accountLogin: string;
+  accountType: 'REAL' | 'TRIAL';
+  bridgeEndpoint: string;
+  connected?: boolean;
+  activated?: boolean;
+  partnerRegistered?: boolean;
+  firstDeposit100Confirmed?: boolean;
+  balance?: number;
+  equity?: number;
+  margin?: number;
+  freeMargin?: number;
+  marginLevel?: number;
+  leverage?: string;
+  currency?: string;
+}
+
+export type ExnessConnectCredentials =
+  | {
+      method: 'metaapi';
+      mt5Password: string;
+    }
+  | {
+      method: 'exness_api';
+      apiKey: string;
+      privateKey: string;
+      gatewayUrl: string;
+    };
+
+export interface AIAnalysisResult {
+  symbol: SymbolCode;
+  timeframe: Timeframe;
+  regime: 'RANGING' | 'TRENDING_UP' | 'TRENDING_DOWN' | 'HIGH_VOLATILITY';
+  confidence: number;
+  summary: string;
+  riskAlert: string;
+  recommendedGridStepPoints: number;
+  recommendedTakeProfitPoints: number;
+  recommendedDirection: TradeDirection;
+  recommendedDynamicGrid: boolean;
+  newsCautionLevel: 'SAFE' | 'CAUTION' | 'LOCKOUT';
+  keyLevels: {
+    support: number;
+    resistance: number;
+  };
+  generatedAt: number;
+}
+
+export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
+  // Metals & Commodities
+  XAUUSD: {
+    symbol: 'XAUUSD',
+    tvSymbol: 'OANDA:XAUUSD',
+    name: 'Gold Spot / US Dollar',
+    assetClass: 'METAL',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 100,
+    typicalSpreadPoints: 18,
+    basePrice: 3691.4,
+  },
+  XAGUSD: {
+    symbol: 'XAGUSD',
+    tvSymbol: 'OANDA:XAGUSD',
+    name: 'Silver Spot / US Dollar',
+    assetClass: 'METAL',
+    decimals: 3,
+    pointSize: 0.001,
+    contractSize: 5000,
+    typicalSpreadPoints: 24,
+    basePrice: 31.45,
+  },
+  USOIL: {
+    symbol: 'USOIL',
+    tvSymbol: 'TVC:USOIL',
+    name: 'WTI Crude Oil',
+    assetClass: 'COMMODITY',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 1000,
+    typicalSpreadPoints: 3,
+    basePrice: 70.45,
+  },
+  UKOIL: {
+    symbol: 'UKOIL',
+    tvSymbol: 'TVC:UKOIL',
+    name: 'Brent Crude Oil',
+    assetClass: 'COMMODITY',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 1000,
+    typicalSpreadPoints: 4,
+    basePrice: 74.12,
+  },
+
+  // Forex Majors & Crosses
+  EURUSD: {
+    symbol: 'EURUSD',
+    tvSymbol: 'OANDA:EURUSD',
+    name: 'Euro / US Dollar',
+    assetClass: 'FOREX',
+    decimals: 5,
+    pointSize: 0.00001,
+    contractSize: 100000,
+    typicalSpreadPoints: 8,
+    basePrice: 1.0524,
+  },
+  GBPUSD: {
+    symbol: 'GBPUSD',
+    tvSymbol: 'OANDA:GBPUSD',
+    name: 'British Pound / US Dollar',
+    assetClass: 'FOREX',
+    decimals: 5,
+    pointSize: 0.00001,
+    contractSize: 100000,
+    typicalSpreadPoints: 11,
+    basePrice: 1.2648,
+  },
+  USDJPY: {
+    symbol: 'USDJPY',
+    tvSymbol: 'OANDA:USDJPY',
+    name: 'US Dollar / Japanese Yen',
+    assetClass: 'FOREX',
+    decimals: 3,
+    pointSize: 0.001,
+    contractSize: 100000,
+    typicalSpreadPoints: 12,
+    basePrice: 153.42,
+  },
+  AUDUSD: {
+    symbol: 'AUDUSD',
+    tvSymbol: 'OANDA:AUDUSD',
+    name: 'Australian Dollar / US Dollar',
+    assetClass: 'FOREX',
+    decimals: 5,
+    pointSize: 0.00001,
+    contractSize: 100000,
+    typicalSpreadPoints: 10,
+    basePrice: 0.6485,
+  },
+  USDCAD: {
+    symbol: 'USDCAD',
+    tvSymbol: 'OANDA:USDCAD',
+    name: 'US Dollar / Canadian Dollar',
+    assetClass: 'FOREX',
+    decimals: 5,
+    pointSize: 0.00001,
+    contractSize: 100000,
+    typicalSpreadPoints: 12,
+    basePrice: 1.4025,
+  },
+  USDCHF: {
+    symbol: 'USDCHF',
+    tvSymbol: 'OANDA:USDCHF',
+    name: 'US Dollar / Swiss Franc',
+    assetClass: 'FOREX',
+    decimals: 5,
+    pointSize: 0.00001,
+    contractSize: 100000,
+    typicalSpreadPoints: 12,
+    basePrice: 0.8842,
+  },
+  NZDUSD: {
+    symbol: 'NZDUSD',
+    tvSymbol: 'OANDA:NZDUSD',
+    name: 'New Zealand Dollar / US Dollar',
+    assetClass: 'FOREX',
+    decimals: 5,
+    pointSize: 0.00001,
+    contractSize: 100000,
+    typicalSpreadPoints: 14,
+    basePrice: 0.5892,
+  },
+  EURJPY: {
+    symbol: 'EURJPY',
+    tvSymbol: 'OANDA:EURJPY',
+    name: 'Euro / Japanese Yen',
+    assetClass: 'FOREX',
+    decimals: 3,
+    pointSize: 0.001,
+    contractSize: 100000,
+    typicalSpreadPoints: 16,
+    basePrice: 161.45,
+  },
+  GBPJPY: {
+    symbol: 'GBPJPY',
+    tvSymbol: 'OANDA:GBPJPY',
+    name: 'British Pound / Japanese Yen',
+    assetClass: 'FOREX',
+    decimals: 3,
+    pointSize: 0.001,
+    contractSize: 100000,
+    typicalSpreadPoints: 22,
+    basePrice: 194.05,
+  },
+  EURGBP: {
+    symbol: 'EURGBP',
+    tvSymbol: 'OANDA:EURGBP',
+    name: 'Euro / British Pound',
+    assetClass: 'FOREX',
+    decimals: 5,
+    pointSize: 0.00001,
+    contractSize: 100000,
+    typicalSpreadPoints: 11,
+    basePrice: 0.8321,
+  },
+  AUDJPY: {
+    symbol: 'AUDJPY',
+    tvSymbol: 'OANDA:AUDJPY',
+    name: 'Australian Dollar / Japanese Yen',
+    assetClass: 'FOREX',
+    decimals: 3,
+    pointSize: 0.001,
+    contractSize: 100000,
+    typicalSpreadPoints: 16,
+    basePrice: 99.48,
+  },
+  EURAUD: {
+    symbol: 'EURAUD',
+    tvSymbol: 'OANDA:EURAUD',
+    name: 'Euro / Australian Dollar',
+    assetClass: 'FOREX',
+    decimals: 5,
+    pointSize: 0.00001,
+    contractSize: 100000,
+    typicalSpreadPoints: 18,
+    basePrice: 1.6228,
+  },
+  USDIDR: {
+    symbol: 'USDIDR',
+    tvSymbol: 'FX_IDC:USDIDR',
+    name: 'US Dollar / Indonesian Rupiah',
+    assetClass: 'FOREX',
+    decimals: 0,
+    pointSize: 1,
+    contractSize: 100,
+    typicalSpreadPoints: 15,
+    basePrice: 15950,
+  },
+
+  // Global Indices
+  US30: {
+    symbol: 'US30',
+    tvSymbol: 'CAPITALCOM:US30',
+    name: 'Dow Jones Industrial 30',
+    assetClass: 'INDEX',
+    decimals: 1,
+    pointSize: 0.1,
+    contractSize: 1,
+    typicalSpreadPoints: 25,
+    basePrice: 43850.0,
+  },
+  NAS100: {
+    symbol: 'NAS100',
+    tvSymbol: 'CAPITALCOM:US100',
+    name: 'Nasdaq 100 Index',
+    assetClass: 'INDEX',
+    decimals: 1,
+    pointSize: 0.1,
+    contractSize: 1,
+    typicalSpreadPoints: 18,
+    basePrice: 21140.0,
+  },
+  SPX500: {
+    symbol: 'SPX500',
+    tvSymbol: 'CAPITALCOM:US500',
+    name: 'S&P 500 Index',
+    assetClass: 'INDEX',
+    decimals: 1,
+    pointSize: 0.1,
+    contractSize: 1,
+    typicalSpreadPoints: 6,
+    basePrice: 6045.0,
+  },
+  GER40: {
+    symbol: 'GER40',
+    tvSymbol: 'CAPITALCOM:DE40',
+    name: 'Germany 40 DAX Index',
+    assetClass: 'INDEX',
+    decimals: 1,
+    pointSize: 0.1,
+    contractSize: 1,
+    typicalSpreadPoints: 15,
+    basePrice: 20320.0,
+  },
+  UK100: {
+    symbol: 'UK100',
+    tvSymbol: 'CAPITALCOM:UK100',
+    name: 'UK FTSE 100 Index',
+    assetClass: 'INDEX',
+    decimals: 1,
+    pointSize: 0.1,
+    contractSize: 1,
+    typicalSpreadPoints: 12,
+    basePrice: 8290.0,
+  },
+  JP225: {
+    symbol: 'JP225',
+    tvSymbol: 'CAPITALCOM:JP225',
+    name: 'Japan Nikkei 225',
+    assetClass: 'INDEX',
+    decimals: 0,
+    pointSize: 1,
+    contractSize: 1,
+    typicalSpreadPoints: 10,
+    basePrice: 39420,
+  },
+
+  // Crypto (TradingView Binance Feed)
+  BTCUSDT: {
+    symbol: 'BTCUSDT',
+    tvSymbol: 'BINANCE:BTCUSDT',
+    name: 'Bitcoin / Tether',
+    assetClass: 'CRYPTO',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 1,
+    typicalSpreadPoints: 1400,
+    basePrice: 98450.0,
+  },
+  ETHUSDT: {
+    symbol: 'ETHUSDT',
+    tvSymbol: 'BINANCE:ETHUSDT',
+    name: 'Ethereum / Tether',
+    assetClass: 'CRYPTO',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 1,
+    typicalSpreadPoints: 180,
+    basePrice: 3420.5,
+  },
+  SOLUSDT: {
+    symbol: 'SOLUSDT',
+    tvSymbol: 'BINANCE:SOLUSDT',
+    name: 'Solana / Tether',
+    assetClass: 'CRYPTO',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 1,
+    typicalSpreadPoints: 18,
+    basePrice: 214.8,
+  },
+  BNBUSDT: {
+    symbol: 'BNBUSDT',
+    tvSymbol: 'BINANCE:BNBUSDT',
+    name: 'BNB / Tether',
+    assetClass: 'CRYPTO',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 1,
+    typicalSpreadPoints: 40,
+    basePrice: 712.4,
+  },
+  XRPUSDT: {
+    symbol: 'XRPUSDT',
+    tvSymbol: 'BINANCE:XRPUSDT',
+    name: 'XRP / Tether',
+    assetClass: 'CRYPTO',
+    decimals: 4,
+    pointSize: 0.0001,
+    contractSize: 100,
+    typicalSpreadPoints: 12,
+    basePrice: 2.385,
+  },
+  DOGEUSDT: {
+    symbol: 'DOGEUSDT',
+    tvSymbol: 'BINANCE:DOGEUSDT',
+    name: 'Dogecoin / Tether',
+    assetClass: 'CRYPTO',
+    decimals: 5,
+    pointSize: 0.00001,
+    contractSize: 1000,
+    typicalSpreadPoints: 25,
+    basePrice: 0.3945,
+  },
+  ADAUSDT: {
+    symbol: 'ADAUSDT',
+    tvSymbol: 'BINANCE:ADAUSDT',
+    name: 'Cardano / Tether',
+    assetClass: 'CRYPTO',
+    decimals: 4,
+    pointSize: 0.0001,
+    contractSize: 100,
+    typicalSpreadPoints: 10,
+    basePrice: 1.064,
+  },
+  AVAXUSDT: {
+    symbol: 'AVAXUSDT',
+    tvSymbol: 'BINANCE:AVAXUSDT',
+    name: 'Avalanche / Tether',
+    assetClass: 'CRYPTO',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 1,
+    typicalSpreadPoints: 8,
+    basePrice: 44.2,
+  },
+  LINKUSDT: {
+    symbol: 'LINKUSDT',
+    tvSymbol: 'BINANCE:LINKUSDT',
+    name: 'Chainlink / Tether',
+    assetClass: 'CRYPTO',
+    decimals: 3,
+    pointSize: 0.001,
+    contractSize: 1,
+    typicalSpreadPoints: 15,
+    basePrice: 23.45,
+  },
+  SUIUSDT: {
+    symbol: 'SUIUSDT',
+    tvSymbol: 'BINANCE:SUIUSDT',
+    name: 'Sui / Tether',
+    assetClass: 'CRYPTO',
+    decimals: 4,
+    pointSize: 0.0001,
+    contractSize: 10,
+    typicalSpreadPoints: 14,
+    basePrice: 4.185,
+  },
+
+  // US Stocks (TradingView NASDAQ)
+  AAPL: {
+    symbol: 'AAPL',
+    tvSymbol: 'NASDAQ:AAPL',
+    name: 'Apple Inc.',
+    assetClass: 'STOCK',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 10,
+    typicalSpreadPoints: 8,
+    basePrice: 248.2,
+  },
+  NVDA: {
+    symbol: 'NVDA',
+    tvSymbol: 'NASDAQ:NVDA',
+    name: 'NVIDIA Corp.',
+    assetClass: 'STOCK',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 10,
+    typicalSpreadPoints: 10,
+    basePrice: 136.4,
+  },
+  TSLA: {
+    symbol: 'TSLA',
+    tvSymbol: 'NASDAQ:TSLA',
+    name: 'Tesla Inc.',
+    assetClass: 'STOCK',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 10,
+    typicalSpreadPoints: 15,
+    basePrice: 418.6,
+  },
+  MSFT: {
+    symbol: 'MSFT',
+    tvSymbol: 'NASDAQ:MSFT',
+    name: 'Microsoft Corp.',
+    assetClass: 'STOCK',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 10,
+    typicalSpreadPoints: 10,
+    basePrice: 448.1,
+  },
+  AMZN: {
+    symbol: 'AMZN',
+    tvSymbol: 'NASDAQ:AMZN',
+    name: 'Amazon.com Inc.',
+    assetClass: 'STOCK',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 10,
+    typicalSpreadPoints: 10,
+    basePrice: 227.5,
+  },
+};
+
+const TV_CUSTOM_SYMBOLS_STORAGE_KEY = 'miratrade_tv_symbols';
+
+export function normalizeSymbolCode(raw: string): string {
+  const trimmed = raw.trim().toUpperCase();
+  const afterColon = trimmed.includes(':') ? trimmed.split(':').pop() || trimmed : trimmed;
+  const clean = afterColon.replace(/[^A-Z0-9]/g, '').slice(0, 16);
+  return clean || 'XAUUSD';
+}
+
+export function getCustomTvSymbolOverrides(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(TV_CUSTOM_SYMBOLS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveCustomTvSymbolOverride(rawInput: string): { symbol: string; tvSymbol: string } {
+  const upper = rawInput.trim().toUpperCase();
+  const symbol = normalizeSymbolCode(upper);
+  const tvSymbol = upper.includes(':') ? upper : resolveTradingViewSymbol(symbol);
+  if (typeof window !== 'undefined' && upper.includes(':')) {
+    const existing = getCustomTvSymbolOverrides();
+    existing[symbol] = tvSymbol;
+    localStorage.setItem(TV_CUSTOM_SYMBOLS_STORAGE_KEY, JSON.stringify(existing));
+  }
+  return { symbol, tvSymbol };
+}
+
+export function resolveTradingViewSymbol(symbolOrTv: string): string {
+  const upper = symbolOrTv.trim().toUpperCase();
+  if (upper.includes(':')) return upper;
+
+  const clean = normalizeSymbolCode(upper);
+  const overrides = getCustomTvSymbolOverrides();
+  if (overrides[clean]) return overrides[clean];
+  if (SYMBOL_CATALOG[clean]?.tvSymbol) return SYMBOL_CATALOG[clean].tvSymbol;
+
+  if (clean.endsWith('USDT') || clean.endsWith('USDC') || clean.endsWith('BUSD')) {
+    return `BINANCE:${clean}`;
+  }
+  if (/^[A-Z]{6}$/.test(clean)) {
+    return `OANDA:${clean}`;
+  }
+  return clean;
+}
+
+export function getSymbolMeta(symbol: string, liveBasePrice?: number): SymbolMeta {
+  const clean = normalizeSymbolCode(symbol);
+  const known = SYMBOL_CATALOG[clean];
+  if (known) {
+    return liveBasePrice && liveBasePrice > 0 ? { ...known, basePrice: liveBasePrice } : known;
+  }
+
+  const tvSymbol = resolveTradingViewSymbol(clean);
+  if (clean.endsWith('USDT') || clean.endsWith('USDC')) {
+    const refPrice = liveBasePrice && liveBasePrice > 0 ? liveBasePrice : 10.0;
+    const decimals = refPrice < 0.01 ? 6 : refPrice < 1 ? 4 : refPrice < 50 ? 3 : 2;
+    const pointSize = Number((10 ** -decimals).toFixed(decimals));
+    return {
+      symbol: clean,
+      tvSymbol,
+      name: `${clean.replace(/USD[TC]$/, '')} / Tether (TradingView)`,
+      assetClass: 'CRYPTO',
+      decimals,
+      pointSize,
+      contractSize: refPrice < 5 ? 100 : 1,
+      typicalSpreadPoints: 20,
+      basePrice: refPrice,
+    };
+  }
+
+  if (/^[A-Z]{6}$/.test(clean)) {
+    const isJpy = clean.endsWith('JPY');
+    return {
+      symbol: clean,
+      tvSymbol,
+      name: `${clean.slice(0, 3)} / ${clean.slice(3)} (TradingView)`,
+      assetClass: 'FOREX',
+      decimals: isJpy ? 3 : 5,
+      pointSize: isJpy ? 0.001 : 0.00001,
+      contractSize: 100000,
+      typicalSpreadPoints: 14,
+      basePrice: liveBasePrice && liveBasePrice > 0 ? liveBasePrice : isJpy ? 150.0 : 1.1,
+    };
+  }
+
+  return {
+    symbol: clean,
+    tvSymbol,
+    name: `${clean} (TradingView)`,
+    assetClass: 'STOCK',
+    decimals: 2,
+    pointSize: 0.01,
+    contractSize: 10,
+    typicalSpreadPoints: 12,
+    basePrice: liveBasePrice && liveBasePrice > 0 ? liveBasePrice : 120.0,
+  };
+}
+
+export const DEFAULT_CUSTOM_RULE: CustomIndicatorRule = {
+  fastIndicator: 'EMA',
+  fastPeriod: 9,
+  slowIndicator: 'EMA',
+  slowPeriod: 21,
+  crossDirection: 'BOTH',
+  rsiOversold: 30,
+  rsiOverbought: 70,
+  maxPositions: 1,
+};
+
+export const DEFAULT_BOT_CONFIG: BotConfig = {
+  id: 'default-xauusd-grid',
+  name: 'XAUUSD Precision Reversal Grid',
+  botType: 'GRID',
+  symbol: 'XAUUSD',
+  direction: 'REVERSAL',
+  customRule: DEFAULT_CUSTOM_RULE,
+  baseVolumeLot: 0.02,
+  strategyMode: 'CUSTOM',
+  dynamicGridEnabled: true,
+  gridLevels: 2,
+  orderPerLevelLot: 0.01,
+  gridStepPoints: 250, // $2.50 on XAUUSD
+  takeProfitPoints: 320, // $3.20 on XAUUSD
+  stopLossPoints: 500, // $5.00 on XAUUSD
+  stopLossPercent: 8.0,
+  smartProtectionEnabled: true,
+  highImpactEnabled: true,
+  highImpactBeforeMin: 10,
+  highImpactAfterMin: 40,
+  medImpactEnabled: true,
+  medImpactBeforeMin: 5,
+  medImpactAfterMin: 20,
+  noTradingWindowEnabled: true,
+  noTradingBeforeMin: 30,
+  noTradingAfterMin: 30,
+  maxDailyDrawdownPct: 5.0,
+  maxSpreadPoints: 45,
+};

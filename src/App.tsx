@@ -1,0 +1,1758 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  Activity,
+  Brain,
+  CreditCard,
+  LineChart,
+  Link2,
+  Sun,
+  Moon,
+  LogIn,
+  LogOut,
+  Menu,
+  X,
+  CheckCircle2,
+  ChevronRight,
+} from 'lucide-react';
+import { auth, googleProvider } from './firebase';
+import {
+  deleteBotConfigFromCloud,
+  fetchUserProfile,
+  loadBacktestRunsFromCloud,
+  loadBotConfigsFromCloud,
+  loadBrokerProfilesFromCloud,
+  loadRiskLogsFromCloud,
+  saveBacktestRunToCloud,
+  saveBotConfigToCloud,
+  saveBrokerProfileToCloud,
+  saveRiskLogToCloud,
+  upsertUserProfile,
+} from './services/firestoreService';
+import {
+  DEFAULT_BOT_CONFIG,
+  DEFAULT_CUSTOM_RULE,
+  getSymbolMeta,
+  PLAN_QUOTAS,
+  SYMBOL_CATALOG,
+  type ActiveBot,
+  type AIAnalysisResult,
+  type BacktestResult,
+  type BillingCycle,
+  type BotConfig,
+  type BrokerProfile,
+  type Candle,
+  type ClosedTrade,
+  type ExecutionMode,
+  type ExnessConnectCredentials,
+  type Language,
+  type MarketQuote,
+  type NewsEvent,
+  type OpenPosition,
+  type PlanId,
+  type RiskLogEntry,
+  type ThemeMode,
+  type Timeframe,
+} from './types/trading';
+import {
+  analyzeMarketForEntry,
+  calculatePositionPnl,
+  computeProjectedGridLevels,
+  evaluateSmartProtection,
+} from './engine/gridEngine';
+import {
+  computeTechnicalSnapshot,
+  formatCustomRuleSummary,
+  getLatestCustomIndicatorState,
+} from './engine/indicators';
+import { t } from './i18n/translations';
+import { TradingChart } from './components/TradingChart';
+import { TradingViewSymbolPicker } from './components/TradingViewSymbolPicker';
+import { GridConfigPanel } from './components/GridConfigPanel';
+import { PositionsLedger } from './components/PositionsLedger';
+import { NewsProtectionBar } from './components/NewsProtectionBar';
+import { AIAnalystView } from './components/AIAnalystView';
+import { BacktestView } from './components/BacktestView';
+import { ExnessRiskView } from './components/ExnessRiskView';
+import { UsagePlanView } from './components/UsagePlanView';
+import { SettingsView } from './components/SettingsView';
+
+type NavTab = 'exness' | 'terminal' | 'settings' | 'ai' | 'backtest' | 'plans';
+
+function getTodayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export default function App() {
+  // Preferences: Dark/Light + ID/EN
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem('aurum_theme');
+    return saved === 'light' ? 'light' : 'dark';
+  });
+  const [language, setLanguage] = useState<Language>(() => {
+    const saved = localStorage.getItem('aurum_lang');
+    return saved === 'en' ? 'en' : 'id';
+  });
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    return localStorage.getItem('aurum_first_bot') === '1' ? 'terminal' : 'exness';
+  });
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  // Auth & Cloud State
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [savingCloud, setSavingCloud] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Trading & Execution State
+  const [activeMode, setActiveMode] = useState<ExecutionMode>('demo');
+  const [demoBalance, setDemoBalance] = useState<number>(10000);
+  const [config, setConfig] = useState<BotConfig>(DEFAULT_BOT_CONFIG);
+  const [timeframe, setTimeframe] = useState<Timeframe>('M15');
+  const [activeBots, setActiveBots] = useState<ActiveBot[]>([]);
+  const [showBotCreator, setShowBotCreator] = useState<boolean>(false);
+  const [expandedBotId, setExpandedBotId] = useState<string | null>(null);
+  const [showSymbolPicker, setShowSymbolPicker] = useState<boolean>(false);
+
+  // Live Market Data
+  const [quotes, setQuotes] = useState<Record<string, MarketQuote>>({});
+  const [candles, setCandles] = useState<Candle[]>([]);
+  const [newsEvents, setNewsEvents] = useState<NewsEvent[]>([]);
+  const [simulatedNewsActive, setSimulatedNewsActive] = useState(false);
+
+  // Active Positions, History, Logs
+  const [openPositions, setOpenPositions] = useState<OpenPosition[]>([]);
+  const [closedTrades, setClosedTrades] = useState<ClosedTrade[]>([]);
+  const [riskLogs, setRiskLogs] = useState<RiskLogEntry[]>([]);
+  const [savedConfigs, setSavedConfigs] = useState<BotConfig[]>([]);
+  const [cloudBacktests, setCloudBacktests] = useState<Partial<BacktestResult>[]>([]);
+
+  // AI Analyst State
+  const [aiAnalysis, setAiAnalysis] = useState<AIAnalysisResult | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  // Usage Limits & Plan State
+  const [planId, setPlanId] = useState<PlanId>(() => {
+    const saved = localStorage.getItem('aurum_plan');
+    return saved === 'PRO' || saved === 'ADVANCED' ? saved : 'BASIC';
+  });
+  const [billingCycle, setBillingCycle] = useState<BillingCycle>(() => {
+    return localStorage.getItem('aurum_billing') === '12M' ? '12M' : '1M';
+  });
+  const [hasStartedFirstBot, setHasStartedFirstBot] = useState<boolean>(
+    () => localStorage.getItem('aurum_first_bot') === '1'
+  );
+  const [hasSelectedPlan, setHasSelectedPlan] = useState<boolean>(
+    () => localStorage.getItem('aurum_selected_plan') === '1'
+  );
+  const [partnerRegConfirmed, setPartnerRegConfirmed] = useState<boolean>(
+    () => localStorage.getItem('aurum_exness_partner_reg') === '1'
+  );
+  const [firstDeposit100Confirmed, setFirstDeposit100Confirmed] = useState<boolean>(
+    () => localStorage.getItem('aurum_exness_deposit_100') === '1'
+  );
+  const [aiUsageDate, setAiUsageDate] = useState<string>(() => {
+    const savedDate = localStorage.getItem('aurum_ai_date');
+    const today = getTodayIsoDate();
+    return savedDate === today ? savedDate : today;
+  });
+  const [aiAgentUsedCount, setAiAgentUsedCount] = useState<number>(() => {
+    const savedDate = localStorage.getItem('aurum_ai_date');
+    const today = getTodayIsoDate();
+    if (savedDate !== today) return 0;
+    const raw = Number(localStorage.getItem('aurum_ai_used') || 0);
+    return Number.isFinite(raw) && raw >= 0 ? raw : 0;
+  });
+
+  // Dual-Mode Exness SaaS State (Easy MT5 Cloud + Official Exness API)
+  const [brokerProfile, setBrokerProfile] = useState<BrokerProfile>({
+    id: 'exness-primary',
+    brokerName: 'Exness',
+    connectionMethod: 'metaapi',
+    label: 'Exness',
+    serverName: 'Exness-MT5Real10',
+    accountLogin: '',
+    accountType: 'REAL',
+    bridgeEndpoint: '',
+    connected: false,
+    activated: false,
+    partnerRegistered: false,
+    firstDeposit100Confirmed: false,
+    leverage: '1:1',
+  });
+  const [exnessConnecting, setExnessConnecting] = useState(false);
+  const [exnessError, setExnessError] = useState<string | null>(null);
+
+  const sessionKeyRef = useRef<string>(`sess-${Math.random().toString(36).slice(2, 10)}`);
+  const candlesBySymbolRef = useRef<Record<string, Candle[]>>({});
+  const lastCustomSignalBarRef = useRef<Record<string, number>>({});
+  const cycleAnchorByBotRef = useRef<Record<string, number>>({});
+  const lastOrderTimeByBotRef = useRef<Record<string, number>>({});
+  const lastCycleCloseTimeByBotRef = useRef<Record<string, number>>({});
+  const hadOpenPosByBotRef = useRef<Record<string, boolean>>({});
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), 3200);
+  }, []);
+
+  // Apply Dark/Light, Language & Usage State to <html> / localStorage
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    localStorage.setItem('aurum_theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = language;
+    localStorage.setItem('aurum_lang', language);
+  }, [language]);
+
+  useEffect(() => {
+    localStorage.setItem('aurum_plan', planId);
+  }, [planId]);
+
+  useEffect(() => {
+    localStorage.setItem('aurum_billing', billingCycle);
+  }, [billingCycle]);
+
+  useEffect(() => {
+    localStorage.setItem('aurum_ai_used', String(aiAgentUsedCount));
+    localStorage.setItem('aurum_ai_date', aiUsageDate);
+  }, [aiAgentUsedCount, aiUsageDate]);
+
+  // Firebase Auth Listener & Cloud Hydration
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      setUser(fbUser);
+      setAuthReady(true);
+
+      if (fbUser) {
+        try {
+          const profile = await fetchUserProfile(fbUser.uid);
+          if (profile) {
+            setTheme(profile.theme);
+            setLanguage(profile.language);
+            const canUseReal =
+              localStorage.getItem('aurum_exness_partner_reg') === '1' &&
+              localStorage.getItem('aurum_exness_deposit_100') === '1';
+            setActiveMode(profile.activeMode === 'exness_bridge' && canUseReal ? 'exness_bridge' : 'demo');
+            setDemoBalance(profile.demoBalance);
+            setPlanId(profile.planId);
+            setBillingCycle(profile.billingCycle);
+            setAiAgentUsedCount(profile.aiAgentUsedCount);
+            setAiUsageDate(profile.aiUsageDate);
+          } else {
+            await upsertUserProfile({
+              uid: fbUser.uid,
+              displayName: fbUser.displayName || 'Trader',
+              theme,
+              language,
+              activeMode,
+              demoBalance,
+              planId,
+              billingCycle,
+              aiAgentUsedCount,
+              aiUsageDate,
+            });
+          }
+
+          const [cfgs, bts, logs, brokers] = await Promise.all([
+            loadBotConfigsFromCloud(fbUser.uid),
+            loadBacktestRunsFromCloud(fbUser.uid),
+            loadRiskLogsFromCloud(fbUser.uid),
+            loadBrokerProfilesFromCloud(fbUser.uid),
+          ]);
+          if (cfgs.length > 0) setSavedConfigs(cfgs);
+          if (bts.length > 0) setCloudBacktests(bts);
+          if (logs.length > 0) setRiskLogs(logs);
+          if (brokers.length > 0) {
+            const loadedBroker = brokers[0];
+            setBrokerProfile((prev) => ({
+              ...prev,
+              ...loadedBroker,
+              connectionMethod:
+                loadedBroker.serverName === 'Exness-Official-API' ? 'exness_api' : 'metaapi',
+              connected: false,
+            }));
+          }
+        } catch (err) {
+          console.error('Cloud hydration error:', err);
+        }
+      }
+    });
+    return unsub;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const appendRiskLog = useCallback(
+    async (
+      eventType: RiskLogEntry['eventType'],
+      severity: RiskLogEntry['severity'],
+      message: string
+    ) => {
+      const entry: RiskLogEntry = {
+        id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        symbol: config.symbol,
+        eventType,
+        severity,
+        message,
+        createdAt: Date.now(),
+      };
+      setRiskLogs((prev) => [entry, ...prev].slice(0, 50));
+      if (authReady && user) {
+        try {
+          await saveRiskLogToCloud(entry);
+        } catch {
+          // handled silently if offline
+        }
+      }
+    },
+    [authReady, config.symbol, user]
+  );
+
+  // Fetch initial candles on symbol or timeframe change
+  useEffect(() => {
+    let cancelled = false;
+    const loadCandles = async () => {
+      try {
+        const res = await fetch(
+          `/api/market/candles?symbol=${encodeURIComponent(config.symbol)}&timeframe=${timeframe}&limit=200`
+        );
+        const data = await res.json();
+        if (!cancelled && Array.isArray(data.candles)) {
+          candlesBySymbolRef.current[config.symbol] = data.candles;
+          setCandles(data.candles);
+        }
+      } catch (err) {
+        console.error('Failed to fetch candles:', err);
+      }
+    };
+    void loadCandles();
+    return () => {
+      cancelled = true;
+    };
+  }, [config.symbol, timeframe]);
+
+  // Poll live quotes & news calendar
+  useEffect(() => {
+    const fetchQuotesAndNews = async () => {
+      try {
+        const [qRes, nRes] = await Promise.all([
+          fetch('/api/market/quotes'),
+          fetch('/api/news/calendar'),
+        ]);
+        if (qRes.ok) {
+          const qData = (await qRes.json()) as { quotes: MarketQuote[] };
+          const map: Record<string, MarketQuote> = {};
+          for (const q of qData.quotes || []) map[q.symbol] = q;
+          setQuotes(map);
+        }
+        if (nRes.ok) {
+          const nData = (await nRes.json()) as { events: NewsEvent[] };
+          setNewsEvents(nData.events || []);
+        }
+      } catch {
+        // retry on next interval
+      }
+    };
+
+    void fetchQuotesAndNews();
+    const id = setInterval(fetchQuotesAndNews, 2500);
+    return () => clearInterval(id);
+  }, []);
+
+  // Merge live quote into the latest candle smoothly
+  const activeQuote = quotes[config.symbol];
+  const meta = getSymbolMeta(config.symbol, activeQuote?.mid);
+  const currentMid = activeQuote?.mid ?? candles[candles.length - 1]?.close ?? meta.basePrice;
+  const currentBid = activeQuote?.bid ?? Number((currentMid - (meta.typicalSpreadPoints * meta.pointSize) / 2).toFixed(meta.decimals));
+  const currentAsk = activeQuote?.ask ?? Number((currentMid + (meta.typicalSpreadPoints * meta.pointSize) / 2).toFixed(meta.decimals));
+  const currentSpread = activeQuote?.spreadPoints ?? meta.typicalSpreadPoints;
+
+  useEffect(() => {
+    if (!activeQuote || candles.length === 0) return;
+    setCandles((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      const nextClose = activeQuote.mid;
+      const updatedLast: Candle = {
+        ...last,
+        close: nextClose,
+        high: Math.max(last.high, nextClose),
+        low: Math.min(last.low, nextClose),
+      };
+      return [...prev.slice(0, -1), updatedLast];
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeQuote?.timestamp]);
+
+  // Combine real calendar events + optional simulated NFP test event
+  const effectiveNewsEvents = useMemo(() => {
+    if (!simulatedNewsActive) return newsEvents;
+    return [
+      {
+        id: 'sim-nfp',
+        title: 'USD Non-Farm Payrolls (Simulated Test)',
+        currency: 'USD' as const,
+        impact: 'HIGH' as const,
+        timestamp: Date.now() + 3 * 60_000, // 3 mins away -> triggers 10m/40m lock
+      },
+      ...newsEvents,
+    ];
+  }, [newsEvents, simulatedNewsActive]);
+
+  // Account Equity, Floating PnL & Daily Drawdown
+  const floatingPnl = useMemo(() => {
+    return openPositions.reduce((sum, pos) => {
+      const q = quotes[pos.symbol];
+      const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
+      return sum + calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
+    }, 0);
+  }, [openPositions, quotes]);
+
+  const baseBalance = activeMode === 'exness_bridge' && brokerProfile.connected ? (brokerProfile.balance ?? demoBalance) : demoBalance;
+  const totalEquity = Number((baseBalance + floatingPnl).toFixed(2));
+  const dailyDrawdownPct =
+    floatingPnl < 0 && baseBalance > 0
+      ? Number(((Math.abs(floatingPnl) / baseBalance) * 100).toFixed(2))
+      : 0;
+
+  // Smart Protection Evaluation
+  const protection = useMemo(
+    () =>
+      evaluateSmartProtection(
+        config,
+        Date.now(),
+        currentSpread,
+        dailyDrawdownPct,
+        effectiveNewsEvents
+      ),
+    [config, currentSpread, dailyDrawdownPct, effectiveNewsEvents]
+  );
+
+  const runningBots = useMemo(() => activeBots.filter((b) => b.running), [activeBots]);
+  const anyBotRunning = runningBots.length > 0;
+
+  // Projected Dynamic Grid Levels (anchored to active cycle entry if positions are open)
+  const gridProjection = useMemo(() => {
+    const activeSymPositions = openPositions.filter((p) => p.symbol === config.symbol);
+    const activeBot = runningBots.find((b) => b.config.symbol === config.symbol);
+    const lockedAnchor =
+      activeSymPositions.length > 0
+        ? (activeBot ? cycleAnchorByBotRef.current[activeBot.id] : undefined) ||
+          activeSymPositions[0].entryPrice
+        : undefined;
+    return computeProjectedGridLevels(config, currentMid, candles, openPositions, lockedAnchor);
+  }, [config, currentMid, candles, openPositions, runningBots]);
+
+  // Keep candles cache updated for active symbol & fetch candles for all symbols used by running bots
+  useEffect(() => {
+    if (candles.length > 0) {
+      candlesBySymbolRef.current[config.symbol] = candles;
+    }
+  }, [candles, config.symbol]);
+
+  const extraBotSymbolsKey = useMemo(() => {
+    const syms = new Set<string>();
+    for (const bot of runningBots) {
+      if (bot.config.symbol !== config.symbol) {
+        syms.add(bot.config.symbol);
+      }
+    }
+    return Array.from(syms).sort().join(',');
+  }, [config.symbol, runningBots]);
+
+  useEffect(() => {
+    if (!extraBotSymbolsKey) return;
+    let cancelled = false;
+    const symbolsToFetch = extraBotSymbolsKey.split(',').filter(Boolean);
+
+    const fetchAll = async () => {
+      await Promise.all(
+        symbolsToFetch.map(async (sym) => {
+          try {
+            const res = await fetch(
+              `/api/market/candles?symbol=${encodeURIComponent(sym)}&timeframe=${timeframe}&limit=200`
+            );
+            const data = await res.json();
+            if (!cancelled && Array.isArray(data.candles)) {
+              candlesBySymbolRef.current[sym] = data.candles;
+            }
+          } catch {
+            // retry on next interval
+          }
+        })
+      );
+    };
+
+    void fetchAll();
+    const id = setInterval(fetchAll, 30_000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [extraBotSymbolsKey, timeframe]);
+  const realTradeUnlocked =
+    partnerRegConfirmed &&
+    firstDeposit100Confirmed &&
+    (!brokerProfile.connected || Number(brokerProfile.balance ?? 0) >= 100);
+
+  // Live Bot Tick Loop: Updates open PnL, checks TP/SL, and opens Grid levels when unlocked
+  const prevLockRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (protection.isLocked && !prevLockRef.current && anyBotRunning) {
+      void appendRiskLog(
+        protection.reasonCode === 'DAILY_DRAWDOWN_LIMIT'
+          ? 'DRAWDOWN_GUARD'
+          : protection.reasonCode === 'SPREAD_SPIKE'
+            ? 'SPREAD_GUARD'
+            : protection.reasonCode === 'NO_TRADING_WINDOW'
+              ? 'NO_TRADE_WINDOW'
+              : 'NEWS_PAUSE',
+        'WARNING',
+        `${t(language, 'protectionLocked')} (${protection.reasonCode}${protection.activeEventTitle ? `: ${protection.activeEventTitle}` : ''})`
+      );
+    }
+    prevLockRef.current = protection.isLocked;
+  }, [anyBotRunning, appendRiskLog, language, protection]);
+
+  // Mark-to-market update & TP hit evaluation without side-effects inside state updaters
+  useEffect(() => {
+    if (openPositions.length === 0) return;
+
+    const nextOpen: OpenPosition[] = [];
+    const newlyClosed: ClosedTrade[] = [];
+    let balanceDelta = 0;
+    let changed = false;
+
+    for (const pos of openPositions) {
+      const q = quotes[pos.symbol];
+      const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
+      const pnl = calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
+      const hitSl =
+        pos.stopLoss > 0 &&
+        ((pos.side === 'BUY' && mark <= pos.stopLoss) ||
+          (pos.side === 'SELL' && mark >= pos.stopLoss));
+      const hitTp =
+        (pos.side === 'BUY' && mark >= pos.takeProfit) ||
+        (pos.side === 'SELL' && mark <= pos.takeProfit);
+
+      if (hitSl || hitTp) {
+        changed = true;
+        balanceDelta += pnl;
+        newlyClosed.push({
+          id: `${pos.id}-close-${crypto.randomUUID().slice(0, 6)}`,
+          symbol: pos.symbol,
+          side: pos.side,
+          lot: pos.lot,
+          entryPrice: pos.entryPrice,
+          exitPrice: mark,
+          pnl,
+          gridLevel: pos.gridLevel,
+          openedAt: pos.openedAt,
+          closedAt: Date.now(),
+          reason: hitSl ? 'STOP_LOSS' : 'TP_HIT',
+          botId: pos.botId,
+        });
+      } else {
+        if (mark !== pos.currentPrice || pnl !== pos.unrealizedPnl) {
+          changed = true;
+        }
+        nextOpen.push({ ...pos, currentPrice: mark, unrealizedPnl: pnl });
+      }
+    }
+
+    if (changed) {
+      setOpenPositions(nextOpen);
+    }
+    if (newlyClosed.length > 0) {
+      setClosedTrades((c) => [...newlyClosed, ...c]);
+      setDemoBalance((b) => Number((b + balanceDelta).toFixed(2)));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeQuote?.timestamp]);
+
+  // Multi-Bot Intelligent Market Analysis & Execution Trigger
+  useEffect(() => {
+    if (runningBots.length === 0 || candles.length === 0) return;
+    if (activeMode === 'exness_bridge' && !realTradeUnlocked) return;
+
+    const now = Date.now();
+    const CYCLE_COOLDOWN_MS = 60_000;
+    const GRID_LEVEL_COOLDOWN_MS = 45_000;
+    const CUSTOM_COOLDOWN_MS = 30_000;
+    const newEntries: OpenPosition[] = [];
+
+    for (const bot of runningBots) {
+      const botCfg = bot.config;
+      const q = quotes[botCfg.symbol];
+      const botMeta = getSymbolMeta(botCfg.symbol, q?.mid);
+      const symMid =
+        q?.mid ??
+        (botCfg.symbol === config.symbol ? currentMid : botMeta.basePrice);
+      const symSpread = q?.spreadPoints ?? botMeta.typicalSpreadPoints;
+      const symBid =
+        q?.bid ??
+        Number((symMid - (symSpread * botMeta.pointSize) / 2).toFixed(botMeta.decimals));
+      const symAsk =
+        q?.ask ??
+        Number((symMid + (symSpread * botMeta.pointSize) / 2).toFixed(botMeta.decimals));
+
+      const botPositions = openPositions.filter(
+        (p) => p.botId === bot.id || (!p.botId && p.symbol === botCfg.symbol)
+      );
+
+      // Track cycle completion -> reset anchor and start post-close cooldown
+      if (botPositions.length === 0) {
+        if (hadOpenPosByBotRef.current[bot.id]) {
+          hadOpenPosByBotRef.current[bot.id] = false;
+          delete cycleAnchorByBotRef.current[bot.id];
+          lastCycleCloseTimeByBotRef.current[bot.id] = now;
+        }
+      } else {
+        hadOpenPosByBotRef.current[bot.id] = true;
+        if (!cycleAnchorByBotRef.current[bot.id]) {
+          cycleAnchorByBotRef.current[bot.id] = botPositions[0].entryPrice;
+        }
+      }
+
+      const botProtection = evaluateSmartProtection(
+        botCfg,
+        now,
+        symSpread,
+        dailyDrawdownPct,
+        effectiveNewsEvents
+      );
+      if (botProtection.isLocked) continue;
+
+      const baseSymCandles =
+        botCfg.symbol === config.symbol ? candles : candlesBySymbolRef.current[botCfg.symbol] || [];
+      if (baseSymCandles.length < 30) continue;
+
+      const lastC = baseSymCandles[baseSymCandles.length - 1];
+      const liveCandles: Candle[] = [
+        ...baseSymCandles.slice(0, -1),
+        {
+          ...lastC,
+          close: symMid,
+          high: Math.max(lastC.high, symMid),
+          low: Math.min(lastC.low, symMid),
+        },
+      ];
+
+      const tpDist = botCfg.takeProfitPoints * botMeta.pointSize;
+      const slDist = (botCfg.stopLossPoints || 0) * botMeta.pointSize;
+
+      if (botCfg.botType === 'CUSTOM') {
+        const rule = botCfg.customRule || DEFAULT_CUSTOM_RULE;
+        const customState = getLatestCustomIndicatorState(liveCandles, rule, botMeta.decimals);
+        const maxPos = Math.max(1, Math.min(5, rule.maxPositions || 1));
+        const lastOrderAt = lastOrderTimeByBotRef.current[bot.id] || 0;
+
+        if (
+          customState.signal &&
+          customState.confirmedBarTime > 0 &&
+          botPositions.length < maxPos &&
+          lastCustomSignalBarRef.current[bot.id] !== customState.confirmedBarTime &&
+          now - lastOrderAt >= CUSTOM_COOLDOWN_MS
+        ) {
+          lastCustomSignalBarRef.current[bot.id] = customState.confirmedBarTime;
+          lastOrderTimeByBotRef.current[bot.id] = now;
+          const entry = customState.signal === 'BUY' ? symAsk : symBid;
+          const uid = crypto.randomUUID().slice(0, 8);
+          const nextLevel = botPositions.length + 1;
+          const newPos: OpenPosition = {
+            id: `pos-${now}-${customState.signal}${nextLevel}-${uid}`,
+            botId: bot.id,
+            symbol: botCfg.symbol,
+            side: customState.signal,
+            lot: botCfg.baseVolumeLot,
+            entryPrice: entry,
+            currentPrice: entry,
+            takeProfit: Number(
+              (customState.signal === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
+            ),
+            stopLoss:
+              slDist > 0
+                ? Number(
+                    (customState.signal === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals)
+                  )
+                : 0,
+            gridLevel: nextLevel,
+            unrealizedPnl: 0,
+            openedAt: now,
+            mode: activeMode,
+          };
+
+          if (activeMode === 'exness_bridge' && brokerProfile.connected && realTradeUnlocked) {
+            void fetch('/api/exness/order', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                sessionKey: sessionKeyRef.current,
+                symbol: botCfg.symbol,
+                side: customState.signal,
+                volumeLot: botCfg.baseVolumeLot,
+                price: entry,
+                takeProfit: newPos.takeProfit,
+                stopLoss: newPos.stopLoss > 0 ? newPos.stopLoss : undefined,
+                riskState: botProtection,
+              }),
+            });
+          }
+          newEntries.push(newPos);
+        }
+        continue;
+      }
+
+      // GRID BOT: Wait for genuine multi-factor market setup before starting any new cycle
+      if (botPositions.length === 0) {
+        const lastCloseAt = lastCycleCloseTimeByBotRef.current[bot.id] || 0;
+        if (now - lastCloseAt < CYCLE_COOLDOWN_MS) {
+          continue;
+        }
+
+        const analysis = analyzeMarketForEntry(botCfg, liveCandles, symMid);
+        if (!analysis.signal) {
+          continue; // Market setup not confirmed — bot waits patiently
+        }
+
+        const entry = analysis.signal === 'BUY' ? symAsk : symBid;
+        const uid = crypto.randomUUID().slice(0, 8);
+        cycleAnchorByBotRef.current[bot.id] = entry;
+        lastOrderTimeByBotRef.current[bot.id] = now;
+        hadOpenPosByBotRef.current[bot.id] = true;
+
+        const newPos: OpenPosition = {
+          id: `pos-${now}-${analysis.signal}1-${uid}`,
+          botId: bot.id,
+          symbol: botCfg.symbol,
+          side: analysis.signal,
+          lot: botCfg.baseVolumeLot,
+          entryPrice: entry,
+          currentPrice: entry,
+          takeProfit: Number(
+            (analysis.signal === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
+          ),
+          stopLoss:
+            slDist > 0
+              ? Number(
+                  (analysis.signal === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals)
+                )
+              : 0,
+          gridLevel: 1,
+          unrealizedPnl: 0,
+          openedAt: now,
+          mode: activeMode,
+        };
+
+        if (activeMode === 'exness_bridge' && brokerProfile.connected && realTradeUnlocked) {
+          void fetch('/api/exness/order', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionKey: sessionKeyRef.current,
+              symbol: botCfg.symbol,
+              side: analysis.signal,
+              volumeLot: botCfg.baseVolumeLot,
+              price: entry,
+              takeProfit: newPos.takeProfit,
+              stopLoss: newPos.stopLoss > 0 ? newPos.stopLoss : undefined,
+              riskState: botProtection,
+            }),
+          });
+        }
+        void appendRiskLog(
+          'BOT_START',
+          'INFO',
+          `${botCfg.symbol} ${analysis.signal} (${analysis.score}%) — ${language === 'id' ? analysis.reasonId : analysis.reasonEn}`
+        );
+        newEntries.push(newPos);
+        continue;
+      }
+
+      // Subsequent Grid levels: enforce cooldown, volatility check, locked cycle anchor, and minimum price spacing
+      const lastOrderAt = lastOrderTimeByBotRef.current[bot.id] || 0;
+      if (now - lastOrderAt < GRID_LEVEL_COOLDOWN_MS) {
+        continue;
+      }
+
+      const cycleAnalysis = analyzeMarketForEntry(botCfg, liveCandles, symMid);
+      if (cycleAnalysis.regime === 'HIGH_VOLATILITY') {
+        continue;
+      }
+
+      const botProjection = computeProjectedGridLevels(
+        botCfg,
+        symMid,
+        liveCandles,
+        botPositions,
+        cycleAnchorByBotRef.current[bot.id]
+      );
+
+      for (const lvl of botProjection.levels) {
+        if (lvl.status === 'FILLED') continue;
+        const triggered =
+          (lvl.side === 'BUY' && symAsk <= lvl.price) ||
+          (lvl.side === 'SELL' && symBid >= lvl.price);
+        if (!triggered) continue;
+
+        const entry = lvl.side === 'BUY' ? symAsk : symBid;
+        const tooCloseToExisting = botPositions.some(
+          (p) =>
+            p.side === lvl.side &&
+            Math.abs(p.entryPrice - entry) < botProjection.effectiveStepPrice * 0.8
+        );
+        if (tooCloseToExisting) continue;
+
+        lastOrderTimeByBotRef.current[bot.id] = now;
+        const uid = crypto.randomUUID().slice(0, 8);
+        const gridPos: OpenPosition = {
+          id: `pos-${now}-${lvl.side}${lvl.level}-${uid}`,
+          botId: bot.id,
+          symbol: botCfg.symbol,
+          side: lvl.side,
+          lot: lvl.lot,
+          entryPrice: entry,
+          currentPrice: entry,
+          takeProfit: Number(
+            (lvl.side === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
+          ),
+          stopLoss:
+            slDist > 0
+              ? Number((lvl.side === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals))
+              : 0,
+          gridLevel: lvl.level,
+          unrealizedPnl: 0,
+          openedAt: now,
+          mode: activeMode,
+        };
+        if (activeMode === 'exness_bridge' && brokerProfile.connected && realTradeUnlocked) {
+          void fetch('/api/exness/order', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionKey: sessionKeyRef.current,
+              symbol: botCfg.symbol,
+              side: lvl.side,
+              volumeLot: lvl.lot,
+              price: entry,
+              takeProfit: gridPos.takeProfit,
+              stopLoss: gridPos.stopLoss > 0 ? gridPos.stopLoss : undefined,
+              riskState: botProtection,
+            }),
+          });
+        }
+        newEntries.push(gridPos);
+        break;
+      }
+    }
+
+    if (newEntries.length > 0) {
+      setOpenPositions((prev) => {
+        const next = [...prev];
+        for (const entry of newEntries) {
+          const dup = next.some(
+            (p) =>
+              p.botId === entry.botId &&
+              p.symbol === entry.symbol &&
+              p.side === entry.side &&
+              p.gridLevel === entry.gridLevel
+          );
+          if (!dup) next.push(entry);
+        }
+        return next;
+      });
+    }
+  }, [
+    activeMode,
+    brokerProfile.connected,
+    candles,
+    config.symbol,
+    currentMid,
+    dailyDrawdownPct,
+    effectiveNewsEvents,
+    openPositions,
+    quotes,
+    realTradeUnlocked,
+    runningBots,
+  ]);
+
+  const activeQuota = PLAN_QUOTAS[planId];
+  const traderAccountsUsed = 1 + (brokerProfile.connected || brokerProfile.activated ? 1 : 0);
+  const activeBotsUsed = runningBots.length;
+
+  const handleUpdatePartnerVerification = useCallback((partnerReg: boolean, deposit100: boolean) => {
+    setPartnerRegConfirmed(partnerReg);
+    setFirstDeposit100Confirmed(deposit100);
+    localStorage.setItem('aurum_exness_partner_reg', partnerReg ? '1' : '0');
+    localStorage.setItem('aurum_exness_deposit_100', deposit100 ? '1' : '0');
+    if (!partnerReg || !deposit100) {
+      setActiveMode('demo');
+    }
+  }, []);
+
+  const handleSelectExecutionMode = useCallback(
+    (mode: ExecutionMode) => {
+      if (mode === 'exness_bridge' && !realTradeUnlocked) {
+        showToast(t(language, 'mustDeposit100Error'));
+        setActiveTab('exness');
+        return;
+      }
+      setActiveMode(mode);
+    },
+    [language, realTradeUnlocked, showToast]
+  );
+
+  const syncUserProfile = useCallback(
+    (overrides?: {
+      theme?: ThemeMode;
+      language?: Language;
+      planId?: PlanId;
+      billingCycle?: BillingCycle;
+      aiAgentUsedCount?: number;
+      aiUsageDate?: string;
+    }) => {
+      if (!user) return;
+      void upsertUserProfile({
+        uid: user.uid,
+        displayName: user.displayName || 'Trader',
+        theme: overrides?.theme ?? theme,
+        language: overrides?.language ?? language,
+        activeMode,
+        demoBalance,
+        planId: overrides?.planId ?? planId,
+        billingCycle: overrides?.billingCycle ?? billingCycle,
+        aiAgentUsedCount: overrides?.aiAgentUsedCount ?? aiAgentUsedCount,
+        aiUsageDate: overrides?.aiUsageDate ?? aiUsageDate,
+      });
+    },
+    [
+      activeMode,
+      aiAgentUsedCount,
+      aiUsageDate,
+      billingCycle,
+      demoBalance,
+      language,
+      planId,
+      theme,
+      user,
+    ]
+  );
+
+  // Handlers
+  const handleOpenBotCreator = () => {
+    if (activeBotsUsed >= activeQuota.maxActiveBots) {
+      showToast(t(language, 'limitReachedBots'));
+      setActiveTab('plans');
+      return;
+    }
+    setExpandedBotId(null);
+    setShowBotCreator(true);
+  };
+
+  const handleLaunchDraftBot = () => {
+    if (activeMode === 'exness_bridge' && !realTradeUnlocked) {
+      showToast(t(language, 'mustDeposit100Error'));
+      setActiveTab('exness');
+      return;
+    }
+    if (!activeQuota.canCreateGridBot) {
+      showToast(t(language, 'limitReachedGrid'));
+      setActiveTab('plans');
+      return;
+    }
+    if (activeBotsUsed >= activeQuota.maxActiveBots) {
+      showToast(t(language, 'limitReachedBots'));
+      setActiveTab('plans');
+      return;
+    }
+    const newBot: ActiveBot = {
+      id: `bot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      config: {
+        ...config,
+        id:
+          config.id === 'default-xauusd-grid'
+            ? `cfg-${config.symbol}-${Date.now()}`
+            : config.id,
+      },
+      running: true,
+      startedAt: Date.now(),
+    };
+    setActiveBots((prev) => [...prev, newBot]);
+    setHasStartedFirstBot(true);
+    localStorage.setItem('aurum_first_bot', '1');
+    setShowBotCreator(false);
+    setExpandedBotId(null);
+    if (
+      activeMode === 'exness_bridge' &&
+      brokerProfile.connected &&
+      brokerProfile.connectionMethod !== 'exness_api'
+    ) {
+      void fetch('/api/exness/lifecycle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionKey: sessionKeyRef.current, action: 'deploy' }),
+      });
+    }
+    void appendRiskLog(
+      'BOT_START',
+      'INFO',
+      config.botType === 'CUSTOM'
+        ? `Custom Bot started on ${config.symbol} (${formatCustomRuleSummary(config.customRule || DEFAULT_CUSTOM_RULE)}, ${config.baseVolumeLot} lot)`
+        : `Grid Bot started on ${config.symbol} (${config.direction}, ${config.baseVolumeLot} lot / ${config.gridLevels} levels)`
+    );
+  };
+
+  const handleStopBot = (botId: string) => {
+    const target = activeBots.find((b) => b.id === botId);
+    const remaining = activeBots.filter((b) => b.id !== botId);
+    setActiveBots(remaining);
+    if (expandedBotId === botId) setExpandedBotId(null);
+    if (
+      remaining.length === 0 &&
+      activeMode === 'exness_bridge' &&
+      brokerProfile.connected &&
+      brokerProfile.connectionMethod !== 'exness_api'
+    ) {
+      void fetch('/api/exness/lifecycle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionKey: sessionKeyRef.current, action: 'undeploy' }),
+      });
+    }
+    if (target) {
+      void appendRiskLog(
+        'BOT_STOP',
+        'INFO',
+        `${target.config.botType === 'CUSTOM' ? 'Custom Bot' : 'Grid Bot'} stopped on ${target.config.symbol}`
+      );
+    }
+  };
+
+  const handleUpdateActiveBotConfig = (botId: string, nextCfg: BotConfig) => {
+    setActiveBots((prev) => prev.map((b) => (b.id === botId ? { ...b, config: nextCfg } : b)));
+    setConfig(nextCfg);
+  };
+
+  const handleClosePosition = (posId: string) => {
+    const target = openPositions.find((p) => p.id === posId);
+    if (!target) return;
+    const q = quotes[target.symbol];
+    const mark = q ? (target.side === 'BUY' ? q.bid : q.ask) : target.currentPrice;
+    const pnl = calculatePositionPnl(target.symbol, target.side, target.lot, target.entryPrice, mark);
+
+    setOpenPositions((prev) => prev.filter((p) => p.id !== posId));
+    setClosedTrades((c) => [
+      {
+        id: `${target.id}-manual-${crypto.randomUUID().slice(0, 6)}`,
+        symbol: target.symbol,
+        side: target.side,
+        lot: target.lot,
+        entryPrice: target.entryPrice,
+        exitPrice: mark,
+        pnl,
+        gridLevel: target.gridLevel,
+        openedAt: target.openedAt,
+        closedAt: Date.now(),
+        reason: 'SMART_CLOSE',
+        botId: target.botId,
+      },
+      ...c,
+    ]);
+    setDemoBalance((b) => Number((b + pnl).toFixed(2)));
+  };
+
+  const handleKillSwitch = () => {
+    setActiveBots([]);
+    setExpandedBotId(null);
+    setShowBotCreator(false);
+    if (openPositions.length > 0) {
+      let totalPnl = 0;
+      const closed: ClosedTrade[] = openPositions.map((pos) => {
+        const q = quotes[pos.symbol];
+        const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
+        const pnl = calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
+        totalPnl += pnl;
+        return {
+          id: `${pos.id}-kill-${crypto.randomUUID().slice(0, 6)}`,
+          symbol: pos.symbol,
+          side: pos.side,
+          lot: pos.lot,
+          entryPrice: pos.entryPrice,
+          exitPrice: mark,
+          pnl,
+          gridLevel: pos.gridLevel,
+          openedAt: pos.openedAt,
+          closedAt: Date.now(),
+          reason: 'KILL_SWITCH',
+          botId: pos.botId,
+        };
+      });
+      setOpenPositions([]);
+      setClosedTrades((c) => [...closed, ...c]);
+      setDemoBalance((b) => Number((b + totalPnl).toFixed(2)));
+    }
+    if (
+      activeMode === 'exness_bridge' &&
+      brokerProfile.connected &&
+      brokerProfile.connectionMethod !== 'exness_api'
+    ) {
+      void fetch('/api/exness/lifecycle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionKey: sessionKeyRef.current, action: 'undeploy' }),
+      });
+    }
+    void appendRiskLog('BOT_STOP', 'CRITICAL', 'Emergency Kill-Switch activated: all positions flattened.');
+    showToast('Kill-Switch executed');
+  };
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showToast(t(language, 'cloudSynced'));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Sign-in cancelled');
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    showToast(t(language, 'signOut'));
+  };
+
+  const handleToggleTheme = () => {
+    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    syncUserProfile({ theme: next });
+  };
+
+  const handleToggleLanguage = () => {
+    const next: Language = language === 'id' ? 'en' : 'id';
+    setLanguage(next);
+    syncUserProfile({ language: next });
+  };
+
+  const handleSelectPlan = (nextPlan: PlanId) => {
+    setPlanId(nextPlan);
+    setHasSelectedPlan(true);
+    localStorage.setItem('aurum_selected_plan', '1');
+    syncUserProfile({ planId: nextPlan });
+    const nextQuota = PLAN_QUOTAS[nextPlan];
+    if (!nextQuota.canCreateGridBot) {
+      setActiveBots([]);
+    } else if (runningBots.length > nextQuota.maxActiveBots) {
+      setActiveBots((prev) => prev.slice(0, nextQuota.maxActiveBots));
+    }
+    showToast(`${nextQuota.name} ${t(language, 'activePlanBtn')}`);
+  };
+
+  const handleChangeBillingCycle = (cycle: BillingCycle) => {
+    setBillingCycle(cycle);
+    syncUserProfile({ billingCycle: cycle });
+  };
+
+  const handleActivatePartnerDemo = () => {
+    if (!partnerRegConfirmed || !firstDeposit100Confirmed) {
+      showToast(t(language, 'mustDeposit100Error'));
+      return;
+    }
+    if (traderAccountsUsed >= activeQuota.maxTraderAccounts && !brokerProfile.activated && !brokerProfile.connected) {
+      showToast(t(language, 'limitReachedAccounts'));
+      setActiveTab('plans');
+      return;
+    }
+    setBrokerProfile((prev) => ({
+      ...prev,
+      activated: true,
+      partnerRegistered: true,
+      firstDeposit100Confirmed: true,
+      leverage: '1:200',
+      balance: demoBalance,
+      equity: totalEquity,
+    }));
+    showToast(`Exness #${brokerProfile.accountLogin || '276294970'} ${t(language, 'activeAccountStatus')}`);
+  };
+
+  const handleSaveConfigToCloud = async (targetConfig: BotConfig = config) => {
+    if (!user) {
+      showToast(t(language, 'loginPromptBody'));
+      return;
+    }
+    setSavingCloud(true);
+    try {
+      const cfgToSave = {
+        ...targetConfig,
+        id:
+          targetConfig.id === 'default-xauusd-grid'
+            ? `cfg-${targetConfig.symbol}-${Date.now()}`
+            : targetConfig.id,
+        name:
+          targetConfig.botType === 'CUSTOM'
+            ? targetConfig.name?.trim() ||
+              `${targetConfig.symbol} Custom (${formatCustomRuleSummary(targetConfig.customRule || DEFAULT_CUSTOM_RULE)})`
+            : `${targetConfig.symbol} ${targetConfig.direction} (${targetConfig.gridLevels}L)`,
+      };
+      await saveBotConfigToCloud(cfgToSave);
+      const updated = await loadBotConfigsFromCloud(user.uid);
+      setSavedConfigs(updated);
+      showToast(t(language, 'cloudSynced'));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setSavingCloud(false);
+    }
+  };
+
+  const handleRunAiAnalysis = async () => {
+    const today = getTodayIsoDate();
+    const currentUsed = aiUsageDate === today ? aiAgentUsedCount : 0;
+    if (aiUsageDate !== today) {
+      setAiUsageDate(today);
+      setAiAgentUsedCount(0);
+    }
+    if (currentUsed >= activeQuota.maxAiAgentUses) {
+      setAiError(t(language, 'limitReachedAi'));
+      showToast(t(language, 'limitReachedAi'));
+      return;
+    }
+
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const tech = computeTechnicalSnapshot(candles, meta.decimals);
+      const res = await fetch('/api/ai/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: config.symbol,
+          timeframe,
+          language,
+          currentPrice: currentMid,
+          spreadPoints: currentSpread,
+          indicators: tech,
+          botConfig: config,
+          upcomingNews: effectiveNewsEvents.slice(0, 4).map((ev) => ({
+            title: ev.title,
+            impact: ev.impact,
+            minutesAway: Math.round((ev.timestamp - Date.now()) / 60_000),
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAiError(data.error || 'AI analysis failed');
+      } else {
+        setAiAnalysis(data);
+        const nextCount = currentUsed + 1;
+        setAiAgentUsedCount(nextCount);
+        setAiUsageDate(today);
+        syncUserProfile({ aiAgentUsedCount: nextCount, aiUsageDate: today });
+      }
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Network error');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleApplyAiRecommendation = (res: AIAnalysisResult) => {
+    setConfig((prev) => ({
+      ...prev,
+      direction: res.recommendedDirection,
+      dynamicGridEnabled: res.recommendedDynamicGrid,
+      gridStepPoints: Math.max(10, Math.round(res.recommendedGridStepPoints)),
+      takeProfitPoints: Math.max(10, Math.round(res.recommendedTakeProfitPoints)),
+      strategyMode: 'CUSTOM',
+    }));
+    setActiveTab('terminal');
+    setShowBotCreator(true);
+    setExpandedBotId(null);
+    showToast(`${t(language, 'applyAiParams')} (${res.symbol})`);
+  };
+
+  const handleConnectExness = async (
+    profile: BrokerProfile,
+    credentials: ExnessConnectCredentials
+  ) => {
+    if (!partnerRegConfirmed || !firstDeposit100Confirmed) {
+      const msg = t(language, 'mustDeposit100Error');
+      setExnessError(msg);
+      showToast(msg);
+      return;
+    }
+    if (credentials.method === 'metaapi' && !profile.serverName.toLowerCase().includes('exness')) {
+      const msg = 'Gunakan server resmi Exness (contoh: Exness-MT5Real10 atau Exness-MT5Trial).';
+      setExnessError(msg);
+      showToast(msg);
+      return;
+    }
+    if (credentials.method === 'exness_api' && !credentials.gatewayUrl.startsWith('https://')) {
+      const msg = t(language, 'limitReachedBroker');
+      setExnessError(msg);
+      showToast(msg);
+      return;
+    }
+    if (
+      traderAccountsUsed >= activeQuota.maxTraderAccounts &&
+      !brokerProfile.connected &&
+      !brokerProfile.activated
+    ) {
+      const msg = t(language, 'limitReachedAccounts');
+      setExnessError(msg);
+      showToast(msg);
+      return;
+    }
+
+    setExnessConnecting(true);
+    setExnessError(null);
+    try {
+      const payload =
+        credentials.method === 'metaapi'
+          ? {
+              sessionKey: sessionKeyRef.current,
+              connectionMethod: 'metaapi',
+              accountLogin: profile.accountLogin,
+              mt5Password: credentials.mt5Password,
+              serverName: profile.serverName,
+              accountType: profile.accountType,
+            }
+          : {
+              sessionKey: sessionKeyRef.current,
+              connectionMethod: 'exness_api',
+              accountLogin: profile.accountLogin,
+              apiKey: credentials.apiKey,
+              privateKey: credentials.privateKey,
+              gatewayUrl: credentials.gatewayUrl,
+            };
+
+      const res = await fetch('/api/exness/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.connected) {
+        setExnessError(data.error || 'Koneksi Exness gagal.');
+        return;
+      }
+      const nextBalance = Number(data.balance ?? 0);
+      if (
+        data.accountType === 'REAL' &&
+        nextBalance < 100 &&
+        !(credentials.method === 'exness_api' && data.tradeMode === 'trading_disabled' && nextBalance === 0)
+      ) {
+        setExnessError(t(language, 'mustDeposit100Error'));
+        showToast(t(language, 'mustDeposit100Error'));
+        setActiveMode('demo');
+        return;
+      }
+      const resolvedMethod: 'metaapi' | 'exness_api' =
+        data.connectionMethod === 'exness_api' ? 'exness_api' : 'metaapi';
+      const nextProfile: BrokerProfile = {
+        ...profile,
+        brokerName: 'Exness',
+        connectionMethod: resolvedMethod,
+        metaApiAccountId: data.metaApiAccountId,
+        region: data.region,
+        accessPoint: data.accessPoint,
+        accountName: data.accountName,
+        tradeMode: data.tradeMode,
+        bridgeEndpoint:
+          data.bridgeEndpoint ||
+          data.gatewayUrl ||
+          (credentials.method === 'exness_api' ? credentials.gatewayUrl : profile.bridgeEndpoint),
+        serverName:
+          data.serverName ||
+          (resolvedMethod === 'exness_api' ? 'Exness-Official-API' : profile.serverName),
+        accountType: data.accountType === 'TRIAL' ? 'TRIAL' : 'REAL',
+        connected: true,
+        activated: true,
+        partnerRegistered: partnerRegConfirmed,
+        firstDeposit100Confirmed: firstDeposit100Confirmed,
+        balance: data.balance,
+        equity: data.equity,
+        margin: data.margin ?? 0,
+        freeMargin: data.freeMargin ?? data.equity,
+        marginLevel: data.marginLevel,
+        leverage: data.leverage || '1:200',
+        currency: data.currency || 'USD',
+      };
+      setBrokerProfile(nextProfile);
+      setActiveMode('exness_bridge');
+      if (user) {
+        await saveBrokerProfileToCloud(nextProfile);
+      }
+      showToast(`Exness #${profile.accountLogin} ${t(language, 'activeAccountStatus')}`);
+    } catch (err) {
+      setExnessError(err instanceof Error ? err.message : 'Connection error');
+    } finally {
+      setExnessConnecting(false);
+    }
+  };
+
+  const handleRefreshExnessSnapshot = async () => {
+    if (!brokerProfile.connected) return;
+    try {
+      const res = await fetch(`/api/exness/snapshot?sessionKey=${encodeURIComponent(sessionKeyRef.current)}`);
+      const data = await res.json();
+      if (res.ok && data.connected && !data.error) {
+        setBrokerProfile((prev) => ({
+          ...prev,
+          balance: data.balance,
+          equity: data.equity,
+          margin: data.margin,
+          freeMargin: data.freeMargin,
+          marginLevel: data.marginLevel,
+        }));
+        showToast(`Exness #${brokerProfile.accountLogin}: $${Number(data.equity ?? 0).toFixed(2)}`);
+      }
+    } catch {
+      // silent refresh error
+    }
+  };
+
+  const handleDisconnectExness = async () => {
+    await fetch('/api/exness/disconnect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionKey: sessionKeyRef.current }),
+    });
+    setBrokerProfile((p) => ({ ...p, connected: false }));
+    setActiveMode('demo');
+    showToast(t(language, 'modeDemo'));
+  };
+
+  const navItems: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
+    { id: 'exness', label: t(language, 'navAccount'), icon: Activity },
+    { id: 'terminal', label: t(language, 'navMyBots'), icon: Brain },
+    { id: 'settings', label: t(language, 'navSettings'), icon: CreditCard },
+  ];
+
+  const onboardingStepsCompleted =
+    (user ? 1 : 0) +
+    (hasStartedFirstBot ? 1 : 0) +
+    (partnerRegConfirmed && firstDeposit100Confirmed ? 1 : 0) +
+    (hasSelectedPlan ? 1 : 0);
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
+      {/* Mobile Bottom Dock Menu */}
+      <nav aria-label="Main Navigation" className="fixed bottom-0 inset-x-0 z-40 max-w-md mx-auto h-16 bg-white/95 dark:bg-[#0F1521]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 flex items-center justify-around px-4">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => setActiveTab(item.id)}
+              className={`flex flex-col items-center justify-center gap-1 py-1 px-4 rounded-xl transition-colors ${
+                active
+                  ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="text-[10px] tracking-tight">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Main Content Shell */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Clean Top Header Bar (Single Row) */}
+        <header className="h-14 px-3 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1521] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {/* Account Metrics Strip */}
+            <div className="flex items-center gap-2 text-xs font-mono-num min-w-0">
+              <div className="flex flex-col leading-tight whitespace-nowrap">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {t(language, 'balance')}
+                </span>
+                <span className="font-semibold text-[11px] text-slate-900 dark:text-slate-100">
+                  ${baseBalance.toFixed(2)}
+                </span>
+              </div>
+              <span className="text-slate-300 dark:text-slate-700">·</span>
+              <div className="flex flex-col leading-tight whitespace-nowrap">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {t(language, 'equity')}
+                </span>
+                <span className="font-semibold text-[11px] text-slate-900 dark:text-slate-100">
+                  ${totalEquity.toFixed(2)}
+                </span>
+              </div>
+              <span className="text-slate-300 dark:text-slate-700">·</span>
+              <div className="whitespace-nowrap">
+                <span className="text-slate-500 dark:text-slate-400 mr-1">{t(language, 'floatingPnl')}</span>
+                <span className={`font-semibold ${floatingPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                  {floatingPnl >= 0 ? `+${floatingPnl.toFixed(2)}` : floatingPnl.toFixed(2)}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Controls: Language & Theme Switcher */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={handleToggleLanguage}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-mono-num font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+            >
+              {language === 'id' ? 'ID' : 'EN'}
+            </button>
+
+            <button
+              onClick={handleToggleTheme}
+              aria-label="Toggle theme"
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors"
+            >
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </header>
+
+        {/* Main Viewport */}
+        <main className="flex-1 p-3 sm:p-4 pb-24 w-full mx-auto">
+          {activeTab === 'terminal' && (
+            <div className="space-y-4">
+              {onboardingStepsCompleted < 4 && (
+                <div className="rounded-xl border border-emerald-500/30 bg-white dark:bg-[#111827] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-display font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                        <span>{t(language, 'onboardingBannerTitle')}</span>
+                        <span className="font-mono-num text-[11px] text-emerald-600 dark:text-emerald-400">
+                          {onboardingStepsCompleted}/4
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {t(language, 'quickGuideDesc')}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('exness')}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    <span>{t(language, 'goToAccountGuideBtn')}</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+              {/* Left 8/9 Columns: Protection Bar + Live Candlestick Chart + Ledger */}
+              <div className="xl:col-span-8 2xl:col-span-9 space-y-4 min-w-0">
+                <NewsProtectionBar
+                  protection={protection}
+                  newsEvents={effectiveNewsEvents}
+                  simulatedNewsActive={simulatedNewsActive}
+                  onToggleSimNews={() => setSimulatedNewsActive((v) => !v)}
+                  language={language}
+                />
+
+                <TradingChart
+                  candles={candles}
+                  config={config}
+                  timeframe={timeframe}
+                  onTimeframeChange={setTimeframe}
+                  gridProjection={gridProjection}
+                  openPositions={openPositions.filter((p) => p.symbol === config.symbol)}
+                  protection={protection}
+                  theme={theme}
+                  language={language}
+                  currentBid={currentBid}
+                  currentAsk={currentAsk}
+                  onOpenSymbolPicker={() => setShowSymbolPicker(true)}
+                />
+
+                <TradingViewSymbolPicker
+                  isOpen={showSymbolPicker}
+                  onClose={() => setShowSymbolPicker(false)}
+                  currentSymbol={config.symbol}
+                  onSelectSymbol={(sym) => {
+                    setConfig((prev) => ({ ...prev, symbol: sym }));
+                    showToast(`Instrument switched to ${sym}`);
+                  }}
+                  quotes={quotes}
+                  language={language}
+                />
+
+                <PositionsLedger
+                  symbol={config.symbol}
+                  openPositions={openPositions}
+                  closedTrades={closedTrades}
+                  projectedLevels={gridProjection.levels}
+                  onClosePosition={handleClosePosition}
+                  language={language}
+                />
+              </div>
+
+              {/* Right 4/3 Columns: Multi-Bot Add / Active Bot Summary / Rincian Bot Panel */}
+              <div className="xl:col-span-4 2xl:col-span-3">
+                <GridConfigPanel
+                  draftConfig={config}
+                  onChangeDraft={setConfig}
+                  activeBots={activeBots}
+                  showCreator={showBotCreator}
+                  onOpenCreator={handleOpenBotCreator}
+                  onCloseCreator={() => setShowBotCreator(false)}
+                  expandedBotId={expandedBotId}
+                  onExpandBot={setExpandedBotId}
+                  onLaunchDraftBot={handleLaunchDraftBot}
+                  onUpdateActiveBotConfig={handleUpdateActiveBotConfig}
+                  onStopBot={handleStopBot}
+                  onSaveToCloud={handleSaveConfigToCloud}
+                  onKillSwitch={handleKillSwitch}
+                  savingCloud={savingCloud}
+                  protection={protection}
+                  planId={planId}
+                  onOpenPlans={() => setActiveTab('plans')}
+                  language={language}
+                  openPositions={openPositions}
+                  closedTrades={closedTrades}
+                  candles={candles}
+                />
+              </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'ai' && (
+            <AIAnalystView
+              config={config}
+              timeframe={timeframe}
+              candles={candles}
+              currentPrice={currentMid}
+              spreadPoints={currentSpread}
+              newsEvents={effectiveNewsEvents}
+              analysis={aiAnalysis}
+              loading={aiLoading}
+              error={aiError}
+              onRunAnalysis={handleRunAiAnalysis}
+              onApplyRecommendation={handleApplyAiRecommendation}
+              aiAgentUsed={aiAgentUsedCount}
+              maxAiAgentUses={activeQuota.maxAiAgentUses}
+              onOpenPlans={() => setActiveTab('plans')}
+              language={language}
+            />
+          )}
+
+          {activeTab === 'backtest' && (
+            <BacktestView
+              config={config}
+              savedConfigs={savedConfigs}
+              onLoadConfig={(cfg) => {
+                setConfig(cfg);
+                setActiveTab('terminal');
+                setShowBotCreator(true);
+                setExpandedBotId(null);
+                showToast(`Loaded ${cfg.name}`);
+              }}
+              onDeleteConfig={async (id) => {
+                await deleteBotConfigFromCloud(id);
+                setSavedConfigs((prev) => prev.filter((c) => c.id !== id));
+              }}
+              cloudHistory={cloudBacktests}
+              onSaveBacktestResult={async (res) => {
+                if (user) {
+                  await saveBacktestRunToCloud(res);
+                  const updated = await loadBacktestRunsFromCloud(user.uid);
+                  setCloudBacktests(updated);
+                }
+              }}
+              theme={theme}
+              language={language}
+            />
+          )}
+
+          {activeTab === 'exness' && (
+            <ExnessRiskView
+              activeMode={activeMode}
+              onSelectMode={handleSelectExecutionMode}
+              demoBalance={demoBalance}
+              demoEquity={totalEquity}
+              floatingPnl={floatingPnl}
+              onResetDemoBalance={() => {
+                setOpenPositions([]);
+                setDemoBalance(10000);
+                showToast('Demo balance reset to $10,000');
+              }}
+              brokerProfile={brokerProfile}
+              onActivatePartnerDemo={handleActivatePartnerDemo}
+              onConnectExness={handleConnectExness}
+              onRefreshExnessSnapshot={handleRefreshExnessSnapshot}
+              onDisconnectExness={handleDisconnectExness}
+              exnessConnecting={exnessConnecting}
+              exnessError={exnessError}
+              riskLogs={riskLogs}
+              planId={planId}
+              traderAccountsUsed={traderAccountsUsed}
+              onOpenPlans={() => setActiveTab('plans')}
+              language={language}
+              userSignedIn={Boolean(user)}
+              onSignIn={handleSignIn}
+              hasStartedFirstBot={hasStartedFirstBot}
+              onStartFirstBot={() => {
+                setActiveTab('terminal');
+                setShowBotCreator(true);
+                setExpandedBotId(null);
+              }}
+              hasSelectedPlan={hasSelectedPlan}
+              partnerRegConfirmed={partnerRegConfirmed}
+              firstDeposit100Confirmed={firstDeposit100Confirmed}
+              onUpdatePartnerVerification={handleUpdatePartnerVerification}
+              realTradeUnlocked={realTradeUnlocked}
+              openPositions={openPositions}
+              closedTrades={closedTrades}
+              projectedLevels={gridProjection.levels}
+              symbol={config.symbol}
+            />
+          )}
+
+          {activeTab === 'plans' && (
+            <UsagePlanView
+              planId={planId}
+              billingCycle={billingCycle}
+              onChangeBillingCycle={handleChangeBillingCycle}
+              onSelectPlan={handleSelectPlan}
+              traderAccountsUsed={traderAccountsUsed}
+              activeBotsUsed={activeBotsUsed}
+              aiAgentUsed={aiAgentUsedCount}
+              language={language}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              theme={theme}
+              onToggleTheme={handleToggleTheme}
+              language={language}
+              onToggleLanguage={handleToggleLanguage}
+              user={user}
+              onSignIn={handleSignIn}
+              onSignOut={handleSignOut}
+              planId={planId}
+              billingCycle={billingCycle}
+              onSelectPlan={handleSelectPlan}
+              onChangeBillingCycle={handleChangeBillingCycle}
+              onOpenPlansModal={() => setActiveTab('plans')}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Transient Confirmation Toast */}
+      {toastMsg && (
+        <div className="fixed bottom-4 right-4 z-50 px-4 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg text-xs font-medium text-slate-900 dark:text-slate-100">
+          {toastMsg}
+        </div>
+      )}
+    </div>
+  );
+}

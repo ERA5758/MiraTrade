@@ -1,0 +1,364 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User workspace preferences, usage plan quotas, and safe demo account balance.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["id", "en"]
+        },
+        "activeMode": {
+          "type": "string",
+          "enum": ["demo", "exness_bridge"]
+        },
+        "demoBalance": {
+          "type": "number"
+        },
+        "planId": {
+          "type": "string",
+          "enum": ["BASIC", "ADVANCED", "PRO"]
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["1M", "12M"]
+        },
+        "aiAgentUsedCount": {
+          "type": "integer"
+        },
+        "aiUsageDate": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[0-9\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "theme",
+        "language",
+        "activeMode",
+        "demoBalance",
+        "planId",
+        "billingCycle",
+        "aiAgentUsedCount",
+        "aiUsageDate",
+        "updatedAt"
+      ]
+    },
+    "BotConfig": {
+      "title": "BotConfig",
+      "description": "Precision Elirox-style Grid trading and Smart Protection configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "botType": {
+          "type": "string",
+          "enum": ["GRID", "CUSTOM"]
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["REVERSAL", "TREND", "NEUTRAL"]
+        },
+        "baseVolumeLot": {
+          "type": "number"
+        },
+        "strategyMode": {
+          "type": "string",
+          "enum": ["CUSTOM", "CONSERVATIVE", "OPTIMAL", "AGGRESSIVE"]
+        },
+        "dynamicGridEnabled": {
+          "type": "boolean"
+        },
+        "gridLevels": {
+          "type": "integer"
+        },
+        "orderPerLevelLot": {
+          "type": "number"
+        },
+        "gridStepPoints": {
+          "type": "number"
+        },
+        "takeProfitPoints": {
+          "type": "number"
+        },
+        "stopLossPoints": {
+          "type": "number"
+        },
+        "stopLossPercent": {
+          "type": "number"
+        },
+        "smartProtectionEnabled": {
+          "type": "boolean"
+        },
+        "highImpactBeforeMin": {
+          "type": "integer"
+        },
+        "highImpactAfterMin": {
+          "type": "integer"
+        },
+        "medImpactBeforeMin": {
+          "type": "integer"
+        },
+        "medImpactAfterMin": {
+          "type": "integer"
+        },
+        "noTradingBeforeMin": {
+          "type": "integer"
+        },
+        "noTradingAfterMin": {
+          "type": "integer"
+        },
+        "maxDailyDrawdownPct": {
+          "type": "number"
+        },
+        "maxSpreadPoints": {
+          "type": "number"
+        },
+        "customRuleJson": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "botType",
+        "symbol",
+        "direction",
+        "baseVolumeLot",
+        "strategyMode",
+        "dynamicGridEnabled",
+        "gridLevels",
+        "orderPerLevelLot",
+        "gridStepPoints",
+        "takeProfitPoints",
+        "stopLossPoints",
+        "stopLossPercent",
+        "smartProtectionEnabled",
+        "highImpactBeforeMin",
+        "highImpactAfterMin",
+        "medImpactBeforeMin",
+        "medImpactAfterMin",
+        "noTradingBeforeMin",
+        "noTradingAfterMin",
+        "maxDailyDrawdownPct",
+        "maxSpreadPoints",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BacktestRun": {
+      "title": "BacktestRun",
+      "description": "Historical Grid and Smart Protection simulation results.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "timeframe": {
+          "type": "string",
+          "enum": ["M5", "M15", "H1", "H4"]
+        },
+        "strategyMode": {
+          "type": "string",
+          "enum": ["CUSTOM", "CONSERVATIVE", "OPTIMAL", "AGGRESSIVE"]
+        },
+        "initialBalance": {
+          "type": "number"
+        },
+        "finalBalance": {
+          "type": "number"
+        },
+        "netProfit": {
+          "type": "number"
+        },
+        "winRate": {
+          "type": "number"
+        },
+        "profitFactor": {
+          "type": "number"
+        },
+        "maxDrawdownPct": {
+          "type": "number"
+        },
+        "sharpeRatio": {
+          "type": "number"
+        },
+        "totalTrades": {
+          "type": "integer"
+        },
+        "newsSpikesAvoided": {
+          "type": "integer"
+        },
+        "smartProtectionEnabled": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "symbol",
+        "timeframe",
+        "strategyMode",
+        "initialBalance",
+        "finalBalance",
+        "netProfit",
+        "winRate",
+        "profitFactor",
+        "maxDrawdownPct",
+        "sharpeRatio",
+        "totalTrades",
+        "newsSpikesAvoided",
+        "smartProtectionEnabled",
+        "createdAt"
+      ]
+    },
+    "RiskLog": {
+      "title": "RiskLog",
+      "description": "Automated Smart Protection and real-account risk guard events.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["NEWS_PAUSE", "NO_TRADE_WINDOW", "DYNAMIC_GRID_SHIFT", "DRAWDOWN_GUARD", "SPREAD_GUARD", "BOT_START", "BOT_STOP"]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["INFO", "WARNING", "CRITICAL"]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "symbol", "eventType", "severity", "message", "createdAt"]
+    },
+    "BrokerProfile": {
+      "title": "BrokerProfile",
+      "description": "Non-secret Exness MT5 bridge profile metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "serverName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "accountLogin": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["REAL", "TRIAL"]
+        },
+        "bridgeEndpoint": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "label", "serverName", "accountLogin", "accountType", "bridgeEndpoint", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user preferences, plan quotas, and demo balance."
+    },
+    "/users/{userId}/botConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/BotConfig" },
+      "description": "Saved Grid trading and Smart Protection presets per user."
+    },
+    "/users/{userId}/backtestRuns/{runId}": {
+      "schema": { "$ref": "#/entities/BacktestRun" },
+      "description": "Deep backtesting run summaries per user."
+    },
+    "/users/{userId}/riskLogs/{logId}": {
+      "schema": { "$ref": "#/entities/RiskLog" },
+      "description": "Smart Protection and risk management audit trail per user."
+    },
+    "/users/{userId}/brokerProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/BrokerProfile" },
+      "description": "Non-secret Exness MT5 bridge connection profiles per user."
+    }
+  }
+}
