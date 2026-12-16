@@ -76,6 +76,9 @@ import { BacktestView } from './components/BacktestView';
 import { ExnessRiskView } from './components/ExnessRiskView';
 import { UsagePlanView } from './components/UsagePlanView';
 import { SettingsView } from './components/SettingsView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { SplashScreen } from './components/SplashScreen';
 
 type NavTab = 'exness' | 'terminal' | 'settings' | 'ai' | 'backtest' | 'plans';
 
@@ -1516,8 +1519,10 @@ export default function App() {
             </div>
           </div>
 
-          {/* Right Controls: Language & Theme Switcher */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Right Controls: PWA Install, Language & Theme Switcher */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <PWAInstallButton language={language} variant="compact" />
+
             <button
               onClick={handleToggleLanguage}
               className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-mono-num font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
@@ -1767,6 +1772,12 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Branded PWA Splash Screen on Session Launch */}
+      <SplashScreen />
+
+      {/* Offline Connectivity Indicator */}
+      <OfflineIndicator language={language} />
 
       {/* Transient Confirmation Toast */}
       {toastMsg && (

@@ -2,6 +2,7 @@ import React from 'react';
 import { Sun, Moon, LogIn, LogOut, ShieldCheck, Globe, CreditCard } from 'lucide-react';
 import { type Language, type ThemeMode, type PlanId, type BillingCycle } from '../types/trading';
 import { t } from '../i18n/translations';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
   theme: ThemeMode;
@@ -142,6 +143,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Install Mobile PWA Card */}
+      <PWAInstallButton language={language} variant="card" />
 
       {/* Security & System Info */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-2 text-[11px] text-slate-500 dark:text-slate-400">
