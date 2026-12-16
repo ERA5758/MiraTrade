@@ -86,6 +86,12 @@ import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SplashScreen } from './components/SplashScreen';
+import {
+  dispatchSystemOrderNotification,
+  OrderNotifications,
+  playOrderCloseChime,
+  type OrderNotificationItem,
+} from './components/OrderNotifications';
 
 type NavTab = 'exness' | 'terminal' | 'settings' | 'ai' | 'backtest' | 'plans';
 
@@ -202,10 +208,54 @@ export default function App() {
   const lastCycleCloseTimeByBotRef = useRef<Record<string, number>>({});
   const hadOpenPosByBotRef = useRef<Record<string, boolean>>({});
 
+  const [orderNotifications, setOrderNotifications] = useState<OrderNotificationItem[]>([]);
+  const [orderSoundEnabled, setOrderSoundEnabled] = useState<boolean>(() => {
+    const saved = localStorage.getItem('miratrade_order_sound');
+    return saved !== '0';
+  });
+  const [browserNotifEnabled, setBrowserNotifEnabled] = useState<boolean>(() => {
+    const saved = localStorage.getItem('miratrade_browser_notif');
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      return saved === '1' && Notification.permission === 'granted';
+    }
+    return false;
+  });
+
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3200);
   }, []);
+
+  const dismissOrderNotification = useCallback((id: string) => {
+    setOrderNotifications((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const notifyClosedOrders = useCallback(
+    (trades: ClosedTrade[]) => {
+      if (trades.length === 0) return;
+      const now = Date.now();
+      const created: OrderNotificationItem[] = trades.slice(0, 3).map((trade) => ({
+        id: `notif-${trade.id}-${Math.random().toString(36).slice(2, 6)}`,
+        trade,
+        createdAt: now,
+      }));
+      setOrderNotifications((prev) => [...created, ...prev].slice(0, 3));
+      for (const item of created) {
+        setTimeout(() => {
+          setOrderNotifications((prev) => prev.filter((n) => n.id !== item.id));
+        }, 5500);
+      }
+
+      const netPnl = trades.reduce((acc, tr) => acc + tr.pnl, 0);
+      if (orderSoundEnabled) {
+        playOrderCloseChime(netPnl >= 0);
+      }
+      if (browserNotifEnabled) {
+        void dispatchSystemOrderNotification(trades, language);
+      }
+    },
+    [browserNotifEnabled, language, orderSoundEnabled]
+  );
 
   // Apply Dark/Light, Language & Usage State to <html> / localStorage
   useEffect(() => {
@@ -597,6 +647,7 @@ export default function App() {
     if (newlyClosed.length > 0) {
       setClosedTrades((c) => [...newlyClosed, ...c]);
       setDemoBalance((b) => Number((b + balanceDelta).toFixed(2)));
+      notifyClosedOrders(newlyClosed);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuote?.timestamp]);
@@ -1071,25 +1122,24 @@ export default function App() {
     const mark = q ? (target.side === 'BUY' ? q.bid : q.ask) : target.currentPrice;
     const pnl = calculatePositionPnl(target.symbol, target.side, target.lot, target.entryPrice, mark);
 
+    const closedItem: ClosedTrade = {
+      id: `${target.id}-manual-${crypto.randomUUID().slice(0, 6)}`,
+      symbol: target.symbol,
+      side: target.side,
+      lot: target.lot,
+      entryPrice: target.entryPrice,
+      exitPrice: mark,
+      pnl,
+      gridLevel: target.gridLevel,
+      openedAt: target.openedAt,
+      closedAt: Date.now(),
+      reason: 'SMART_CLOSE',
+      botId: target.botId,
+    };
     setOpenPositions((prev) => prev.filter((p) => p.id !== posId));
-    setClosedTrades((c) => [
-      {
-        id: `${target.id}-manual-${crypto.randomUUID().slice(0, 6)}`,
-        symbol: target.symbol,
-        side: target.side,
-        lot: target.lot,
-        entryPrice: target.entryPrice,
-        exitPrice: mark,
-        pnl,
-        gridLevel: target.gridLevel,
-        openedAt: target.openedAt,
-        closedAt: Date.now(),
-        reason: 'SMART_CLOSE',
-        botId: target.botId,
-      },
-      ...c,
-    ]);
+    setClosedTrades((c) => [closedItem, ...c]);
     setDemoBalance((b) => Number((b + pnl).toFixed(2)));
+    notifyClosedOrders([closedItem]);
   };
 
   const handleKillSwitch = () => {
@@ -1121,6 +1171,7 @@ export default function App() {
       setOpenPositions([]);
       setClosedTrades((c) => [...closed, ...c]);
       setDemoBalance((b) => Number((b + totalPnl).toFixed(2)));
+      notifyClosedOrders(closed);
     }
     if (
       activeMode === 'exness_bridge' &&
@@ -1180,6 +1231,58 @@ export default function App() {
     const next: Language = language === 'id' ? 'en' : 'id';
     setLanguage(next);
     syncUserProfile({ language: next });
+  };
+
+  const handleToggleOrderSound = () => {
+    const next = !orderSoundEnabled;
+    setOrderSoundEnabled(next);
+    localStorage.setItem('miratrade_order_sound', next ? '1' : '0');
+    if (next) playOrderCloseChime(true);
+  };
+
+  const handleToggleBrowserNotif = async () => {
+    if (browserNotifEnabled) {
+      setBrowserNotifEnabled(false);
+      localStorage.setItem('miratrade_browser_notif', '0');
+      return;
+    }
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      showToast(
+        language === 'id'
+          ? 'Browser ini belum mendukung notifikasi perangkat.'
+          : 'Device notifications are not supported in this browser.'
+      );
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      setBrowserNotifEnabled(true);
+      localStorage.setItem('miratrade_browser_notif', '1');
+      showToast(
+        language === 'id' ? 'Notifikasi tutup order diaktifkan.' : 'Order close notifications enabled.'
+      );
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      showToast(
+        language === 'id'
+          ? 'Izin notifikasi diblokir di pengaturan browser Anda.'
+          : 'Notification permission is blocked in browser settings.'
+      );
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    const granted = perm === 'granted';
+    setBrowserNotifEnabled(granted);
+    localStorage.setItem('miratrade_browser_notif', granted ? '1' : '0');
+    showToast(
+      granted
+        ? language === 'id'
+          ? 'Notifikasi tutup order diaktifkan.'
+          : 'Order close notifications enabled.'
+        : language === 'id'
+          ? 'Izin notifikasi tidak diberikan.'
+          : 'Notification permission not granted.'
+    );
   };
 
   const handleSelectPlan = (nextPlan: PlanId) => {
@@ -1583,6 +1686,26 @@ export default function App() {
           </div>
         </header>
 
+        {/* Scrolling Trading Risk Disclaimer Ticker */}
+        <div
+          role="note"
+          aria-label={language === 'id' ? 'Disclaimer risiko trading' : 'Trading risk disclaimer'}
+          className="h-7 bg-amber-500/10 dark:bg-amber-500/[0.08] border-b border-amber-500/20 overflow-hidden flex items-center"
+        >
+          <div className="animate-marquee text-[11px] font-medium text-amber-800 dark:text-amber-300/90 whitespace-nowrap">
+            <span className="pr-12">
+              {language === 'id'
+                ? 'PERINGATAN RISIKO: Trading forex, komoditas (XAUUSD), indeks, dan kripto dengan leverage memiliki risiko tinggi dan tidak menjamin profit. Hasil backtest maupun simulasi demo bukan jaminan kinerja akun real. Demo dulu, pahami strategi & manajemen risiko Anda sebelum menggunakan dana real.'
+                : 'RISK DISCLAIMER: Trading leveraged forex, commodities (XAUUSD), indices, and crypto carries high risk and does not guarantee profits. Backtest and demo results do not guarantee real account performance. Practice on demo first and manage your risk carefully before trading real funds.'}
+            </span>
+            <span aria-hidden="true" className="pr-12">
+              {language === 'id'
+                ? 'PERINGATAN RISIKO: Trading forex, komoditas (XAUUSD), indeks, dan kripto dengan leverage memiliki risiko tinggi dan tidak menjamin profit. Hasil backtest maupun simulasi demo bukan jaminan kinerja akun real. Demo dulu, pahami strategi & manajemen risiko Anda sebelum menggunakan dana real.'
+                : 'RISK DISCLAIMER: Trading leveraged forex, commodities (XAUUSD), indices, and crypto carries high risk and does not guarantee profits. Backtest and demo results do not guarantee real account performance. Practice on demo first and manage your risk carefully before trading real funds.'}
+            </span>
+          </div>
+        </div>
+
         {/* Main Viewport */}
         <main className="flex-1 p-3 sm:p-4 pb-24 w-full mx-auto">
           {activeTab === 'terminal' && (
@@ -1811,10 +1934,23 @@ export default function App() {
               onSelectPlan={handleSelectPlan}
               onChangeBillingCycle={handleChangeBillingCycle}
               onOpenPlansModal={() => setActiveTab('plans')}
+              orderSoundEnabled={orderSoundEnabled}
+              onToggleOrderSound={handleToggleOrderSound}
+              browserNotifEnabled={browserNotifEnabled}
+              onToggleBrowserNotif={() => {
+                void handleToggleBrowserNotif();
+              }}
             />
           )}
         </main>
       </div>
+
+      {/* Real-time Order Close Notifications Stack */}
+      <OrderNotifications
+        items={orderNotifications}
+        onDismiss={dismissOrderNotification}
+        language={language}
+      />
 
       {/* Branded PWA Splash Screen on Session Launch */}
       <SplashScreen />

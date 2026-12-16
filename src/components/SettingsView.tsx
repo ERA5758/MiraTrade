@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sun, Moon, LogIn, LogOut, ShieldCheck, Globe, CreditCard } from 'lucide-react';
+import { Sun, Moon, LogIn, LogOut, ShieldCheck, Globe, CreditCard, Bell, Volume2 } from 'lucide-react';
 import { type Language, type ThemeMode, type PlanId, type BillingCycle } from '../types/trading';
 import { t } from '../i18n/translations';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -17,6 +17,10 @@ interface SettingsViewProps {
   onSelectPlan: (plan: PlanId) => void;
   onChangeBillingCycle: (cycle: BillingCycle) => void;
   onOpenPlansModal: () => void;
+  orderSoundEnabled: boolean;
+  onToggleOrderSound: () => void;
+  browserNotifEnabled: boolean;
+  onToggleBrowserNotif: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -29,6 +33,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSignOut,
   planId,
   onOpenPlansModal,
+  orderSoundEnabled,
+  onToggleOrderSound,
+  browserNotifEnabled,
+  onToggleBrowserNotif,
 }) => {
   return (
     <div className="space-y-4 pb-20">
@@ -115,6 +123,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono-num font-semibold text-slate-800 dark:text-slate-200"
           >
             {language === 'id' ? 'Bahasa Indonesia (ID)' : 'English (EN)'}
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <Volume2 className="w-4 h-4 text-emerald-500" />
+            <div>
+              <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
+                {language === 'id' ? 'Suara Tutup Order' : 'Order Close Sound'}
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                {language === 'id' ? 'Bunyi nada saat TP/SL atau close posisi' : 'Audio chime on TP/SL or manual close'}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onToggleOrderSound}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+              orderSoundEnabled
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            {orderSoundEnabled ? (language === 'id' ? 'Aktif' : 'On') : (language === 'id' ? 'Mati' : 'Off')}
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <Bell className="w-4 h-4 text-amber-500" />
+            <div>
+              <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
+                {language === 'id' ? 'Notifikasi Browser / HP' : 'Device Push Notifications'}
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                {language === 'id' ? 'Peringatan tutup order saat app diminimize' : 'System alert when order closes in background'}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onToggleBrowserNotif}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+              browserNotifEnabled
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            {browserNotifEnabled ? (language === 'id' ? 'Aktif' : 'On') : (language === 'id' ? 'Aktifkan' : 'Enable')}
           </button>
         </div>
       </div>
