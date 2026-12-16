@@ -11,6 +11,7 @@ import {
 } from '../types/trading';
 import { runDeepBacktest } from '../engine/backtestEngine';
 import { formatCustomRuleSummary } from '../engine/indicators';
+import { fetchMarketCandlesResilient } from '../engine/marketDataFallback';
 import { t } from '../i18n/translations';
 
 interface BacktestViewProps {
@@ -44,11 +45,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
   const handleRunBacktest = async () => {
     setRunning(true);
     try {
-      const res = await fetch(
-        `/api/market/candles?symbol=${encodeURIComponent(config.symbol)}&timeframe=${timeframe}&limit=${barsCount}`
-      );
-      const data = await res.json();
-      const candles = data.candles || [];
+      const { candles } = await fetchMarketCandlesResilient(config.symbol, timeframe, barsCount);
       if (candles.length > 10) {
         const bt = runDeepBacktest(candles, config, timeframe, initialCapital);
         setResult(bt);

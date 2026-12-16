@@ -1,4 +1,5 @@
 import express from 'express';
+import { createServer } from 'node:http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createHash, createPrivateKey, createPublicKey, randomUUID, sign, type KeyObject } from 'node:crypto';
@@ -1476,10 +1477,18 @@ app.post('/api/exness/disconnect', async (req, res) => {
 });
 
 async function startServer() {
+  const httpServer = createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1491,7 +1500,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`MiraTrade AI server running at http://0.0.0.0:${PORT}`);
   });
 }

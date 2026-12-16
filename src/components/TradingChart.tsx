@@ -76,11 +76,18 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     if (chartMode !== 'grid') return;
     const el = containerRef.current;
     if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.max(320, Math.floor(rect.width || el.clientWidth || 360));
+      const h = Math.max(380, Math.floor(rect.height || el.clientHeight || 480));
+      setSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+    measure();
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const w = Math.max(320, Math.floor(entry.contentRect.width));
         const h = Math.max(380, Math.floor(entry.contentRect.height));
-        setSize({ width: w, height: h });
+        setSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
       }
     });
     ro.observe(el);
@@ -474,6 +481,16 @@ export const TradingChart: React.FC<TradingChartProps> = ({
             onMouseLeave={() => setHoverIdx(null)}
             className="w-full h-full block cursor-crosshair"
           />
+          {candles.length === 0 && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400 pointer-events-none">
+              <div className="w-5 h-5 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+              <span>
+                {language === 'id'
+                  ? `Memuat chart Level Grid ${config.symbol}...`
+                  : `Loading ${config.symbol} Level Grid chart...`}
+              </span>
+            </div>
+          )}
         </div>
       )}
     </div>

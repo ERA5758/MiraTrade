@@ -65,6 +65,13 @@ import {
   formatCustomRuleSummary,
   getLatestCustomIndicatorState,
 } from './engine/indicators';
+import {
+  fetchMarketCandlesResilient,
+  fetchMarketQuotesResilient,
+  fetchNewsCalendarResilient,
+  safeParseJson,
+  TF_SECONDS,
+} from './engine/marketDataFallback';
 import { t } from './i18n/translations';
 import { TradingChart } from './components/TradingChart';
 import { TradingViewSymbolPicker } from './components/TradingViewSymbolPicker';
@@ -314,16 +321,19 @@ export default function App() {
     [authReady, config.symbol, user]
   );
 
-  // Fetch initial candles on symbol or timeframe change
+  // Keep list of secondary bot symbols available to quote poller without recreating interval
+  const allBotSymbolsRef = useRef<string[]>([]);
+  useEffect(() => {
+    allBotSymbolsRef.current = activeBots.filter((b) => b.running).map((b) => b.config.symbol);
+  }, [activeBots]);
+
+  // Fetch initial candles on symbol or timeframe change (Express backend -> client-side fallback)
   useEffect(() => {
     let cancelled = false;
     const loadCandles = async () => {
       try {
-        const res = await fetch(
-          `/api/market/candles?symbol=${encodeURIComponent(config.symbol)}&timeframe=${timeframe}&limit=200`
-        );
-        const data = await res.json();
-        if (!cancelled && Array.isArray(data.candles)) {
+        const data = await fetchMarketCandlesResilient(config.symbol, timeframe, 200);
+        if (!cancelled && data.candles.length > 0) {
           candlesBySymbolRef.current[config.symbol] = data.candles;
           setCandles(data.candles);
         }
@@ -337,23 +347,23 @@ export default function App() {
     };
   }, [config.symbol, timeframe]);
 
-  // Poll live quotes & news calendar
+  // Poll live quotes & news calendar (Express backend -> client-side live fallback)
   useEffect(() => {
+    let cancelled = false;
     const fetchQuotesAndNews = async () => {
       try {
-        const [qRes, nRes] = await Promise.all([
-          fetch('/api/market/quotes'),
-          fetch('/api/news/calendar'),
+        const [qList, nList] = await Promise.all([
+          fetchMarketQuotesResilient(allBotSymbolsRef.current),
+          fetchNewsCalendarResilient(),
         ]);
-        if (qRes.ok) {
-          const qData = (await qRes.json()) as { quotes: MarketQuote[] };
+        if (cancelled) return;
+        if (qList.length > 0) {
           const map: Record<string, MarketQuote> = {};
-          for (const q of qData.quotes || []) map[q.symbol] = q;
+          for (const q of qList) map[q.symbol] = q;
           setQuotes(map);
         }
-        if (nRes.ok) {
-          const nData = (await nRes.json()) as { events: NewsEvent[] };
-          setNewsEvents(nData.events || []);
+        if (nList.length > 0) {
+          setNewsEvents(nList);
         }
       } catch {
         // retry on next interval
@@ -362,10 +372,13 @@ export default function App() {
 
     void fetchQuotesAndNews();
     const id = setInterval(fetchQuotesAndNews, 2500);
-    return () => clearInterval(id);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
   }, []);
 
-  // Merge live quote into the latest candle smoothly
+  // Merge live quote into the latest candle smoothly & roll into new timeframe bucket when needed
   const activeQuote = quotes[config.symbol];
   const meta = getSymbolMeta(config.symbol, activeQuote?.mid);
   const currentMid = activeQuote?.mid ?? candles[candles.length - 1]?.close ?? meta.basePrice;
@@ -379,6 +392,21 @@ export default function App() {
       if (prev.length === 0) return prev;
       const last = prev[prev.length - 1];
       const nextClose = activeQuote.mid;
+      const stepSec = TF_SECONDS[timeframe] || 900;
+      const quoteBucket = Math.floor(Math.floor(activeQuote.timestamp / 1000) / stepSec) * stepSec;
+
+      if (quoteBucket > last.time) {
+        const newBar: Candle = {
+          time: quoteBucket,
+          open: last.close,
+          high: Math.max(last.close, nextClose),
+          low: Math.min(last.close, nextClose),
+          close: nextClose,
+          volume: 140,
+        };
+        return [...prev.slice(-219), newBar];
+      }
+
       const updatedLast: Candle = {
         ...last,
         close: nextClose,
@@ -388,7 +416,7 @@ export default function App() {
       return [...prev.slice(0, -1), updatedLast];
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeQuote?.timestamp]);
+  }, [activeQuote?.timestamp, timeframe]);
 
   // Combine real calendar events + optional simulated NFP test event
   const effectiveNewsEvents = useMemo(() => {
@@ -475,11 +503,8 @@ export default function App() {
       await Promise.all(
         symbolsToFetch.map(async (sym) => {
           try {
-            const res = await fetch(
-              `/api/market/candles?symbol=${encodeURIComponent(sym)}&timeframe=${timeframe}&limit=200`
-            );
-            const data = await res.json();
-            if (!cancelled && Array.isArray(data.candles)) {
+            const data = await fetchMarketCandlesResilient(sym, timeframe, 200);
+            if (!cancelled && data.candles.length > 0) {
               candlesBySymbolRef.current[sym] = data.candles;
             }
           } catch {
@@ -578,7 +603,7 @@ export default function App() {
 
   // Multi-Bot Intelligent Market Analysis & Execution Trigger
   useEffect(() => {
-    if (runningBots.length === 0 || candles.length === 0) return;
+    if (runningBots.length === 0) return;
     if (activeMode === 'exness_bridge' && !realTradeUnlocked) return;
 
     const now = Date.now();
@@ -1263,8 +1288,14 @@ export default function App() {
           })),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await safeParseJson<AIAnalysisResult & { error?: string }>(res);
+      if (!data) {
+        setAiError(
+          language === 'id'
+            ? 'Server AI (/api/ai/analyze) belum aktif di hosting static ini. Gunakan server Node.js/backend untuk analisis Gemini.'
+            : 'AI backend (/api/ai/analyze) is unavailable on static hosting. Deploy with Node.js backend for Gemini analysis.'
+        );
+      } else if (!res.ok) {
         setAiError(data.error || 'AI analysis failed');
       } else {
         setAiAnalysis(data);
@@ -1355,7 +1386,15 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await safeParseJson<Record<string, any>>(res);
+      if (!data) {
+        setExnessError(
+          language === 'id'
+            ? 'Bridge Exness (/api/exness/connect) memerlukan backend server aktif (tidak tersedia di static hosting). Mode Demo & analisa market tetap berjalan normal.'
+            : 'Exness bridge (/api/exness/connect) requires an active Node.js backend server.'
+        );
+        return;
+      }
       if (!res.ok || !data.connected) {
         setExnessError(data.error || 'Koneksi Exness gagal.');
         return;
@@ -1419,8 +1458,8 @@ export default function App() {
     if (!brokerProfile.connected) return;
     try {
       const res = await fetch(`/api/exness/snapshot?sessionKey=${encodeURIComponent(sessionKeyRef.current)}`);
-      const data = await res.json();
-      if (res.ok && data.connected && !data.error) {
+      const data = await safeParseJson<Record<string, any>>(res);
+      if (data && data.connected && !data.error) {
         setBrokerProfile((prev) => ({
           ...prev,
           balance: data.balance,
@@ -1437,11 +1476,15 @@ export default function App() {
   };
 
   const handleDisconnectExness = async () => {
-    await fetch('/api/exness/disconnect', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionKey: sessionKeyRef.current }),
-    });
+    try {
+      await fetch('/api/exness/disconnect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionKey: sessionKeyRef.current }),
+      });
+    } catch {
+      // static host safe ignore
+    }
     setBrokerProfile((p) => ({ ...p, connected: false }));
     setActiveMode('demo');
     showToast(t(language, 'modeDemo'));
