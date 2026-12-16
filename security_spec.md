@@ -2,10 +2,10 @@
 
 ## 1. Data Invariants
 1. A user document `/users/{userId}` can only be read, created, or updated by the verified authenticated user matching `userId`.
-2. Every subcollection document (`botConfigs`, `backtestRuns`, `riskLogs`, `brokerProfiles`) MUST have `ownerId == request.auth.uid`, a verified parent user document `/users/{userId}`, and valid alphanumeric/underscore/hyphen document IDs (`<= 128` chars).
+2. Every subcollection document (`botConfigs`, `backtestRuns`, `riskLogs`, `brokerProfiles`, `activeBots`, `openPositions`, `tradeHistory`) MUST have `ownerId == request.auth.uid`, a verified parent user document `/users/{userId}`, and valid alphanumeric/underscore/hyphen document IDs (`<= 128` chars).
 3. All `createdAt` and `updatedAt` timestamps MUST equal `request.time` (server timestamps). `createdAt` and `ownerId` are immutable on update.
 4. No shadow/extra fields are permitted (`hasOnly`), and every string/numeric field is strictly bounded.
-5. `backtestRuns` and `riskLogs` are immutable audit records (create + read + delete by owner only; no arbitrary updates).
+5. `backtestRuns`, `riskLogs`, `openPositions`, and `tradeHistory` are immutable audit/ledger records (create + read + delete by owner only; no arbitrary updates).
 
 ## 2. Adversarial "Dirty Dozen" Payloads Blocked
 1. Unauthenticated read/write to `/users/{userId}` -> `PERMISSION_DENIED`.

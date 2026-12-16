@@ -169,6 +169,118 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidActiveBot(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'configId', 'running', 'startedAtMs', 'name', 'botType', 'symbol',
+        'direction', 'strategyMode', 'baseVolumeLot', 'dynamicGridEnabled', 'gridLevels',
+        'orderPerLevelLot', 'gridStepPoints', 'takeProfitPoints', 'stopLossPoints',
+        'stopLossPercent', 'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
+        'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
+        'maxDailyDrawdownPct', 'maxSpreadPoints', 'customFastIndicator', 'customFastPeriod',
+        'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
+        'customRsiOverbought', 'customMaxPositions', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+        'ownerId', 'configId', 'running', 'startedAtMs', 'name', 'botType', 'symbol',
+        'direction', 'strategyMode', 'baseVolumeLot', 'dynamicGridEnabled', 'gridLevels',
+        'orderPerLevelLot', 'gridStepPoints', 'takeProfitPoints', 'stopLossPoints',
+        'stopLossPercent', 'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
+        'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
+        'maxDailyDrawdownPct', 'maxSpreadPoints', 'customFastIndicator', 'customFastPeriod',
+        'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
+        'customRsiOverbought', 'customMaxPositions', 'createdAt', 'updatedAt'
+      ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isValidId(data.configId)
+        && data.running is bool
+        && data.startedAtMs is int && data.startedAtMs >= 0
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.botType in ['GRID', 'CUSTOM']
+        && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 16 && data.symbol.matches('^[A-Z0-9]+$')
+        && data.direction in ['REVERSAL', 'TREND', 'NEUTRAL']
+        && data.strategyMode in ['CUSTOM', 'CONSERVATIVE', 'OPTIMAL', 'AGGRESSIVE']
+        && data.baseVolumeLot is number && data.baseVolumeLot >= 0.01 && data.baseVolumeLot <= 100
+        && data.dynamicGridEnabled is bool
+        && data.gridLevels is int && data.gridLevels >= 1 && data.gridLevels <= 25
+        && data.orderPerLevelLot is number && data.orderPerLevelLot >= 0.01 && data.orderPerLevelLot <= 50
+        && data.gridStepPoints is number && data.gridStepPoints >= 1 && data.gridStepPoints <= 100000
+        && data.takeProfitPoints is number && data.takeProfitPoints >= 1 && data.takeProfitPoints <= 200000
+        && data.stopLossPoints is number && data.stopLossPoints >= 0 && data.stopLossPoints <= 200000
+        && data.stopLossPercent is number && data.stopLossPercent >= 0.5 && data.stopLossPercent <= 100
+        && data.smartProtectionEnabled is bool
+        && data.highImpactBeforeMin is int && data.highImpactBeforeMin >= 0 && data.highImpactBeforeMin <= 240
+        && data.highImpactAfterMin is int && data.highImpactAfterMin >= 0 && data.highImpactAfterMin <= 240
+        && data.medImpactBeforeMin is int && data.medImpactBeforeMin >= 0 && data.medImpactBeforeMin <= 240
+        && data.medImpactAfterMin is int && data.medImpactAfterMin >= 0 && data.medImpactAfterMin <= 240
+        && data.noTradingBeforeMin is int && data.noTradingBeforeMin >= 0 && data.noTradingBeforeMin <= 240
+        && data.noTradingAfterMin is int && data.noTradingAfterMin >= 0 && data.noTradingAfterMin <= 240
+        && data.maxDailyDrawdownPct is number && data.maxDailyDrawdownPct >= 0.5 && data.maxDailyDrawdownPct <= 100
+        && data.maxSpreadPoints is number && data.maxSpreadPoints >= 1 && data.maxSpreadPoints <= 5000
+        && data.customFastIndicator is string && data.customFastIndicator.size() >= 1 && data.customFastIndicator.size() <= 24
+        && data.customFastPeriod is int && data.customFastPeriod >= 1 && data.customFastPeriod <= 500
+        && data.customSlowIndicator is string && data.customSlowIndicator.size() >= 1 && data.customSlowIndicator.size() <= 24
+        && data.customSlowPeriod is int && data.customSlowPeriod >= 1 && data.customSlowPeriod <= 500
+        && data.customCrossDirection in ['BOTH', 'BUY_ONLY', 'SELL_ONLY']
+        && data.customRsiOversold is number && data.customRsiOversold >= 1 && data.customRsiOversold <= 99
+        && data.customRsiOverbought is number && data.customRsiOverbought >= 1 && data.customRsiOverbought <= 99
+        && data.customMaxPositions is int && data.customMaxPositions >= 1 && data.customMaxPositions <= 25
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOpenPosition(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'symbol', 'side', 'lot', 'entryPrice', 'takeProfit',
+        'stopLoss', 'gridLevel', 'openedAtMs', 'mode', 'botId', 'createdAt'
+      ])
+        && data.keys().hasOnly([
+        'ownerId', 'symbol', 'side', 'lot', 'entryPrice', 'takeProfit',
+        'stopLoss', 'gridLevel', 'openedAtMs', 'mode', 'botId', 'createdAt'
+      ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 16 && data.symbol.matches('^[A-Z0-9]+$')
+        && data.side in ['BUY', 'SELL']
+        && data.lot is number && data.lot >= 0.01 && data.lot <= 100
+        && data.entryPrice is number && data.entryPrice > 0 && data.entryPrice <= 100000000
+        && data.takeProfit is number && data.takeProfit >= 0 && data.takeProfit <= 100000000
+        && data.stopLoss is number && data.stopLoss >= 0 && data.stopLoss <= 100000000
+        && data.gridLevel is int && data.gridLevel >= 1 && data.gridLevel <= 50
+        && data.openedAtMs is int && data.openedAtMs >= 0
+        && data.mode in ['demo', 'exness_bridge']
+        && data.botId is string && data.botId.size() <= 128
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidTradeHistoryItem(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'symbol', 'side', 'lot', 'entryPrice', 'exitPrice', 'pnl',
+        'gridLevel', 'openedAtMs', 'closedAtMs', 'reason', 'botId', 'createdAt'
+      ])
+        && data.keys().hasOnly([
+        'ownerId', 'symbol', 'side', 'lot', 'entryPrice', 'exitPrice', 'pnl',
+        'gridLevel', 'openedAtMs', 'closedAtMs', 'reason', 'botId', 'createdAt'
+      ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 16 && data.symbol.matches('^[A-Z0-9]+$')
+        && data.side in ['BUY', 'SELL']
+        && data.lot is number && data.lot >= 0.01 && data.lot <= 100
+        && data.entryPrice is number && data.entryPrice > 0 && data.entryPrice <= 100000000
+        && data.exitPrice is number && data.exitPrice > 0 && data.exitPrice <= 100000000
+        && data.pnl is number && data.pnl >= -100000000 && data.pnl <= 100000000
+        && data.gridLevel is int && data.gridLevel >= 1 && data.gridLevel <= 50
+        && data.openedAtMs is int && data.openedAtMs >= 0
+        && data.closedAtMs is int && data.closedAtMs >= 0
+        && data.reason in ['TP_HIT', 'GRID_CYCLE', 'STOP_LOSS', 'KILL_SWITCH', 'SMART_CLOSE']
+        && data.botId is string && data.botId.size() <= 128
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -242,6 +354,51 @@ service cloud.firestore {
             'label', 'serverName', 'accountLogin', 'accountType', 'bridgeEndpoint', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
+      }
+
+      match /activeBots/{botId} {
+        allow get: if isValidId(userId) && isValidId(botId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(botId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidActiveBot(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(botId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidActiveBot(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'configId', 'running', 'startedAtMs', 'name', 'botType', 'symbol',
+            'direction', 'strategyMode', 'baseVolumeLot', 'dynamicGridEnabled', 'gridLevels',
+            'orderPerLevelLot', 'gridStepPoints', 'takeProfitPoints', 'stopLossPoints',
+            'stopLossPercent', 'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
+            'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
+            'maxDailyDrawdownPct', 'maxSpreadPoints', 'customFastIndicator', 'customFastPeriod',
+            'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
+            'customRsiOverbought', 'customMaxPositions', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(botId) && isOwner(userId);
+      }
+
+      match /openPositions/{positionId} {
+        allow get: if isValidId(userId) && isValidId(positionId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(positionId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidOpenPosition(incoming(), userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(positionId) && isOwner(userId);
+      }
+
+      match /tradeHistory/{tradeId} {
+        allow get: if isValidId(userId) && isValidId(tradeId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(tradeId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidTradeHistoryItem(incoming(), userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(tradeId) && isOwner(userId);
       }
     }
   }

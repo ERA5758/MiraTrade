@@ -337,6 +337,259 @@
         }
       },
       "required": ["ownerId", "label", "serverName", "accountLogin", "accountType", "bridgeEndpoint", "createdAt", "updatedAt"]
+    },
+    "ActiveBot": {
+      "title": "ActiveBot",
+      "description": "Running Grid or Custom Indicator trading bot persisted per user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "configId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "startedAtMs": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "botType": {
+          "type": "string",
+          "enum": ["GRID", "CUSTOM"]
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["REVERSAL", "TREND", "NEUTRAL"]
+        },
+        "strategyMode": {
+          "type": "string",
+          "enum": ["CUSTOM", "CONSERVATIVE", "OPTIMAL", "AGGRESSIVE"]
+        },
+        "baseVolumeLot": {
+          "type": "number"
+        },
+        "dynamicGridEnabled": {
+          "type": "boolean"
+        },
+        "gridLevels": {
+          "type": "integer"
+        },
+        "orderPerLevelLot": {
+          "type": "number"
+        },
+        "gridStepPoints": {
+          "type": "number"
+        },
+        "takeProfitPoints": {
+          "type": "number"
+        },
+        "stopLossPoints": {
+          "type": "number"
+        },
+        "stopLossPercent": {
+          "type": "number"
+        },
+        "smartProtectionEnabled": {
+          "type": "boolean"
+        },
+        "highImpactBeforeMin": {
+          "type": "integer"
+        },
+        "highImpactAfterMin": {
+          "type": "integer"
+        },
+        "medImpactBeforeMin": {
+          "type": "integer"
+        },
+        "medImpactAfterMin": {
+          "type": "integer"
+        },
+        "noTradingBeforeMin": {
+          "type": "integer"
+        },
+        "noTradingAfterMin": {
+          "type": "integer"
+        },
+        "maxDailyDrawdownPct": {
+          "type": "number"
+        },
+        "maxSpreadPoints": {
+          "type": "number"
+        },
+        "customFastIndicator": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "customFastPeriod": {
+          "type": "integer"
+        },
+        "customSlowIndicator": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "customSlowPeriod": {
+          "type": "integer"
+        },
+        "customCrossDirection": {
+          "type": "string",
+          "enum": ["BOTH", "BUY_ONLY", "SELL_ONLY"]
+        },
+        "customRsiOversold": {
+          "type": "number"
+        },
+        "customRsiOverbought": {
+          "type": "number"
+        },
+        "customMaxPositions": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId", "configId", "running", "startedAtMs", "name", "botType", "symbol",
+        "direction", "strategyMode", "baseVolumeLot", "dynamicGridEnabled", "gridLevels",
+        "orderPerLevelLot", "gridStepPoints", "takeProfitPoints", "stopLossPoints",
+        "stopLossPercent", "smartProtectionEnabled", "highImpactBeforeMin", "highImpactAfterMin",
+        "medImpactBeforeMin", "medImpactAfterMin", "noTradingBeforeMin", "noTradingAfterMin",
+        "maxDailyDrawdownPct", "maxSpreadPoints", "customFastIndicator", "customFastPeriod",
+        "customSlowIndicator", "customSlowPeriod", "customCrossDirection", "customRsiOversold",
+        "customRsiOverbought", "customMaxPositions", "createdAt", "updatedAt"
+      ]
+    },
+    "OpenPosition": {
+      "title": "OpenPosition",
+      "description": "Active open trading position opened by a bot.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "side": {
+          "type": "string",
+          "enum": ["BUY", "SELL"]
+        },
+        "lot": {
+          "type": "number"
+        },
+        "entryPrice": {
+          "type": "number"
+        },
+        "takeProfit": {
+          "type": "number"
+        },
+        "stopLoss": {
+          "type": "number"
+        },
+        "gridLevel": {
+          "type": "integer"
+        },
+        "openedAtMs": {
+          "type": "integer"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["demo", "exness_bridge"]
+        },
+        "botId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId", "symbol", "side", "lot", "entryPrice", "takeProfit",
+        "stopLoss", "gridLevel", "openedAtMs", "mode", "botId", "createdAt"
+      ]
+    },
+    "TradeHistoryItem": {
+      "title": "TradeHistoryItem",
+      "description": "Immutable closed trade record from bot execution or manual close.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "side": {
+          "type": "string",
+          "enum": ["BUY", "SELL"]
+        },
+        "lot": {
+          "type": "number"
+        },
+        "entryPrice": {
+          "type": "number"
+        },
+        "exitPrice": {
+          "type": "number"
+        },
+        "pnl": {
+          "type": "number"
+        },
+        "gridLevel": {
+          "type": "integer"
+        },
+        "openedAtMs": {
+          "type": "integer"
+        },
+        "closedAtMs": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["TP_HIT", "GRID_CYCLE", "STOP_LOSS", "KILL_SWITCH", "SMART_CLOSE"]
+        },
+        "botId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId", "symbol", "side", "lot", "entryPrice", "exitPrice", "pnl",
+        "gridLevel", "openedAtMs", "closedAtMs", "reason", "botId", "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -359,6 +612,18 @@
     "/users/{userId}/brokerProfiles/{profileId}": {
       "schema": { "$ref": "#/entities/BrokerProfile" },
       "description": "Non-secret Exness MT5 bridge connection profiles per user."
+    },
+    "/users/{userId}/activeBots/{botId}": {
+      "schema": { "$ref": "#/entities/ActiveBot" },
+      "description": "Active running trading bots persisted per user."
+    },
+    "/users/{userId}/openPositions/{positionId}": {
+      "schema": { "$ref": "#/entities/OpenPosition" },
+      "description": "Currently open trading positions per user."
+    },
+    "/users/{userId}/tradeHistory/{tradeId}": {
+      "schema": { "$ref": "#/entities/TradeHistoryItem" },
+      "description": "Closed trading history records per user."
     }
   }
 }

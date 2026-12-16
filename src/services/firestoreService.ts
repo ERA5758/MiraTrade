@@ -14,13 +14,16 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
   DEFAULT_CUSTOM_RULE,
+  type ActiveBot,
   type BacktestResult,
   type BillingCycle,
   type BotConfig,
   type BrokerProfile,
+  type ClosedTrade,
   type CustomIndicatorRule,
   type ExecutionMode,
   type Language,
+  type OpenPosition,
   type PlanId,
   type RiskLogEntry,
   type ThemeMode,
@@ -362,6 +365,286 @@ export async function loadBrokerProfilesFromCloud(uid: string): Promise<BrokerPr
         accountLogin: String(d.accountLogin),
         accountType: d.accountType === 'REAL' ? 'REAL' : 'TRIAL',
         bridgeEndpoint: String(d.bridgeEndpoint),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+function sanitizeSymbolForRules(raw: string): string {
+  const clean = String(raw || 'XAUUSD')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 16);
+  return clean.length >= 3 ? clean : 'XAUUSD';
+}
+
+export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const botId = sanitizeId(bot.id);
+  const path = `users/${uid}/activeBots/${botId}`;
+  const cfg = bot.config;
+  const rule = cfg.customRule || DEFAULT_CUSTOM_RULE;
+  try {
+    const existingSnap = await getDoc(doc(db, 'users', uid, 'activeBots', botId));
+    const existingCreatedAt = existingSnap.exists() ? existingSnap.data().createdAt : null;
+
+    await setDoc(doc(db, 'users', uid, 'activeBots', botId), {
+      ownerId: uid,
+      configId: sanitizeId(cfg.id || botId),
+      running: Boolean(bot.running),
+      startedAtMs: Math.max(0, Math.round(Number(bot.startedAt) || Date.now())),
+      name: (cfg.name || `${cfg.symbol} ${cfg.botType}`).slice(0, 80),
+      botType: cfg.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
+      symbol: sanitizeSymbolForRules(cfg.symbol),
+      direction:
+        cfg.direction === 'TREND' || cfg.direction === 'NEUTRAL' ? cfg.direction : 'REVERSAL',
+      strategyMode:
+        cfg.strategyMode === 'CUSTOM' ||
+        cfg.strategyMode === 'CONSERVATIVE' ||
+        cfg.strategyMode === 'AGGRESSIVE'
+          ? cfg.strategyMode
+          : 'OPTIMAL',
+      baseVolumeLot: Math.max(0.01, Math.min(100, Number(cfg.baseVolumeLot) || 0.01)),
+      dynamicGridEnabled: Boolean(cfg.dynamicGridEnabled),
+      gridLevels: Math.max(1, Math.min(25, Math.round(Number(cfg.gridLevels) || 2))),
+      orderPerLevelLot: Math.max(0.01, Math.min(50, Number(cfg.orderPerLevelLot) || 0.01)),
+      gridStepPoints: Math.max(1, Math.min(100000, Number(cfg.gridStepPoints) || 100)),
+      takeProfitPoints: Math.max(1, Math.min(200000, Number(cfg.takeProfitPoints) || 150)),
+      stopLossPoints: Math.max(0, Math.min(200000, Number(cfg.stopLossPoints ?? 500))),
+      stopLossPercent: Math.max(0.5, Math.min(100, Number(cfg.stopLossPercent) || 10)),
+      smartProtectionEnabled: Boolean(cfg.smartProtectionEnabled),
+      highImpactBeforeMin: Math.max(0, Math.min(240, Math.round(Number(cfg.highImpactBeforeMin) || 0))),
+      highImpactAfterMin: Math.max(0, Math.min(240, Math.round(Number(cfg.highImpactAfterMin) || 0))),
+      medImpactBeforeMin: Math.max(0, Math.min(240, Math.round(Number(cfg.medImpactBeforeMin) || 0))),
+      medImpactAfterMin: Math.max(0, Math.min(240, Math.round(Number(cfg.medImpactAfterMin) || 0))),
+      noTradingBeforeMin: Math.max(0, Math.min(240, Math.round(Number(cfg.noTradingBeforeMin) || 0))),
+      noTradingAfterMin: Math.max(0, Math.min(240, Math.round(Number(cfg.noTradingAfterMin) || 0))),
+      maxDailyDrawdownPct: Math.max(0.5, Math.min(100, Number(cfg.maxDailyDrawdownPct) || 5)),
+      maxSpreadPoints: Math.max(1, Math.min(5000, Number(cfg.maxSpreadPoints) || 50)),
+      customFastIndicator: String(rule.fastIndicator || 'EMA').slice(0, 24),
+      customFastPeriod: Math.max(1, Math.min(500, Math.round(Number(rule.fastPeriod) || 9))),
+      customSlowIndicator: String(rule.slowIndicator || 'EMA').slice(0, 24),
+      customSlowPeriod: Math.max(1, Math.min(500, Math.round(Number(rule.slowPeriod) || 21))),
+      customCrossDirection:
+        rule.crossDirection === 'BUY_ONLY' || rule.crossDirection === 'SELL_ONLY'
+          ? rule.crossDirection
+          : 'BOTH',
+      customRsiOversold: Math.max(1, Math.min(99, Number(rule.rsiOversold) || 30)),
+      customRsiOverbought: Math.max(1, Math.min(99, Number(rule.rsiOverbought) || 70)),
+      customMaxPositions: Math.max(1, Math.min(25, Math.round(Number(rule.maxPositions) || 1))),
+      createdAt: existingCreatedAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadActiveBotsFromCloud(uid: string): Promise<ActiveBot[]> {
+  const path = `users/${uid}/activeBots`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'activeBots'),
+      where('ownerId', '==', uid),
+      orderBy('updatedAt', 'desc'),
+      limit(20)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        id: docSnap.id,
+        running: Boolean(d.running),
+        startedAt: Number(d.startedAtMs ?? Date.now()),
+        config: {
+          id: String(d.configId || docSnap.id),
+          name: String(d.name),
+          botType: d.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
+          symbol: String(d.symbol),
+          direction: d.direction,
+          customRule: {
+            fastIndicator: d.customFastIndicator || DEFAULT_CUSTOM_RULE.fastIndicator,
+            fastPeriod: Number(d.customFastPeriod ?? DEFAULT_CUSTOM_RULE.fastPeriod),
+            slowIndicator: d.customSlowIndicator || DEFAULT_CUSTOM_RULE.slowIndicator,
+            slowPeriod: Number(d.customSlowPeriod ?? DEFAULT_CUSTOM_RULE.slowPeriod),
+            crossDirection: d.customCrossDirection || 'BOTH',
+            rsiOversold: Number(d.customRsiOversold ?? 30),
+            rsiOverbought: Number(d.customRsiOverbought ?? 70),
+            maxPositions: Number(d.customMaxPositions ?? 1),
+          },
+          baseVolumeLot: Number(d.baseVolumeLot),
+          strategyMode: d.strategyMode,
+          dynamicGridEnabled: Boolean(d.dynamicGridEnabled),
+          gridLevels: Number(d.gridLevels),
+          orderPerLevelLot: Number(d.orderPerLevelLot),
+          gridStepPoints: Number(d.gridStepPoints),
+          takeProfitPoints: Number(d.takeProfitPoints),
+          stopLossPoints: Number(d.stopLossPoints ?? 500),
+          stopLossPercent: Number(d.stopLossPercent),
+          smartProtectionEnabled: Boolean(d.smartProtectionEnabled),
+          highImpactEnabled: Number(d.highImpactBeforeMin) > 0 || Number(d.highImpactAfterMin) > 0,
+          highImpactBeforeMin: Number(d.highImpactBeforeMin),
+          highImpactAfterMin: Number(d.highImpactAfterMin),
+          medImpactEnabled: Number(d.medImpactBeforeMin) > 0 || Number(d.medImpactAfterMin) > 0,
+          medImpactBeforeMin: Number(d.medImpactBeforeMin),
+          medImpactAfterMin: Number(d.medImpactAfterMin),
+          noTradingWindowEnabled: Number(d.noTradingBeforeMin) > 0 || Number(d.noTradingAfterMin) > 0,
+          noTradingBeforeMin: Number(d.noTradingBeforeMin),
+          noTradingAfterMin: Number(d.noTradingAfterMin),
+          maxDailyDrawdownPct: Number(d.maxDailyDrawdownPct),
+          maxSpreadPoints: Number(d.maxSpreadPoints),
+        },
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteActiveBotFromCloud(botId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const safeId = sanitizeId(botId);
+  const path = `users/${uid}/activeBots/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'activeBots', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveOpenPositionToCloud(pos: OpenPosition): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const posId = sanitizeId(pos.id);
+  const path = `users/${uid}/openPositions/${posId}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'openPositions', posId), {
+      ownerId: uid,
+      symbol: sanitizeSymbolForRules(pos.symbol),
+      side: pos.side === 'SELL' ? 'SELL' : 'BUY',
+      lot: Math.max(0.01, Math.min(100, Number(pos.lot) || 0.01)),
+      entryPrice: Math.max(0.000001, Math.min(100_000_000, Number(pos.entryPrice) || 1)),
+      takeProfit: Math.max(0, Math.min(100_000_000, Number(pos.takeProfit) || 0)),
+      stopLoss: Math.max(0, Math.min(100_000_000, Number(pos.stopLoss) || 0)),
+      gridLevel: Math.max(1, Math.min(50, Math.round(Number(pos.gridLevel) || 1))),
+      openedAtMs: Math.max(0, Math.round(Number(pos.openedAt) || Date.now())),
+      mode: pos.mode === 'exness_bridge' ? 'exness_bridge' : 'demo',
+      botId: String(pos.botId || '').slice(0, 128),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function loadOpenPositionsFromCloud(uid: string): Promise<OpenPosition[]> {
+  const path = `users/${uid}/openPositions`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'openPositions'),
+      where('ownerId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      const entry = Number(d.entryPrice);
+      return {
+        id: docSnap.id,
+        symbol: String(d.symbol),
+        side: d.side === 'SELL' ? 'SELL' : 'BUY',
+        lot: Number(d.lot),
+        entryPrice: entry,
+        currentPrice: entry,
+        takeProfit: Number(d.takeProfit),
+        stopLoss: Number(d.stopLoss),
+        gridLevel: Number(d.gridLevel),
+        unrealizedPnl: 0,
+        openedAt: Number(d.openedAtMs ?? Date.now()),
+        mode: d.mode === 'exness_bridge' ? 'exness_bridge' : 'demo',
+        botId: d.botId ? String(d.botId) : undefined,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteOpenPositionFromCloud(posId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const safeId = sanitizeId(posId);
+  const path = `users/${uid}/openPositions/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'openPositions', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveClosedTradeToCloud(trade: ClosedTrade): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const tradeId = sanitizeId(trade.id);
+  const path = `users/${uid}/tradeHistory/${tradeId}`;
+  const validReason =
+    trade.reason === 'TP_HIT' ||
+    trade.reason === 'GRID_CYCLE' ||
+    trade.reason === 'STOP_LOSS' ||
+    trade.reason === 'KILL_SWITCH'
+      ? trade.reason
+      : 'SMART_CLOSE';
+  try {
+    await setDoc(doc(db, 'users', uid, 'tradeHistory', tradeId), {
+      ownerId: uid,
+      symbol: sanitizeSymbolForRules(trade.symbol),
+      side: trade.side === 'SELL' ? 'SELL' : 'BUY',
+      lot: Math.max(0.01, Math.min(100, Number(trade.lot) || 0.01)),
+      entryPrice: Math.max(0.000001, Math.min(100_000_000, Number(trade.entryPrice) || 1)),
+      exitPrice: Math.max(0.000001, Math.min(100_000_000, Number(trade.exitPrice) || 1)),
+      pnl: Math.max(-100_000_000, Math.min(100_000_000, Number(trade.pnl) || 0)),
+      gridLevel: Math.max(1, Math.min(50, Math.round(Number(trade.gridLevel) || 1))),
+      openedAtMs: Math.max(0, Math.round(Number(trade.openedAt) || Date.now())),
+      closedAtMs: Math.max(0, Math.round(Number(trade.closedAt) || Date.now())),
+      reason: validReason,
+      botId: String(trade.botId || '').slice(0, 128),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function loadClosedTradesFromCloud(uid: string): Promise<ClosedTrade[]> {
+  const path = `users/${uid}/tradeHistory`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'tradeHistory'),
+      where('ownerId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        id: docSnap.id,
+        symbol: String(d.symbol),
+        side: d.side === 'SELL' ? 'SELL' : 'BUY',
+        lot: Number(d.lot),
+        entryPrice: Number(d.entryPrice),
+        exitPrice: Number(d.exitPrice),
+        pnl: Number(d.pnl),
+        gridLevel: Number(d.gridLevel),
+        openedAt: Number(d.openedAtMs ?? Date.now()),
+        closedAt: Number(d.closedAtMs ?? Date.now()),
+        reason: d.reason,
+        botId: d.botId ? String(d.botId) : undefined,
       };
     });
   } catch (error) {

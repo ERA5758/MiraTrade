@@ -17,15 +17,23 @@ import {
 } from 'lucide-react';
 import { auth, googleProvider } from './firebase';
 import {
+  deleteActiveBotFromCloud,
   deleteBotConfigFromCloud,
+  deleteOpenPositionFromCloud,
   fetchUserProfile,
+  loadActiveBotsFromCloud,
   loadBacktestRunsFromCloud,
   loadBotConfigsFromCloud,
   loadBrokerProfilesFromCloud,
+  loadClosedTradesFromCloud,
+  loadOpenPositionsFromCloud,
   loadRiskLogsFromCloud,
+  saveActiveBotToCloud,
   saveBacktestRunToCloud,
   saveBotConfigToCloud,
   saveBrokerProfileToCloud,
+  saveClosedTradeToCloud,
+  saveOpenPositionToCloud,
   saveRiskLogToCloud,
   upsertUserProfile,
 } from './services/firestoreService';
@@ -86,6 +94,7 @@ import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SplashScreen } from './components/SplashScreen';
+import { GoogleAuthGate } from './components/GoogleAuthGate';
 import {
   dispatchSystemOrderNotification,
   OrderNotifications,
@@ -117,15 +126,28 @@ export default function App() {
   // Auth & Cloud State
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [savingCloud, setSavingCloud] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Trading & Execution State
   const [activeMode, setActiveMode] = useState<ExecutionMode>('demo');
-  const [demoBalance, setDemoBalance] = useState<number>(10000);
+  const [demoBalance, setDemoBalance] = useState<number>(() => {
+    const raw = Number(localStorage.getItem('miratrade_demo_balance'));
+    return Number.isFinite(raw) && raw >= 0 ? raw : 10000;
+  });
   const [config, setConfig] = useState<BotConfig>(DEFAULT_BOT_CONFIG);
   const [timeframe, setTimeframe] = useState<Timeframe>('M15');
-  const [activeBots, setActiveBots] = useState<ActiveBot[]>([]);
+  const [activeBots, setActiveBots] = useState<ActiveBot[]>(() => {
+    try {
+      const raw = localStorage.getItem('miratrade_active_bots');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [showBotCreator, setShowBotCreator] = useState<boolean>(false);
   const [expandedBotId, setExpandedBotId] = useState<string | null>(null);
   const [showSymbolPicker, setShowSymbolPicker] = useState<boolean>(false);
@@ -137,8 +159,24 @@ export default function App() {
   const [simulatedNewsActive, setSimulatedNewsActive] = useState(false);
 
   // Active Positions, History, Logs
-  const [openPositions, setOpenPositions] = useState<OpenPosition[]>([]);
-  const [closedTrades, setClosedTrades] = useState<ClosedTrade[]>([]);
+  const [openPositions, setOpenPositions] = useState<OpenPosition[]>(() => {
+    try {
+      const raw = localStorage.getItem('miratrade_open_positions');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [closedTrades, setClosedTrades] = useState<ClosedTrade[]>(() => {
+    try {
+      const raw = localStorage.getItem('miratrade_closed_trades');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [riskLogs, setRiskLogs] = useState<RiskLogEntry[]>([]);
   const [savedConfigs, setSavedConfigs] = useState<BotConfig[]>([]);
   const [cloudBacktests, setCloudBacktests] = useState<Partial<BacktestResult>[]>([]);
@@ -281,6 +319,34 @@ export default function App() {
     localStorage.setItem('aurum_ai_date', aiUsageDate);
   }, [aiAgentUsedCount, aiUsageDate]);
 
+  useEffect(() => {
+    localStorage.setItem('miratrade_demo_balance', String(demoBalance));
+  }, [demoBalance]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('miratrade_active_bots', JSON.stringify(activeBots.slice(0, 20)));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [activeBots]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('miratrade_open_positions', JSON.stringify(openPositions.slice(0, 100)));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [openPositions]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('miratrade_closed_trades', JSON.stringify(closedTrades.slice(0, 150)));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [closedTrades]);
+
   // Firebase Auth Listener & Cloud Hydration
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
@@ -288,6 +354,7 @@ export default function App() {
       setAuthReady(true);
 
       if (fbUser) {
+        setAuthError(null);
         try {
           const profile = await fetchUserProfile(fbUser.uid);
           if (profile) {
@@ -317,15 +384,62 @@ export default function App() {
             });
           }
 
-          const [cfgs, bts, logs, brokers] = await Promise.all([
+          const [cfgs, bts, logs, brokers, cloudBots, cloudOpenPos, cloudHistory] = await Promise.all([
             loadBotConfigsFromCloud(fbUser.uid),
             loadBacktestRunsFromCloud(fbUser.uid),
             loadRiskLogsFromCloud(fbUser.uid),
             loadBrokerProfilesFromCloud(fbUser.uid),
+            loadActiveBotsFromCloud(fbUser.uid),
+            loadOpenPositionsFromCloud(fbUser.uid),
+            loadClosedTradesFromCloud(fbUser.uid),
           ]);
           if (cfgs.length > 0) setSavedConfigs(cfgs);
           if (bts.length > 0) setCloudBacktests(bts);
           if (logs.length > 0) setRiskLogs(logs);
+          if (cloudBots.length > 0) {
+            setActiveBots((prev) => {
+              const map = new Map<string, ActiveBot>();
+              for (const b of cloudBots) map.set(b.id, b);
+              for (const b of prev) {
+                if (!map.has(b.id)) map.set(b.id, b);
+              }
+              return Array.from(map.values()).slice(0, 20);
+            });
+          } else if (activeBots.length > 0) {
+            for (const b of activeBots) {
+              void saveActiveBotToCloud(b);
+            }
+          }
+          if (cloudOpenPos.length > 0) {
+            setOpenPositions((prev) => {
+              const map = new Map<string, OpenPosition>();
+              for (const p of cloudOpenPos) map.set(p.id, p);
+              for (const p of prev) {
+                if (!map.has(p.id)) map.set(p.id, p);
+              }
+              return Array.from(map.values()).slice(0, 100);
+            });
+          } else if (openPositions.length > 0) {
+            for (const p of openPositions) {
+              void saveOpenPositionToCloud(p);
+            }
+          }
+          if (cloudHistory.length > 0) {
+            setClosedTrades((prev) => {
+              const map = new Map<string, ClosedTrade>();
+              for (const tr of cloudHistory) map.set(tr.id, tr);
+              for (const tr of prev) {
+                if (!map.has(tr.id)) map.set(tr.id, tr);
+              }
+              return Array.from(map.values())
+                .sort((a, b) => b.closedAt - a.closedAt)
+                .slice(0, 150);
+            });
+          } else if (closedTrades.length > 0) {
+            for (const tr of closedTrades.slice(0, 30)) {
+              void saveClosedTradeToCloud(tr);
+            }
+          }
           if (brokers.length > 0) {
             const loadedBroker = brokers[0];
             setBrokerProfile((prev) => ({
@@ -601,6 +715,7 @@ export default function App() {
 
     const nextOpen: OpenPosition[] = [];
     const newlyClosed: ClosedTrade[] = [];
+    const closedPosIds: string[] = [];
     let balanceDelta = 0;
     let changed = false;
 
@@ -619,6 +734,7 @@ export default function App() {
       if (hitSl || hitTp) {
         changed = true;
         balanceDelta += pnl;
+        closedPosIds.push(pos.id);
         newlyClosed.push({
           id: `${pos.id}-close-${crypto.randomUUID().slice(0, 6)}`,
           symbol: pos.symbol,
@@ -645,9 +761,30 @@ export default function App() {
       setOpenPositions(nextOpen);
     }
     if (newlyClosed.length > 0) {
+      const nextBalance = Number((demoBalance + balanceDelta).toFixed(2));
       setClosedTrades((c) => [...newlyClosed, ...c]);
-      setDemoBalance((b) => Number((b + balanceDelta).toFixed(2)));
+      setDemoBalance(nextBalance);
       notifyClosedOrders(newlyClosed);
+      if (user) {
+        for (const posId of closedPosIds) {
+          void deleteOpenPositionFromCloud(posId);
+        }
+        for (const tr of newlyClosed) {
+          void saveClosedTradeToCloud(tr);
+        }
+        void upsertUserProfile({
+          uid: user.uid,
+          displayName: user.displayName || 'Trader',
+          theme,
+          language,
+          activeMode,
+          demoBalance: nextBalance,
+          planId,
+          billingCycle,
+          aiAgentUsedCount,
+          aiUsageDate,
+        });
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuote?.timestamp]);
@@ -929,20 +1066,24 @@ export default function App() {
     }
 
     if (newEntries.length > 0) {
-      setOpenPositions((prev) => {
-        const next = [...prev];
-        for (const entry of newEntries) {
-          const dup = next.some(
+      const uniqueEntries = newEntries.filter(
+        (entry) =>
+          !openPositions.some(
             (p) =>
               p.botId === entry.botId &&
               p.symbol === entry.symbol &&
               p.side === entry.side &&
               p.gridLevel === entry.gridLevel
-          );
-          if (!dup) next.push(entry);
+          )
+      );
+      if (uniqueEntries.length > 0) {
+        setOpenPositions((prev) => [...prev, ...uniqueEntries]);
+        if (user) {
+          for (const entry of uniqueEntries) {
+            void saveOpenPositionToCloud(entry);
+          }
         }
-        return next;
-      });
+      }
     }
   }, [
     activeMode,
@@ -992,6 +1133,7 @@ export default function App() {
       billingCycle?: BillingCycle;
       aiAgentUsedCount?: number;
       aiUsageDate?: string;
+      demoBalance?: number;
     }) => {
       if (!user) return;
       void upsertUserProfile({
@@ -1000,7 +1142,7 @@ export default function App() {
         theme: overrides?.theme ?? theme,
         language: overrides?.language ?? language,
         activeMode,
-        demoBalance,
+        demoBalance: overrides?.demoBalance ?? demoBalance,
         planId: overrides?.planId ?? planId,
         billingCycle: overrides?.billingCycle ?? billingCycle,
         aiAgentUsedCount: overrides?.aiAgentUsedCount ?? aiAgentUsedCount,
@@ -1060,6 +1202,9 @@ export default function App() {
       startedAt: Date.now(),
     };
     setActiveBots((prev) => [...prev, newBot]);
+    if (user) {
+      void saveActiveBotToCloud(newBot);
+    }
     setHasStartedFirstBot(true);
     localStorage.setItem('aurum_first_bot', '1');
     setShowBotCreator(false);
@@ -1088,6 +1233,9 @@ export default function App() {
     const target = activeBots.find((b) => b.id === botId);
     const remaining = activeBots.filter((b) => b.id !== botId);
     setActiveBots(remaining);
+    if (user) {
+      void deleteActiveBotFromCloud(botId);
+    }
     if (expandedBotId === botId) setExpandedBotId(null);
     if (
       remaining.length === 0 &&
@@ -1111,7 +1259,14 @@ export default function App() {
   };
 
   const handleUpdateActiveBotConfig = (botId: string, nextCfg: BotConfig) => {
-    setActiveBots((prev) => prev.map((b) => (b.id === botId ? { ...b, config: nextCfg } : b)));
+    setActiveBots((prev) =>
+      prev.map((b) => {
+        if (b.id !== botId) return b;
+        const updated = { ...b, config: nextCfg };
+        if (user) void saveActiveBotToCloud(updated);
+        return updated;
+      })
+    );
     setConfig(nextCfg);
   };
 
@@ -1136,19 +1291,32 @@ export default function App() {
       reason: 'SMART_CLOSE',
       botId: target.botId,
     };
+    const nextBalance = Number((demoBalance + pnl).toFixed(2));
     setOpenPositions((prev) => prev.filter((p) => p.id !== posId));
     setClosedTrades((c) => [closedItem, ...c]);
-    setDemoBalance((b) => Number((b + pnl).toFixed(2)));
+    setDemoBalance(nextBalance);
     notifyClosedOrders([closedItem]);
+    if (user) {
+      void deleteOpenPositionFromCloud(posId);
+      void saveClosedTradeToCloud(closedItem);
+      syncUserProfile({ demoBalance: nextBalance });
+    }
   };
 
   const handleKillSwitch = () => {
+    const botsToDelete = [...activeBots];
+    const positionsToClose = [...openPositions];
     setActiveBots([]);
     setExpandedBotId(null);
     setShowBotCreator(false);
-    if (openPositions.length > 0) {
+    if (user) {
+      for (const b of botsToDelete) {
+        void deleteActiveBotFromCloud(b.id);
+      }
+    }
+    if (positionsToClose.length > 0) {
       let totalPnl = 0;
-      const closed: ClosedTrade[] = openPositions.map((pos) => {
+      const closed: ClosedTrade[] = positionsToClose.map((pos) => {
         const q = quotes[pos.symbol];
         const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
         const pnl = calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
@@ -1168,10 +1336,20 @@ export default function App() {
           botId: pos.botId,
         };
       });
+      const nextBalance = Number((demoBalance + totalPnl).toFixed(2));
       setOpenPositions([]);
       setClosedTrades((c) => [...closed, ...c]);
-      setDemoBalance((b) => Number((b + totalPnl).toFixed(2)));
+      setDemoBalance(nextBalance);
       notifyClosedOrders(closed);
+      if (user) {
+        for (const pos of positionsToClose) {
+          void deleteOpenPositionFromCloud(pos.id);
+        }
+        for (const tr of closed) {
+          void saveClosedTradeToCloud(tr);
+        }
+        syncUserProfile({ demoBalance: nextBalance });
+      }
     }
     if (
       activeMode === 'exness_bridge' &&
@@ -1189,6 +1367,9 @@ export default function App() {
   };
 
   const handleSignIn = async () => {
+    if (signingIn) return;
+    setSigningIn(true);
+    setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
       showToast(t(language, 'cloudSynced'));
@@ -1197,22 +1378,36 @@ export default function App() {
       const rawMsg = err instanceof Error ? err.message : '';
       if (code === 'auth/unauthorized-domain' || rawMsg.includes('unauthorized-domain')) {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'domain-ini';
-        showToast(
+        const msg =
           language === 'id'
             ? `Domain "${host}" belum diizinkan di Firebase Console → Authentication → Authorized domains.`
-            : `Domain "${host}" is not authorized in Firebase Console → Authentication → Authorized domains.`
-        );
+            : `Domain "${host}" is not authorized in Firebase Console → Authentication → Authorized domains.`;
+        setAuthError(msg);
+        showToast(msg);
         return;
       }
       if (code === 'auth/popup-blocked' || rawMsg.includes('popup-blocked')) {
-        showToast(
+        const msg =
           language === 'id'
             ? 'Popup login diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.'
-            : 'Login popup was blocked by your browser. Allow popups for this site and try again.'
-        );
+            : 'Login popup was blocked by your browser. Allow popups for this site and try again.';
+        setAuthError(msg);
+        showToast(msg);
         return;
       }
-      showToast(rawMsg || 'Sign-in cancelled');
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        const msg =
+          language === 'id'
+            ? 'Login Google dibatalkan. Ketuk "Lanjutkan dengan Google" untuk masuk.'
+            : 'Google sign-in was cancelled. Tap "Continue with Google" to sign in.';
+        setAuthError(msg);
+        return;
+      }
+      const fallbackMsg = rawMsg || (language === 'id' ? 'Gagal masuk dengan Google.' : 'Google sign-in failed.');
+      setAuthError(fallbackMsg);
+      showToast(fallbackMsg);
+    } finally {
+      setSigningIn(false);
     }
   };
 
@@ -1606,7 +1801,28 @@ export default function App() {
     (hasSelectedPlan ? 1 : 0);
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
+    <>
+      {!authReady ? (
+        <div className="min-h-screen w-full bg-[#06080E] text-slate-200 flex flex-col items-center justify-center gap-4 px-6">
+          <img
+            src="/assets/aistudio/Icon_MiraTrade_bf015709.png"
+            alt="MiraTrade"
+            className="w-14 h-14 rounded-2xl object-cover border border-amber-400/25 shadow-lg"
+          />
+          <p className="text-xs font-medium text-slate-400">
+            {language === 'id' ? 'Memeriksa sesi Google...' : 'Checking Google session...'}
+          </p>
+        </div>
+      ) : !user ? (
+        <GoogleAuthGate
+          language={language}
+          onToggleLanguage={handleToggleLanguage}
+          onSignIn={handleSignIn}
+          signingIn={signingIn}
+          authError={authError}
+        />
+      ) : (
+        <div className="min-h-screen flex bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
       {/* Mobile Bottom Dock Menu */}
       <nav aria-label="Main Navigation" className="fixed bottom-0 inset-x-0 z-40 max-w-md mx-auto h-16 bg-white/95 dark:bg-[#0F1521]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 flex items-center justify-around px-4">
         {navItems.map((item) => {
@@ -1871,6 +2087,12 @@ export default function App() {
               demoEquity={totalEquity}
               floatingPnl={floatingPnl}
               onResetDemoBalance={() => {
+                if (user) {
+                  for (const pos of openPositions) {
+                    void deleteOpenPositionFromCloud(pos.id);
+                  }
+                  syncUserProfile({ demoBalance: 10000 });
+                }
                 setOpenPositions([]);
                 setDemoBalance(10000);
                 showToast('Demo balance reset to $10,000');
@@ -1951,6 +2173,8 @@ export default function App() {
         onDismiss={dismissOrderNotification}
         language={language}
       />
+        </div>
+      )}
 
       {/* Branded PWA Splash Screen on Session Launch */}
       <SplashScreen />
@@ -1964,6 +2188,6 @@ export default function App() {
           {toastMsg}
         </div>
       )}
-    </div>
+    </>
   );
 }
