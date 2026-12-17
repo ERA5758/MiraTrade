@@ -1647,39 +1647,23 @@ app.post('/api/exness/disconnect', async (req, res) => {
 async function startServer() {
   const httpServer = createServer(app);
   const distPath = path.join(__dirname, 'dist');
-  const devDistPath = path.join(__dirname, 'dev-dist');
+  const publicPath = path.join(__dirname, 'public');
 
   if (process.env.NODE_ENV !== 'production') {
     app.get('/sw.js', (_req, res, next) => {
-      const candidate = fs.existsSync(path.join(devDistPath, 'sw.js'))
-        ? path.join(devDistPath, 'sw.js')
-        : path.join(distPath, 'sw.js');
-      if (!fs.existsSync(candidate)) return next();
+      const publicSw = path.join(publicPath, 'sw.js');
+      if (!fs.existsSync(publicSw)) return next();
       res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.setHeader('Service-Worker-Allowed', '/');
-      return res.sendFile(candidate);
+      return res.sendFile(publicSw);
     });
 
-    app.get('/workbox-:hash.js', (req, res, next) => {
-      const hash = String(req.params.hash || '');
-      if (!/^[a-zA-Z0-9_-]{4,32}$/.test(hash)) return next();
-      const filename = `workbox-${hash}.js`;
-      const devFile = path.join(devDistPath, filename);
-      const distFile = path.join(distPath, filename);
-      const target = fs.existsSync(devFile) ? devFile : fs.existsSync(distFile) ? distFile : null;
-      if (!target) return next();
-      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      return res.sendFile(target);
-    });
-
-    app.get('/manifest.json', (_req, res, next) => {
-      const distManifest = path.join(distPath, 'manifest.webmanifest');
-      if (!fs.existsSync(distManifest)) {
-        return res.redirect('/manifest.webmanifest');
-      }
+    app.get(['/manifest.json', '/manifest.webmanifest'], (_req, res, next) => {
+      const publicManifest = path.join(publicPath, 'manifest.json');
+      if (!fs.existsSync(publicManifest)) return next();
       res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-      return res.sendFile(distManifest);
+      return res.sendFile(publicManifest);
     });
 
     const { createServer: createViteServer } = await import('vite');
@@ -1702,10 +1686,10 @@ async function startServer() {
       return res.sendFile(path.join(distPath, 'sw.js'));
     });
 
-    app.get(['/manifest.webmanifest', '/manifest.json'], (_req, res) => {
+    app.get(['/manifest.json', '/manifest.webmanifest'], (_req, res) => {
       res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
       res.setHeader('Cache-Control', 'public, max-age=3600');
-      return res.sendFile(path.join(distPath, 'manifest.webmanifest'));
+      return res.sendFile(path.join(distPath, 'manifest.json'));
     });
 
     app.use(express.static(distPath));

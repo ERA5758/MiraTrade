@@ -1,0 +1,115 @@
+const CACHE_VERSION = 'miratrade-v1';
+const STATIC_CACHE = `${CACHE_VERSION}-static`;
+const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
+
+const PRECACHE_URLS = [
+  '/',
+  '/manifest.json',
+  '/favicon.ico',
+  '/apple-touch-icon.png',
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
+  '/assets/aistudio/Icon_MiraTrade_bf015709.png',
+  '/assets/aistudio/Splash_MiraTrade_aeac276a.png',
+];
+
+const BYPASS_PATH_PREFIXES = ['/api/', '/__/', '/.well-known/'];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches
+      .open(STATIC_CACHE)
+      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .catch(() => undefined)
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key !== STATIC_CACHE && key !== RUNTIME_CACHE)
+            .map((key) => caches.delete(key))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+
+  // Never intercept API calls, Firebase Auth handlers, or Digital Asset Links
+  if (url.origin === self.location.origin) {
+    if (BYPASS_PATH_PREFIXES.some((prefix) => url.pathname.startsWith(prefix))) {
+      return;
+    }
+  } else {
+    // Only cache Google Fonts across origins; let Firebase/OAuth/market feeds hit network directly
+    const isGoogleFont =
+      url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
+    if (!isGoogleFont) {
+      return;
+    }
+  }
+
+  // Navigation requests: network-first with offline shell fallback
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok && response.type === 'basic') {
+            const copy = response.clone();
+            caches.open(RUNTIME_CACHE).then((cache) => cache.put('/', copy)).catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(async () => {
+          const cachedRoot = await caches.match('/');
+          return cachedRoot || Response.error();
+        })
+    );
+    return;
+  }
+
+  // Static assets & fonts: stale-while-revalidate
+  event.respondWith(
+    caches.match(request).then((cached) => {
+      const networkFetch = fetch(request)
+        .then((response) => {
+          if (response && (response.ok || response.type === 'opaque')) {
+            const copy = response.clone();
+            caches
+              .open(RUNTIME_CACHE)
+              .then((cache) => cache.put(request, copy))
+              .catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(() => cached);
+
+      return cached || networkFetch;
+    })
+  );
+});
