@@ -43,7 +43,8 @@ service cloud.firestore {
       ])
         && data.keys().hasOnly([
         'uid', 'displayName', 'theme', 'language', 'activeMode', 'demoBalance',
-        'planId', 'billingCycle', 'aiAgentUsedCount', 'aiUsageDate', 'updatedAt'
+        'planId', 'billingCycle', 'aiAgentUsedCount', 'aiUsageDate', 'subscriptionExpiresAtMs',
+        'firstLiveConnectedAtMs', 'updatedAt'
       ])
         && data.uid == userId
         && isValidId(data.uid)
@@ -60,6 +61,8 @@ service cloud.firestore {
         && data.aiUsageDate is string
         && data.aiUsageDate.size() >= 1 && data.aiUsageDate.size() <= 16
         && data.aiUsageDate.matches('^[0-9\\-]+$')
+        && (!('subscriptionExpiresAtMs' in data) || (data.subscriptionExpiresAtMs is int && data.subscriptionExpiresAtMs >= 0))
+        && (!('firstLiveConnectedAtMs' in data) || (data.firstLiveConnectedAtMs is int && data.firstLiveConnectedAtMs >= 0))
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -291,6 +294,34 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidSubscriptionInvoice(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'transactionId', 'externalId', 'planId', 'billingCycle',
+        'amountIdr', 'status', 'checkoutUrl', 'createdAtMs', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+        'ownerId', 'transactionId', 'externalId', 'planId', 'billingCycle',
+        'amountIdr', 'status', 'checkoutUrl', 'createdAtMs', 'paidAtMs',
+        'activeUntilMs', 'createdAt', 'updatedAt'
+      ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isValidId(data.transactionId)
+        && data.externalId is string && data.externalId.size() >= 1 && data.externalId.size() <= 128
+        && data.planId in ['BASIC', 'ADVANCED', 'PRO']
+        && data.billingCycle in ['1M', '12M']
+        && data.amountIdr is int && data.amountIdr >= 0 && data.amountIdr <= 100000000
+        && data.status in ['PENDING', 'PAID', 'EXPIRED', 'FAILED']
+        && data.checkoutUrl is string && data.checkoutUrl.size() >= 8 && data.checkoutUrl.size() <= 500
+        && data.checkoutUrl.matches('^https://.*')
+        && data.createdAtMs is int && data.createdAtMs >= 0
+        && (!('paidAtMs' in data) || (data.paidAtMs is int && data.paidAtMs >= 0))
+        && (!('activeUntilMs' in data) || (data.activeUntilMs is int && data.activeUntilMs >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -299,9 +330,11 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
+        && (!('firstLiveConnectedAtMs' in existing()) || incoming().firstLiveConnectedAtMs == existing().firstLiveConnectedAtMs)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'theme', 'language', 'activeMode', 'demoBalance',
-          'planId', 'billingCycle', 'aiAgentUsedCount', 'aiUsageDate', 'updatedAt'
+          'planId', 'billingCycle', 'aiAgentUsedCount', 'aiUsageDate',
+          'subscriptionExpiresAtMs', 'firstLiveConnectedAtMs', 'updatedAt'
         ]);
       allow delete: if false;
 
@@ -411,6 +444,27 @@ service cloud.firestore {
           && isValidTradeHistoryItem(incoming(), userId);
         allow update: if false;
         allow delete: if isValidId(userId) && isValidId(tradeId) && isOwner(userId);
+      }
+
+      match /subscriptions/{invoiceId} {
+        allow get: if isValidId(userId) && isValidId(invoiceId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(invoiceId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidSubscriptionInvoice(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(invoiceId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidSubscriptionInvoice(incoming(), userId)
+          && existing().status != 'PAID'
+          && incoming().ownerId == existing().ownerId
+          && incoming().transactionId == existing().transactionId
+          && incoming().externalId == existing().externalId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'paidAtMs', 'activeUntilMs', 'updatedAt'
+          ]);
+        allow delete: if false;
       }
     }
   }

@@ -14,7 +14,14 @@ import {
   X,
   CheckCircle2,
   ChevronRight,
+  Clock,
 } from 'lucide-react';
+import {
+  computeSubscriptionExpiryMs,
+  evaluatePlanValidity,
+  formatValidityDate,
+  getPlanDurationDays,
+} from './utils/planValidity';
 import { auth, googleProvider } from './firebase';
 import {
   deleteActiveBotFromCloud,
@@ -28,6 +35,7 @@ import {
   loadClosedTradesFromCloud,
   loadOpenPositionsFromCloud,
   loadRiskLogsFromCloud,
+  loadSubscriptionInvoicesFromCloud,
   saveActiveBotToCloud,
   saveBacktestRunToCloud,
   saveBotConfigToCloud,
@@ -35,6 +43,7 @@ import {
   saveClosedTradeToCloud,
   saveOpenPositionToCloud,
   saveRiskLogToCloud,
+  saveSubscriptionInvoiceToCloud,
   upsertUserProfile,
 } from './services/firestoreService';
 import {
@@ -60,6 +69,7 @@ import {
   type OrderSoundPreset,
   type PlanId,
   type RiskLogEntry,
+  type SubscriptionInvoice,
   type ThemeMode,
   type Timeframe,
 } from './types/trading';
@@ -199,6 +209,19 @@ export default function App() {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>(() => {
     return localStorage.getItem('aurum_billing') === '12M' ? '12M' : '1M';
   });
+  const [subscriptionExpiresAtMs, setSubscriptionExpiresAtMs] = useState<number | null>(() => {
+    const raw = Number(localStorage.getItem('miratrade_sub_expires') || 0);
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  });
+  const [firstLiveConnectedAtMs, setFirstLiveConnectedAtMs] = useState<number | null>(() => {
+    const raw = Number(localStorage.getItem('miratrade_first_live_at') || 0);
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  });
+  const [subscriptionInvoices, setSubscriptionInvoices] = useState<SubscriptionInvoice[]>([]);
+  const [activeInvoice, setActiveInvoice] = useState<SubscriptionInvoice | null>(null);
+  const [checkoutLoadingPlan, setCheckoutLoadingPlan] = useState<PlanId | null>(null);
+  const [verifyingTransactionId, setVerifyingTransactionId] = useState<string | null>(null);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
   const [hasStartedFirstBot, setHasStartedFirstBot] = useState<boolean>(
     () => localStorage.getItem('aurum_first_bot') === '1'
   );
@@ -397,6 +420,22 @@ export default function App() {
             setDemoBalance(profile.demoBalance);
             setPlanId(profile.planId);
             setBillingCycle(profile.billingCycle);
+            const cloudFirstLive =
+              typeof profile.firstLiveConnectedAtMs === 'number' && profile.firstLiveConnectedAtMs > 0
+                ? profile.firstLiveConnectedAtMs
+                : null;
+            if (cloudFirstLive !== null) {
+              setFirstLiveConnectedAtMs(cloudFirstLive);
+              localStorage.setItem('miratrade_first_live_at', String(cloudFirstLive));
+            }
+            if (typeof profile.subscriptionExpiresAtMs === 'number' && profile.subscriptionExpiresAtMs > 0) {
+              setSubscriptionExpiresAtMs(profile.subscriptionExpiresAtMs);
+              localStorage.setItem('miratrade_sub_expires', String(profile.subscriptionExpiresAtMs));
+            } else if (cloudFirstLive !== null) {
+              const derivedExpiry = computeSubscriptionExpiryMs(cloudFirstLive, profile.billingCycle);
+              setSubscriptionExpiresAtMs(derivedExpiry);
+              localStorage.setItem('miratrade_sub_expires', String(derivedExpiry));
+            }
             setAiAgentUsedCount(profile.aiAgentUsedCount);
             setAiUsageDate(profile.aiUsageDate);
           } else {
@@ -411,10 +450,12 @@ export default function App() {
               billingCycle,
               aiAgentUsedCount,
               aiUsageDate,
+              ...(subscriptionExpiresAtMs !== null ? { subscriptionExpiresAtMs } : {}),
+              ...(firstLiveConnectedAtMs !== null ? { firstLiveConnectedAtMs } : {}),
             });
           }
 
-          const [cfgs, bts, logs, brokers, cloudBots, cloudOpenPos, cloudHistory] = await Promise.all([
+          const [cfgs, bts, logs, brokers, cloudBots, cloudOpenPos, cloudHistory, cloudInvoices] = await Promise.all([
             loadBotConfigsFromCloud(fbUser.uid),
             loadBacktestRunsFromCloud(fbUser.uid),
             loadRiskLogsFromCloud(fbUser.uid),
@@ -422,10 +463,26 @@ export default function App() {
             loadActiveBotsFromCloud(fbUser.uid),
             loadOpenPositionsFromCloud(fbUser.uid),
             loadClosedTradesFromCloud(fbUser.uid),
+            loadSubscriptionInvoicesFromCloud(fbUser.uid),
           ]);
           if (cfgs.length > 0) setSavedConfigs(cfgs);
           if (bts.length > 0) setCloudBacktests(bts);
           if (logs.length > 0) setRiskLogs(logs);
+          if (cloudInvoices.length > 0) {
+            setSubscriptionInvoices(cloudInvoices);
+            const params = new URLSearchParams(window.location.search);
+            const returnExt = params.get('fintar_ext');
+            if (returnExt) {
+              const matched = cloudInvoices.find((inv) => inv.externalId === returnExt);
+              if (matched) {
+                setActiveInvoice(matched);
+                setActiveTab('plans');
+              }
+              params.delete('fintar_ext');
+              const cleanQs = params.toString();
+              window.history.replaceState({}, '', `${window.location.pathname}${cleanQs ? `?${cleanQs}` : ''}`);
+            }
+          }
           if (cloudBots.length > 0) {
             setActiveBots((prev) => {
               const map = new Map<string, ActiveBot>();
@@ -1194,8 +1251,12 @@ export default function App() {
       aiAgentUsedCount?: number;
       aiUsageDate?: string;
       demoBalance?: number;
+      subscriptionExpiresAtMs?: number;
+      firstLiveConnectedAtMs?: number;
     }) => {
       if (!user) return;
+      const nextExpiresAt = overrides?.subscriptionExpiresAtMs ?? subscriptionExpiresAtMs;
+      const nextFirstLive = overrides?.firstLiveConnectedAtMs ?? firstLiveConnectedAtMs;
       void upsertUserProfile({
         uid: user.uid,
         displayName: user.displayName || 'Trader',
@@ -1207,6 +1268,12 @@ export default function App() {
         billingCycle: overrides?.billingCycle ?? billingCycle,
         aiAgentUsedCount: overrides?.aiAgentUsedCount ?? aiAgentUsedCount,
         aiUsageDate: overrides?.aiUsageDate ?? aiUsageDate,
+        ...(typeof nextExpiresAt === 'number' && nextExpiresAt > 0
+          ? { subscriptionExpiresAtMs: nextExpiresAt }
+          : {}),
+        ...(typeof nextFirstLive === 'number' && nextFirstLive > 0
+          ? { firstLiveConnectedAtMs: nextFirstLive }
+          : {}),
       });
     },
     [
@@ -1215,11 +1282,25 @@ export default function App() {
       aiUsageDate,
       billingCycle,
       demoBalance,
+      firstLiveConnectedAtMs,
       language,
       planId,
+      subscriptionExpiresAtMs,
       theme,
       user,
     ]
+  );
+
+  const planValidity = useMemo(
+    () =>
+      evaluatePlanValidity({
+        planId,
+        billingCycle,
+        firstLiveConnectedAtMs,
+        subscriptionExpiresAtMs,
+        language,
+      }),
+    [billingCycle, firstLiveConnectedAtMs, language, planId, subscriptionExpiresAtMs]
   );
 
   // Handlers
@@ -1628,18 +1709,299 @@ export default function App() {
     );
   };
 
-  const handleSelectPlan = (nextPlan: PlanId) => {
-    setPlanId(nextPlan);
-    setHasSelectedPlan(true);
-    localStorage.setItem('aurum_selected_plan', '1');
-    syncUserProfile({ planId: nextPlan });
-    const nextQuota = PLAN_QUOTAS[nextPlan];
-    if (!nextQuota.canCreateGridBot) {
-      setActiveBots([]);
-    } else if (runningBots.length > nextQuota.maxActiveBots) {
-      setActiveBots((prev) => prev.slice(0, nextQuota.maxActiveBots));
+  const handleVerifyInvoice = useCallback(
+    async (transactionId: string, silent = false) => {
+      if (!auth.currentUser) {
+        if (!silent) {
+          showToast(
+            language === 'id'
+              ? 'Masuk dengan Google terlebih dahulu untuk memeriksa status pembayaran.'
+              : 'Please sign in with Google first to check payment status.'
+          );
+        }
+        return;
+      }
+      setVerifyingTransactionId(transactionId);
+      if (!silent) setPaymentError(null);
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        const res = await fetch(
+          `/api/billing/fintar/status/${encodeURIComponent(transactionId)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${idToken}`,
+            },
+          }
+        );
+        const data = (await res.json().catch(() => null)) as {
+          transactionId?: string;
+          externalId?: string;
+          planId?: PlanId;
+          billingCycle?: BillingCycle;
+          amountIdr?: number;
+          status?: SubscriptionInvoice['status'];
+          paid?: boolean;
+          checkoutUrl?: string;
+          paidAtMs?: number | null;
+          activeUntilMs?: number | null;
+          error?: string;
+          message?: string;
+        } | null;
+
+        if (!res.ok || !data || !data.transactionId) {
+          if (!silent) {
+            setPaymentError(
+              data?.message ||
+                data?.error ||
+                (language === 'id'
+                  ? 'Gagal memeriksa status transaksi Fintar.'
+                  : 'Failed to verify Fintar transaction status.')
+            );
+          }
+          return;
+        }
+
+        const updatedInvoice: SubscriptionInvoice = {
+          transactionId: data.transactionId,
+          externalId: data.externalId || data.transactionId,
+          planId: data.planId || 'ADVANCED',
+          billingCycle: data.billingCycle || billingCycle,
+          amountIdr: Number(data.amountIdr ?? 0),
+          status: data.status || 'PENDING',
+          checkoutUrl: data.checkoutUrl || activeInvoice?.checkoutUrl || 'https://api.fintar.id',
+          createdAtMs: activeInvoice?.createdAtMs || Date.now(),
+          ...(typeof data.paidAtMs === 'number' ? { paidAtMs: data.paidAtMs } : {}),
+          ...(typeof data.activeUntilMs === 'number' ? { activeUntilMs: data.activeUntilMs } : {}),
+        };
+
+        setActiveInvoice((prev) =>
+          prev && prev.transactionId === updatedInvoice.transactionId ? updatedInvoice : prev
+        );
+        setSubscriptionInvoices((prev) => {
+          const exists = prev.some((inv) => inv.transactionId === updatedInvoice.transactionId);
+          if (!exists) return [updatedInvoice, ...prev].slice(0, 25);
+          return prev.map((inv) =>
+            inv.transactionId === updatedInvoice.transactionId
+              ? { ...inv, ...updatedInvoice }
+              : inv
+          );
+        });
+        void saveSubscriptionInvoiceToCloud(updatedInvoice);
+
+        if (data.paid && data.planId) {
+          const nextPlan = data.planId;
+          const nextCycle = data.billingCycle || billingCycle;
+          const durationDays = getPlanDurationDays(nextCycle);
+
+          setPlanId(nextPlan);
+          setBillingCycle(nextCycle);
+          setHasSelectedPlan(true);
+          localStorage.setItem('aurum_selected_plan', '1');
+
+          if (firstLiveConnectedAtMs !== null && firstLiveConnectedAtMs > 0) {
+            const baseStartMs =
+              subscriptionExpiresAtMs &&
+              subscriptionExpiresAtMs > Date.now() &&
+              planId === nextPlan
+                ? subscriptionExpiresAtMs
+                : Date.now();
+            const expiresAt = computeSubscriptionExpiryMs(baseStartMs, nextCycle);
+
+            setSubscriptionExpiresAtMs(expiresAt);
+            localStorage.setItem('miratrade_sub_expires', String(expiresAt));
+            syncUserProfile({
+              planId: nextPlan,
+              billingCycle: nextCycle,
+              subscriptionExpiresAtMs: expiresAt,
+              firstLiveConnectedAtMs,
+            });
+            showToast(
+              language === 'id'
+                ? `Pembayaran Fintar Lunas! ${PLAN_QUOTAS[nextPlan].name} aktif s.d. ${formatValidityDate(expiresAt, language)}.`
+                : `Fintar Payment Verified! ${PLAN_QUOTAS[nextPlan].name} active until ${formatValidityDate(expiresAt, language)}.`
+            );
+          } else {
+            setSubscriptionExpiresAtMs(null);
+            localStorage.removeItem('miratrade_sub_expires');
+            syncUserProfile({
+              planId: nextPlan,
+              billingCycle: nextCycle,
+            });
+            showToast(
+              language === 'id'
+                ? `Pembayaran Lunas! Masa berlaku ${PLAN_QUOTAS[nextPlan].name} (${durationDays} hari) mulai dihitung saat tersambung ke akun live pertama kali.`
+                : `Payment Verified! ${PLAN_QUOTAS[nextPlan].name} (${durationDays} days) starts when your first live account connects.`
+            );
+          }
+        } else if (!silent) {
+          showToast(
+            language === 'id'
+              ? `Status transaksi: ${updatedInvoice.status}`
+              : `Transaction status: ${updatedInvoice.status}`
+          );
+        }
+      } catch {
+        if (!silent) {
+          setPaymentError(
+            language === 'id'
+              ? 'Tidak dapat terhubung ke server verifikasi Fintar.'
+              : 'Unable to reach Fintar verification server.'
+          );
+        }
+      } finally {
+        setVerifyingTransactionId(null);
+      }
+    },
+    [
+      activeInvoice?.checkoutUrl,
+      activeInvoice?.createdAtMs,
+      billingCycle,
+      firstLiveConnectedAtMs,
+      language,
+      planId,
+      showToast,
+      subscriptionExpiresAtMs,
+      syncUserProfile,
+    ]
+  );
+
+  // Auto-poll pending Fintar invoice every 6 seconds while user views the Plans tab
+  useEffect(() => {
+    if (activeTab !== 'plans' || !activeInvoice || activeInvoice.status !== 'PENDING') return;
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      if (attempts > 30) {
+        clearInterval(timer);
+        return;
+      }
+      void handleVerifyInvoice(activeInvoice.transactionId, true);
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [activeInvoice, activeTab, handleVerifyInvoice]);
+
+  const handleSelectPlan = async (nextPlan: PlanId) => {
+    setPaymentError(null);
+    const isFreeBasic = nextPlan === 'BASIC' && billingCycle === '1M';
+
+    if (isFreeBasic) {
+      setPlanId(nextPlan);
+      setHasSelectedPlan(true);
+      localStorage.setItem('aurum_selected_plan', '1');
+
+      if (firstLiveConnectedAtMs !== null && firstLiveConnectedAtMs > 0) {
+        const nextExpiry =
+          subscriptionExpiresAtMs && subscriptionExpiresAtMs > 0
+            ? subscriptionExpiresAtMs
+            : computeSubscriptionExpiryMs(firstLiveConnectedAtMs, '1M');
+        setSubscriptionExpiresAtMs(nextExpiry);
+        localStorage.setItem('miratrade_sub_expires', String(nextExpiry));
+        syncUserProfile({
+          planId: nextPlan,
+          subscriptionExpiresAtMs: nextExpiry,
+          firstLiveConnectedAtMs,
+        });
+      } else {
+        syncUserProfile({ planId: nextPlan });
+      }
+
+      const nextQuota = PLAN_QUOTAS[nextPlan];
+      if (!nextQuota.canCreateGridBot) {
+        setActiveBots([]);
+      } else if (runningBots.length > nextQuota.maxActiveBots) {
+        setActiveBots((prev) => prev.slice(0, nextQuota.maxActiveBots));
+      }
+      showToast(
+        firstLiveConnectedAtMs
+          ? `${nextQuota.name} ${t(language, 'activePlanBtn')}`
+          : language === 'id'
+            ? `${nextQuota.name} aktif · Masa berlaku 30 hari dihitung saat tersambung ke akun live pertama kali`
+            : `${nextQuota.name} selected · 30-day validity starts on first live connection`
+      );
+      return;
     }
-    showToast(`${nextQuota.name} ${t(language, 'activePlanBtn')}`);
+
+    if (!auth.currentUser) {
+      showToast(
+        language === 'id'
+          ? 'Masuk dengan Google terlebih dahulu untuk melakukan pembayaran langganan.'
+          : 'Please sign in with Google first to subscribe.'
+      );
+      return;
+    }
+
+    setCheckoutLoadingPlan(nextPlan);
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const res = await fetch('/api/billing/fintar/checkout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          planId: nextPlan,
+          billingCycle,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        transactionId?: string;
+        externalId?: string;
+        planId?: PlanId;
+        billingCycle?: BillingCycle;
+        amountIdr?: number;
+        checkoutUrl?: string;
+        status?: SubscriptionInvoice['status'];
+        createdAtMs?: number;
+        error?: string;
+        message?: string;
+      } | null;
+
+      if (!res.ok || !data?.transactionId || !data?.checkoutUrl) {
+        const msg =
+          data?.error === 'FINTAR_NOT_CONFIGURED'
+            ? language === 'id'
+              ? 'Layanan pembayaran sedang tidak tersedia sementara. Silakan coba beberapa saat lagi.'
+              : 'Payment service is temporarily unavailable. Please try again later.'
+            : data?.message ||
+              data?.error ||
+              (language === 'id'
+                ? 'Gagal membuat transaksi pembayaran Fintar.'
+                : 'Failed to create Fintar payment transaction.');
+        setPaymentError(msg);
+        showToast(msg);
+        return;
+      }
+
+      const invoice: SubscriptionInvoice = {
+        transactionId: data.transactionId,
+        externalId: data.externalId || data.transactionId,
+        planId: data.planId || nextPlan,
+        billingCycle: data.billingCycle || billingCycle,
+        amountIdr: Number(data.amountIdr ?? 0),
+        status: data.status || 'PENDING',
+        checkoutUrl: data.checkoutUrl,
+        createdAtMs: Number(data.createdAtMs ?? Date.now()),
+      };
+
+      setActiveInvoice(invoice);
+      setSubscriptionInvoices((prev) => [invoice, ...prev].slice(0, 25));
+      void saveSubscriptionInvoiceToCloud(invoice);
+      showToast(
+        language === 'id'
+          ? 'Tagihan Fintar dibuat — ketuk "Bayar Sekarang di Fintar" untuk lanjut.'
+          : 'Fintar invoice ready — tap "Pay Now via Fintar" to complete payment.'
+      );
+    } catch {
+      const msg =
+        language === 'id'
+          ? 'Gagal menghubungi server billing Fintar.'
+          : 'Unable to contact Fintar billing server.';
+      setPaymentError(msg);
+      showToast(msg);
+    } finally {
+      setCheckoutLoadingPlan(null);
+    }
   };
 
   const handleChangeBillingCycle = (cycle: BillingCycle) => {
@@ -1666,7 +2028,11 @@ export default function App() {
       balance: demoBalance,
       equity: totalEquity,
     }));
-    showToast(`Exness #${brokerProfile.accountLogin || '276294970'} ${t(language, 'activeAccountStatus')}`);
+    showToast(
+      brokerProfile.accountLogin
+        ? `Exness #${brokerProfile.accountLogin} ${t(language, 'activeAccountStatus')}`
+        : `Exness ${t(language, 'activeAccountStatus')}`
+    );
   };
 
   const handleSaveConfigToCloud = async (targetConfig: BotConfig = config) => {
@@ -1889,10 +2255,32 @@ export default function App() {
       };
       setBrokerProfile(nextProfile);
       setActiveMode('exness_bridge');
+
+      let activatedValidityMsg = '';
+      if (nextProfile.accountType === 'REAL' && !firstLiveConnectedAtMs) {
+        const connectedAt = Date.now();
+        const computedExpiry =
+          subscriptionExpiresAtMs && subscriptionExpiresAtMs > connectedAt
+            ? subscriptionExpiresAtMs
+            : computeSubscriptionExpiryMs(connectedAt, billingCycle);
+        setFirstLiveConnectedAtMs(connectedAt);
+        setSubscriptionExpiresAtMs(computedExpiry);
+        localStorage.setItem('miratrade_first_live_at', String(connectedAt));
+        localStorage.setItem('miratrade_sub_expires', String(computedExpiry));
+        syncUserProfile({
+          firstLiveConnectedAtMs: connectedAt,
+          subscriptionExpiresAtMs: computedExpiry,
+        });
+        activatedValidityMsg =
+          language === 'id'
+            ? ` · Masa berlaku ${PLAN_QUOTAS[planId].name} aktif s.d. ${formatValidityDate(computedExpiry, language)}`
+            : ` · ${PLAN_QUOTAS[planId].name} valid until ${formatValidityDate(computedExpiry, language)}`;
+      }
+
       if (user) {
         await saveBrokerProfileToCloud(nextProfile);
       }
-      showToast(`Exness #${profile.accountLogin} ${t(language, 'activeAccountStatus')}`);
+      showToast(`Exness #${profile.accountLogin} ${t(language, 'activeAccountStatus')}${activatedValidityMsg}`);
     } catch (err) {
       setExnessError(err instanceof Error ? err.message : 'Connection error');
     } finally {
@@ -2074,6 +2462,55 @@ export default function App() {
         <main className="flex-1 p-3 sm:p-4 pb-24 w-full mx-auto">
           {activeTab === 'terminal' && (
             <div className="space-y-4">
+              {/* Compact Plan Validity Strip */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <Clock
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      planValidity.status === 'ACTIVE'
+                        ? 'text-emerald-500'
+                        : planValidity.status === 'EXPIRED'
+                          ? 'text-rose-500'
+                          : 'text-amber-500'
+                    }`}
+                  />
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    {language === 'id' ? 'Paket' : 'Plan'} {planValidity.planName}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-400">·</span>
+                  <span
+                    className={`font-mono-num font-medium ${
+                      planValidity.status === 'ACTIVE'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : planValidity.status === 'EXPIRED'
+                          ? 'text-rose-500'
+                          : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {planValidity.headline}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  {planValidity.status === 'PENDING_LIVE' && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('exness')}
+                      className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap cursor-pointer"
+                    >
+                      {language === 'id' ? 'Hubungkan Live' : 'Connect Live'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('plans')}
+                    className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 whitespace-nowrap cursor-pointer"
+                  >
+                    {t(language, 'upgradeNowBtn')}
+                  </button>
+                </div>
+              </div>
+
               {onboardingStepsCompleted < 4 && (
                 <div className="rounded-xl border border-emerald-500/30 bg-white dark:bg-[#111827] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
@@ -2267,6 +2704,9 @@ export default function App() {
               exnessError={exnessError}
               riskLogs={riskLogs}
               planId={planId}
+              billingCycle={billingCycle}
+              firstLiveConnectedAtMs={firstLiveConnectedAtMs}
+              subscriptionExpiresAtMs={subscriptionExpiresAtMs}
               traderAccountsUsed={traderAccountsUsed}
               onOpenPlans={() => setActiveTab('plans')}
               language={language}
@@ -2295,11 +2735,25 @@ export default function App() {
               planId={planId}
               billingCycle={billingCycle}
               onChangeBillingCycle={handleChangeBillingCycle}
-              onSelectPlan={handleSelectPlan}
+              onSelectPlan={(id) => {
+                void handleSelectPlan(id);
+              }}
               traderAccountsUsed={traderAccountsUsed}
               activeBotsUsed={activeBotsUsed}
               aiAgentUsed={aiAgentUsedCount}
               language={language}
+              subscriptionExpiresAtMs={subscriptionExpiresAtMs}
+              firstLiveConnectedAtMs={firstLiveConnectedAtMs}
+              activeInvoice={activeInvoice}
+              subscriptionInvoices={subscriptionInvoices}
+              checkoutLoadingPlan={checkoutLoadingPlan}
+              verifyingTransactionId={verifyingTransactionId}
+              paymentError={paymentError}
+              onVerifyInvoice={(txId) => {
+                void handleVerifyInvoice(txId);
+              }}
+              onClearActiveInvoice={() => setActiveInvoice(null)}
+              onOpenLiveConnect={() => setActiveTab('exness')}
             />
           )}
 
@@ -2314,7 +2768,9 @@ export default function App() {
               onSignOut={handleSignOut}
               planId={planId}
               billingCycle={billingCycle}
-              onSelectPlan={handleSelectPlan}
+              onSelectPlan={(id) => {
+                void handleSelectPlan(id);
+              }}
               onChangeBillingCycle={handleChangeBillingCycle}
               onOpenPlansModal={() => setActiveTab('plans')}
               orderSoundEnabled={orderSoundEnabled}
@@ -2331,6 +2787,8 @@ export default function App() {
                 void handleToggleBrowserNotif();
               }}
               closedTrades={closedTrades}
+              subscriptionExpiresAtMs={subscriptionExpiresAtMs}
+              firstLiveConnectedAtMs={firstLiveConnectedAtMs}
               onNotify={showToast}
             />
           )}

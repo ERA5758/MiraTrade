@@ -9,6 +9,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
@@ -26,6 +27,7 @@ import {
   type OpenPosition,
   type PlanId,
   type RiskLogEntry,
+  type SubscriptionInvoice,
   type ThemeMode,
 } from '../types/trading';
 
@@ -40,6 +42,8 @@ export interface CloudUserProfile {
   billingCycle: BillingCycle;
   aiAgentUsedCount: number;
   aiUsageDate: string;
+  subscriptionExpiresAtMs?: number;
+  firstLiveConnectedAtMs?: number;
 }
 
 function getTodayDateStr(): string {
@@ -66,6 +70,16 @@ export async function upsertUserProfile(profile: CloudUserProfile): Promise<void
       billingCycle: profile.billingCycle === '12M' ? '12M' : '1M',
       aiAgentUsedCount: Math.max(0, Math.min(1000, Math.round(profile.aiAgentUsedCount || 0))),
       aiUsageDate: (profile.aiUsageDate || getTodayDateStr()).slice(0, 16),
+      ...(typeof profile.subscriptionExpiresAtMs === 'number' &&
+      Number.isFinite(profile.subscriptionExpiresAtMs) &&
+      profile.subscriptionExpiresAtMs >= 0
+        ? { subscriptionExpiresAtMs: Math.round(profile.subscriptionExpiresAtMs) }
+        : {}),
+      ...(typeof profile.firstLiveConnectedAtMs === 'number' &&
+      Number.isFinite(profile.firstLiveConnectedAtMs) &&
+      profile.firstLiveConnectedAtMs >= 0
+        ? { firstLiveConnectedAtMs: Math.round(profile.firstLiveConnectedAtMs) }
+        : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -93,6 +107,12 @@ export async function fetchUserProfile(uid: string): Promise<CloudUserProfile | 
       billingCycle: d.billingCycle === '12M' ? '12M' : '1M',
       aiAgentUsedCount: sameDay ? Number(d.aiAgentUsedCount ?? 0) : 0,
       aiUsageDate: today,
+      ...(typeof d.subscriptionExpiresAtMs === 'number' && Number.isFinite(d.subscriptionExpiresAtMs)
+        ? { subscriptionExpiresAtMs: Number(d.subscriptionExpiresAtMs) }
+        : {}),
+      ...(typeof d.firstLiveConnectedAtMs === 'number' && Number.isFinite(d.firstLiveConnectedAtMs)
+        ? { firstLiveConnectedAtMs: Number(d.firstLiveConnectedAtMs) }
+        : {}),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -667,3 +687,92 @@ export async function loadClosedTradesFromCloud(uid: string): Promise<ClosedTrad
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
+
+export async function saveSubscriptionInvoiceToCloud(invoice: SubscriptionInvoice): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const invoiceId = sanitizeId(invoice.transactionId);
+  const path = `users/${uid}/subscriptions/${invoiceId}`;
+  const ref = doc(db, 'users', uid, 'subscriptions', invoiceId);
+  try {
+    const snap = await getDoc(ref);
+    const validPlan: PlanId =
+      invoice.planId === 'PRO' ? 'PRO' : invoice.planId === 'ADVANCED' ? 'ADVANCED' : 'BASIC';
+    const validCycle: BillingCycle = invoice.billingCycle === '12M' ? '12M' : '1M';
+    const validStatus =
+      invoice.status === 'PAID' || invoice.status === 'EXPIRED' || invoice.status === 'FAILED'
+        ? invoice.status
+        : 'PENDING';
+
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        ownerId: uid,
+        transactionId: invoiceId,
+        externalId: String(invoice.externalId || invoiceId).slice(0, 128),
+        planId: validPlan,
+        billingCycle: validCycle,
+        amountIdr: Math.max(0, Math.min(100_000_000, Math.round(Number(invoice.amountIdr) || 0))),
+        status: validStatus,
+        checkoutUrl: String(invoice.checkoutUrl || 'https://api.fintar.id').slice(0, 500),
+        createdAtMs: Math.max(0, Math.round(Number(invoice.createdAtMs) || Date.now())),
+        ...(typeof invoice.paidAtMs === 'number' && Number.isFinite(invoice.paidAtMs)
+          ? { paidAtMs: Math.max(0, Math.round(invoice.paidAtMs)) }
+          : {}),
+        ...(typeof invoice.activeUntilMs === 'number' && Number.isFinite(invoice.activeUntilMs)
+          ? { activeUntilMs: Math.max(0, Math.round(invoice.activeUntilMs)) }
+          : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (snap.data().status !== 'PAID') {
+      await updateDoc(ref, {
+        status: validStatus,
+        ...(typeof invoice.paidAtMs === 'number' && Number.isFinite(invoice.paidAtMs)
+          ? { paidAtMs: Math.max(0, Math.round(invoice.paidAtMs)) }
+          : {}),
+        ...(typeof invoice.activeUntilMs === 'number' && Number.isFinite(invoice.activeUntilMs)
+          ? { activeUntilMs: Math.max(0, Math.round(invoice.activeUntilMs)) }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadSubscriptionInvoicesFromCloud(
+  uid: string
+): Promise<SubscriptionInvoice[]> {
+  const path = `users/${uid}/subscriptions`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'subscriptions'),
+      where('ownerId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(25)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        transactionId: String(d.transactionId || docSnap.id),
+        externalId: String(d.externalId || docSnap.id),
+        planId: d.planId === 'PRO' ? 'PRO' : d.planId === 'ADVANCED' ? 'ADVANCED' : 'BASIC',
+        billingCycle: d.billingCycle === '12M' ? '12M' : '1M',
+        amountIdr: Number(d.amountIdr ?? 0),
+        status:
+          d.status === 'PAID' || d.status === 'EXPIRED' || d.status === 'FAILED'
+            ? d.status
+            : 'PENDING',
+        checkoutUrl: String(d.checkoutUrl || ''),
+        createdAtMs: Number(d.createdAtMs ?? Date.now()),
+        ...(typeof d.paidAtMs === 'number' ? { paidAtMs: Number(d.paidAtMs) } : {}),
+        ...(typeof d.activeUntilMs === 'number' ? { activeUntilMs: Number(d.activeUntilMs) } : {}),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+

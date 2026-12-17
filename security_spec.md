@@ -7,6 +7,8 @@
 4. No shadow/extra fields are permitted (`hasOnly`), and every string/numeric field is strictly bounded.
 5. `backtestRuns`, `riskLogs`, `openPositions`, and `tradeHistory` are immutable audit/ledger records (create + read + delete by owner only; no arbitrary updates).
 6. Optional `dailyTargetEnabled` (boolean), `dailyTargetUnit` (`"USD"` or `"PCT"`), `dailyTargetUsd` (1 to 10,000,000), and `dailyTargetPct` (0.1 to 1000) in `botConfigs` and `activeBots` are strictly typed and bounded.
+7. Subscription invoices in `/users/{userId}/subscriptions/{invoiceId}` require `https://` `checkoutUrl`, valid `planId`/`billingCycle`/`amountIdr`, immutable `transactionId`/`externalId`/`createdAt`, terminal locking once `status == "PAID"`, and no client deletions.
+8. User profile `firstLiveConnectedAtMs` tracks the timestamp of the user's first Live (`REAL`) broker connection (non-negative integer) and becomes immutable once recorded so plan validity cannot be arbitrarily reset.
 
 ## 2. Adversarial "Dirty Dozen" Payloads Blocked
 1. Unauthenticated read/write to `/users/{userId}` -> `PERMISSION_DENIED`.

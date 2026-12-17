@@ -45,6 +45,12 @@
           "maxLength": 16,
           "pattern": "^[0-9\\-]+$"
         },
+        "subscriptionExpiresAtMs": {
+          "type": "integer"
+        },
+        "firstLiveConnectedAtMs": {
+          "type": "integer"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -616,6 +622,68 @@
         "ownerId", "symbol", "side", "lot", "entryPrice", "exitPrice", "pnl",
         "gridLevel", "openedAtMs", "closedAtMs", "reason", "botId", "createdAt"
       ]
+    },
+    "SubscriptionInvoice": {
+      "title": "SubscriptionInvoice",
+      "description": "Fintar.id subscription payment invoice persisted per user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "transactionId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "externalId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "planId": {
+          "type": "string",
+          "enum": ["BASIC", "ADVANCED", "PRO"]
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["1M", "12M"]
+        },
+        "amountIdr": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "PAID", "EXPIRED", "FAILED"]
+        },
+        "checkoutUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https://.*"
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "paidAtMs": {
+          "type": "integer"
+        },
+        "activeUntilMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId", "transactionId", "externalId", "planId", "billingCycle",
+        "amountIdr", "status", "checkoutUrl", "createdAtMs", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -650,6 +718,10 @@
     "/users/{userId}/tradeHistory/{tradeId}": {
       "schema": { "$ref": "#/entities/TradeHistoryItem" },
       "description": "Closed trading history records per user."
+    },
+    "/users/{userId}/subscriptions/{invoiceId}": {
+      "schema": { "$ref": "#/entities/SubscriptionInvoice" },
+      "description": "Fintar.id subscription payment invoices and receipts per user."
     }
   }
 }

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'miratrade-v1';
+const CACHE_VERSION = 'miratrade-v2';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -14,7 +14,7 @@ const PRECACHE_URLS = [
   '/assets/aistudio/Splash_MiraTrade_aeac276a.png',
 ];
 
-const BYPASS_PATH_PREFIXES = ['/api/', '/__/', '/.well-known/'];
+const BYPASS_PATH_PREFIXES = ['/api/', '/__/', '/.well-known/', '/@', '/src/', '/node_modules/'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

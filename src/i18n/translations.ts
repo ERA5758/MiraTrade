@@ -12,7 +12,6 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     signInGoogle: 'Masuk dengan Google',
     signOut: 'Keluar',
     cloudSynced: 'Tersinkron ke Cloud',
-    localPreview: 'Pratinjau Lokal',
     balance: 'Saldo',
     equity: 'Ekuitas',
     floatingPnl: 'P&L Mengambang',
@@ -269,7 +268,6 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     navSettings: 'Pengaturan',
     // TradingView Symbol Picker
     tvPickerTitle: 'Cari Instrumen TradingView',
-    tvPickerPlaceholder: 'Cari atau ketik simbol TradingView (misal XAUUSD, EURJPY, NAS100, XRPUSDT, NASDAQ:AMD)...',
     tvCatAll: 'Semua',
     tvCatForex: 'Forex',
     tvCatMetal: 'Logam',
@@ -306,7 +304,6 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     signInGoogle: 'Sign in with Google',
     signOut: 'Sign Out',
     cloudSynced: 'Cloud Synced',
-    localPreview: 'Local Preview',
     balance: 'Balance',
     equity: 'Equity',
     floatingPnl: 'Floating P&L',
@@ -563,7 +560,6 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     navSettings: 'Settings',
     // TradingView Symbol Picker
     tvPickerTitle: 'TradingView Symbol Search',
-    tvPickerPlaceholder: 'Search or type any TradingView symbol (e.g. XAUUSD, EURJPY, NAS100, XRPUSDT, NASDAQ:AMD)...',
     tvCatAll: 'All',
     tvCatForex: 'Forex',
     tvCatMetal: 'Metals',

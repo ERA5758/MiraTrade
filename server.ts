@@ -3,7 +3,16 @@ import fs from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createHash, createPrivateKey, createPublicKey, randomUUID, sign, type KeyObject } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  createPrivateKey,
+  createPublicKey,
+  randomUUID,
+  sign,
+  timingSafeEqual,
+  type KeyObject,
+} from 'node:crypto';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 
@@ -12,7 +21,256 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const FINTAR_API_BASE = 'https://api.fintar.id/v1';
+
+interface FintarInvoiceRecord {
+  transactionId: string;
+  externalId: string;
+  uid: string;
+  uidTag: string;
+  planId: 'BASIC' | 'ADVANCED' | 'PRO';
+  billingCycle: '1M' | '12M';
+  amountIdr: number;
+  status: 'PENDING' | 'PAID' | 'EXPIRED' | 'FAILED';
+  checkoutUrl: string;
+  createdAtMs: number;
+  paidAtMs?: number;
+  activeUntilMs?: number;
+}
+
+const fintarInvoices = new Map<string, FintarInvoiceRecord>();
+const fintarExternalIndex = new Map<string, string>();
+
+const PLAN_BILLING_PRICING: Record<'BASIC' | 'ADVANCED' | 'PRO', Record<'1M' | '12M', number>> = {
+  BASIC: { '1M': 0, '12M': 249000 * 12 },
+  ADVANCED: { '1M': 590000, '12M': 472000 * 12 },
+  PRO: { '1M': 1590000, '12M': 1272000 * 12 },
+};
+
+function getFintarApiKey(): string {
+  return (process.env.FINTAR_API_KEY || '').trim();
+}
+
+function getFintarWebhookSecret(): string {
+  return (process.env.FINTAR_WEBHOOK_SECRET || '').trim();
+}
+
+function computeUidTag(uid: string): string {
+  return createHash('sha256').update(uid).digest('hex').slice(0, 8).toUpperCase();
+}
+
+function verifyFintarSignature(
+  rawBody: Buffer,
+  headerV1: string | undefined,
+  headerLegacy: string | undefined,
+  secret: string,
+  toleranceSec = 300
+): boolean {
+  if (!secret || rawBody.length === 0) return false;
+
+  const verifyTimestamped = (headerVal: string): boolean => {
+    let timestampStr = '';
+    const signatures: string[] = [];
+
+    for (const part of headerVal.split(',')) {
+      const eqIdx = part.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const k = part.slice(0, eqIdx).trim();
+      const v = part.slice(eqIdx + 1).trim();
+      if (k === 't' && !timestampStr) {
+        timestampStr = v;
+      } else if (k === 'v1' && /^[a-fA-F0-9]{64}$/.test(v)) {
+        signatures.push(v.toLowerCase());
+      }
+    }
+
+    const timestampSec = Number(timestampStr);
+    if (!Number.isFinite(timestampSec) || signatures.length === 0) return false;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (Math.abs(nowSec - timestampSec) > toleranceSec) return false;
+
+    const expectedHex = createHmac('sha256', secret)
+      .update(Buffer.concat([Buffer.from(`${timestampStr}.`, 'utf8'), rawBody]))
+      .digest('hex');
+    const expectedBuf = Buffer.from(expectedHex, 'hex');
+
+    for (const sigHex of signatures) {
+      const sigBuf = Buffer.from(sigHex, 'hex');
+      if (sigBuf.length === expectedBuf.length && timingSafeEqual(expectedBuf, sigBuf)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (headerV1 && verifyTimestamped(headerV1)) {
+    return true;
+  }
+
+  if (headerLegacy) {
+    const trimmed = headerLegacy.trim();
+    if (trimmed.includes('t=') && trimmed.includes('v1=')) {
+      return verifyTimestamped(trimmed);
+    }
+    const cleanHex = trimmed.replace(/^sha256=/i, '');
+    if (/^[a-fA-F0-9]{64}$/.test(cleanHex)) {
+      const expectedHex = createHmac('sha256', secret).update(rawBody).digest('hex');
+      const expectedBuf = Buffer.from(expectedHex, 'hex');
+      const sigBuf = Buffer.from(cleanHex.toLowerCase(), 'hex');
+      if (sigBuf.length === expectedBuf.length && timingSafeEqual(expectedBuf, sigBuf)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function computeActiveUntilMs(billingCycle: '1M' | '12M', fromMs = Date.now()): number {
+  const days = billingCycle === '12M' ? 365 : 30;
+  return fromMs + days * 86_400_000;
+}
+
+function mapFintarStatus(rawStatus: unknown): FintarInvoiceRecord['status'] {
+  const s = String(rawStatus || '').trim().toLowerCase();
+  if (s === 'paid' || s === 'succeeded' || s === 'settled' || s === 'completed') return 'PAID';
+  if (s === 'expired') return 'EXPIRED';
+  if (s === 'failed' || s === 'cancelled' || s === 'canceled') return 'FAILED';
+  return 'PENDING';
+}
+
+function getFirebaseWebApiKey(): string {
+  try {
+    const cfgPath = path.join(__dirname, 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return '';
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
+    return String(parsed.apiKey || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  displayName: string;
+}
+
+async function verifyFirebaseCaller(req: express.Request): Promise<VerifiedFirebaseUser | null> {
+  const authHeader = String(req.headers.authorization || '');
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || idToken.length > 4096) return null;
+
+  const apiKey = getFirebaseWebApiKey();
+  if (!apiKey) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        displayName?: string;
+        emailVerified?: boolean;
+      }>;
+    };
+    const user = json.users?.[0];
+    if (!user?.localId || !user.email || user.emailVerified !== true) {
+      return null;
+    }
+    return {
+      uid: String(user.localId),
+      email: String(user.email),
+      displayName: String(user.displayName || user.email.split('@')[0] || 'MiraTrade User'),
+    };
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
 const app = express();
+
+// Raw-body route MUST precede express.json so Fintar-Signature(-V1) HMAC validates exact bytes
+app.post(
+  '/api/billing/fintar/webhook',
+  express.raw({ type: '*/*', limit: '256kb' }),
+  (req, res) => {
+    const webhookSecret = getFintarWebhookSecret();
+    if (!webhookSecret) {
+      return res.status(503).json({ error: 'FINTAR_WEBHOOK_SECRET is not configured' });
+    }
+
+    const rawBuf = Buffer.isBuffer(req.body)
+      ? req.body
+      : Buffer.from(typeof req.body === 'string' ? req.body : '', 'utf8');
+    const rawBody = rawBuf.toString('utf8');
+    const sigV1 = req.header('Fintar-Signature-V1') || req.header('fintar-signature-v1');
+    const sigLegacy = req.header('Fintar-Signature') || req.header('fintar-signature');
+
+    if (!verifyFintarSignature(rawBuf, sigV1, sigLegacy, webhookSecret)) {
+      return res.status(401).json({ error: 'Invalid webhook signature' });
+    }
+
+    let payload: {
+      id?: unknown;
+      type?: unknown;
+      data?: Record<string, unknown>;
+    } | null = null;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      return res.status(400).json({ error: 'Malformed JSON body' });
+    }
+
+    const eventType = String(payload?.type || '').trim().toLowerCase();
+    const data = payload?.data && typeof payload.data === 'object' ? payload.data : {};
+    const txId = String(data.payment_request_id || data.id || '').trim();
+    const extId = String(data.external_id || '').trim();
+    const resolvedTxId = txId || (extId ? fintarExternalIndex.get(extId) || '' : '');
+
+    if (resolvedTxId && fintarInvoices.has(resolvedTxId)) {
+      const existing = fintarInvoices.get(resolvedTxId)!;
+      if (eventType === 'payment.paid' || mapFintarStatus(data.status) === 'PAID') {
+        const paidAmount = Number(data.amount ?? existing.amountIdr);
+        if (Number.isFinite(paidAmount) && paidAmount >= existing.amountIdr) {
+          const paidAtMs = Date.now();
+          existing.status = 'PAID';
+          existing.paidAtMs = paidAtMs;
+          existing.activeUntilMs = computeActiveUntilMs(existing.billingCycle, paidAtMs);
+          fintarInvoices.set(resolvedTxId, existing);
+        }
+      } else if (eventType === 'payment.expired' || mapFintarStatus(data.status) === 'EXPIRED') {
+        if (existing.status !== 'PAID') {
+          existing.status = 'EXPIRED';
+          fintarInvoices.set(resolvedTxId, existing);
+        }
+      } else if (eventType === 'payment.failed' || mapFintarStatus(data.status) === 'FAILED') {
+        if (existing.status !== 'PAID') {
+          existing.status = 'FAILED';
+          fintarInvoices.set(resolvedTxId, existing);
+        }
+      }
+    }
+
+    return res.json({ received: true });
+  }
+);
+
 app.use(express.json({ limit: '1mb' }));
 
 const PORT = 3000;
@@ -765,7 +1023,7 @@ function normalizeExnessBaseUrl(rawUrl: string): string {
     url.search ||
     url.hash
   ) {
-    throw new Error('Gateway URL harus berupa alamat HTTPS utama tanpa path atau query (contoh: https://gateway-anda.exness.com).');
+    throw new Error('Gateway URL harus berupa alamat HTTPS utama yang valid tanpa path atau query.');
   }
   return url.origin;
 }
@@ -975,7 +1233,7 @@ app.post('/api/exness/connect', async (req, res) => {
       return res.status(503).json({
         connected: false,
         error:
-          'Mode Login MT5 Mudah belum aktif karena METAAPI_MASTER_TOKEN belum diset di Secrets server. Anda dapat memakai tab "Exness API Resmi ($0)" secara gratis atau Mode Demo.',
+          'Layanan Login MT5 Mudah sedang tidak tersedia. Silakan gunakan tab "Exness API Resmi ($0)" atau Mode Demo.',
       });
     }
 
@@ -988,7 +1246,7 @@ app.post('/api/exness/connect', async (req, res) => {
       if (listRes.status === 401) {
         return res.status(503).json({
           connected: false,
-          error: 'METAAPI_MASTER_TOKEN server tidak valid atau kedaluwarsa.',
+          error: 'Koneksi layanan MT5 cloud sedang mengalami kendala. Silakan coba lagi atau gunakan Exness API Resmi.',
         });
       }
 
@@ -1186,7 +1444,7 @@ app.post('/api/exness/connect', async (req, res) => {
   if (!/^[1-9][0-9]*$/.test(cleanAccountId)) {
     return res.status(400).json({
       connected: false,
-      error: 'ID Akun Exness harus berupa angka ID akun trading (contoh: 28000288677).',
+      error: 'ID Akun Exness harus berupa angka ID akun trading yang valid.',
     });
   }
 
@@ -1642,6 +1900,282 @@ app.post('/api/exness/disconnect', async (req, res) => {
   }
   if (sessionKey) exnessSessions.delete(sessionKey);
   res.json({ disconnected: true });
+});
+
+function resolvePublicBaseUrl(req: express.Request): string {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+  const isLocalHost = !host || /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(host);
+  if (!isLocalHost) {
+    return `${proto}://${host}`.replace(/\/$/, '');
+  }
+  const appUrl = process.env.APP_URL?.trim();
+  if (appUrl) return appUrl.replace(/\/$/, '');
+  return host ? `${proto}://${host}`.replace(/\/$/, '') : '';
+}
+
+// Endpoint: Fintar Payment Gateway Status (Non-secret configuration check)
+app.get('/api/billing/fintar/config', (req, res) => {
+  const apiKey = getFintarApiKey();
+  const webhookSecret = getFintarWebhookSecret();
+  const baseUrl = resolvePublicBaseUrl(req);
+
+  res.json({
+    configured: Boolean(apiKey),
+    mode: apiKey ? 'live' : 'unconfigured',
+    webhookConfigured: Boolean(webhookSecret),
+    webhookUrl: baseUrl ? `${baseUrl}/api/billing/fintar/webhook` : '/api/billing/fintar/webhook',
+  });
+});
+
+// Endpoint: Create Fintar Subscription Payment Request (Server-verified user & pricing)
+app.post('/api/billing/fintar/checkout', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in with Google first.' });
+  }
+
+  const rawPlan = String(req.body?.planId || '').toUpperCase();
+  const rawCycle = String(req.body?.billingCycle || '').toUpperCase();
+  if (rawPlan !== 'BASIC' && rawPlan !== 'ADVANCED' && rawPlan !== 'PRO') {
+    return res.status(400).json({ error: 'Invalid subscription plan' });
+  }
+  if (rawCycle !== '1M' && rawCycle !== '12M') {
+    return res.status(400).json({ error: 'Invalid billing cycle' });
+  }
+
+  const planId = rawPlan as 'BASIC' | 'ADVANCED' | 'PRO';
+  const billingCycle = rawCycle as '1M' | '12M';
+  const amountIdr = PLAN_BILLING_PRICING[planId][billingCycle];
+
+  if (amountIdr <= 0) {
+    return res.status(400).json({ error: 'Selected plan does not require payment' });
+  }
+
+  const apiKey = getFintarApiKey();
+  if (!apiKey) {
+    return res.status(503).json({
+      error: 'FINTAR_NOT_CONFIGURED',
+      message: 'Layanan pembayaran sedang tidak tersedia sementara.',
+    });
+  }
+
+  const uidTag = computeUidTag(caller.uid);
+  const externalId = `MIRA-${uidTag}-${planId}-${billingCycle}-${Date.now().toString(36).toUpperCase()}`;
+
+  // Build safe return_url matching current host or APP_URL
+  const safeBase = resolvePublicBaseUrl(req);
+  const returnUrl = safeBase ? `${safeBase}/?fintar_ext=${encodeURIComponent(externalId)}` : undefined;
+
+  const planTitle =
+    planId === 'PRO' ? 'Pro Plan' : planId === 'ADVANCED' ? 'Advanced Plan' : 'Basic Plan';
+  const cycleTitle = billingCycle === '12M' ? '12 Bulan' : '1 Bulan';
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const fintarRes = await fetch(`${FINTAR_API_BASE}/transactions`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'Idempotency-Key': `miratrade-${externalId}`,
+      },
+      body: JSON.stringify({
+        order_items: [
+          {
+            name: `MiraTrade AI ${planTitle} (${cycleTitle})`,
+            price: amountIdr,
+            quantity: 1,
+          },
+        ],
+        description: `Langganan MiraTrade AI ${planTitle} - ${cycleTitle}`,
+        external_id: externalId,
+        ...(returnUrl ? { return_url: returnUrl } : {}),
+        customer: {
+          name: caller.displayName.slice(0, 80),
+          email: caller.email.slice(0, 120),
+        },
+      }),
+    });
+    clearTimeout(timer);
+
+    const payload = (await fintarRes.json().catch(() => null)) as {
+      id?: string;
+      status?: string;
+      checkout_url?: string;
+      amount?: number;
+      message?: string;
+      error?: string;
+      data?: {
+        id?: string;
+        status?: string;
+        checkout_url?: string;
+        amount?: number;
+      };
+    } | null;
+
+    if (!fintarRes.ok || !payload) {
+      return res.status(502).json({
+        error: 'FINTAR_UPSTREAM_ERROR',
+        message: payload?.message || payload?.error || `Fintar API HTTP ${fintarRes.status}`,
+      });
+    }
+
+    const txData = payload.data && typeof payload.data === 'object' ? payload.data : payload;
+    const transactionId = String(txData.id || '').trim();
+    const checkoutUrl = String(txData.checkout_url || '').trim();
+
+    if (!transactionId || !checkoutUrl || !/^https:\/\//i.test(checkoutUrl)) {
+      return res.status(502).json({
+        error: 'FINTAR_INVALID_RESPONSE',
+        message: 'Fintar tidak mengembalikan ID transaksi atau checkout_url yang valid.',
+      });
+    }
+
+    const nowMs = Date.now();
+    const record: FintarInvoiceRecord = {
+      transactionId,
+      externalId,
+      uid: caller.uid,
+      uidTag,
+      planId,
+      billingCycle,
+      amountIdr,
+      status: mapFintarStatus(txData.status),
+      checkoutUrl,
+      createdAtMs: nowMs,
+    };
+    fintarInvoices.set(transactionId, record);
+    fintarExternalIndex.set(externalId, transactionId);
+
+    return res.status(201).json({
+      transactionId,
+      externalId,
+      planId,
+      billingCycle,
+      amountIdr,
+      checkoutUrl,
+      status: record.status,
+      createdAtMs: nowMs,
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    return res.status(502).json({
+      error: 'FINTAR_NETWORK_ERROR',
+      message: err instanceof Error ? err.message : 'Gagal menghubungi server Fintar.id.',
+    });
+  }
+});
+
+// Endpoint: Verify Fintar Payment Status (Webhook cache + live Fintar GET fallback)
+app.get('/api/billing/fintar/status/:transactionId', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+
+  const transactionId = String(req.params.transactionId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{4,128}$/.test(transactionId)) {
+    return res.status(400).json({ error: 'Invalid transactionId' });
+  }
+
+  let record = fintarInvoices.get(transactionId);
+  if (record && record.uid !== caller.uid) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+
+  const apiKey = getFintarApiKey();
+  if ((!record || record.status === 'PENDING') && apiKey) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const fintarRes = await fetch(
+        `${FINTAR_API_BASE}/transactions/${encodeURIComponent(transactionId)}`,
+        {
+          signal: controller.signal,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: 'application/json',
+          },
+        }
+      );
+      clearTimeout(timer);
+
+      if (fintarRes.ok) {
+        const raw = (await fintarRes.json().catch(() => null)) as Record<string, unknown> | null;
+        const tx =
+          raw && raw.data && typeof raw.data === 'object'
+            ? (raw.data as Record<string, unknown>)
+            : raw || {};
+
+        const extId = String(tx.external_id || record?.externalId || '').trim();
+        const callerUidTag = computeUidTag(caller.uid);
+
+        if (!record) {
+          // Verify ownership across server restarts using external_id MIRA-<uidTag>-<plan>-<cycle>-...
+          const parts = extId.split('-');
+          if (parts.length < 5 || parts[0] !== 'MIRA' || parts[1] !== callerUidTag) {
+            return res.status(403).json({ error: 'Transaction does not belong to current user' });
+          }
+          const parsedPlan = parts[2] as 'BASIC' | 'ADVANCED' | 'PRO';
+          const parsedCycle = parts[3] as '1M' | '12M';
+          if (!PLAN_BILLING_PRICING[parsedPlan] || (parsedCycle !== '1M' && parsedCycle !== '12M')) {
+            return res.status(400).json({ error: 'Unrecognized external reference' });
+          }
+          record = {
+            transactionId,
+            externalId: extId,
+            uid: caller.uid,
+            uidTag: callerUidTag,
+            planId: parsedPlan,
+            billingCycle: parsedCycle,
+            amountIdr: PLAN_BILLING_PRICING[parsedPlan][parsedCycle],
+            status: 'PENDING',
+            checkoutUrl: String(tx.checkout_url || ''),
+            createdAtMs: Date.now(),
+          };
+          fintarInvoices.set(transactionId, record);
+          if (extId) fintarExternalIndex.set(extId, transactionId);
+        }
+
+        const liveStatus = mapFintarStatus(tx.status);
+        const txAmount = Number(tx.amount ?? record.amountIdr);
+        if (liveStatus === 'PAID' && Number.isFinite(txAmount) && txAmount >= record.amountIdr) {
+          const paidAtMs = Date.now();
+          record.status = 'PAID';
+          record.paidAtMs = record.paidAtMs || paidAtMs;
+          record.activeUntilMs =
+            record.activeUntilMs || computeActiveUntilMs(record.billingCycle, record.paidAtMs);
+          fintarInvoices.set(transactionId, record);
+        } else if (liveStatus !== 'PENDING' && record.status !== 'PAID') {
+          record.status = liveStatus;
+          fintarInvoices.set(transactionId, record);
+        }
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+
+  if (!record) {
+    return res.status(404).json({ error: 'Transaction not found' });
+  }
+
+  return res.json({
+    transactionId: record.transactionId,
+    externalId: record.externalId,
+    planId: record.planId,
+    billingCycle: record.billingCycle,
+    amountIdr: record.amountIdr,
+    status: record.status,
+    paid: record.status === 'PAID',
+    checkoutUrl: record.checkoutUrl,
+    paidAtMs: record.paidAtMs ?? null,
+    activeUntilMs: record.activeUntilMs ?? null,
+  });
 });
 
 async function startServer() {

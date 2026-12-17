@@ -246,6 +246,28 @@ export interface PlanQuota {
   canConnectAnyBroker: boolean;
 }
 
+export type SubscriptionStatus = 'PENDING' | 'PAID' | 'EXPIRED' | 'FAILED';
+
+export interface SubscriptionInvoice {
+  transactionId: string;
+  externalId: string;
+  planId: PlanId;
+  billingCycle: BillingCycle;
+  amountIdr: number;
+  status: SubscriptionStatus;
+  checkoutUrl: string;
+  createdAtMs: number;
+  paidAtMs?: number;
+  activeUntilMs?: number;
+}
+
+export interface FintarGatewayConfig {
+  configured: boolean;
+  mode: 'live' | 'unconfigured';
+  webhookConfigured: boolean;
+  webhookUrl: string;
+}
+
 export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
   BASIC: {
     id: 'BASIC',

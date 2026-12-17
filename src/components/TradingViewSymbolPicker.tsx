@@ -146,7 +146,7 @@ export const TradingViewSymbolPicker: React.FC<TradingViewSymbolPickerProps> = (
                   }
                 }
               }}
-              placeholder={t(language, 'tvPickerPlaceholder')}
+              aria-label={t(language, 'tvPickerTitle')}
               className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] text-xs font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
             />
           </div>

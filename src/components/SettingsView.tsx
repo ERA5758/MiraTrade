@@ -29,6 +29,7 @@ import {
 import { t } from '../i18n/translations';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SOUND_PRESET_OPTIONS } from './OrderNotifications';
+import { evaluatePlanValidity } from '../utils/planValidity';
 
 interface SettingsViewProps {
   theme: ThemeMode;
@@ -55,6 +56,8 @@ interface SettingsViewProps {
   browserNotifEnabled: boolean;
   onToggleBrowserNotif: () => void;
   closedTrades: ClosedTrade[];
+  subscriptionExpiresAtMs?: number | null;
+  firstLiveConnectedAtMs?: number | null;
   onNotify?: (msg: string) => void;
 }
 
@@ -75,6 +78,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSignIn,
   onSignOut,
   planId,
+  billingCycle,
   onOpenPlansModal,
   orderSoundEnabled,
   onToggleOrderSound,
@@ -88,12 +92,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   browserNotifEnabled,
   onToggleBrowserNotif,
   closedTrades,
+  subscriptionExpiresAtMs,
+  firstLiveConnectedAtMs,
   onNotify,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [exportSymbolFilter, setExportSymbolFilter] = useState<string>('ALL');
   const isId = language === 'id';
+  const planValidity = evaluatePlanValidity({
+    planId,
+    billingCycle,
+    firstLiveConnectedAtMs: firstLiveConnectedAtMs ?? null,
+    subscriptionExpiresAtMs: subscriptionExpiresAtMs ?? null,
+    language,
+  });
 
   const uniqueClosedSymbols = Array.from(new Set(closedTrades.map((tr) => tr.symbol))).sort();
   const filteredClosedTrades =
@@ -596,21 +609,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Plan & Subscription Card */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
         <h2 className="font-display font-semibold text-xs text-slate-400 uppercase tracking-wider">
-          {isId ? 'Paket Langganan' : 'Subscription Plan'}
+          {isId ? 'Paket Langganan & Masa Berlaku' : 'Subscription Plan & Validity'}
         </h2>
-        <div className="flex items-center justify-between">
-          <div>
-            <div className="font-display font-bold text-sm text-slate-900 dark:text-white">
-              {planId} Plan
+        <div className="flex items-start justify-between gap-2">
+          <div className="space-y-1 min-w-0">
+            <div className="font-display font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+              <span>{planValidity.planName} Plan</span>
+              <span className="text-xs font-normal font-mono-num text-slate-500 dark:text-slate-400">
+                · {billingCycle === '12M' ? (isId ? '12 Bulan' : '12 Months') : isId ? '1 Bulan' : '1 Month'}
+              </span>
+            </div>
+            <div
+              className={`text-xs font-mono-num font-semibold ${
+                planValidity.status === 'ACTIVE'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : planValidity.status === 'EXPIRED'
+                    ? 'text-rose-500'
+                    : 'text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {planValidity.headline}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {isId ? 'Kelola kuota bot & akun' : 'Manage bots & accounts quota'}
+              {planValidity.subline}
             </div>
           </div>
           <button
             type="button"
             onClick={onOpenPlansModal}
-            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
           >
             <CreditCard className="w-3.5 h-3.5" />
             <span>{t(language, 'upgradeNowBtn')}</span>

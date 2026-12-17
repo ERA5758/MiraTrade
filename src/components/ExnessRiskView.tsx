@@ -21,8 +21,10 @@ import {
   Eye,
   EyeOff,
   RefreshCw,
+  Clock,
 } from 'lucide-react';
 import type {
+  BillingCycle,
   BrokerProfile,
   ClosedTrade,
   ExecutionMode,
@@ -36,6 +38,7 @@ import type {
 } from '../types/trading';
 import { EXNESS_PARTNER_REGISTER_URL, getSymbolMeta, PLAN_QUOTAS } from '../types/trading';
 import { t } from '../i18n/translations';
+import { evaluatePlanValidity } from '../utils/planValidity';
 
 interface ExnessRiskViewProps {
   activeMode: ExecutionMode;
@@ -56,6 +59,9 @@ interface ExnessRiskViewProps {
   exnessError: string | null;
   riskLogs: RiskLogEntry[];
   planId: PlanId;
+  billingCycle: BillingCycle;
+  firstLiveConnectedAtMs?: number | null;
+  subscriptionExpiresAtMs?: number | null;
   traderAccountsUsed: number;
   onOpenPlans: () => void;
   language: Language;
@@ -98,6 +104,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   exnessError,
   riskLogs,
   planId,
+  billingCycle,
+  firstLiveConnectedAtMs,
+  subscriptionExpiresAtMs,
   traderAccountsUsed,
   onOpenPlans,
   language,
@@ -157,6 +166,13 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   };
 
   const quota = PLAN_QUOTAS[planId];
+  const planValidity = evaluatePlanValidity({
+    planId,
+    billingCycle,
+    firstLiveConnectedAtMs: firstLiveConnectedAtMs ?? null,
+    subscriptionExpiresAtMs: subscriptionExpiresAtMs ?? null,
+    language,
+  });
   const isCurrentAccountCounted = Boolean(brokerProfile.connected || brokerProfile.activated);
   const accountQuotaFull = traderAccountsUsed >= quota.maxTraderAccounts && !isCurrentAccountCounted;
 
@@ -217,14 +233,14 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     }
     const cleanLogin = accountLogin.trim().replace(/^#/, '');
     if (!/^[1-9][0-9]*$/.test(cleanLogin)) {
-      setRegWarning('ID Akun Trading Exness harus berupa angka (contoh: 276294970).');
+      setRegWarning('ID Akun Trading Exness harus berupa angka yang valid.');
       return;
     }
 
     if (connectionMethod === 'metaapi') {
       const cleanServer = serverName.trim();
       if (!cleanServer.toLowerCase().includes('exness')) {
-        setRegWarning('Gunakan nama server resmi Exness (contoh: Exness-MT5Real10 atau Exness-MT5Trial).');
+        setRegWarning('Gunakan nama server resmi Exness.');
         return;
       }
       if (!mt5Password.trim() && !brokerProfile.connected) {
@@ -637,6 +653,47 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             )}
           </div>
 
+          {/* Plan Validity Status Strip */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-2 text-xs font-medium text-slate-900 dark:text-white">
+                <Clock
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    planValidity.status === 'ACTIVE'
+                      ? 'text-emerald-500'
+                      : planValidity.status === 'EXPIRED'
+                        ? 'text-rose-500'
+                        : 'text-amber-500'
+                  }`}
+                />
+                <span>
+                  {language === 'id' ? 'Masa Berlaku Paket' : 'Plan Validity'} ({planValidity.planName})
+                </span>
+              </div>
+              <div
+                className={`text-xs font-mono-num font-semibold ${
+                  planValidity.status === 'ACTIVE'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : planValidity.status === 'EXPIRED'
+                      ? 'text-rose-500'
+                      : 'text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                {planValidity.headline}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {planValidity.subline}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenPlans}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {t(language, 'upgradeNowBtn')}
+            </button>
+          </div>
+
           {/* Buka / Tertunda / Ditutup Tabbed List (Matches Screenshot Bottom) */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
             <div className="px-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-6">
@@ -963,7 +1020,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                       {t(language, 'waitingActivation')}
                     </div>
                     <div className="text-slate-500 dark:text-slate-400">
-                      {t(language, 'makeDepositPrompt')} #{accountLogin || '276294970'} (min. $100)
+                      {t(language, 'makeDepositPrompt')} {accountLogin ? `#${accountLogin} ` : ''}(min. $100)
                     </div>
                   </div>
                 </div>
@@ -1116,7 +1173,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                     type="text"
                     value={serverName}
                     onChange={(e) => setServerName(e.target.value)}
-                    placeholder="Exness-MT5Real10"
+                    aria-label={t(language, 'mt5ServerInputLabel')}
                     required
                     className={inputClass}
                   />
@@ -1146,7 +1203,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                     inputMode="numeric"
                     value={accountLogin}
                     onChange={(e) => setAccountLogin(e.target.value)}
-                    placeholder="276294970"
+                    aria-label={t(language, 'accountLoginLabel')}
                     required
                     className={inputClass}
                   />
@@ -1160,7 +1217,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                       type={showMt5Password ? 'text' : 'password'}
                       value={mt5Password}
                       onChange={(e) => setMt5Password(e.target.value)}
-                      placeholder={brokerProfile.connected ? '•••••••• (tersambung)' : 'Password trading MT5'}
+                      aria-label={t(language, 'mt5TradePasswordLabel')}
                       required={!brokerProfile.connected}
                       autoComplete="off"
                       className={`${inputClass} pr-9`}
@@ -1211,7 +1268,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                     inputMode="numeric"
                     value={accountLogin}
                     onChange={(e) => setAccountLogin(e.target.value)}
-                    placeholder="28000288677"
+                    aria-label={t(language, 'accountLoginLabel')}
                     required
                     className={inputClass}
                   />
@@ -1224,7 +1281,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                     type="url"
                     value={gatewayUrl}
                     onChange={(e) => setGatewayUrl(e.target.value)}
-                    placeholder="https://gateway-anda.exness.com"
+                    aria-label={t(language, 'gatewayUrlLabel')}
                     required
                     className={inputClass}
                   />
@@ -1239,7 +1296,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   type="text"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="exnsk-..."
+                  aria-label={t(language, 'mt5PasswordLabel')}
                   required
                   autoComplete="off"
                   className={inputClass}
@@ -1255,7 +1312,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                     type={showPrivateKey ? 'text' : 'password'}
                     value={privateKey}
                     onChange={(e) => setPrivateKey(e.target.value)}
-                    placeholder="128-hex atau -----BEGIN PRIVATE KEY-----"
+                    aria-label={t(language, 'privateKeyLabel')}
                     required
                     autoComplete="off"
                     className={`${inputClass} pr-9`}
