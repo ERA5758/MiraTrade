@@ -197,7 +197,14 @@ export const TradingChart: React.FC<TradingChartProps> = ({
 
     if (protection.isLocked) {
       const lockWidth = 54;
-      ctx.fillStyle = isDark ? 'rgba(245, 158, 11, 0.12)' : 'rgba(245, 158, 11, 0.16)';
+      ctx.fillStyle =
+        protection.reasonCode === 'DAILY_PROFIT_TARGET'
+          ? isDark
+            ? 'rgba(16, 185, 129, 0.12)'
+            : 'rgba(16, 185, 129, 0.16)'
+          : isDark
+            ? 'rgba(245, 158, 11, 0.12)'
+            : 'rgba(245, 158, 11, 0.16)';
       ctx.fillRect(padLeft + chartW - lockWidth, padTop, lockWidth, chartH);
     }
 

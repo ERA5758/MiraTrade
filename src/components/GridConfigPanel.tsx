@@ -9,6 +9,9 @@ import {
   SlidersHorizontal,
   X,
   Activity,
+  Target,
+  TrendingUp,
+  ChevronRight,
 } from 'lucide-react';
 import {
   DEFAULT_CUSTOM_RULE,
@@ -22,6 +25,7 @@ import {
   type ClosedTrade,
   type CustomCrossDirection,
   type CustomIndicatorRule,
+  type DailyTargetUnit,
   type IndicatorKind,
   type Language,
   type OpenPosition,
@@ -31,7 +35,11 @@ import {
   type SymbolCode,
   type TradeDirection,
 } from '../types/trading';
-import { analyzeMarketForEntry, getPresetOverrides } from '../engine/gridEngine';
+import {
+  analyzeMarketForEntry,
+  getPresetOverrides,
+  resolveDailyTargetUsd,
+} from '../engine/gridEngine';
 import {
   formatCustomRuleSummary,
   formatIndicatorLabel,
@@ -48,6 +56,7 @@ interface GridConfigPanelProps {
   onCloseCreator: () => void;
   expandedBotId: string | null;
   onExpandBot: (botId: string | null) => void;
+  onOpenBotProfile: (botId: string, tab?: 'overview' | 'details') => void;
   onLaunchDraftBot: () => void;
   onUpdateActiveBotConfig: (botId: string, next: BotConfig) => void;
   onStopBot: (botId: string) => void;
@@ -61,6 +70,8 @@ interface GridConfigPanelProps {
   openPositions: OpenPosition[];
   closedTrades: ClosedTrade[];
   candles: Candle[];
+  dailyRealizedPnl: number;
+  accountBalance: number;
 }
 
 interface ConfigFieldsProps {
@@ -68,6 +79,8 @@ interface ConfigFieldsProps {
   onChange: (next: BotConfig) => void;
   language: Language;
   candles: Candle[];
+  dailyRealizedPnl: number;
+  accountBalance?: number;
 }
 
 const FAST_INDICATORS: Array<{ kind: IndicatorKind; label: string }> = [
@@ -90,7 +103,14 @@ const SLOW_INDICATORS: Array<{ kind: IndicatorKind; label: string }> = [
   { kind: 'BB_LOWER', label: 'Bollinger Lower' },
 ];
 
-const ConfigFields: React.FC<ConfigFieldsProps> = ({ config, onChange, language, candles }) => {
+export const ConfigFields: React.FC<ConfigFieldsProps> = ({
+  config,
+  onChange,
+  language,
+  candles,
+  dailyRealizedPnl,
+  accountBalance = 10000,
+}) => {
   const customRule: CustomIndicatorRule = config.customRule || DEFAULT_CUSTOM_RULE;
 
   const updateField = <K extends keyof BotConfig>(key: K, value: BotConfig[K]) => {
@@ -970,6 +990,141 @@ const ConfigFields: React.FC<ConfigFieldsProps> = ({ config, onChange, language,
             />
           </div>
         </div>
+
+        {/* Daily Profit Target (ON/OFF + $ or % -> No Trade when target reached) */}
+        {(() => {
+          const targetUnit: DailyTargetUnit = config.dailyTargetUnit === 'PCT' ? 'PCT' : 'USD';
+          const effectiveTargetUsd = resolveDailyTargetUsd(config, accountBalance);
+          const targetHit =
+            Boolean(config.dailyTargetEnabled) &&
+            effectiveTargetUsd > 0 &&
+            dailyRealizedPnl >= effectiveTargetUsd;
+          const formattedTargetUsd = Number.isInteger(effectiveTargetUsd)
+            ? effectiveTargetUsd.toFixed(0)
+            : effectiveTargetUsd.toFixed(2);
+
+          return (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50/70 dark:bg-[#0B0F17]/70 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Target className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    {t(language, 'dailyTargetTitle')}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="inline-flex rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
+                    {(['USD', 'PCT'] as DailyTargetUnit[]).map((unit) => (
+                      <button
+                        key={unit}
+                        type="button"
+                        onClick={() => updateField('dailyTargetUnit', unit)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono-num font-semibold transition-colors cursor-pointer ${
+                          targetUnit === unit
+                            ? 'bg-emerald-500 text-white'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {unit === 'USD' ? '$' : '%'}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => updateField('dailyTargetEnabled', !Boolean(config.dailyTargetEnabled))}
+                    className={`px-2.5 py-0.5 rounded text-[11px] font-mono-num font-semibold transition-colors cursor-pointer ${
+                      config.dailyTargetEnabled
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                        : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-transparent'
+                    }`}
+                  >
+                    {config.dailyTargetEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 items-end">
+                <div>
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    {targetUnit === 'PCT'
+                      ? t(language, 'dailyTargetPctLabel')
+                      : t(language, 'dailyTargetUsdLabel')}
+                  </label>
+                  {targetUnit === 'PCT' ? (
+                    <input
+                      type="number"
+                      min="0.1"
+                      max="1000"
+                      step="0.5"
+                      disabled={!config.dailyTargetEnabled}
+                      value={config.dailyTargetPct ?? 5}
+                      onChange={(e) =>
+                        updateField(
+                          'dailyTargetPct',
+                          Math.max(0.1, Math.min(1000, Number(e.target.value) || 5))
+                        )
+                      }
+                      className={`${inputBase} ${!config.dailyTargetEnabled ? 'opacity-55' : ''}`}
+                    />
+                  ) : (
+                    <input
+                      type="number"
+                      min="1"
+                      max="10000000"
+                      step="5"
+                      disabled={!config.dailyTargetEnabled}
+                      value={config.dailyTargetUsd ?? 50}
+                      onChange={(e) =>
+                        updateField('dailyTargetUsd', Math.max(1, Number(e.target.value) || 50))
+                      }
+                      className={`${inputBase} ${!config.dailyTargetEnabled ? 'opacity-55' : ''}`}
+                    />
+                  )}
+                </div>
+
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 px-2.5 py-1.5">
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                    {t(language, 'dailyTargetTodayLabel')}
+                  </div>
+                  <div
+                    className={`text-xs font-mono-num font-semibold ${
+                      dailyRealizedPnl >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-500'
+                    }`}
+                  >
+                    {dailyRealizedPnl >= 0
+                      ? `+$${dailyRealizedPnl.toFixed(2)}`
+                      : `-$${Math.abs(dailyRealizedPnl).toFixed(2)}`}
+                    {config.dailyTargetEnabled && (
+                      <span className="text-slate-400 font-normal">
+                        {' '}
+                        / ${formattedTargetUsd}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {targetUnit === 'PCT' && (
+                <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
+                  {Number(config.dailyTargetPct ?? 5)}% {language === 'id' ? 'dari saldo' : 'of balance'} ($
+                  {accountBalance.toFixed(2)}) = <strong className="text-slate-700 dark:text-slate-200">${effectiveTargetUsd.toFixed(2)}</strong>
+                </div>
+              )}
+
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                {targetHit ? (
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                    {t(language, 'dailyTargetReachedStatus')}
+                  </span>
+                ) : (
+                  t(language, 'dailyTargetNoTradeHint')
+                )}
+              </p>
+            </div>
+          );
+        })()}
       </section>
     </div>
   );
@@ -984,6 +1139,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   onCloseCreator,
   expandedBotId,
   onExpandBot,
+  onOpenBotProfile,
   onLaunchDraftBot,
   onUpdateActiveBotConfig,
   onStopBot,
@@ -997,6 +1153,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   openPositions,
   closedTrades,
   candles,
+  dailyRealizedPnl,
+  accountBalance,
 }) => {
   const quota = PLAN_QUOTAS[planId];
   const runningBots = activeBots.filter((b) => b.running);
@@ -1045,7 +1203,14 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           </div>
         </div>
 
-        <ConfigFields config={draftConfig} onChange={onChangeDraft} language={language} candles={candles} />
+        <ConfigFields
+          config={draftConfig}
+          onChange={onChangeDraft}
+          language={language}
+          candles={candles}
+          dailyRealizedPnl={dailyRealizedPnl}
+          accountBalance={accountBalance}
+        />
 
         <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F] space-y-2.5">
           <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
@@ -1196,6 +1361,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 onChange={(next) => onUpdateActiveBotConfig(bot.id, next)}
                 language={language}
                 candles={candles}
+                dailyRealizedPnl={dailyRealizedPnl}
+                accountBalance={accountBalance}
               />
 
               <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F]">
@@ -1211,33 +1378,127 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           );
         }
 
+        // Build mini cumulative profit curve points for sparkline preview
+        const sortedClosed = [...botClosedTrades].sort((a, b) => a.closedAt - b.closedAt);
+        const sparkVals: number[] = [0];
+        let accPnl = 0;
+        for (const tr of sortedClosed) {
+          accPnl = Number((accPnl + tr.pnl).toFixed(2));
+          sparkVals.push(accPnl);
+        }
+        if (botOpenCount > 0 || sparkVals.length === 1) {
+          sparkVals.push(totalBotProfit);
+        }
+        const sMin = Math.min(0, ...sparkVals);
+        const sMax = Math.max(0, ...sparkVals);
+        const sRange = sMax - sMin || 1;
+        const sparkPath = sparkVals
+          .map((v, i) => {
+            const x = sparkVals.length <= 1 ? 100 : (i / (sparkVals.length - 1)) * 200;
+            const y = 38 - ((v - sMin) / sRange) * 32;
+            return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
+          })
+          .join(' ');
+        const sparkColor = totalBotProfit >= 0 ? '#9381FF' : '#FB7185';
+
         return (
           <div
             key={bot.id}
             className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden"
           >
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-              <div>
-                <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-slate-100">
-                  {t(language, 'activeBotSummary')}
+              <div className="min-w-0">
+                <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
+                  {bot.config.name || `${t(language, 'activeBotSummary')} #${idx + 1}`}
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {bot.config.botType} · {bot.config.symbol} ·{' '}
-                  <span
-                    className={
-                      protection.isLocked
-                        ? 'text-amber-600 dark:text-amber-400 font-medium'
-                        : 'text-emerald-600 dark:text-emerald-400 font-medium'
-                    }
-                  >
-                    {protection.isLocked ? t(language, 'botPaused') : t(language, 'botRunning')}
-                  </span>
+                  {(() => {
+                    const botEffectiveUsd = resolveDailyTargetUsd(bot.config, accountBalance);
+                    const botTargetHit =
+                      Boolean(bot.config.dailyTargetEnabled) &&
+                      botEffectiveUsd > 0 &&
+                      dailyRealizedPnl >= botEffectiveUsd;
+                    return (
+                      <span
+                        className={
+                          botTargetHit
+                            ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                            : protection.isLocked
+                              ? 'text-amber-600 dark:text-amber-400 font-medium'
+                              : 'text-emerald-600 dark:text-emerald-400 font-medium'
+                        }
+                      >
+                        {botTargetHit
+                          ? t(language, 'dailyTargetReachedStatus')
+                          : protection.isLocked
+                            ? t(language, 'botPaused')
+                            : t(language, 'botRunning')}
+                      </span>
+                    );
+                  })()}
                 </p>
               </div>
-              <span className="font-mono-num text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              <span className="font-mono-num text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
                 #{idx + 1}
               </span>
             </div>
+
+            {/* Interactive Kinerja Bot Sparkline Card -> Opens Bot Profile Overview */}
+            <button
+              type="button"
+              onClick={() => onOpenBotProfile(bot.id, 'overview')}
+              className="mx-4 mt-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] hover:border-[#9381FF]/60 p-3 text-left transition-colors cursor-pointer group"
+            >
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  <TrendingUp className="w-3.5 h-3.5 text-[#9381FF]" />
+                  <span>{language === 'id' ? 'Grafik Kinerja Bot' : 'Bot Performance Chart'}</span>
+                </div>
+                <div className="flex items-center gap-1 text-[11px] font-medium text-[#9381FF]">
+                  <span>{language === 'id' ? 'Ikhtisar' : 'Overview'}</span>
+                  <ChevronRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                </div>
+              </div>
+              <div className="flex items-end justify-between gap-3">
+                <div>
+                  <div
+                    className={`font-mono-num font-bold text-base ${
+                      totalBotProfit >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-500'
+                    }`}
+                  >
+                    {totalBotProfit >= 0
+                      ? `+$${totalBotProfit.toFixed(2)}`
+                      : `-$${Math.abs(totalBotProfit).toFixed(2)}`}
+                  </div>
+                  <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
+                    {botClosedTrades.length + botOpenCount}{' '}
+                    {language === 'id' ? 'perdagangan' : 'trades'}
+                  </div>
+                </div>
+                <svg viewBox="0 0 200 44" className="w-36 h-11 shrink-0 overflow-visible">
+                  <line
+                    x1="0"
+                    y1="22"
+                    x2="200"
+                    y2="22"
+                    stroke="rgba(148,163,184,0.2)"
+                    strokeDasharray="2 3"
+                    strokeWidth="1"
+                  />
+                  <path
+                    d={sparkPath}
+                    fill="none"
+                    stroke={sparkColor}
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </div>
+            </button>
 
             <div className="p-4 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               <div className="py-2 flex items-center justify-between gap-2">
@@ -1300,6 +1561,47 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                   {totalBotProfit >= 0 ? `+$${totalBotProfit.toFixed(2)}` : `-$${Math.abs(totalBotProfit).toFixed(2)}`}
                 </span>
               </div>
+              <div className="py-2 flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                  <Target className="w-3 h-3 text-emerald-500" />
+                  <span>{t(language, 'dailyTargetTitle')}</span>
+                </span>
+                <div className="flex items-center gap-2">
+                  {(() => {
+                    const botEffectiveUsd = resolveDailyTargetUsd(bot.config, accountBalance);
+                    const formattedUsd = Number.isInteger(botEffectiveUsd)
+                      ? botEffectiveUsd.toFixed(0)
+                      : botEffectiveUsd.toFixed(2);
+                    const targetLabel =
+                      bot.config.dailyTargetUnit === 'PCT'
+                        ? `${Number(bot.config.dailyTargetPct ?? 5)}% ($${formattedUsd})`
+                        : `$${formattedUsd}`;
+                    return (
+                      <span className="font-mono-num text-[11px] text-slate-700 dark:text-slate-200">
+                        {bot.config.dailyTargetEnabled
+                          ? `${dailyRealizedPnl >= 0 ? `+$${dailyRealizedPnl.toFixed(2)}` : `-$${Math.abs(dailyRealizedPnl).toFixed(2)}`} / ${targetLabel}`
+                          : targetLabel}
+                      </span>
+                    );
+                  })()}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateActiveBotConfig(bot.id, {
+                        ...bot.config,
+                        dailyTargetEnabled: !Boolean(bot.config.dailyTargetEnabled),
+                      })
+                    }
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono-num font-semibold transition-colors cursor-pointer ${
+                      bot.config.dailyTargetEnabled
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                        : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {bot.config.dailyTargetEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              </div>
               {bot.config.botType === 'GRID' &&
                 candles.length >= 30 &&
                 (() => {
@@ -1337,8 +1639,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
             <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F] grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => onExpandBot(bot.id)}
-                className="py-2 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                onClick={() => onOpenBotProfile(bot.id, 'details')}
+                className="py-2 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
                 <span>{t(language, 'botDetailsBtn')}</span>
@@ -1346,7 +1648,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
 
               <button
                 onClick={() => onStopBot(bot.id)}
-                className="py-2 px-3 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium text-xs flex items-center justify-center gap-1.5 transition-colors"
+                className="py-2 px-3 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
                 <span>{t(language, 'stopBot')}</span>

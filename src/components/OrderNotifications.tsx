@@ -1,6 +1,11 @@
 import React from 'react';
 import { CheckCircle2, TrendingDown, TrendingUp, X, ShieldAlert } from 'lucide-react';
-import { getSymbolMeta, type ClosedTrade, type Language } from '../types/trading';
+import {
+  getSymbolMeta,
+  type ClosedTrade,
+  type Language,
+  type OrderSoundPreset,
+} from '../types/trading';
 
 export interface OrderNotificationItem {
   id: string;
@@ -8,20 +13,98 @@ export interface OrderNotificationItem {
   createdAt: number;
 }
 
-export function playOrderCloseChime(isProfit: boolean): void {
+export interface SoundPresetOption {
+  id: Exclude<OrderSoundPreset, 'custom_file'>;
+  labelId: string;
+  labelEn: string;
+  descId: string;
+  descEn: string;
+}
+
+export const SOUND_PRESET_OPTIONS: SoundPresetOption[] = [
+  {
+    id: 'chime',
+    labelId: 'Chime Klasik',
+    labelEn: 'Classic Chime',
+    descId: 'Dua nada naik jernih (D5 → A5)',
+    descEn: 'Clean ascending two-note chime',
+  },
+  {
+    id: 'cash_register',
+    labelId: 'Koin Profit (Cha-Ching)',
+    labelEn: 'Profit Coin (Cha-Ching)',
+    descId: 'Denting koin metalik cerah saat TP',
+    descEn: 'Bright metallic cash-register ring',
+  },
+  {
+    id: 'crystal_bell',
+    labelId: 'Lonceng Kristal',
+    labelEn: 'Crystal Bell',
+    descId: 'Harmoni lonceng bening berresonansi',
+    descEn: 'Crisp resonant crystal bell chord',
+  },
+  {
+    id: 'victory_fanfare',
+    labelId: 'Fanfare Kemenangan',
+    labelEn: 'Victory Arpeggio',
+    descId: 'Arpeggio 4 nada naik penuh semangat',
+    descEn: 'Upbeat 4-note ascending arpeggio',
+  },
+  {
+    id: 'digital_ping',
+    labelId: 'Sonar Terminal',
+    labelEn: 'Terminal Sonar',
+    descId: 'Ping ganda modern ringkas & tegas',
+    descEn: 'Crisp dual modern terminal ping',
+  },
+  {
+    id: 'soft_harp',
+    labelId: 'Harpa Lembut',
+    labelEn: 'Soft Harp',
+    descId: 'Petikan nada hangat yang nyaman',
+    descEn: 'Warm gentle harp-like chord swell',
+  },
+];
+
+export function playOrderCloseChime(
+  isProfit: boolean,
+  preset: OrderSoundPreset = 'chime',
+  customAudioDataUrl?: string | null
+): void {
+  if (isProfit && preset === 'custom_file' && customAudioDataUrl) {
+    try {
+      const audio = new Audio(customAudioDataUrl);
+      audio.volume = 0.85;
+      void audio.play().catch(() => {
+        playOrderCloseChime(true, 'chime');
+      });
+      return;
+    } catch {
+      // Fallback to built-in Web Audio preset below
+    }
+  }
+
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
 
-    const playTone = (freq: number, startOffset: number, duration: number, type: OscillatorType) => {
+    const playTone = (
+      freq: number,
+      startOffset: number,
+      duration: number,
+      type: OscillatorType,
+      peakGain = 0.08
+    ) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = type;
       osc.frequency.setValueAtTime(freq, now + startOffset);
       gain.gain.setValueAtTime(0.001, now + startOffset);
-      gain.gain.exponentialRampToValueAtTime(0.08, now + startOffset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffset + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + duration);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -29,17 +112,48 @@ export function playOrderCloseChime(isProfit: boolean): void {
       osc.stop(now + startOffset + duration + 0.02);
     };
 
-    if (isProfit) {
-      playTone(587.33, 0, 0.14, 'sine'); // D5
-      playTone(880.0, 0.11, 0.24, 'sine'); // A5
-    } else {
+    if (!isProfit) {
       playTone(329.63, 0, 0.16, 'triangle'); // E4
       playTone(246.94, 0.14, 0.24, 'triangle'); // B3
+    } else {
+      switch (preset) {
+        case 'cash_register':
+          playTone(1318.51, 0, 0.11, 'triangle', 0.09); // E6
+          playTone(1975.53, 0.08, 0.16, 'sine', 0.09); // B6
+          playTone(2637.02, 0.15, 0.34, 'sine', 0.075); // E7 shimmer
+          break;
+        case 'crystal_bell':
+          playTone(1046.5, 0, 0.28, 'sine', 0.075); // C6
+          playTone(1567.98, 0.06, 0.3, 'sine', 0.065); // G6
+          playTone(2093.0, 0.12, 0.38, 'triangle', 0.045); // C7
+          break;
+        case 'victory_fanfare':
+          playTone(523.25, 0, 0.11, 'triangle', 0.08); // C5
+          playTone(659.25, 0.09, 0.11, 'triangle', 0.08); // E5
+          playTone(783.99, 0.18, 0.12, 'triangle', 0.085); // G5
+          playTone(1046.5, 0.27, 0.34, 'sine', 0.09); // C6
+          break;
+        case 'digital_ping':
+          playTone(880.0, 0, 0.1, 'sine', 0.085); // A5
+          playTone(1108.73, 0.11, 0.2, 'sine', 0.085); // C#6
+          break;
+        case 'soft_harp':
+          playTone(349.23, 0, 0.26, 'sine', 0.06); // F4
+          playTone(440.0, 0.07, 0.26, 'sine', 0.06); // A4
+          playTone(523.25, 0.14, 0.28, 'sine', 0.065); // C5
+          playTone(698.46, 0.21, 0.36, 'sine', 0.07); // F5
+          break;
+        case 'chime':
+        default:
+          playTone(587.33, 0, 0.14, 'sine'); // D5
+          playTone(880.0, 0.11, 0.24, 'sine'); // A5
+          break;
+      }
     }
 
     setTimeout(() => {
       void ctx.close().catch(() => {});
-    }, 800);
+    }, 1000);
   } catch {
     // Ignore audio context autoplay restriction
   }

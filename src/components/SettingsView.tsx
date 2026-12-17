@@ -1,8 +1,34 @@
-import React from 'react';
-import { Sun, Moon, LogIn, LogOut, ShieldCheck, Globe, CreditCard, Bell, Volume2 } from 'lucide-react';
-import { type Language, type ThemeMode, type PlanId, type BillingCycle } from '../types/trading';
+import React, { useRef, useState } from 'react';
+import {
+  Sun,
+  Moon,
+  LogIn,
+  LogOut,
+  ShieldCheck,
+  Globe,
+  CreditCard,
+  Bell,
+  Volume2,
+  Music2,
+  Play,
+  Upload,
+  Trash2,
+  Check,
+  Download,
+  FileSpreadsheet,
+} from 'lucide-react';
+import {
+  getSymbolMeta,
+  type Language,
+  type ThemeMode,
+  type PlanId,
+  type BillingCycle,
+  type OrderSoundPreset,
+  type ClosedTrade,
+} from '../types/trading';
 import { t } from '../i18n/translations';
 import { PWAInstallButton } from './PWAInstallButton';
+import { SOUND_PRESET_OPTIONS } from './OrderNotifications';
 
 interface SettingsViewProps {
   theme: ThemeMode;
@@ -19,8 +45,25 @@ interface SettingsViewProps {
   onOpenPlansModal: () => void;
   orderSoundEnabled: boolean;
   onToggleOrderSound: () => void;
+  orderSoundPreset: OrderSoundPreset;
+  onSelectOrderSoundPreset: (preset: OrderSoundPreset) => void;
+  onPreviewOrderSound: (preset: OrderSoundPreset) => void;
+  hasCustomTpAudio: boolean;
+  customTpAudioName: string | null;
+  onUploadCustomTpAudio: (dataUrl: string, fileName: string) => void;
+  onClearCustomTpAudio: () => void;
   browserNotifEnabled: boolean;
   onToggleBrowserNotif: () => void;
+  closedTrades: ClosedTrade[];
+  onNotify?: (msg: string) => void;
+}
+
+function escapeCsvCell(val: string | number | undefined): string {
+  const str = val === undefined || val === null ? '' : String(val);
+  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -35,17 +78,136 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenPlansModal,
   orderSoundEnabled,
   onToggleOrderSound,
+  orderSoundPreset,
+  onSelectOrderSoundPreset,
+  onPreviewOrderSound,
+  hasCustomTpAudio,
+  customTpAudioName,
+  onUploadCustomTpAudio,
+  onClearCustomTpAudio,
   browserNotifEnabled,
   onToggleBrowserNotif,
+  closedTrades,
+  onNotify,
 }) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [exportSymbolFilter, setExportSymbolFilter] = useState<string>('ALL');
+  const isId = language === 'id';
+
+  const uniqueClosedSymbols = Array.from(new Set(closedTrades.map((tr) => tr.symbol))).sort();
+  const filteredClosedTrades =
+    exportSymbolFilter === 'ALL'
+      ? closedTrades
+      : closedTrades.filter((tr) => tr.symbol === exportSymbolFilter);
+  const exportTotalPnl = filteredClosedTrades.reduce((sum, tr) => sum + tr.pnl, 0);
+  const exportWinCount = filteredClosedTrades.filter((tr) => tr.pnl > 0).length;
+  const exportWinRate =
+    filteredClosedTrades.length > 0
+      ? (exportWinCount / filteredClosedTrades.length) * 100
+      : 0;
+
+  const handleExportClosedTradesCsv = () => {
+    if (filteredClosedTrades.length === 0) return;
+
+    const headers = [
+      'ID',
+      'Bot ID',
+      'Symbol',
+      'Side',
+      'Lot',
+      'Entry Price',
+      'Exit Price',
+      'Net PnL (USD)',
+      'Grid Level',
+      'Opened At',
+      'Closed At',
+      'Reason',
+    ];
+
+    const rows = filteredClosedTrades
+      .slice()
+      .sort((a, b) => b.closedAt - a.closedAt)
+      .map((tr) => {
+        const dec = getSymbolMeta(tr.symbol).decimals;
+        return [
+          tr.id,
+          tr.botId || '',
+          tr.symbol,
+          tr.side,
+          tr.lot.toFixed(2),
+          tr.entryPrice.toFixed(dec),
+          tr.exitPrice.toFixed(dec),
+          tr.pnl.toFixed(2),
+          `L${tr.gridLevel}`,
+          new Date(tr.openedAt).toISOString(),
+          new Date(tr.closedAt).toISOString(),
+          tr.reason,
+        ]
+          .map(escapeCsvCell)
+          .join(',');
+      });
+
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const symSlug = exportSymbolFilter === 'ALL' ? 'all' : exportSymbolFilter.toLowerCase();
+    link.href = url;
+    link.download = `miratrade-closed-trades-${symSlug}-${dateStamp}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    onNotify?.(
+      isId
+        ? `Berhasil mengekspor ${filteredClosedTrades.length} riwayat trading ke CSV.`
+        : `Exported ${filteredClosedTrades.length} closed trades to CSV.`
+    );
+  };
+
+  const handleAudioFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadError(null);
+
+    if (!file.type.startsWith('audio/')) {
+      setUploadError(
+        isId ? 'Pilih file audio yang valid (MP3, WAV, OGG, M4A).' : 'Please select a valid audio file.'
+      );
+      return;
+    }
+    if (file.size > 512 * 1024) {
+      setUploadError(
+        isId
+          ? 'Ukuran file maksimal 512 KB agar tersimpan ringan di perangkat.'
+          : 'Maximum audio file size is 512 KB.'
+      );
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onUploadCustomTpAudio(reader.result, file.name);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   return (
     <div className="space-y-4 pb-20">
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4">
         <h1 className="font-display font-bold text-base text-slate-900 dark:text-white">
-          {language === 'id' ? 'Pengaturan' : 'Settings'}
+          {isId ? 'Pengaturan' : 'Settings'}
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          {language === 'id' ? 'Sesuaikan akun, tema, bahasa, dan paket Anda' : 'Manage account, theme, language and plan'}
+          {isId
+            ? 'Sesuaikan akun, tema, bahasa, suara notifikasi, dan paket Anda'
+            : 'Manage account, theme, language, notification audio, and plan'}
         </p>
       </div>
 
@@ -58,10 +220,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <div>
               <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-                {user?.displayName || user?.email || (language === 'id' ? 'Tamu (Lokal)' : 'Guest Mode')}
+                {user?.displayName || user?.email || (isId ? 'Tamu (Lokal)' : 'Guest Mode')}
               </div>
               <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
-                {user ? (language === 'id' ? 'Terhubung ke Cloud Firestore' : 'Cloud Synced') : (language === 'id' ? 'Penyimpanan lokal perangkat' : 'Local device storage')}
+                {user
+                  ? isId
+                    ? 'Terhubung ke Cloud Firestore'
+                    : 'Cloud Synced'
+                  : isId
+                    ? 'Penyimpanan lokal perangkat'
+                    : 'Local device storage'}
               </div>
             </div>
           </div>
@@ -71,7 +239,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={onSignOut}
-            className="w-full py-2 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center justify-center gap-2 transition-colors"
+            className="w-full py-2 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
             <span>{t(language, 'signOut')}</span>
@@ -80,7 +248,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={onSignIn}
-            className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+            className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <LogIn className="w-4 h-4" />
             <span>{t(language, 'signInGoogle')}</span>
@@ -91,20 +259,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Preferences Section */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
         <h2 className="font-display font-semibold text-xs text-slate-400 uppercase tracking-wider">
-          {language === 'id' ? 'Preferensi Tampilan' : 'Preferences'}
+          {isId ? 'Preferensi Tampilan' : 'Preferences'}
         </h2>
 
         <div className="flex items-center justify-between py-1">
           <div className="flex items-center gap-2.5">
-            {theme === 'dark' ? <Moon className="w-4 h-4 text-emerald-400" /> : <Sun className="w-4 h-4 text-amber-500" />}
+            {theme === 'dark' ? (
+              <Moon className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <Sun className="w-4 h-4 text-amber-500" />
+            )}
             <span className="text-xs text-slate-800 dark:text-slate-200 font-medium">
-              {language === 'id' ? 'Mode Gelap / Terang' : 'Dark / Light Theme'}
+              {isId ? 'Mode Gelap / Terang' : 'Dark / Light Theme'}
             </span>
           </div>
           <button
             type="button"
             onClick={onToggleTheme}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200"
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
           >
             {theme === 'dark' ? 'Dark' : 'Light'}
           </button>
@@ -114,40 +286,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex items-center gap-2.5">
             <Globe className="w-4 h-4 text-sky-500" />
             <span className="text-xs text-slate-800 dark:text-slate-200 font-medium">
-              {language === 'id' ? 'Bahasa (Language)' : 'Language'}
+              {isId ? 'Bahasa (Language)' : 'Language'}
             </span>
           </div>
           <button
             type="button"
             onClick={onToggleLanguage}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono-num font-semibold text-slate-800 dark:text-slate-200"
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono-num font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
           >
-            {language === 'id' ? 'Bahasa Indonesia (ID)' : 'English (EN)'}
-          </button>
-        </div>
-
-        <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <Volume2 className="w-4 h-4 text-emerald-500" />
-            <div>
-              <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
-                {language === 'id' ? 'Suara Tutup Order' : 'Order Close Sound'}
-              </div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                {language === 'id' ? 'Bunyi nada saat TP/SL atau close posisi' : 'Audio chime on TP/SL or manual close'}
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onToggleOrderSound}
-            className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
-              orderSoundEnabled
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-            }`}
-          >
-            {orderSoundEnabled ? (language === 'id' ? 'Aktif' : 'On') : (language === 'id' ? 'Mati' : 'Off')}
+            {isId ? 'Bahasa Indonesia (ID)' : 'English (EN)'}
           </button>
         </div>
 
@@ -156,23 +303,292 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <Bell className="w-4 h-4 text-amber-500" />
             <div>
               <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
-                {language === 'id' ? 'Notifikasi Browser / HP' : 'Device Push Notifications'}
+                {isId ? 'Notifikasi Browser / HP' : 'Device Push Notifications'}
               </div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                {language === 'id' ? 'Peringatan tutup order saat app diminimize' : 'System alert when order closes in background'}
+                {isId
+                  ? 'Peringatan tutup order saat app diminimize'
+                  : 'System alert when order closes in background'}
               </div>
             </div>
           </div>
           <button
             type="button"
             onClick={onToggleBrowserNotif}
-            className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+            className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
               browserNotifEnabled
                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                 : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
             }`}
           >
-            {browserNotifEnabled ? (language === 'id' ? 'Aktif' : 'On') : (language === 'id' ? 'Aktifkan' : 'Enable')}
+            {browserNotifEnabled ? (isId ? 'Aktif' : 'On') : isId ? 'Aktifkan' : 'Enable'}
+          </button>
+        </div>
+      </div>
+
+      {/* Custom Take Profit Notification Sound Settings Panel */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-500 shrink-0">
+              <Music2 className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                {isId ? 'Suara Kustom Take Profit' : 'Custom Take Profit Sound'}
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isId
+                  ? 'Pilih jenis audio notifikasi saat posisi Take Profit (TP) tercapai'
+                  : 'Choose the notification audio chime played when Take Profit hits'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleOrderSound}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors shrink-0 cursor-pointer ${
+              orderSoundEnabled
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <Volume2 className="w-3.5 h-3.5" />
+            <span>{orderSoundEnabled ? (isId ? 'Aktif' : 'On') : isId ? 'Mati' : 'Off'}</span>
+          </button>
+        </div>
+
+        {/* Built-in Audio Presets Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {SOUND_PRESET_OPTIONS.map((opt) => {
+            const selected = orderSoundPreset === opt.id;
+            return (
+              <div
+                key={opt.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => onSelectOrderSoundPreset(opt.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectOrderSoundPreset(opt.id);
+                  }
+                }}
+                className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  selected
+                    ? 'border-emerald-500/50 bg-emerald-500/10'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B0F17]/70 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    {selected && <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
+                    <span
+                      className={`text-xs font-semibold truncate ${
+                        selected
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : 'text-slate-800 dark:text-slate-100'
+                      }`}
+                    >
+                      {isId ? opt.labelId : opt.labelEn}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                    {isId ? opt.descId : opt.descEn}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPreviewOrderSound(opt.id);
+                  }}
+                  title={isId ? 'Putar contoh suara' : 'Preview sound'}
+                  aria-label={`${isId ? 'Putar' : 'Play'} ${isId ? opt.labelId : opt.labelEn}`}
+                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors shrink-0 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Optional Custom Audio File Upload */}
+        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="audio/*"
+            onChange={handleAudioFileChange}
+            className="hidden"
+          />
+
+          {hasCustomTpAudio ? (
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => onSelectOrderSoundPreset('custom_file')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectOrderSoundPreset('custom_file');
+                }
+              }}
+              className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                orderSoundPreset === 'custom_file'
+                  ? 'border-emerald-500/50 bg-emerald-500/10'
+                  : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B0F17]/70'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  {orderSoundPreset === 'custom_file' && (
+                    <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  )}
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    {isId ? 'Audio Kustom' : 'Custom Audio'}: {customTpAudioName || 'custom-tp-sound'}
+                  </span>
+                </div>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {isId ? 'Diputar otomatis saat Take Profit tercapai' : 'Played automatically when TP is hit'}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPreviewOrderSound('custom_file');
+                  }}
+                  aria-label={isId ? 'Putar audio kustom' : 'Preview custom audio'}
+                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClearCustomTpAudio();
+                  }}
+                  aria-label={isId ? 'Hapus audio kustom' : 'Remove custom audio'}
+                  className="p-2 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="w-full py-2 px-3 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500/50 bg-slate-50/70 dark:bg-[#0B0F17]/70 text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-emerald-500" />
+              <span>
+                {isId
+                  ? 'Unggah File Audio Sendiri (MP3 / WAV, maks 512 KB)'
+                  : 'Upload Custom Audio File (MP3 / WAV, max 512 KB)'}
+              </span>
+            </button>
+          )}
+
+          {uploadError && (
+            <p className="text-[11px] text-rose-500">{uploadError}</p>
+          )}
+        </div>
+      </div>
+
+      {/* Export Closed Trades CSV Panel */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-500 shrink-0">
+              <FileSpreadsheet className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                {isId ? 'Ekspor Riwayat Trading (CSV)' : 'Export Closed Trades (CSV)'}
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isId
+                  ? 'Unduh seluruh riwayat posisi tertutup (Closed Trades) untuk audit & Excel'
+                  : 'Download closed trade history as an Excel-ready CSV file'}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-2.5">
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              {isId ? 'Total Order' : 'Trades'}
+            </div>
+            <div className="font-mono-num font-bold text-sm text-slate-900 dark:text-white mt-0.5">
+              {filteredClosedTrades.length}
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-2.5">
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              {isId ? 'Net P&L' : 'Net P&L'}
+            </div>
+            <div
+              className={`font-mono-num font-bold text-sm mt-0.5 ${
+                exportTotalPnl >= 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-500'
+              }`}
+            >
+              {exportTotalPnl >= 0
+                ? `+$${exportTotalPnl.toFixed(2)}`
+                : `-$${Math.abs(exportTotalPnl).toFixed(2)}`}
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-2.5">
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">Win Rate</div>
+            <div className="font-mono-num font-bold text-sm text-slate-900 dark:text-white mt-0.5">
+              {exportWinRate.toFixed(0)}%
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <select
+            value={exportSymbolFilter}
+            onChange={(e) => setExportSymbolFilter(e.target.value)}
+            aria-label={isId ? 'Filter instrumen ekspor CSV' : 'CSV export instrument filter'}
+            className="sm:w-44 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] text-xs font-mono-num font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+          >
+            <option value="ALL">
+              {isId ? 'Semua Instrumen' : 'All Instruments'} ({closedTrades.length})
+            </option>
+            {uniqueClosedSymbols.map((sym) => (
+              <option key={sym} value={sym}>
+                {sym} ({closedTrades.filter((tr) => tr.symbol === sym).length})
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            disabled={filteredClosedTrades.length === 0}
+            onClick={handleExportClosedTradesCsv}
+            className="flex-1 py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
+          >
+            <Download className="w-4 h-4" />
+            <span>
+              {filteredClosedTrades.length === 0
+                ? isId
+                  ? 'Belum Ada Closed Trades'
+                  : 'No Closed Trades Yet'
+                : isId
+                  ? `Ekspor CSV (${filteredClosedTrades.length} Order)`
+                  : `Export CSV (${filteredClosedTrades.length} Trades)`}
+            </span>
           </button>
         </div>
       </div>
@@ -180,7 +596,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Plan & Subscription Card */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
         <h2 className="font-display font-semibold text-xs text-slate-400 uppercase tracking-wider">
-          {language === 'id' ? 'Paket Langganan' : 'Subscription Plan'}
+          {isId ? 'Paket Langganan' : 'Subscription Plan'}
         </h2>
         <div className="flex items-center justify-between">
           <div>
@@ -188,13 +604,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {planId} Plan
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {language === 'id' ? 'Kelola kuota bot & akun' : 'Manage bots & accounts quota'}
+              {isId ? 'Kelola kuota bot & akun' : 'Manage bots & accounts quota'}
             </div>
           </div>
           <button
             type="button"
             onClick={onOpenPlansModal}
-            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center gap-1.5 transition-colors"
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <CreditCard className="w-3.5 h-3.5" />
             <span>{t(language, 'upgradeNowBtn')}</span>
@@ -212,7 +628,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <span>MiraTrade AI SaaS v2.5 (Exness MT5 Cloud)</span>
         </div>
         <p>
-          {language === 'id'
+          {isId
             ? 'Sistem perlindungan cerdas, anti lonjakan berita, dan eksekusi MT5 Exness aktif.'
             : 'Smart protection system, news blackout filter, and Exness MT5 execution active.'}
         </p>

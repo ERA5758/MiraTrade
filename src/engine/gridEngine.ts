@@ -65,18 +65,57 @@ export function getPresetOverrides(mode: StrategyMode, symbol: BotConfig['symbol
   }
 }
 
+export function resolveDailyTargetUsd(config: BotConfig, accountBalance: number = 10000): number {
+  if (config.dailyTargetUnit === 'PCT') {
+    const pct = Math.max(0.1, Math.min(1000, Number(config.dailyTargetPct ?? 5)));
+    const bal = Math.max(1, Number(accountBalance || 10000));
+    return Number(((bal * pct) / 100).toFixed(2));
+  }
+  return Number(Math.max(1, Number(config.dailyTargetUsd ?? 50)).toFixed(2));
+}
+
+export function doesNewsAffectSymbol(symbol: string, currency: string): boolean {
+  const sym = symbol.trim().toUpperCase();
+  const cur = currency.trim().toUpperCase();
+  if (!cur || cur === 'ALL' || cur === 'GLOBAL' || cur === 'USD') {
+    return true;
+  }
+  if (sym.includes(cur)) return true;
+  if (sym === 'GER40' && cur === 'EUR') return true;
+  if (sym === 'UK100' && cur === 'GBP') return true;
+  if (sym === 'JP225' && cur === 'JPY') return true;
+  if ((sym === 'USOIL' || sym === 'UKOIL') && cur === 'CAD') return true;
+  return false;
+}
+
 export function evaluateSmartProtection(
   config: BotConfig,
   nowMs: number,
   spreadPoints: number,
   dailyDrawdownPct: number,
-  newsEvents: NewsEvent[]
+  newsEvents: NewsEvent[],
+  dailyRealizedPnl: number = 0,
+  accountBalance: number = 10000
 ): ProtectionStatus {
   // Real-account hard drawdown guard always takes top priority
   if (dailyDrawdownPct >= config.maxDailyDrawdownPct) {
     return {
       isLocked: true,
       reasonCode: 'DAILY_DRAWDOWN_LIMIT',
+    };
+  }
+
+  // Daily profit target lock ("No Trade" once target realized profit is reached)
+  const targetUsd = resolveDailyTargetUsd(config, accountBalance);
+  if (config.dailyTargetEnabled && targetUsd > 0 && dailyRealizedPnl >= targetUsd) {
+    const pctVal = Math.max(0.1, Number(config.dailyTargetPct ?? 5));
+    return {
+      isLocked: true,
+      reasonCode: 'DAILY_PROFIT_TARGET',
+      activeEventTitle:
+        config.dailyTargetUnit === 'PCT'
+          ? `Target ${pctVal}% (+$${targetUsd.toFixed(2)})`
+          : `Target +$${targetUsd.toFixed(2)}`,
     };
   }
 
@@ -92,6 +131,9 @@ export function evaluateSmartProtection(
   }
 
   for (const ev of newsEvents) {
+    if (ev.impact !== 'NO_TRADE_WINDOW' && !doesNewsAffectSymbol(config.symbol, ev.currency)) {
+      continue;
+    }
     const diffMin = (ev.timestamp - nowMs) / 60_000;
     if (ev.impact === 'HIGH' && config.highImpactEnabled) {
       // Lock if within [beforeMin before event, afterMin after event]
@@ -99,7 +141,7 @@ export function evaluateSmartProtection(
         return {
           isLocked: true,
           reasonCode: 'HIGH_IMPACT_NEWS',
-          activeEventTitle: ev.title,
+          activeEventTitle: `${ev.currency} · ${ev.title}`,
           unlockAt: ev.timestamp + config.highImpactAfterMin * 60_000,
         };
       }
@@ -109,7 +151,7 @@ export function evaluateSmartProtection(
         return {
           isLocked: true,
           reasonCode: 'MEDIUM_IMPACT_NEWS',
-          activeEventTitle: ev.title,
+          activeEventTitle: `${ev.currency} · ${ev.title}`,
           unlockAt: ev.timestamp + config.medImpactAfterMin * 60_000,
         };
       }

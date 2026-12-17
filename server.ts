@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -418,58 +419,225 @@ app.get('/api/market/quotes', async (req, res) => {
   res.json({ quotes, serverTime: now });
 });
 
-// Endpoint: Upcoming Economic News Calendar & No-Trading Windows
-app.get('/api/news/calendar', (_req, res) => {
-  const now = Date.now();
-  const min = 60_000;
-  const events = [
-    {
-      id: 'news-cpi',
-      title: 'US Core CPI (m/m)',
-      currency: 'USD',
-      impact: 'HIGH',
-      timestamp: now + 38 * min,
-      forecast: '0.3%',
-      previous: '0.3%',
-    },
-    {
-      id: 'news-jobless',
-      title: 'US Initial Jobless Claims',
-      currency: 'USD',
-      impact: 'MEDIUM',
-      timestamp: now + 18 * min,
-      forecast: '220K',
-      previous: '224K',
-    },
-    {
-      id: 'news-rollover',
-      title: 'Exness Daily Rollover & Low Liquidity Window',
-      currency: 'USD',
+interface ServerCalendarEvent {
+  id: string;
+  title: string;
+  currency: string;
+  impact: 'HIGH' | 'MEDIUM' | 'NO_TRADE_WINDOW';
+  timestamp: number;
+  forecast?: string;
+  previous?: string;
+  source: 'faireconomy_live' | 'market_schedule';
+}
+
+const CALENDAR_CACHE_TTL_MS = 20 * 60_000;
+const CALENDAR_RETRY_BACKOFF_MS = 10 * 60_000;
+let liveCalendarCache: {
+  events: ServerCalendarEvent[];
+  fetchedAt: number;
+  retryAfter: number;
+  source: 'faireconomy_live' | 'market_schedule';
+} = {
+  events: [],
+  fetchedAt: 0,
+  retryAfter: 0,
+  source: 'market_schedule',
+};
+let calendarFetchInFlight: Promise<ServerCalendarEvent[]> | null = null;
+
+function getNyRolloverWindows(nowMs: number): ServerCalendarEvent[] {
+  const results: ServerCalendarEvent[] = [];
+  const nyPartsFmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'short',
+    hour: '2-digit',
+    hourCycle: 'h23',
+  });
+
+  const baseDay = new Date(nowMs);
+  baseDay.setUTCHours(0, 0, 0, 0);
+
+  for (let offset = -1; offset <= 2; offset++) {
+    const dayStartMs = baseDay.getTime() + offset * 86_400_000;
+    // NY 17:00 falls at either 21:00 UTC (EDT) or 22:00 UTC (EST)
+    let rolloverTs: number | null = null;
+    let nyWeekday = '';
+
+    for (const utcHour of [21, 22]) {
+      const candidate = dayStartMs + utcHour * 3_600_000;
+      const parts = nyPartsFmt.formatToParts(new Date(candidate));
+      const hourPart = parts.find((p) => p.type === 'hour')?.value;
+      const weekdayPart = parts.find((p) => p.type === 'weekday')?.value || '';
+      if (hourPart === '17') {
+        rolloverTs = candidate;
+        nyWeekday = weekdayPart;
+        break;
+      }
+    }
+
+    if (!rolloverTs || nyWeekday === 'Sat') continue;
+    if (rolloverTs < nowMs - 60 * 60_000 || rolloverTs > nowMs + 48 * 60 * 60_000) continue;
+
+    const title =
+      nyWeekday === 'Fri'
+        ? 'FX/Gold Weekly Market Close (NY 17:00 ET)'
+        : nyWeekday === 'Sun'
+          ? 'FX/Gold Weekly Market Open (NY 17:00 ET)'
+          : 'Exness Daily Rollover & Spread Window (NY 17:00 ET)';
+
+    results.push({
+      id: `rollover-${rolloverTs}`,
+      title,
+      currency: 'ALL',
       impact: 'NO_TRADE_WINDOW',
-      timestamp: now + 95 * min,
+      timestamp: rolloverTs,
       forecast: 'Spread Widening',
       previous: 'Normal',
-    },
-    {
-      id: 'news-fomc',
-      title: 'FOMC Monetary Policy Statement',
-      currency: 'USD',
-      impact: 'HIGH',
-      timestamp: now + 185 * min,
-      forecast: '4.50%',
-      previous: '4.50%',
-    },
-    {
-      id: 'news-ecb',
-      title: 'EUR Lagarde Monetary Remarks',
-      currency: 'EUR',
-      impact: 'MEDIUM',
-      timestamp: now + 140 * min,
-      forecast: '-',
-      previous: '-',
-    },
-  ];
-  res.json({ events, serverTime: now });
+      source: 'market_schedule',
+    });
+  }
+
+  return results;
+}
+
+async function fetchLiveEconomicCalendar(): Promise<ServerCalendarEvent[]> {
+  const now = Date.now();
+  if (
+    liveCalendarCache.events.length > 0 &&
+    now - liveCalendarCache.fetchedAt < CALENDAR_CACHE_TTL_MS
+  ) {
+    return liveCalendarCache.events;
+  }
+  if (now < liveCalendarCache.retryAfter) {
+    return liveCalendarCache.events;
+  }
+  if (calendarFetchInFlight) {
+    return calendarFetchInFlight;
+  }
+
+  calendarFetchInFlight = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const res = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', {
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'MiraTradeAI/1.0',
+        },
+      });
+      clearTimeout(timer);
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok || !ct.includes('application/json')) {
+        liveCalendarCache.retryAfter = Date.now() + CALENDAR_RETRY_BACKOFF_MS;
+        return liveCalendarCache.events;
+      }
+
+      const raw = (await res.json()) as Array<{
+        title?: unknown;
+        country?: unknown;
+        date?: unknown;
+        impact?: unknown;
+        forecast?: unknown;
+        previous?: unknown;
+      }>;
+      if (!Array.isArray(raw)) {
+        liveCalendarCache.retryAfter = Date.now() + CALENDAR_RETRY_BACKOFF_MS;
+        return liveCalendarCache.events;
+      }
+
+      const parsed: ServerCalendarEvent[] = [];
+      for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const rawImpact = String(item.impact || '').trim().toLowerCase();
+        const impact: ServerCalendarEvent['impact'] | null =
+          rawImpact === 'high'
+            ? 'HIGH'
+            : rawImpact === 'medium'
+              ? 'MEDIUM'
+              : rawImpact === 'holiday'
+                ? 'NO_TRADE_WINDOW'
+                : null;
+        if (!impact) continue;
+
+        const ts = Date.parse(String(item.date || ''));
+        if (!Number.isFinite(ts)) continue;
+
+        const title = String(item.title || '').trim().slice(0, 120);
+        if (!title) continue;
+        const currency =
+          String(item.country || 'ALL')
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '')
+            .slice(0, 10) || 'ALL';
+        const forecast = String(item.forecast || '').trim().slice(0, 32);
+        const previous = String(item.previous || '').trim().slice(0, 32);
+        const slug = title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '')
+          .slice(0, 28);
+
+        parsed.push({
+          id: `ff-${currency.toLowerCase()}-${ts}-${slug || 'ev'}`,
+          title,
+          currency,
+          impact,
+          timestamp: ts,
+          ...(forecast ? { forecast } : {}),
+          ...(previous ? { previous } : {}),
+          source: 'faireconomy_live',
+        });
+      }
+
+      liveCalendarCache = {
+        events: parsed,
+        fetchedAt: Date.now(),
+        retryAfter: 0,
+        source: 'faireconomy_live',
+      };
+      return parsed;
+    } catch {
+      clearTimeout(timer);
+      liveCalendarCache.retryAfter = Date.now() + CALENDAR_RETRY_BACKOFF_MS;
+      return liveCalendarCache.events;
+    } finally {
+      calendarFetchInFlight = null;
+    }
+  })();
+
+  return calendarFetchInFlight;
+}
+
+// Endpoint: Live Upcoming Economic News Calendar & Real NY Rollover No-Trading Windows
+app.get('/api/news/calendar', async (_req, res) => {
+  const now = Date.now();
+  const minWindow = now - 60 * 60_000;
+  const maxWindow = now + 72 * 60 * 60_000;
+
+  const liveEvents = await fetchLiveEconomicCalendar();
+  const rolloverWindows = getNyRolloverWindows(now);
+
+  const combined = [...liveEvents, ...rolloverWindows].filter(
+    (ev) => ev.timestamp >= minWindow && ev.timestamp <= maxWindow
+  );
+
+  const dedupedMap = new Map<string, ServerCalendarEvent>();
+  for (const ev of combined) {
+    if (!dedupedMap.has(ev.id)) {
+      dedupedMap.set(ev.id, ev);
+    }
+  }
+
+  const events = Array.from(dedupedMap.values()).sort((a, b) => a.timestamp - b.timestamp);
+
+  res.json({
+    events,
+    serverTime: now,
+    source: liveCalendarCache.events.length > 0 ? 'faireconomy_live' : 'market_schedule',
+    lastSyncedAt: liveCalendarCache.fetchedAt || now,
+  });
 });
 
 // Endpoint: Gemini AI Real-Time Market & Grid Strategy Analysis
@@ -1478,8 +1646,42 @@ app.post('/api/exness/disconnect', async (req, res) => {
 
 async function startServer() {
   const httpServer = createServer(app);
+  const distPath = path.join(__dirname, 'dist');
+  const devDistPath = path.join(__dirname, 'dev-dist');
 
   if (process.env.NODE_ENV !== 'production') {
+    app.get('/sw.js', (_req, res, next) => {
+      const candidate = fs.existsSync(path.join(devDistPath, 'sw.js'))
+        ? path.join(devDistPath, 'sw.js')
+        : path.join(distPath, 'sw.js');
+      if (!fs.existsSync(candidate)) return next();
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Service-Worker-Allowed', '/');
+      return res.sendFile(candidate);
+    });
+
+    app.get('/workbox-:hash.js', (req, res, next) => {
+      const hash = String(req.params.hash || '');
+      if (!/^[a-zA-Z0-9_-]{4,32}$/.test(hash)) return next();
+      const filename = `workbox-${hash}.js`;
+      const devFile = path.join(devDistPath, filename);
+      const distFile = path.join(distPath, filename);
+      const target = fs.existsSync(devFile) ? devFile : fs.existsSync(distFile) ? distFile : null;
+      if (!target) return next();
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      return res.sendFile(target);
+    });
+
+    app.get('/manifest.json', (_req, res, next) => {
+      const distManifest = path.join(distPath, 'manifest.webmanifest');
+      if (!fs.existsSync(distManifest)) {
+        return res.redirect('/manifest.webmanifest');
+      }
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      return res.sendFile(distManifest);
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
@@ -1493,7 +1695,19 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(__dirname, 'dist');
+    app.get('/sw.js', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Service-Worker-Allowed', '/');
+      return res.sendFile(path.join(distPath, 'sw.js'));
+    });
+
+    app.get(['/manifest.webmanifest', '/manifest.json'], (_req, res) => {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.sendFile(path.join(distPath, 'manifest.webmanifest'));
+    });
+
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

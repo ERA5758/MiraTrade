@@ -1,6 +1,15 @@
 export type Language = 'id' | 'en';
 export type ThemeMode = 'dark' | 'light';
 export type ExecutionMode = 'demo' | 'exness_bridge';
+export type DailyTargetUnit = 'USD' | 'PCT';
+export type OrderSoundPreset =
+  | 'chime'
+  | 'cash_register'
+  | 'crystal_bell'
+  | 'victory_fanfare'
+  | 'digital_ping'
+  | 'soft_harp'
+  | 'custom_file';
 
 export type SymbolCode = string;
 
@@ -72,6 +81,10 @@ export interface BotConfig {
   noTradingAfterMin: number; // Default 30
   maxDailyDrawdownPct: number; // Real-account guard e.g., 5%
   maxSpreadPoints: number; // Spread spike guard e.g., 45
+  dailyTargetEnabled?: boolean; // Optional toggle: pause new entries once daily profit target is met
+  dailyTargetUnit?: DailyTargetUnit; // 'USD' ($) or 'PCT' (% of balance)
+  dailyTargetUsd?: number; // Target daily realized profit in USD
+  dailyTargetPct?: number; // Target daily realized profit in % of account balance
 }
 
 export interface Candle {
@@ -97,11 +110,12 @@ export interface MarketQuote {
 export interface NewsEvent {
   id: string;
   title: string;
-  currency: 'USD' | 'EUR' | 'GBP' | 'JPY' | 'CRYPTO';
+  currency: string;
   impact: 'HIGH' | 'MEDIUM' | 'NO_TRADE_WINDOW';
   timestamp: number; // unix ms
   forecast?: string;
   previous?: string;
+  source?: 'faireconomy_live' | 'market_schedule' | 'manual_test';
 }
 
 export interface ProtectionStatus {
@@ -113,6 +127,7 @@ export interface ProtectionStatus {
     | 'NO_TRADING_WINDOW'
     | 'SPREAD_SPIKE'
     | 'DAILY_DRAWDOWN_LIMIT'
+    | 'DAILY_PROFIT_TARGET'
     | 'EQUITY_STOP';
   activeEventTitle?: string;
   unlockAt?: number; // unix ms
@@ -204,6 +219,7 @@ export interface RiskLogEntry {
     | 'NO_TRADE_WINDOW'
     | 'DYNAMIC_GRID_SHIFT'
     | 'DRAWDOWN_GUARD'
+    | 'DAILY_TARGET_REACHED'
     | 'SPREAD_GUARD'
     | 'BOT_START'
     | 'BOT_STOP';
@@ -902,4 +918,8 @@ export const DEFAULT_BOT_CONFIG: BotConfig = {
   noTradingAfterMin: 30,
   maxDailyDrawdownPct: 5.0,
   maxSpreadPoints: 45,
+  dailyTargetEnabled: false,
+  dailyTargetUnit: 'USD',
+  dailyTargetUsd: 50,
+  dailyTargetPct: 5,
 };

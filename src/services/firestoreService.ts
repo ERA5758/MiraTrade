@@ -138,6 +138,10 @@ export async function saveBotConfigToCloud(config: BotConfig): Promise<void> {
       noTradingAfterMin: Math.max(0, Math.min(240, Math.round(config.noTradingAfterMin))),
       maxDailyDrawdownPct: Math.max(0.5, Math.min(100, Number(config.maxDailyDrawdownPct))),
       maxSpreadPoints: Math.max(1, Math.min(5000, Number(config.maxSpreadPoints))),
+      dailyTargetEnabled: Boolean(config.dailyTargetEnabled),
+      dailyTargetUnit: config.dailyTargetUnit === 'PCT' ? 'PCT' : 'USD',
+      dailyTargetUsd: Math.max(1, Math.min(10_000_000, Number(config.dailyTargetUsd) || 50)),
+      dailyTargetPct: Math.max(0.1, Math.min(1000, Number(config.dailyTargetPct) || 5)),
       customRuleJson,
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -195,6 +199,10 @@ export async function loadBotConfigsFromCloud(uid: string): Promise<BotConfig[]>
         noTradingAfterMin: Number(d.noTradingAfterMin),
         maxDailyDrawdownPct: Number(d.maxDailyDrawdownPct),
         maxSpreadPoints: Number(d.maxSpreadPoints),
+        dailyTargetEnabled: Boolean(d.dailyTargetEnabled),
+        dailyTargetUnit: d.dailyTargetUnit === 'PCT' ? 'PCT' : 'USD',
+        dailyTargetUsd: Number(d.dailyTargetUsd ?? 50),
+        dailyTargetPct: Number(d.dailyTargetPct ?? 5),
       } as BotConfig;
     });
   } catch (error) {
@@ -424,6 +432,10 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
       noTradingAfterMin: Math.max(0, Math.min(240, Math.round(Number(cfg.noTradingAfterMin) || 0))),
       maxDailyDrawdownPct: Math.max(0.5, Math.min(100, Number(cfg.maxDailyDrawdownPct) || 5)),
       maxSpreadPoints: Math.max(1, Math.min(5000, Number(cfg.maxSpreadPoints) || 50)),
+      dailyTargetEnabled: Boolean(cfg.dailyTargetEnabled),
+      dailyTargetUnit: cfg.dailyTargetUnit === 'PCT' ? 'PCT' : 'USD',
+      dailyTargetUsd: Math.max(1, Math.min(10_000_000, Number(cfg.dailyTargetUsd) || 50)),
+      dailyTargetPct: Math.max(0.1, Math.min(1000, Number(cfg.dailyTargetPct) || 5)),
       customFastIndicator: String(rule.fastIndicator || 'EMA').slice(0, 24),
       customFastPeriod: Math.max(1, Math.min(500, Math.round(Number(rule.fastPeriod) || 9))),
       customSlowIndicator: String(rule.slowIndicator || 'EMA').slice(0, 24),
@@ -496,6 +508,10 @@ export async function loadActiveBotsFromCloud(uid: string): Promise<ActiveBot[]>
           noTradingAfterMin: Number(d.noTradingAfterMin),
           maxDailyDrawdownPct: Number(d.maxDailyDrawdownPct),
           maxSpreadPoints: Number(d.maxSpreadPoints),
+          dailyTargetEnabled: Boolean(d.dailyTargetEnabled),
+          dailyTargetUnit: d.dailyTargetUnit === 'PCT' ? 'PCT' : 'USD',
+          dailyTargetUsd: Number(d.dailyTargetUsd ?? 50),
+          dailyTargetPct: Number(d.dailyTargetPct ?? 5),
         },
       };
     });

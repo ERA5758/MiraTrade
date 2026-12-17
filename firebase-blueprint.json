@@ -146,6 +146,19 @@
         "maxSpreadPoints": {
           "type": "number"
         },
+        "dailyTargetEnabled": {
+          "type": "boolean"
+        },
+        "dailyTargetUnit": {
+          "type": "string",
+          "enum": ["USD", "PCT"]
+        },
+        "dailyTargetUsd": {
+          "type": "number"
+        },
+        "dailyTargetPct": {
+          "type": "number"
+        },
         "customRuleJson": {
           "type": "string",
           "maxLength": 800
@@ -280,7 +293,7 @@
         },
         "eventType": {
           "type": "string",
-          "enum": ["NEWS_PAUSE", "NO_TRADE_WINDOW", "DYNAMIC_GRID_SHIFT", "DRAWDOWN_GUARD", "SPREAD_GUARD", "BOT_START", "BOT_STOP"]
+          "enum": ["NEWS_PAUSE", "NO_TRADE_WINDOW", "DYNAMIC_GRID_SHIFT", "DRAWDOWN_GUARD", "DAILY_TARGET_REACHED", "SPREAD_GUARD", "BOT_START", "BOT_STOP"]
         },
         "severity": {
           "type": "string",
@@ -429,6 +442,19 @@
           "type": "number"
         },
         "maxSpreadPoints": {
+          "type": "number"
+        },
+        "dailyTargetEnabled": {
+          "type": "boolean"
+        },
+        "dailyTargetUnit": {
+          "type": "string",
+          "enum": ["USD", "PCT"]
+        },
+        "dailyTargetUsd": {
+          "type": "number"
+        },
+        "dailyTargetPct": {
           "type": "number"
         },
         "customFastIndicator": {

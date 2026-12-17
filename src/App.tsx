@@ -57,6 +57,7 @@ import {
   type MarketQuote,
   type NewsEvent,
   type OpenPosition,
+  type OrderSoundPreset,
   type PlanId,
   type RiskLogEntry,
   type ThemeMode,
@@ -67,6 +68,7 @@ import {
   calculatePositionPnl,
   computeProjectedGridLevels,
   evaluateSmartProtection,
+  resolveDailyTargetUsd,
 } from './engine/gridEngine';
 import {
   computeTechnicalSnapshot,
@@ -91,6 +93,7 @@ import { BacktestView } from './components/BacktestView';
 import { ExnessRiskView } from './components/ExnessRiskView';
 import { UsagePlanView } from './components/UsagePlanView';
 import { SettingsView } from './components/SettingsView';
+import { BotProfileView } from './components/BotProfileView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SplashScreen } from './components/SplashScreen';
@@ -150,6 +153,8 @@ export default function App() {
   });
   const [showBotCreator, setShowBotCreator] = useState<boolean>(false);
   const [expandedBotId, setExpandedBotId] = useState<string | null>(null);
+  const [profileBotId, setProfileBotId] = useState<string | null>(null);
+  const [profileInitialTab, setProfileInitialTab] = useState<'overview' | 'details'>('overview');
   const [showSymbolPicker, setShowSymbolPicker] = useState<boolean>(false);
 
   // Live Market Data
@@ -251,6 +256,26 @@ export default function App() {
     const saved = localStorage.getItem('miratrade_order_sound');
     return saved !== '0';
   });
+  const [orderSoundPreset, setOrderSoundPreset] = useState<OrderSoundPreset>(() => {
+    const saved = localStorage.getItem('miratrade_order_sound_preset');
+    if (
+      saved === 'cash_register' ||
+      saved === 'crystal_bell' ||
+      saved === 'victory_fanfare' ||
+      saved === 'digital_ping' ||
+      saved === 'soft_harp' ||
+      saved === 'custom_file'
+    ) {
+      return saved;
+    }
+    return 'chime';
+  });
+  const [customTpAudioData, setCustomTpAudioData] = useState<string | null>(() => {
+    return localStorage.getItem('miratrade_custom_tp_audio');
+  });
+  const [customTpAudioName, setCustomTpAudioName] = useState<string | null>(() => {
+    return localStorage.getItem('miratrade_custom_tp_audio_name');
+  });
   const [browserNotifEnabled, setBrowserNotifEnabled] = useState<boolean>(() => {
     const saved = localStorage.getItem('miratrade_browser_notif');
     if (typeof window !== 'undefined' && 'Notification' in window) {
@@ -284,15 +309,20 @@ export default function App() {
         }, 5500);
       }
 
+      const hasTakeProfit = trades.some((tr) => tr.reason === 'TP_HIT');
       const netPnl = trades.reduce((acc, tr) => acc + tr.pnl, 0);
       if (orderSoundEnabled) {
-        playOrderCloseChime(netPnl >= 0);
+        playOrderCloseChime(
+          hasTakeProfit || netPnl >= 0,
+          orderSoundPreset,
+          customTpAudioData
+        );
       }
       if (browserNotifEnabled) {
         void dispatchSystemOrderNotification(trades, language);
       }
     },
-    [browserNotifEnabled, language, orderSoundEnabled]
+    [browserNotifEnabled, customTpAudioData, language, orderSoundEnabled, orderSoundPreset]
   );
 
   // Apply Dark/Light, Language & Usage State to <html> / localStorage
@@ -589,9 +619,10 @@ export default function App() {
       {
         id: 'sim-nfp',
         title: 'USD Non-Farm Payrolls (Simulated Test)',
-        currency: 'USD' as const,
+        currency: 'USD',
         impact: 'HIGH' as const,
         timestamp: Date.now() + 3 * 60_000, // 3 mins away -> triggers 10m/40m lock
+        source: 'manual_test' as const,
       },
       ...newsEvents,
     ];
@@ -613,6 +644,22 @@ export default function App() {
       ? Number(((Math.abs(floatingPnl) / baseBalance) * 100).toFixed(2))
       : 0;
 
+  const dailyRealizedPnl = useMemo(() => {
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const todayStartMs = startOfDay.getTime();
+    const sum = closedTrades.reduce(
+      (acc, tr) => (tr.closedAt >= todayStartMs ? acc + tr.pnl : acc),
+      0
+    );
+    return Number(sum.toFixed(2));
+  }, [closedTrades]);
+
+  const effectiveDailyTargetUsd = useMemo(
+    () => resolveDailyTargetUsd(config, baseBalance),
+    [baseBalance, config]
+  );
+
   // Smart Protection Evaluation
   const protection = useMemo(
     () =>
@@ -621,9 +668,11 @@ export default function App() {
         Date.now(),
         currentSpread,
         dailyDrawdownPct,
-        effectiveNewsEvents
+        effectiveNewsEvents,
+        dailyRealizedPnl,
+        baseBalance
       ),
-    [config, currentSpread, dailyDrawdownPct, effectiveNewsEvents]
+    [baseBalance, config, currentSpread, dailyDrawdownPct, dailyRealizedPnl, effectiveNewsEvents]
   );
 
   const runningBots = useMemo(() => activeBots.filter((b) => b.running), [activeBots]);
@@ -694,20 +743,27 @@ export default function App() {
   const prevLockRef = useRef<boolean>(false);
   useEffect(() => {
     if (protection.isLocked && !prevLockRef.current && anyBotRunning) {
+      if (protection.reasonCode === 'DAILY_PROFIT_TARGET') {
+        showToast(t(language, 'dailyTargetReachedStatus'));
+      }
       void appendRiskLog(
-        protection.reasonCode === 'DAILY_DRAWDOWN_LIMIT'
-          ? 'DRAWDOWN_GUARD'
-          : protection.reasonCode === 'SPREAD_SPIKE'
-            ? 'SPREAD_GUARD'
-            : protection.reasonCode === 'NO_TRADING_WINDOW'
-              ? 'NO_TRADE_WINDOW'
-              : 'NEWS_PAUSE',
-        'WARNING',
-        `${t(language, 'protectionLocked')} (${protection.reasonCode}${protection.activeEventTitle ? `: ${protection.activeEventTitle}` : ''})`
+        protection.reasonCode === 'DAILY_PROFIT_TARGET'
+          ? 'DAILY_TARGET_REACHED'
+          : protection.reasonCode === 'DAILY_DRAWDOWN_LIMIT'
+            ? 'DRAWDOWN_GUARD'
+            : protection.reasonCode === 'SPREAD_SPIKE'
+              ? 'SPREAD_GUARD'
+              : protection.reasonCode === 'NO_TRADING_WINDOW'
+                ? 'NO_TRADE_WINDOW'
+                : 'NEWS_PAUSE',
+        protection.reasonCode === 'DAILY_PROFIT_TARGET' ? 'INFO' : 'WARNING',
+        protection.reasonCode === 'DAILY_PROFIT_TARGET'
+          ? `${t(language, 'dailyTargetReachedStatus')} (+$${dailyRealizedPnl.toFixed(2)})`
+          : `${t(language, 'protectionLocked')} (${protection.reasonCode}${protection.activeEventTitle ? `: ${protection.activeEventTitle}` : ''})`
       );
     }
     prevLockRef.current = protection.isLocked;
-  }, [anyBotRunning, appendRiskLog, language, protection]);
+  }, [anyBotRunning, appendRiskLog, dailyRealizedPnl, language, protection, showToast]);
 
   // Mark-to-market update & TP hit evaluation without side-effects inside state updaters
   useEffect(() => {
@@ -838,7 +894,9 @@ export default function App() {
         now,
         symSpread,
         dailyDrawdownPct,
-        effectiveNewsEvents
+        effectiveNewsEvents,
+        dailyRealizedPnl,
+        baseBalance
       );
       if (botProtection.isLocked) continue;
 
@@ -1087,11 +1145,13 @@ export default function App() {
     }
   }, [
     activeMode,
+    baseBalance,
     brokerProfile.connected,
     candles,
     config.symbol,
     currentMid,
     dailyDrawdownPct,
+    dailyRealizedPnl,
     effectiveNewsEvents,
     openPositions,
     quotes,
@@ -1270,6 +1330,40 @@ export default function App() {
     setConfig(nextCfg);
   };
 
+  const handleToggleDailyTarget = () => {
+    const nextEnabled = !Boolean(config.dailyTargetEnabled);
+    const targetUnit = config.dailyTargetUnit === 'PCT' ? 'PCT' : 'USD';
+    const targetAmt = Number(config.dailyTargetUsd ?? 50);
+    const targetPct = Number(config.dailyTargetPct ?? 5);
+    const resolvedUsd = resolveDailyTargetUsd(config, baseBalance);
+    setConfig((prev) => ({ ...prev, dailyTargetEnabled: nextEnabled }));
+    setActiveBots((prev) =>
+      prev.map((b) => {
+        const updated: ActiveBot = {
+          ...b,
+          config: {
+            ...b.config,
+            dailyTargetEnabled: nextEnabled,
+            dailyTargetUnit: b.config.dailyTargetUnit ?? targetUnit,
+            dailyTargetUsd: b.config.dailyTargetUsd ?? targetAmt,
+            dailyTargetPct: b.config.dailyTargetPct ?? targetPct,
+          },
+        };
+        if (user) void saveActiveBotToCloud(updated);
+        return updated;
+      })
+    );
+    showToast(
+      `${t(language, 'dailyTargetTitle')}: ${
+        nextEnabled
+          ? targetUnit === 'PCT'
+            ? `ON (${targetPct}% / $${resolvedUsd.toFixed(0)})`
+            : `ON ($${resolvedUsd.toFixed(0)})`
+          : 'OFF'
+      }`
+    );
+  };
+
   const handleClosePosition = (posId: string) => {
     const target = openPositions.find((p) => p.id === posId);
     if (!target) return;
@@ -1432,7 +1526,61 @@ export default function App() {
     const next = !orderSoundEnabled;
     setOrderSoundEnabled(next);
     localStorage.setItem('miratrade_order_sound', next ? '1' : '0');
-    if (next) playOrderCloseChime(true);
+    if (next) {
+      playOrderCloseChime(true, orderSoundPreset, customTpAudioData);
+    }
+  };
+
+  const handleSelectOrderSoundPreset = (preset: OrderSoundPreset) => {
+    setOrderSoundPreset(preset);
+    localStorage.setItem('miratrade_order_sound_preset', preset);
+    if (!orderSoundEnabled) {
+      setOrderSoundEnabled(true);
+      localStorage.setItem('miratrade_order_sound', '1');
+    }
+    playOrderCloseChime(true, preset, customTpAudioData);
+  };
+
+  const handlePreviewOrderSound = (preset: OrderSoundPreset) => {
+    playOrderCloseChime(true, preset, customTpAudioData);
+  };
+
+  const handleUploadCustomTpAudio = (dataUrl: string, fileName: string) => {
+    try {
+      localStorage.setItem('miratrade_custom_tp_audio', dataUrl);
+      localStorage.setItem('miratrade_custom_tp_audio_name', fileName);
+      localStorage.setItem('miratrade_order_sound_preset', 'custom_file');
+      setCustomTpAudioData(dataUrl);
+      setCustomTpAudioName(fileName);
+      setOrderSoundPreset('custom_file');
+      if (!orderSoundEnabled) {
+        setOrderSoundEnabled(true);
+        localStorage.setItem('miratrade_order_sound', '1');
+      }
+      playOrderCloseChime(true, 'custom_file', dataUrl);
+      showToast(
+        language === 'id'
+          ? `Audio TP kustom aktif: ${fileName}`
+          : `Custom TP audio active: ${fileName}`
+      );
+    } catch {
+      showToast(
+        language === 'id'
+          ? 'Gagal menyimpan file audio (penyimpanan penuh).'
+          : 'Failed to save audio file (storage full).'
+      );
+    }
+  };
+
+  const handleClearCustomTpAudio = () => {
+    localStorage.removeItem('miratrade_custom_tp_audio');
+    localStorage.removeItem('miratrade_custom_tp_audio_name');
+    setCustomTpAudioData(null);
+    setCustomTpAudioName(null);
+    if (orderSoundPreset === 'custom_file') {
+      setOrderSoundPreset('chime');
+      localStorage.setItem('miratrade_order_sound_preset', 'chime');
+    }
   };
 
   const handleToggleBrowserNotif = async () => {
@@ -1961,6 +2109,13 @@ export default function App() {
                   newsEvents={effectiveNewsEvents}
                   simulatedNewsActive={simulatedNewsActive}
                   onToggleSimNews={() => setSimulatedNewsActive((v) => !v)}
+                  dailyTargetEnabled={Boolean(config.dailyTargetEnabled)}
+                  dailyTargetUnit={config.dailyTargetUnit === 'PCT' ? 'PCT' : 'USD'}
+                  dailyTargetUsd={Number(config.dailyTargetUsd ?? 50)}
+                  dailyTargetPct={Number(config.dailyTargetPct ?? 5)}
+                  effectiveDailyTargetUsd={effectiveDailyTargetUsd}
+                  dailyRealizedPnl={dailyRealizedPnl}
+                  onToggleDailyTarget={handleToggleDailyTarget}
                   language={language}
                 />
 
@@ -2012,6 +2167,10 @@ export default function App() {
                   onCloseCreator={() => setShowBotCreator(false)}
                   expandedBotId={expandedBotId}
                   onExpandBot={setExpandedBotId}
+                  onOpenBotProfile={(botId, tab = 'overview') => {
+                    setProfileBotId(botId);
+                    setProfileInitialTab(tab);
+                  }}
                   onLaunchDraftBot={handleLaunchDraftBot}
                   onUpdateActiveBotConfig={handleUpdateActiveBotConfig}
                   onStopBot={handleStopBot}
@@ -2025,6 +2184,8 @@ export default function App() {
                   openPositions={openPositions}
                   closedTrades={closedTrades}
                   candles={candles}
+                  dailyRealizedPnl={dailyRealizedPnl}
+                  accountBalance={baseBalance}
                 />
               </div>
               </div>
@@ -2158,14 +2319,62 @@ export default function App() {
               onOpenPlansModal={() => setActiveTab('plans')}
               orderSoundEnabled={orderSoundEnabled}
               onToggleOrderSound={handleToggleOrderSound}
+              orderSoundPreset={orderSoundPreset}
+              onSelectOrderSoundPreset={handleSelectOrderSoundPreset}
+              onPreviewOrderSound={handlePreviewOrderSound}
+              hasCustomTpAudio={Boolean(customTpAudioData)}
+              customTpAudioName={customTpAudioName}
+              onUploadCustomTpAudio={handleUploadCustomTpAudio}
+              onClearCustomTpAudio={handleClearCustomTpAudio}
               browserNotifEnabled={browserNotifEnabled}
               onToggleBrowserNotif={() => {
                 void handleToggleBrowserNotif();
               }}
+              closedTrades={closedTrades}
+              onNotify={showToast}
             />
           )}
         </main>
       </div>
+
+      {/* Bot Profile Performance & Details Modal */}
+      {(() => {
+        const idx = profileBotId ? runningBots.findIndex((b) => b.id === profileBotId) : -1;
+        const targetBot = idx >= 0 ? runningBots[idx] : null;
+        if (!targetBot) return null;
+        const symCandles = candlesBySymbolRef.current[targetBot.config.symbol] || candles;
+        const botQuoteMid =
+          quotes[targetBot.config.symbol]?.mid ??
+          symCandles[symCandles.length - 1]?.close ??
+          getSymbolMeta(targetBot.config.symbol).basePrice;
+        return (
+          <BotProfileView
+            bot={targetBot}
+            botIndex={idx}
+            initialTab={profileInitialTab}
+            openPositions={openPositions}
+            closedTrades={closedTrades}
+            candles={symCandles}
+            currentMid={botQuoteMid}
+            baseBalance={baseBalance}
+            dailyRealizedPnl={dailyRealizedPnl}
+            protection={protection}
+            savingCloud={savingCloud}
+            theme={theme}
+            language={language}
+            onClose={() => setProfileBotId(null)}
+            onOpenChart={(sym) => {
+              setConfig((prev) => ({ ...prev, symbol: sym }));
+              setActiveTab('terminal');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onUpdateConfig={handleUpdateActiveBotConfig}
+            onSaveToCloud={handleSaveConfigToCloud}
+            onStopBot={handleStopBot}
+            onClosePosition={handleClosePosition}
+          />
+        );
+      })()}
 
       {/* Real-time Order Close Notifications Stack */}
       <OrderNotifications

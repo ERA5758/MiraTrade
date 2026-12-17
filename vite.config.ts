@@ -27,12 +27,17 @@ export default defineConfig(() => {
           short_name: 'MiraTrade',
           description:
             'Demo dulu, paham dulu, baru real. Terminal trading AI Grid & Indikator Kustom dengan proteksi berita dan integrasi Exness.',
+          lang: 'id',
+          dir: 'ltr',
           theme_color: '#090512',
           background_color: '#090512',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
           orientation: 'portrait',
           start_url: '/',
           scope: '/',
+          categories: ['finance', 'productivity', 'utilities'],
+          prefer_related_applications: false,
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -53,11 +58,38 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          screenshots: [
+            {
+              src: '/assets/aistudio/Splash_MiraTrade_aeac276a.png',
+              sizes: '1080x1920',
+              type: 'image/png',
+              form_factor: 'narrow',
+              label: 'MiraTrade AI Grid Autotrade & Exness Terminal',
+            },
+          ],
+          shortcuts: [
+            {
+              name: 'Terminal Bot',
+              short_name: 'Terminal',
+              description: 'Buka kontrol bot dan chart trading real-time',
+              url: '/',
+              icons: [
+                {
+                  src: '/pwa-192x192.png',
+                  sizes: '192x192',
+                  type: 'image/png',
+                },
+              ],
+            },
+          ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /^\/\.well-known\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

@@ -388,15 +388,136 @@ export async function fetchMarketQuotesResilient(extraSymbols: string[] = []): P
   });
 }
 
-let cachedFallbackNewsAnchor = 0;
-let cachedFallbackEvents: NewsEvent[] = [];
+const CLIENT_CALENDAR_CACHE_MS = 60_000;
+const DIRECT_FF_STORAGE_KEY = 'miratrade_ff_calendar_cache_v1';
+const DIRECT_FF_TTL_MS = 30 * 60_000;
+
+let lastClientCalendarFetch = 0;
+let lastClientCalendarEvents: NewsEvent[] = [];
+
+function getNyRolloverWindowsClient(nowMs: number): NewsEvent[] {
+  const results: NewsEvent[] = [];
+  const nyPartsFmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'short',
+    hour: '2-digit',
+    hourCycle: 'h23',
+  });
+
+  const baseDay = new Date(nowMs);
+  baseDay.setUTCHours(0, 0, 0, 0);
+
+  for (let offset = -1; offset <= 2; offset++) {
+    const dayStartMs = baseDay.getTime() + offset * 86_400_000;
+    let rolloverTs: number | null = null;
+    let nyWeekday = '';
+
+    for (const utcHour of [21, 22]) {
+      const candidate = dayStartMs + utcHour * 3_600_000;
+      const parts = nyPartsFmt.formatToParts(new Date(candidate));
+      const hourPart = parts.find((p) => p.type === 'hour')?.value;
+      const weekdayPart = parts.find((p) => p.type === 'weekday')?.value || '';
+      if (hourPart === '17') {
+        rolloverTs = candidate;
+        nyWeekday = weekdayPart;
+        break;
+      }
+    }
+
+    if (!rolloverTs || nyWeekday === 'Sat') continue;
+    if (rolloverTs < nowMs - 60 * 60_000 || rolloverTs > nowMs + 48 * 60 * 60_000) continue;
+
+    const title =
+      nyWeekday === 'Fri'
+        ? 'FX/Gold Weekly Market Close (NY 17:00 ET)'
+        : nyWeekday === 'Sun'
+          ? 'FX/Gold Weekly Market Open (NY 17:00 ET)'
+          : 'Exness Daily Rollover & Spread Window (NY 17:00 ET)';
+
+    results.push({
+      id: `rollover-${rolloverTs}`,
+      title,
+      currency: 'ALL',
+      impact: 'NO_TRADE_WINDOW',
+      timestamp: rolloverTs,
+      forecast: 'Spread Widening',
+      previous: 'Normal',
+      source: 'market_schedule',
+    });
+  }
+
+  return results;
+}
+
+function parseDirectForexFactoryFeed(
+  raw: Array<{
+    title?: unknown;
+    country?: unknown;
+    date?: unknown;
+    impact?: unknown;
+    forecast?: unknown;
+    previous?: unknown;
+  }>
+): NewsEvent[] {
+  const parsed: NewsEvent[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rawImpact = String(item.impact || '').trim().toLowerCase();
+    const impact: NewsEvent['impact'] | null =
+      rawImpact === 'high'
+        ? 'HIGH'
+        : rawImpact === 'medium'
+          ? 'MEDIUM'
+          : rawImpact === 'holiday'
+            ? 'NO_TRADE_WINDOW'
+            : null;
+    if (!impact) continue;
+
+    const ts = Date.parse(String(item.date || ''));
+    if (!Number.isFinite(ts)) continue;
+    const title = String(item.title || '').trim().slice(0, 120);
+    if (!title) continue;
+    const currency =
+      String(item.country || 'ALL')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 10) || 'ALL';
+    const forecast = String(item.forecast || '').trim().slice(0, 32);
+    const previous = String(item.previous || '').trim().slice(0, 32);
+    const slug = title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '')
+      .slice(0, 28);
+
+    parsed.push({
+      id: `ff-${currency.toLowerCase()}-${ts}-${slug || 'ev'}`,
+      title,
+      currency,
+      impact,
+      timestamp: ts,
+      ...(forecast ? { forecast } : {}),
+      ...(previous ? { previous } : {}),
+      source: 'faireconomy_live',
+    });
+  }
+  return parsed;
+}
 
 export async function fetchNewsCalendarResilient(): Promise<NewsEvent[]> {
+  const now = Date.now();
+  if (lastClientCalendarEvents.length > 0 && now - lastClientCalendarFetch < CLIENT_CALENDAR_CACHE_MS) {
+    return lastClientCalendarEvents;
+  }
+
   if (!isBackendTemporarilySkipped()) {
     try {
       const res = await fetch('/api/news/calendar');
       const data = await safeParseJson<{ events?: NewsEvent[] }>(res);
       if (data && Array.isArray(data.events)) {
+        lastClientCalendarFetch = now;
+        lastClientCalendarEvents = data.events;
         return data.events;
       }
       if (res.status === 404 || !(res.headers.get('content-type') || '').includes('application/json')) {
@@ -407,57 +528,60 @@ export async function fetchNewsCalendarResilient(): Promise<NewsEvent[]> {
     }
   }
 
-  const now = Date.now();
-  if (cachedFallbackEvents.length === 0 || now - cachedFallbackNewsAnchor > 30 * 60_000) {
-    cachedFallbackNewsAnchor = now;
-    const min = 60_000;
-    cachedFallbackEvents = [
-      {
-        id: 'news-cpi',
-        title: 'US Core CPI (m/m)',
-        currency: 'USD',
-        impact: 'HIGH',
-        timestamp: now + 38 * min,
-        forecast: '0.3%',
-        previous: '0.3%',
-      },
-      {
-        id: 'news-jobless',
-        title: 'US Initial Jobless Claims',
-        currency: 'USD',
-        impact: 'MEDIUM',
-        timestamp: now + 18 * min,
-        forecast: '220K',
-        previous: '224K',
-      },
-      {
-        id: 'news-rollover',
-        title: 'Exness Daily Rollover & Low Liquidity Window',
-        currency: 'USD',
-        impact: 'NO_TRADE_WINDOW',
-        timestamp: now + 95 * min,
-        forecast: 'Spread Widening',
-        previous: 'Normal',
-      },
-      {
-        id: 'news-fomc',
-        title: 'FOMC Monetary Policy Statement',
-        currency: 'USD',
-        impact: 'HIGH',
-        timestamp: now + 185 * min,
-        forecast: '4.50%',
-        previous: '4.50%',
-      },
-      {
-        id: 'news-ecb',
-        title: 'EUR Lagarde Monetary Remarks',
-        currency: 'EUR',
-        impact: 'MEDIUM',
-        timestamp: now + 140 * min,
-        forecast: '-',
-        previous: '-',
-      },
-    ];
+  // Static-host fallback: check localStorage cache -> direct live feed -> real NY 17:00 rollover windows
+  let liveEvents: NewsEvent[] = [];
+  if (typeof window !== 'undefined') {
+    try {
+      const cachedRaw = localStorage.getItem(DIRECT_FF_STORAGE_KEY);
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw) as { fetchedAt?: number; events?: NewsEvent[] };
+        if (
+          parsed &&
+          typeof parsed.fetchedAt === 'number' &&
+          now - parsed.fetchedAt < DIRECT_FF_TTL_MS &&
+          Array.isArray(parsed.events)
+        ) {
+          liveEvents = parsed.events;
+        }
+      }
+    } catch {
+      // ignore corrupted cache
+    }
   }
-  return cachedFallbackEvents;
+
+  if (liveEvents.length === 0) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      const res = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', {
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const raw = await res.json();
+        if (Array.isArray(raw)) {
+          liveEvents = parseDirectForexFactoryFeed(raw);
+          if (typeof window !== 'undefined' && liveEvents.length > 0) {
+            localStorage.setItem(
+              DIRECT_FF_STORAGE_KEY,
+              JSON.stringify({ fetchedAt: now, events: liveEvents })
+            );
+          }
+        }
+      }
+    } catch {
+      // CORS/network fallback to rollover windows only (no fake news)
+    }
+  }
+
+  const minWindow = now - 60 * 60_000;
+  const maxWindow = now + 72 * 60 * 60_000;
+  const combined = [...liveEvents, ...getNyRolloverWindowsClient(now)]
+    .filter((ev) => ev.timestamp >= minWindow && ev.timestamp <= maxWindow)
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  lastClientCalendarFetch = now;
+  lastClientCalendarEvents = combined;
+  return combined;
 }
+

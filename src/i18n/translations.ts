@@ -287,6 +287,13 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     botAnalysisScoreLabel: 'Skor Konfluensi',
     winLossLabel: 'Win / Loss',
     totalProfitLabel: 'Total Profit',
+    dailyTargetTitle: 'Target Profit Harian',
+    dailyTargetUnitLabel: 'Satuan Target',
+    dailyTargetUsdLabel: 'Target Harian ($)',
+    dailyTargetPctLabel: 'Target Harian (%)',
+    dailyTargetTodayLabel: 'Profit Hari Ini',
+    dailyTargetReachedStatus: 'Target Harian Tercapai · No Trade',
+    dailyTargetNoTradeHint: 'Bot otomatis No Trade setelah target harian tercapai hingga hari berganti atau target diubah/dimatikan.',
   },
   en: {
     brand: 'MiraTrade AI',
@@ -574,6 +581,13 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     botAnalysisScoreLabel: 'Confluence Score',
     winLossLabel: 'Win / Loss',
     totalProfitLabel: 'Total Profit',
+    dailyTargetTitle: 'Daily Profit Target',
+    dailyTargetUnitLabel: 'Target Unit',
+    dailyTargetUsdLabel: 'Daily Target ($)',
+    dailyTargetPctLabel: 'Daily Target (%)',
+    dailyTargetTodayLabel: "Today's Profit",
+    dailyTargetReachedStatus: 'Daily Target Hit · No Trade',
+    dailyTargetNoTradeHint: 'Bot automatically enters No Trade mode once the daily target is met until tomorrow or until toggled off.',
   },
 };
 

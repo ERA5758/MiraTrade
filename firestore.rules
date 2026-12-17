@@ -79,7 +79,8 @@ service cloud.firestore {
         'gridStepPoints', 'takeProfitPoints', 'stopLossPoints', 'stopLossPercent',
         'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
         'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
-        'maxDailyDrawdownPct', 'maxSpreadPoints', 'customRuleJson', 'createdAt', 'updatedAt'
+        'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
+        'dailyTargetUsd', 'dailyTargetPct', 'customRuleJson', 'createdAt', 'updatedAt'
       ])
         && data.ownerId == userId
         && isValidId(data.ownerId)
@@ -105,6 +106,10 @@ service cloud.firestore {
         && data.noTradingAfterMin is int && data.noTradingAfterMin >= 0 && data.noTradingAfterMin <= 240
         && data.maxDailyDrawdownPct is number && data.maxDailyDrawdownPct >= 0.5 && data.maxDailyDrawdownPct <= 100
         && data.maxSpreadPoints is number && data.maxSpreadPoints >= 1 && data.maxSpreadPoints <= 5000
+        && (!('dailyTargetEnabled' in data) || data.dailyTargetEnabled is bool)
+        && (!('dailyTargetUnit' in data) || data.dailyTargetUnit in ['USD', 'PCT'])
+        && (!('dailyTargetUsd' in data) || (data.dailyTargetUsd is number && data.dailyTargetUsd >= 1 && data.dailyTargetUsd <= 10000000))
+        && (!('dailyTargetPct' in data) || (data.dailyTargetPct is number && data.dailyTargetPct >= 0.1 && data.dailyTargetPct <= 1000))
         && (!('customRuleJson' in data) || (data.customRuleJson is string && data.customRuleJson.size() <= 800))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
@@ -147,7 +152,7 @@ service cloud.firestore {
         && data.ownerId == userId
         && isValidId(data.ownerId)
         && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 16 && data.symbol.matches('^[A-Z0-9]+$')
-        && data.eventType in ['NEWS_PAUSE', 'NO_TRADE_WINDOW', 'DYNAMIC_GRID_SHIFT', 'DRAWDOWN_GUARD', 'SPREAD_GUARD', 'BOT_START', 'BOT_STOP']
+        && data.eventType in ['NEWS_PAUSE', 'NO_TRADE_WINDOW', 'DYNAMIC_GRID_SHIFT', 'DRAWDOWN_GUARD', 'DAILY_TARGET_REACHED', 'SPREAD_GUARD', 'BOT_START', 'BOT_STOP']
         && data.severity in ['INFO', 'WARNING', 'CRITICAL']
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 280
         && data.createdAt is timestamp
@@ -186,7 +191,8 @@ service cloud.firestore {
         'orderPerLevelLot', 'gridStepPoints', 'takeProfitPoints', 'stopLossPoints',
         'stopLossPercent', 'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
         'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
-        'maxDailyDrawdownPct', 'maxSpreadPoints', 'customFastIndicator', 'customFastPeriod',
+        'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
+        'dailyTargetUsd', 'dailyTargetPct', 'customFastIndicator', 'customFastPeriod',
         'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
         'customRsiOverbought', 'customMaxPositions', 'createdAt', 'updatedAt'
       ])
@@ -217,6 +223,10 @@ service cloud.firestore {
         && data.noTradingAfterMin is int && data.noTradingAfterMin >= 0 && data.noTradingAfterMin <= 240
         && data.maxDailyDrawdownPct is number && data.maxDailyDrawdownPct >= 0.5 && data.maxDailyDrawdownPct <= 100
         && data.maxSpreadPoints is number && data.maxSpreadPoints >= 1 && data.maxSpreadPoints <= 5000
+        && (!('dailyTargetEnabled' in data) || data.dailyTargetEnabled is bool)
+        && (!('dailyTargetUnit' in data) || data.dailyTargetUnit in ['USD', 'PCT'])
+        && (!('dailyTargetUsd' in data) || (data.dailyTargetUsd is number && data.dailyTargetUsd >= 1 && data.dailyTargetUsd <= 10000000))
+        && (!('dailyTargetPct' in data) || (data.dailyTargetPct is number && data.dailyTargetPct >= 0.1 && data.dailyTargetPct <= 1000))
         && data.customFastIndicator is string && data.customFastIndicator.size() >= 1 && data.customFastIndicator.size() <= 24
         && data.customFastPeriod is int && data.customFastPeriod >= 1 && data.customFastPeriod <= 500
         && data.customSlowIndicator is string && data.customSlowIndicator.size() >= 1 && data.customSlowIndicator.size() <= 24
@@ -313,7 +323,8 @@ service cloud.firestore {
             'gridStepPoints', 'takeProfitPoints', 'stopLossPoints', 'stopLossPercent',
             'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
             'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
-            'maxDailyDrawdownPct', 'maxSpreadPoints', 'customRuleJson', 'updatedAt'
+            'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
+            'dailyTargetUsd', 'dailyTargetPct', 'customRuleJson', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(configId) && isOwner(userId);
       }
@@ -374,7 +385,8 @@ service cloud.firestore {
             'orderPerLevelLot', 'gridStepPoints', 'takeProfitPoints', 'stopLossPoints',
             'stopLossPercent', 'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
             'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
-            'maxDailyDrawdownPct', 'maxSpreadPoints', 'customFastIndicator', 'customFastPeriod',
+            'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
+            'dailyTargetUsd', 'dailyTargetPct', 'customFastIndicator', 'customFastPeriod',
             'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
             'customRsiOverbought', 'customMaxPositions', 'updatedAt'
           ]);
