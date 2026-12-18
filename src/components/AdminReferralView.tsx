@@ -181,7 +181,7 @@ export const AdminReferralView: React.FC<AdminReferralViewProps> = ({
             ? Math.max(100, diag?.verifiedBalanceUsd ?? item.verifiedBalanceUsd ?? 100)
             : Number(diag?.verifiedBalanceUsd ?? item.verifiedBalanceUsd ?? 0),
         clientUid: diag?.clientUid || item.clientUid || '',
-        partnerNote: customNote || item.partnerNote || fallbackNote,
+        partnerNote: customNote || fallbackNote,
       });
 
       onNotify?.(

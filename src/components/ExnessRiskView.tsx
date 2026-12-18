@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Link2,
   Shield,
@@ -209,6 +209,48 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   const isReferralVerified =
     referralStatus === 'AUTO_VERIFIED' || referralStatus === 'APPROVED';
 
+  const extractValidLogin = (raw?: string): string => {
+    const clean = String(raw || '').trim().replace(/^#/, '');
+    return /^[1-9][0-9]*$/.test(clean) ? clean : '';
+  };
+
+  const verifiedRecordLogin =
+    isReferralVerified && !isAdminUser
+      ? extractValidLogin(referralRecord?.accountLogin) ||
+        extractValidLogin(referralCheckResult?.matchedAccounts?.[0])
+      : '';
+  const connectedLogin = brokerProfile.connected
+    ? extractValidLogin(brokerProfile.accountLogin)
+    : '';
+  const persistedRealLogin =
+    !isAdminUser && brokerProfile.activated && brokerProfile.accountType === 'REAL'
+      ? extractValidLogin(brokerProfile.accountLogin)
+      : '';
+  const lockedAccountLogin =
+    connectedLogin || verifiedRecordLogin || persistedRealLogin;
+  const isAccountLoginLocked = Boolean(lockedAccountLogin);
+
+  useEffect(() => {
+    if (lockedAccountLogin) {
+      setAccountLogin(lockedAccountLogin);
+      return;
+    }
+    const hydratedLogin =
+      extractValidLogin(brokerProfile.accountLogin) ||
+      extractValidLogin(referralRecord?.accountLogin);
+    if (hydratedLogin) {
+      setAccountLogin((prev) => prev || hydratedLogin);
+    }
+  }, [lockedAccountLogin, brokerProfile.accountLogin, referralRecord?.accountLogin]);
+
+  useEffect(() => {
+    const hydratedEmail =
+      referralRecord?.exnessEmail || brokerProfile.exnessEmail || userEmail || '';
+    if (hydratedEmail) {
+      setExnessEmail((prev) => prev || hydratedEmail);
+    }
+  }, [referralRecord?.exnessEmail, brokerProfile.exnessEmail, userEmail]);
+
   const checklistSteps = [
     {
       id: 'account',
@@ -254,16 +296,23 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       return;
     }
     setRegWarning(null);
-    await onVerifyReferral(cleanEmail, accountLogin.trim().replace(/^#/, ''), serverName);
+    await onVerifyReferral(
+      cleanEmail,
+      (lockedAccountLogin || accountLogin).trim().replace(/^#/, ''),
+      serverName
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (accountQuotaFull) return;
-    const cleanLogin = accountLogin.trim().replace(/^#/, '');
+    const cleanLogin = (lockedAccountLogin || accountLogin).trim().replace(/^#/, '');
     if (!/^[1-9][0-9]*$/.test(cleanLogin)) {
       setRegWarning('ID Akun Trading Exness harus berupa angka yang valid.');
       return;
+    }
+    if (lockedAccountLogin && accountLogin.trim().replace(/^#/, '') !== lockedAccountLogin) {
+      setAccountLogin(lockedAccountLogin);
     }
     const cleanExnessEmail = (exnessEmail || userEmail || '').trim().toLowerCase();
 
@@ -922,48 +971,62 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         {/* Choose Broker Panel */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
           <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-slate-100">
-            {t(language, 'chooseBrokerTitle')}
+            {isReferralVerified && !isAdminUser
+              ? language === 'id'
+                ? 'Langkah 3: Referral & Akun Exness Terverifikasi'
+                : 'Step 3: Exness Referral & Account Verified'
+              : t(language, 'chooseBrokerTitle')}
           </h2>
 
           {/* Free Basic Promo & Mandatory Exness Registration + $100 Deposit Verification */}
           <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-3">
-            <div className="font-display font-semibold text-xs text-slate-900 dark:text-slate-100">
-              {t(language, 'freeBasicBannerTitle')}
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              {t(language, 'freeBasicBannerDesc')}
-            </p>
-            <div className="space-y-2.5 text-xs pt-1">
-              <div className="flex items-start gap-2 text-slate-800 dark:text-slate-100 font-medium">
-                <span className="w-4 h-4 rounded-full bg-emerald-600 text-white text-[10px] font-mono-num flex items-center justify-center shrink-0 mt-0.5">
-                  1
-                </span>
-                <div className="flex-1 space-y-1.5 min-w-0">
-                  <div>{t(language, 'freeBasicStep1')}</div>
-                  <a
-                    href={EXNESS_PARTNER_REGISTER_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors"
-                  >
-                    <span>{t(language, 'registerExnessBtn')}</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                  <div className="text-[11px] font-mono-num text-emerald-700 dark:text-emerald-400 break-all">
-                    {EXNESS_PARTNER_REGISTER_URL}
+            {(!isReferralVerified || isAdminUser) && (
+              <>
+                <div className="font-display font-semibold text-xs text-slate-900 dark:text-slate-100">
+                  {t(language, 'freeBasicBannerTitle')}
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {t(language, 'freeBasicBannerDesc')}
+                </p>
+                <div className="space-y-2.5 text-xs pt-1">
+                  <div className="flex items-start gap-2 text-slate-800 dark:text-slate-100 font-medium">
+                    <span className="w-4 h-4 rounded-full bg-emerald-600 text-white text-[10px] font-mono-num flex items-center justify-center shrink-0 mt-0.5">
+                      1
+                    </span>
+                    <div className="flex-1 space-y-1.5 min-w-0">
+                      <div>{t(language, 'freeBasicStep1')}</div>
+                      <a
+                        href={EXNESS_PARTNER_REGISTER_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors"
+                      >
+                        <span>{t(language, 'registerExnessBtn')}</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                      <div className="text-[11px] font-mono-num text-emerald-700 dark:text-emerald-400 break-all">
+                        {EXNESS_PARTNER_REGISTER_URL}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2 text-slate-700 dark:text-slate-200 font-medium">
+                    <span className="w-4 h-4 rounded-full border border-emerald-500 text-[10px] font-mono-num flex items-center justify-center text-emerald-500 shrink-0 mt-0.5">
+                      2
+                    </span>
+                    <span>{t(language, 'freeBasicStep2')}</span>
                   </div>
                 </div>
-              </div>
-              <div className="flex items-start gap-2 text-slate-700 dark:text-slate-200 font-medium">
-                <span className="w-4 h-4 rounded-full border border-emerald-500 text-[10px] font-mono-num flex items-center justify-center text-emerald-500 shrink-0 mt-0.5">
-                  2
-                </span>
-                <span>{t(language, 'freeBasicStep2')}</span>
-              </div>
-            </div>
+              </>
+            )}
 
             {/* Option 3 Hybrid Verification: Partnership API + Admin Approval Queue */}
-            <div className="pt-3 border-t border-emerald-500/20 space-y-2.5 text-xs">
+            <div
+              className={`${
+                !isReferralVerified || isAdminUser
+                  ? 'pt-3 border-t border-emerald-500/20'
+                  : ''
+              } space-y-2.5 text-xs`}
+            >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label
@@ -976,26 +1039,48 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                     id="exness-referral-email"
                     type="email"
                     value={exnessEmail}
-                    onChange={(e) => setExnessEmail(e.target.value)}
+                    readOnly={isReferralVerified && !isAdminUser}
+                    onChange={(e) => {
+                      if (!(isReferralVerified && !isAdminUser)) {
+                        setExnessEmail(e.target.value);
+                      }
+                    }}
                     aria-label={t(language, 'exnessEmailLabel')}
-                    className={inputClass}
+                    className={`${inputClass} ${
+                      isReferralVerified && !isAdminUser ? 'opacity-80 cursor-not-allowed' : ''
+                    }`}
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="exness-referral-login"
-                    className="block text-[11px] text-slate-600 dark:text-slate-300 mb-1"
+                    className="flex items-center justify-between gap-1 text-[11px] text-slate-600 dark:text-slate-300 mb-1"
                   >
-                    {t(language, 'accountLoginLabel')}
+                    <span>{t(language, 'accountLoginLabel')}</span>
+                    {isAccountLoginLocked && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                        <Lock className="w-3 h-3" />
+                        <span>{language === 'id' ? 'Terkunci' : 'Locked'}</span>
+                      </span>
+                    )}
                   </label>
                   <input
                     id="exness-referral-login"
                     type="text"
                     inputMode="numeric"
                     value={accountLogin}
-                    onChange={(e) => setAccountLogin(e.target.value)}
+                    readOnly={isAccountLoginLocked}
+                    onChange={(e) => {
+                      if (!isAccountLoginLocked) {
+                        setAccountLogin(e.target.value);
+                      }
+                    }}
                     aria-label={t(language, 'accountLoginLabel')}
-                    className={inputClass}
+                    className={`${inputClass} ${
+                      isAccountLoginLocked
+                        ? 'opacity-80 cursor-not-allowed border-emerald-500/40'
+                        : ''
+                    }`}
                   />
                 </div>
               </div>
@@ -1038,45 +1123,58 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                               : t(language, 'referralStatusUnverified')}
                   </span>
                 </div>
-                {!isAdminUser && (referralCheckResult?.partnerNote || referralRecord?.partnerNote) && (
+                {!isAdminUser && isReferralVerified && (
                   <p className="leading-relaxed opacity-90">
-                    {referralStatus === 'REJECTED'
-                      ? referralRecord?.partnerNote || referralCheckResult?.partnerNote
-                      : referralCheckResult?.partnerNote || referralRecord?.partnerNote}
+                    {language === 'id'
+                      ? `Akun Exness${accountLogin ? ` #${accountLogin}` : ''} & syarat deposit minimal $100 telah terverifikasi. ID akun terkunci agar selalu sama dengan akun yang login.`
+                      : `Exness account${accountLogin ? ` #${accountLogin}` : ''} & min. $100 deposit verified. Account ID is locked to match your logged-in account.`}
                   </p>
                 )}
+                {!isAdminUser &&
+                  !isReferralVerified &&
+                  (referralCheckResult?.partnerNote || referralRecord?.partnerNote) && (
+                    <p className="leading-relaxed opacity-90">
+                      {referralStatus === 'REJECTED'
+                        ? referralRecord?.partnerNote || referralCheckResult?.partnerNote
+                        : referralCheckResult?.partnerNote || referralRecord?.partnerNote}
+                    </p>
+                  )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={referralChecking || !userSignedIn}
-                  onClick={() => {
-                    void handleRunReferralVerification();
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium transition-colors cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${referralChecking ? 'animate-spin' : ''}`} />
-                  <span>
-                    {referralChecking
-                      ? t(language, 'verifyingReferralBtn')
-                      : t(language, 'verifyReferralBtn')}
-                  </span>
-                </button>
+              {(!isReferralVerified || isAdminUser) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isReferralVerified && (
+                    <button
+                      type="button"
+                      disabled={referralChecking || !userSignedIn}
+                      onClick={() => {
+                        void handleRunReferralVerification();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${referralChecking ? 'animate-spin' : ''}`} />
+                      <span>
+                        {referralChecking
+                          ? t(language, 'verifyingReferralBtn')
+                          : t(language, 'verifyReferralBtn')}
+                      </span>
+                    </button>
+                  )}
 
-                {isAdminUser && onOpenAdminQueue && (
-                  <button
-                    type="button"
-                    onClick={onOpenAdminQueue}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-medium transition-colors cursor-pointer"
-                  >
-                    <UserCheck className="w-3.5 h-3.5" />
-                    <span>
-                      {language === 'id' ? 'Buka Antrean Admin' : 'Open Admin Queue'}
-                    </span>
-                  </button>
-                )}
-              </div>
+                  {isAdminUser && onOpenAdminQueue && (
+                    <button
+                      type="button"
+                      onClick={onOpenAdminQueue}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-medium transition-colors cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      <span>
+                        {language === 'id' ? 'Buka Antrean Admin' : 'Open Admin Queue'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1350,18 +1448,40 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                    {t(language, 'accountLoginLabel')}
+                  <label className="flex items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    <span>{t(language, 'accountLoginLabel')}</span>
+                    {isAccountLoginLocked && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                        <Lock className="w-3 h-3" />
+                        <span>{language === 'id' ? 'Terkunci' : 'Locked'}</span>
+                      </span>
+                    )}
                   </label>
                   <input
                     type="text"
                     inputMode="numeric"
                     value={accountLogin}
-                    onChange={(e) => setAccountLogin(e.target.value)}
+                    readOnly={isAccountLoginLocked}
+                    onChange={(e) => {
+                      if (!isAccountLoginLocked) {
+                        setAccountLogin(e.target.value);
+                      }
+                    }}
                     aria-label={t(language, 'accountLoginLabel')}
                     required
-                    className={inputClass}
+                    className={`${inputClass} ${
+                      isAccountLoginLocked
+                        ? 'opacity-80 cursor-not-allowed border-emerald-500/40'
+                        : ''
+                    }`}
                   />
+                  {isAccountLoginLocked && (
+                    <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-1 leading-tight">
+                      {language === 'id'
+                        ? 'ID Akun terkunci agar sama dengan akun Exness yang login/disetujui.'
+                        : 'Account ID is locked to match your logged-in/approved Exness account.'}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
@@ -1415,18 +1535,40 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
               {/* Official Exness API Fields */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                    {t(language, 'accountLoginLabel')}
+                  <label className="flex items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    <span>{t(language, 'accountLoginLabel')}</span>
+                    {isAccountLoginLocked && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                        <Lock className="w-3 h-3" />
+                        <span>{language === 'id' ? 'Terkunci' : 'Locked'}</span>
+                      </span>
+                    )}
                   </label>
                   <input
                     type="text"
                     inputMode="numeric"
                     value={accountLogin}
-                    onChange={(e) => setAccountLogin(e.target.value)}
+                    readOnly={isAccountLoginLocked}
+                    onChange={(e) => {
+                      if (!isAccountLoginLocked) {
+                        setAccountLogin(e.target.value);
+                      }
+                    }}
                     aria-label={t(language, 'accountLoginLabel')}
                     required
-                    className={inputClass}
+                    className={`${inputClass} ${
+                      isAccountLoginLocked
+                        ? 'opacity-80 cursor-not-allowed border-emerald-500/40'
+                        : ''
+                    }`}
                   />
+                  {isAccountLoginLocked && (
+                    <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-1 leading-tight">
+                      {language === 'id'
+                        ? 'ID Akun terkunci agar sama dengan akun Exness yang login/disetujui.'
+                        : 'Account ID is locked to match your logged-in/approved Exness account.'}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">

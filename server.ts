@@ -689,6 +689,7 @@ type ExnessSession =
     };
 
 const exnessSessions = new Map<string, ExnessSession>();
+const exnessSessionsByUid = new Map<string, string>();
 
 // Deterministic market price & candle generator fallback (seeded by time bucket so all clients agree)
 type ServerSymbolMeta = {
@@ -1758,6 +1759,27 @@ app.post('/api/exness/connect', async (req, res) => {
 
       const resolvedAccType: 'REAL' | 'TRIAL' =
         accountType === 'TRIAL' || cleanServer.toLowerCase().includes('trial') ? 'TRIAL' : 'REAL';
+
+      if (resolvedAccType === 'REAL' && caller && !caller.isAdmin) {
+        const firestoreDoc = await fetchCallerReferralVerificationDoc(caller);
+        const approvedLogin =
+          firestoreDoc?.status === 'APPROVED' && /^[1-9][0-9]*$/.test(firestoreDoc.accountLogin)
+            ? firestoreDoc.accountLogin
+            : '';
+        const cachedLogin =
+          referralVerifiedCache.get(caller.uid)?.accountLogin &&
+          /^[1-9][0-9]*$/.test(referralVerifiedCache.get(caller.uid)!.accountLogin)
+            ? referralVerifiedCache.get(caller.uid)!.accountLogin
+            : '';
+        const enforcedLogin = approvedLogin || cachedLogin;
+        if (enforcedLogin && enforcedLogin !== cleanAccountId) {
+          return res.status(403).json({
+            connected: false,
+            error: `ID Akun Trading Exness wajib sama dengan ID akun yang terhubung/disetujui (#${enforcedLogin}). Tidak dapat menggunakan ID akun lain.`,
+          });
+        }
+      }
+
       const balance = Number(info.balance ?? 0);
       const equity = Number(info.equity ?? balance);
       const margin = Number(info.margin ?? 0);
@@ -1780,6 +1802,9 @@ app.post('/api/exness/connect', async (req, res) => {
         lastBalance: balance,
         lastEquity: equity,
       });
+      if (caller?.uid) {
+        exnessSessionsByUid.set(caller.uid, sessionKey);
+      }
 
       let partnerVerification: PartnerVerificationResult | null = null;
       if (resolvedAccType === 'REAL' && caller?.isAdmin) {
@@ -1953,6 +1978,26 @@ app.post('/api/exness/connect', async (req, res) => {
     const settings = acc.settings || {};
     const resolvedAccountType: 'REAL' | 'TRIAL' = acc.is_demo ? 'TRIAL' : 'REAL';
 
+    if (resolvedAccountType === 'REAL' && caller && !caller.isAdmin) {
+      const firestoreDoc = await fetchCallerReferralVerificationDoc(caller);
+      const approvedLogin =
+        firestoreDoc?.status === 'APPROVED' && /^[1-9][0-9]*$/.test(firestoreDoc.accountLogin)
+          ? firestoreDoc.accountLogin
+          : '';
+      const cachedLogin =
+        referralVerifiedCache.get(caller.uid)?.accountLogin &&
+        /^[1-9][0-9]*$/.test(referralVerifiedCache.get(caller.uid)!.accountLogin)
+          ? referralVerifiedCache.get(caller.uid)!.accountLogin
+          : '';
+      const enforcedLogin = approvedLogin || cachedLogin;
+      if (enforcedLogin && enforcedLogin !== cleanAccountId) {
+        return res.status(403).json({
+          connected: false,
+          error: `ID Akun Trading Exness wajib sama dengan ID akun yang terhubung/disetujui (#${enforcedLogin}). Tidak dapat menggunakan ID akun lain.`,
+        });
+      }
+    }
+
     let balance = 0;
     let equity = 0;
     let usedMargin = 0;
@@ -1997,6 +2042,9 @@ app.post('/api/exness/connect', async (req, res) => {
       lastEquity: equity,
       instrumentConditions: new Map(),
     });
+    if (caller?.uid) {
+      exnessSessionsByUid.set(caller.uid, sessionKey);
+    }
 
     let partnerVerification: PartnerVerificationResult | null = null;
     if (resolvedAccountType === 'REAL' && caller?.isAdmin) {
@@ -2441,9 +2489,308 @@ app.post('/api/exness/close', async (req, res) => {
   }
 });
 
+app.post('/api/exness/restore', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ connected: false, error: 'Authentication required' });
+  }
+
+  const rawSessionKey = String(req.body?.sessionKey || '').trim();
+  const cleanAccountId = String(req.body?.accountLogin || '').trim().replace(/^#/, '');
+  const cleanServer = String(req.body?.serverName || '').trim();
+  const requestedMethod = String(req.body?.connectionMethod || '').trim();
+
+  // 1) Look up active in-memory session by sessionKey or caller.uid
+  let session = rawSessionKey ? exnessSessions.get(rawSessionKey) : undefined;
+  if (session && session.uid && session.uid !== caller.uid) {
+    session = undefined;
+  }
+  if (!session) {
+    const uidKey = exnessSessionsByUid.get(caller.uid);
+    if (uidKey) {
+      const uidSession = exnessSessions.get(uidKey);
+      if (uidSession && (!uidSession.uid || uidSession.uid === caller.uid)) {
+        session = uidSession;
+      }
+    }
+  }
+
+  if (session) {
+    const activeKey = rawSessionKey || exnessSessionsByUid.get(caller.uid) || `sess-${caller.uid}`;
+    if (!session.uid) session.uid = caller.uid;
+    exnessSessions.set(activeKey, session);
+    exnessSessionsByUid.set(caller.uid, activeKey);
+
+    try {
+      if (session.method === 'metaapi') {
+        const infoRes = await metaApiFetchJson(
+          `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/account-information`,
+          session.apiToken,
+          { method: 'GET' },
+          7000
+        );
+        if (infoRes.ok && infoRes.data && !Array.isArray(infoRes.data)) {
+          const info = infoRes.data as {
+            balance?: number;
+            equity?: number;
+            margin?: number;
+            freeMargin?: number;
+            marginLevel?: number;
+            leverage?: number;
+            currency?: string;
+          };
+          session.lastBalance = Number(info.balance ?? session.lastBalance);
+          session.lastEquity = Number(info.equity ?? session.lastBalance);
+          const margin = Number(info.margin ?? 0);
+          const freeMargin = Number(info.freeMargin ?? Math.max(0, session.lastEquity - margin));
+          const marginLevel = Number(info.marginLevel ?? 1000);
+          return res.json({
+            connected: true,
+            restored: true,
+            sessionKey: activeKey,
+            connectionMethod: 'metaapi',
+            accountLogin: session.accountLogin,
+            metaApiAccountId: session.metaApiAccountId,
+            region: session.region,
+            bridgeEndpoint: session.bridgeEndpoint,
+            serverName: session.serverName,
+            accountType: session.accountType,
+            balance: session.lastBalance,
+            equity: session.lastEquity,
+            margin,
+            freeMargin,
+            marginLevel,
+            leverage: info.leverage ? `1:${info.leverage}` : '1:200',
+            currency: info.currency || 'USD',
+            realTradeAllowed: Boolean(caller.isAdmin || session.accountType === 'TRIAL'),
+          });
+        }
+        return res.json({
+          connected: true,
+          restored: true,
+          sessionKey: activeKey,
+          connectionMethod: 'metaapi',
+          accountLogin: session.accountLogin,
+          metaApiAccountId: session.metaApiAccountId,
+          region: session.region,
+          bridgeEndpoint: session.bridgeEndpoint,
+          serverName: session.serverName,
+          accountType: session.accountType,
+          balance: session.lastBalance,
+          equity: session.lastEquity,
+          margin: 0,
+          freeMargin: session.lastEquity,
+          marginLevel: 1000,
+          leverage: '1:200',
+          currency: 'USD',
+          realTradeAllowed: Boolean(caller.isAdmin || session.accountType === 'TRIAL'),
+        });
+      }
+
+      // Official Exness API active session restore
+      const snapRes = await exnessSignedFetchJson<{
+        account_state?: { balance?: string; equity?: string; used_margin?: string };
+      }>(
+        session.accessPoint,
+        `/v1/trading/accounts/${session.accountId}/snapshot`,
+        'GET',
+        session.apiKey,
+        session.privateKey
+      );
+      if (snapRes.ok && snapRes.data?.account_state) {
+        session.lastBalance = Number(snapRes.data.account_state.balance ?? session.lastBalance);
+        session.lastEquity = Number(snapRes.data.account_state.equity ?? session.lastBalance);
+      }
+      const usedMargin = Number(snapRes.data?.account_state?.used_margin ?? 0);
+      const freeMargin = Math.max(0, session.lastEquity - usedMargin);
+      const marginLevel = usedMargin > 0 ? (session.lastEquity / usedMargin) * 100 : 1000;
+
+      return res.json({
+        connected: true,
+        restored: true,
+        sessionKey: activeKey,
+        connectionMethod: 'exness_api',
+        accountLogin: session.accountId,
+        accountName: session.accountName,
+        accountType: session.accountType,
+        accessPoint: session.accessPoint,
+        gatewayUrl: session.gatewayUrl,
+        bridgeEndpoint: session.gatewayUrl,
+        serverName: 'Exness-Official-API',
+        balance: session.lastBalance,
+        equity: session.lastEquity,
+        margin: usedMargin,
+        freeMargin,
+        marginLevel,
+        leverage: '1:200',
+        currency: 'USD',
+        realTradeAllowed: Boolean(caller.isAdmin || session.accountType === 'TRIAL'),
+      });
+    } catch {
+      return res.json({
+        connected: true,
+        restored: true,
+        sessionKey: activeKey,
+        connectionMethod: session.method,
+        accountLogin: session.method === 'metaapi' ? session.accountLogin : session.accountId,
+        serverName: session.method === 'metaapi' ? session.serverName : 'Exness-Official-API',
+        accountType: session.accountType,
+        balance: session.lastBalance,
+        equity: session.lastEquity,
+        margin: 0,
+        freeMargin: session.lastEquity,
+        marginLevel: 1000,
+        leverage: '1:200',
+        currency: 'USD',
+        realTradeAllowed: Boolean(caller.isAdmin || session.accountType === 'TRIAL'),
+      });
+    }
+  }
+
+  // 2) Secure MetaApi cloud re-attach (survives backend restart & cross-device open)
+  const masterToken = process.env.METAAPI_MASTER_TOKEN?.trim();
+  if (
+    requestedMethod !== 'exness_api' &&
+    /^[1-9][0-9]*$/.test(cleanAccountId) &&
+    cleanServer.toLowerCase().includes('exness') &&
+    masterToken &&
+    masterToken !== 'MY_METAAPI_MASTER_TOKEN'
+  ) {
+    try {
+      const firestoreDoc = await fetchCallerReferralVerificationDoc(caller);
+      const isApprovedForAccount =
+        firestoreDoc?.status === 'APPROVED' && firestoreDoc.accountLogin === cleanAccountId;
+      let isAuthorizedReattach = Boolean(caller.isAdmin || isApprovedForAccount);
+
+      if (!isAuthorizedReattach) {
+        const partnerCheck = await verifyExnessPartnerReferral({
+          exnessEmail: caller.email,
+          accountLogin: cleanAccountId,
+        });
+        isAuthorizedReattach =
+          partnerCheck.partnershipMatched &&
+          partnerCheck.matchedAccounts.includes(cleanAccountId);
+      }
+
+      if (isAuthorizedReattach) {
+        const listRes = await metaApiFetchJson(
+          `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
+          masterToken
+        );
+        if (listRes.ok && Array.isArray(listRes.data)) {
+          type MetaApiAcc = {
+            _id?: string;
+            id?: string;
+            login?: string | number;
+            server?: string;
+            state?: string;
+            region?: string;
+          };
+          const matched = (listRes.data as MetaApiAcc[]).find(
+            (a) =>
+              String(a.login || '').trim() === cleanAccountId &&
+              String(a.server || '').trim().toLowerCase() === cleanServer.toLowerCase()
+          );
+          const metaApiAccountId = matched ? String(matched._id || matched.id || '') : '';
+          if (metaApiAccountId) {
+            if (matched?.state !== 'DEPLOYED') {
+              await metaApiFetchJson(
+                `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/deploy`,
+                masterToken,
+                { method: 'POST' },
+                7000
+              );
+            }
+            const region = matched?.region || 'london';
+            const clientBase = `https://mt-client-api-v1.${region}.agiliumtrade.ai`;
+            const infoRes = await metaApiFetchJson(
+              `${clientBase}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/account-information`,
+              masterToken,
+              { method: 'GET' },
+              7000
+            );
+            if (infoRes.ok && infoRes.data && !Array.isArray(infoRes.data)) {
+              const info = infoRes.data as {
+                balance?: number;
+                equity?: number;
+                margin?: number;
+                freeMargin?: number;
+                marginLevel?: number;
+                leverage?: number;
+                currency?: string;
+              };
+              const resolvedAccType: 'REAL' | 'TRIAL' =
+                cleanServer.toLowerCase().includes('trial') ? 'TRIAL' : 'REAL';
+              const balance = Number(info.balance ?? 0);
+              const equity = Number(info.equity ?? balance);
+              const margin = Number(info.margin ?? 0);
+              const freeMargin = Number(info.freeMargin ?? Math.max(0, equity - margin));
+              const marginLevel = Number(info.marginLevel ?? 1000);
+              const activeKey = rawSessionKey || `sess-${caller.uid}`;
+
+              exnessSessions.set(activeKey, {
+                method: 'metaapi',
+                uid: caller.uid,
+                isAdmin: Boolean(caller.isAdmin),
+                exnessEmail: caller.email,
+                bridgeEndpoint: clientBase,
+                metaApiAccountId,
+                region,
+                accountLogin: cleanAccountId,
+                serverName: cleanServer,
+                accountType: resolvedAccType,
+                apiToken: masterToken,
+                connectedAt: Date.now(),
+                lastBalance: balance,
+                lastEquity: equity,
+              });
+              exnessSessionsByUid.set(caller.uid, activeKey);
+
+              return res.json({
+                connected: true,
+                restored: true,
+                sessionKey: activeKey,
+                connectionMethod: 'metaapi',
+                accountLogin: cleanAccountId,
+                metaApiAccountId,
+                region,
+                bridgeEndpoint: clientBase,
+                serverName: cleanServer,
+                accountType: resolvedAccType,
+                balance,
+                equity,
+                margin,
+                freeMargin,
+                marginLevel,
+                leverage: info.leverage ? `1:${info.leverage}` : '1:200',
+                currency: info.currency || 'USD',
+                realTradeAllowed: Boolean(
+                  caller.isAdmin || isApprovedForAccount || resolvedAccType === 'TRIAL'
+                ),
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // fall through cleanly to NO_ACTIVE_SESSION
+    }
+  }
+
+  return res.json({
+    connected: false,
+    reason: requestedMethod === 'exness_api' ? 'SIGNING_KEY_REQUIRED' : 'NO_ACTIVE_SESSION',
+  });
+});
+
 app.post('/api/exness/disconnect', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req).catch(() => null);
   const { sessionKey } = req.body || {};
-  const session = sessionKey ? exnessSessions.get(sessionKey) : undefined;
+  const resolvedKey =
+    (typeof sessionKey === 'string' && sessionKey.trim()) ||
+    (caller?.uid ? exnessSessionsByUid.get(caller.uid) : '') ||
+    '';
+  const session = resolvedKey ? exnessSessions.get(resolvedKey) : undefined;
   if (session?.method === 'metaapi') {
     await metaApiFetchJson(
       `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/undeploy`,
@@ -2452,7 +2799,9 @@ app.post('/api/exness/disconnect', async (req, res) => {
       5000
     ).catch(() => null);
   }
-  if (sessionKey) exnessSessions.delete(sessionKey);
+  if (resolvedKey) exnessSessions.delete(resolvedKey);
+  if (session?.uid) exnessSessionsByUid.delete(session.uid);
+  if (caller?.uid) exnessSessionsByUid.delete(caller.uid);
   res.json({ disconnected: true });
 });
 
@@ -2810,9 +3159,20 @@ app.post('/api/exness/verify-referral', async (req, res) => {
   }
 
   if (firestoreDoc?.status === 'APPROVED') {
+    const lockedLogin = /^[1-9][0-9]*$/.test(firestoreDoc.accountLogin)
+      ? firestoreDoc.accountLogin
+      : accountLogin;
+    const rawNote = String(firestoreDoc.partnerNote || '').trim();
+    const isStalePendingNote =
+      !rawNote ||
+      /belum terdeteksi|belum tercatat|menunggu verifikasi|menunggu konfirmasi/i.test(rawNote);
+    const cleanApprovedNote = isStalePendingNote
+      ? 'Disetujui Admin: Referral Exness & deposit min. $100 terverifikasi.'
+      : rawNote;
+
     referralVerifiedCache.set(caller.uid, {
       uid: caller.uid,
-      accountLogin: accountLogin || firestoreDoc.accountLogin,
+      accountLogin: lockedLogin,
       exnessEmail: exnessEmail || firestoreDoc.exnessEmail,
       clientUid: partnerResult.clientUid || firestoreDoc.clientUid,
       method: 'ADMIN_MANUAL',
@@ -2839,8 +3199,8 @@ app.post('/api/exness/verify-referral', async (req, res) => {
         partnerResult.verifiedBalanceUsd
       ),
       clientUid: partnerResult.clientUid || firestoreDoc.clientUid,
-      matchedAccounts: partnerResult.matchedAccounts,
-      partnerNote: firestoreDoc.partnerNote || partnerResult.partnerNote,
+      matchedAccounts: lockedLogin ? [lockedLogin] : partnerResult.matchedAccounts,
+      partnerNote: cleanApprovedNote,
       reviewedByEmail: firestoreDoc.reviewedByEmail,
       reviewedAtMs: firestoreDoc.reviewedAtMs,
       checkedAtMs: Date.now(),
