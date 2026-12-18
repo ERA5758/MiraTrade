@@ -12,8 +12,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   language,
   variant = 'compact',
 }) => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isIOS, wantsInstall, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const [autoDismissed, setAutoDismissed] = useState(false);
 
   if (isInstalled) {
     return null;
@@ -21,6 +22,77 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
   const labelInstall = language === 'id' ? 'Install App' : 'Install App';
   const labelIOS = language === 'id' ? 'Install iOS' : 'Install iOS';
+
+  // Arrived from a download button (/?install=1): open the install sheet
+  // right away. The native prompt still needs this one tap, browsers do
+  // not allow install prompts without a user gesture on this origin.
+  if (variant === 'compact' && wantsInstall && !autoDismissed) {
+    const closeAuto = () => {
+      setAutoDismissed(true);
+      const url = new URL(window.location.href);
+      url.searchParams.delete('install');
+      window.history.replaceState({}, '', url.toString());
+    };
+    return (
+      <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/70 p-4">
+        <div className="w-full max-w-sm rounded-2xl border border-amber-500/30 bg-[#0B0F17] p-5 shadow-2xl space-y-4 text-center">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={closeAuto}
+              aria-label={language === 'id' ? 'Tutup' : 'Close'}
+              className="p-1 text-slate-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <img
+            src="/pwa-192x192.png"
+            alt="MiraTrade"
+            className="w-16 h-16 rounded-2xl border border-amber-500/40 object-cover mx-auto"
+          />
+          <div className="space-y-1">
+            <div className="font-display font-semibold text-base text-white">
+              {language === 'id' ? 'Pasang MiraTrade di HP Anda' : 'Install MiraTrade on your phone'}
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              {isIOS
+                ? language === 'id'
+                  ? 'Ketuk tombol Bagikan (Share) di Safari, lalu pilih "Tambah ke Layar Utama".'
+                  : 'Tap Share in Safari, then choose "Add to Home Screen".'
+                : isInstallable
+                  ? language === 'id'
+                    ? 'Satu ketukan lagi, MiraTrade terpasang di layar utama dan terbuka layar penuh.'
+                    : 'One more tap and MiraTrade installs to your home screen, full-screen.'
+                  : language === 'id'
+                    ? 'Buka menu browser (⋮) lalu pilih "Tambahkan ke layar utama / Install app".'
+                    : 'Open the browser menu (⋮) and choose "Add to Home screen / Install app".'}
+            </p>
+          </div>
+          {isInstallable && (
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await install();
+                if (ok) closeAuto();
+              }}
+              className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 py-3 text-sm font-semibold text-white inline-flex items-center justify-center gap-2"
+            >
+              <Download className="w-4 h-4" />
+              <span>{language === 'id' ? 'Install Sekarang' : 'Install Now'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={closeAuto}
+            className="w-full rounded-xl border border-slate-700 py-2.5 text-xs font-medium text-slate-300 hover:text-white"
+          >
+            {language === 'id' ? 'Nanti saja, buka aplikasinya' : 'Later, open the app'}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (variant === 'card') {
     if (!isInstallable && !isIOS) {

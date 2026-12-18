@@ -9,6 +9,13 @@ export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
+  // Landing page download buttons link to /?install=1 so the install
+  // sheet can open immediately when the app loads.
+  const [wantsInstall] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('install') === '1',
+  );
 
   useEffect(() => {
     const isStandalone =
@@ -55,6 +62,7 @@ export function usePWAInstall() {
     isInstallable: !!deferredPrompt,
     isInstalled,
     isIOS,
+    wantsInstall,
     install,
   };
 }
