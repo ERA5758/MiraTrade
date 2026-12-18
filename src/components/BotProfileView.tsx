@@ -16,8 +16,10 @@ import {
   getSymbolMeta,
   type ActiveBot,
   type BotConfig,
+  type BrokerProfile,
   type Candle,
   type ClosedTrade,
+  type ExecutionMode,
   type GridLevelOrder,
   type Language,
   type OpenPosition,
@@ -26,7 +28,7 @@ import {
 } from '../types/trading';
 import { computeProjectedGridLevels } from '../engine/gridEngine';
 import { t } from '../i18n/translations';
-import { ConfigFields } from './GridConfigPanel';
+import { ConfigFields, ExecutionAccountPicker } from './GridConfigPanel';
 
 type ProfileTab = 'overview' | 'details';
 type ChartRange = '1h' | '7h' | '30h' | 'all';
@@ -42,6 +44,9 @@ interface BotProfileViewProps {
   candles: Candle[];
   currentMid: number;
   baseBalance: number;
+  demoBalance: number;
+  brokerProfile: BrokerProfile;
+  realTradeUnlocked: boolean;
   dailyRealizedPnl: number;
   protection: ProtectionStatus;
   savingCloud: boolean;
@@ -49,6 +54,8 @@ interface BotProfileViewProps {
   language: Language;
   onClose: () => void;
   onOpenChart: (symbol: string) => void;
+  onOpenAccountSetup: () => void;
+  onChangeBotExecutionMode: (botId: string, mode: ExecutionMode) => void;
   onUpdateConfig: (botId: string, next: BotConfig) => void;
   onSaveToCloud: (cfg: BotConfig) => void;
   onStopBot: (botId: string) => void;
@@ -97,6 +104,9 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
   candles,
   currentMid,
   baseBalance,
+  demoBalance,
+  brokerProfile,
+  realTradeUnlocked,
   dailyRealizedPnl,
   protection,
   savingCloud,
@@ -104,6 +114,8 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
   language,
   onClose,
   onOpenChart,
+  onOpenAccountSetup,
+  onChangeBotExecutionMode,
   onUpdateConfig,
   onSaveToCloud,
   onStopBot,
@@ -118,21 +130,39 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
   const [showOptionsMenu, setShowOptionsMenu] = useState(false);
   const [showProfitHint, setShowProfitHint] = useState(false);
 
+  const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
+  const botAccountBalance =
+    botMode === 'exness_bridge' && brokerProfile.connected
+      ? Number(brokerProfile.balance ?? 0)
+      : demoBalance;
+  const botAccountLabel =
+    botMode === 'exness_bridge'
+      ? brokerProfile.connected
+        ? `Exness ${brokerProfile.accountType === 'TRIAL' ? 'Trial' : 'Real'} #${brokerProfile.accountLogin}`
+        : 'Exness (Disconnected)'
+      : t(language, 'accountDemoOption');
+
   const botOpenPositions = useMemo(
     () =>
       openPositions.filter(
-        (p) => p.botId === bot.id || (!p.botId && p.symbol === bot.config.symbol)
+        (p) =>
+          p.mode === botMode &&
+          (p.botId === bot.id || (!p.botId && p.symbol === bot.config.symbol))
       ),
-    [bot.config.symbol, bot.id, openPositions]
+    [bot.config.symbol, bot.id, botMode, openPositions]
   );
 
   const botClosedTrades = useMemo(
     () =>
       closedTrades
-        .filter((c) => c.botId === bot.id || (!c.botId && c.symbol === bot.config.symbol))
+        .filter(
+          (c) =>
+            (c.mode || 'demo') === botMode &&
+            (c.botId === bot.id || (!c.botId && c.symbol === bot.config.symbol))
+        )
         .slice()
         .sort((a, b) => a.closedAt - b.closedAt),
-    [bot.config.symbol, bot.id, closedTrades]
+    [bot.config.symbol, bot.id, botMode, closedTrades]
   );
 
   const projectedLevels: GridLevelOrder[] = useMemo(() => {
@@ -369,10 +399,19 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
           <div className="flex-1 overflow-y-auto px-4 pt-4 pb-24 space-y-5">
             {/* Kinerja bot section */}
             <section className="space-y-3.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display font-bold text-lg text-slate-900 dark:text-white">
                   {isId ? 'Kinerja bot' : 'Bot performance'}
                 </h2>
+                <span
+                  className={`text-xs font-mono-num font-semibold ${
+                    botMode === 'exness_bridge'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {botAccountLabel}
+                </span>
               </div>
 
               {/* Total P/L Summary Row */}
@@ -835,13 +874,28 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
         ) : (
           /* Rincian bot Tab */
           <div className="flex-1 overflow-y-auto pb-24">
+            <div className="px-4 pt-4">
+              <ExecutionAccountPicker
+                value={botMode}
+                onChange={(nextMode) => onChangeBotExecutionMode(bot.id, nextMode)}
+                brokerProfile={brokerProfile}
+                realTradeUnlocked={realTradeUnlocked}
+                demoBalance={demoBalance}
+                onOpenAccountSetup={() => {
+                  onClose();
+                  onOpenAccountSetup();
+                }}
+                language={language}
+                label={t(language, 'botExecutionAccountLabel')}
+              />
+            </div>
             <ConfigFields
               config={bot.config}
               onChange={(next) => onUpdateConfig(bot.id, next)}
               language={language}
               candles={candles}
               dailyRealizedPnl={dailyRealizedPnl}
-              accountBalance={baseBalance}
+              accountBalance={botAccountBalance || baseBalance}
             />
             <div className="px-4 pb-4 space-y-2">
               <button

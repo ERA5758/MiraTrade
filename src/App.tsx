@@ -72,6 +72,7 @@ import {
   type OpenPosition,
   type OrderSoundPreset,
   type PlanId,
+  type ProtectionStatus,
   type ReferralVerificationRecord,
   type ReferralVerificationStatus,
   type RiskLogEntry,
@@ -154,6 +155,7 @@ export default function App() {
 
   // Trading & Execution State
   const [activeMode, setActiveMode] = useState<ExecutionMode>('demo');
+  const [draftExecutionMode, setDraftExecutionMode] = useState<ExecutionMode>('demo');
   const [demoBalance, setDemoBalance] = useState<number>(() => {
     const raw = Number(localStorage.getItem('miratrade_demo_balance'));
     return Number.isFinite(raw) && raw >= 0 ? raw : 10000;
@@ -181,16 +183,19 @@ export default function App() {
   const [newsEvents, setNewsEvents] = useState<NewsEvent[]>([]);
   const [simulatedNewsActive, setSimulatedNewsActive] = useState(false);
 
-  // Active Positions, History, Logs
+  // Active Positions, History, Logs (Demo local positions vs Live Exness broker positions)
   const [openPositions, setOpenPositions] = useState<OpenPosition[]>(() => {
     try {
       const raw = localStorage.getItem('miratrade_open_positions');
       const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((p: OpenPosition) => p && p.mode !== 'exness_bridge')
+        : [];
     } catch {
       return [];
     }
   });
+  const [brokerPositions, setBrokerPositions] = useState<OpenPosition[]>([]);
   const [closedTrades, setClosedTrades] = useState<ClosedTrade[]>(() => {
     try {
       const raw = localStorage.getItem('miratrade_closed_trades');
@@ -293,6 +298,10 @@ export default function App() {
   const lastOrderTimeByBotRef = useRef<Record<string, number>>({});
   const lastCycleCloseTimeByBotRef = useRef<Record<string, number>>({});
   const hadOpenPosByBotRef = useRef<Record<string, boolean>>({});
+  const inFlightBrokerOrderRef = useRef<Record<string, boolean>>({});
+  const brokerOrderErrorCooldownRef = useRef<Record<string, number>>({});
+  const brokerPosBotMapRef = useRef<Record<string, string>>({});
+  const prevBrokerPosMapRef = useRef<Record<string, OpenPosition>>({});
 
   const [orderNotifications, setOrderNotifications] = useState<OrderNotificationItem[]>([]);
   const [orderSoundEnabled, setOrderSoundEnabled] = useState<boolean>(() => {
@@ -718,6 +727,8 @@ export default function App() {
         setReferralRecord(null);
         setServerReferralCheck(null);
         setReferralHydrated(false);
+        setBrokerPositions([]);
+        prevBrokerPosMapRef.current = {};
         setBrokerProfile((prev) => ({ ...prev, connected: false }));
         setActiveMode('demo');
       }
@@ -915,17 +926,54 @@ export default function App() {
     ];
   }, [newsEvents, simulatedNewsActive]);
 
-  // Account Equity, Floating PnL & Daily Drawdown
-  const floatingPnl = useMemo(() => {
-    return openPositions.reduce((sum, pos) => {
+  // Separate Demo simulated positions vs Live Exness broker positions cleanly
+  const demoOpenPositions = useMemo(
+    () => openPositions.filter((p) => p.mode !== 'exness_bridge'),
+    [openPositions]
+  );
+
+  const allOpenPositions = useMemo(
+    () => [...demoOpenPositions, ...brokerPositions],
+    [brokerPositions, demoOpenPositions]
+  );
+
+  const displayedOpenPositions = useMemo(
+    () => (activeMode === 'exness_bridge' ? brokerPositions : demoOpenPositions),
+    [activeMode, brokerPositions, demoOpenPositions]
+  );
+
+  const displayedClosedTrades = useMemo(
+    () => closedTrades.filter((tr) => (tr.mode || 'demo') === activeMode),
+    [activeMode, closedTrades]
+  );
+
+  // Account Equity, Floating PnL & Daily Drawdown (strictly isolated by activeMode)
+  const demoFloatingPnl = useMemo(() => {
+    return demoOpenPositions.reduce((sum, pos) => {
       const q = quotes[pos.symbol];
       const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
       return sum + calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
     }, 0);
-  }, [openPositions, quotes]);
+  }, [demoOpenPositions, quotes]);
 
-  const baseBalance = activeMode === 'exness_bridge' && brokerProfile.connected ? (brokerProfile.balance ?? demoBalance) : demoBalance;
-  const totalEquity = Number((baseBalance + floatingPnl).toFixed(2));
+  const brokerConnected = Boolean(brokerProfile.connected);
+  const brokerBalance = Number(brokerProfile.balance ?? 0);
+  const brokerEquity = Number(brokerProfile.equity ?? brokerBalance);
+  const brokerFloatingPnl = useMemo(() => {
+    if (!brokerConnected) return 0;
+    const eqDelta = Number((brokerEquity - brokerBalance).toFixed(2));
+    if (eqDelta !== 0 || brokerPositions.length === 0) return eqDelta;
+    return Number(
+      brokerPositions.reduce((sum, pos) => sum + Number(pos.unrealizedPnl || 0), 0).toFixed(2)
+    );
+  }, [brokerBalance, brokerConnected, brokerEquity, brokerPositions]);
+
+  const isExnessActiveView = activeMode === 'exness_bridge' && brokerConnected;
+  const floatingPnl = isExnessActiveView ? brokerFloatingPnl : demoFloatingPnl;
+  const baseBalance = isExnessActiveView ? brokerBalance : demoBalance;
+  const totalEquity = isExnessActiveView
+    ? Number(brokerEquity.toFixed(2))
+    : Number((demoBalance + demoFloatingPnl).toFixed(2));
   const dailyDrawdownPct =
     floatingPnl < 0 && baseBalance > 0
       ? Number(((Math.abs(floatingPnl) / baseBalance) * 100).toFixed(2))
@@ -935,12 +983,12 @@ export default function App() {
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);
     const todayStartMs = startOfDay.getTime();
-    const sum = closedTrades.reduce(
+    const sum = displayedClosedTrades.reduce(
       (acc, tr) => (tr.closedAt >= todayStartMs ? acc + tr.pnl : acc),
       0
     );
     return Number(sum.toFixed(2));
-  }, [closedTrades]);
+  }, [displayedClosedTrades]);
 
   const effectiveDailyTargetUsd = useMemo(
     () => resolveDailyTargetUsd(config, baseBalance),
@@ -965,17 +1013,21 @@ export default function App() {
   const runningBots = useMemo(() => activeBots.filter((b) => b.running), [activeBots]);
   const anyBotRunning = runningBots.length > 0;
 
-  // Projected Dynamic Grid Levels (anchored to active cycle entry if positions are open)
+  // Projected Dynamic Grid Levels (anchored to active cycle entry if positions are open in active view)
   const gridProjection = useMemo(() => {
-    const activeSymPositions = openPositions.filter((p) => p.symbol === config.symbol);
-    const activeBot = runningBots.find((b) => b.config.symbol === config.symbol);
+    const activeSymPositions = displayedOpenPositions.filter((p) => p.symbol === config.symbol);
+    const activeBot = runningBots.find(
+      (b) =>
+        b.config.symbol === config.symbol &&
+        (b.executionMode || 'demo') === activeMode
+    );
     const lockedAnchor =
       activeSymPositions.length > 0
         ? (activeBot ? cycleAnchorByBotRef.current[activeBot.id] : undefined) ||
           activeSymPositions[0].entryPrice
         : undefined;
-    return computeProjectedGridLevels(config, currentMid, candles, openPositions, lockedAnchor);
-  }, [config, currentMid, candles, openPositions, runningBots]);
+    return computeProjectedGridLevels(config, currentMid, candles, displayedOpenPositions, lockedAnchor);
+  }, [activeMode, config, currentMid, candles, displayedOpenPositions, runningBots]);
 
   // Keep candles cache updated for active symbol & fetch candles for all symbols used by running bots
   useEffect(() => {
@@ -1092,17 +1144,18 @@ export default function App() {
     prevLockRef.current = protection.isLocked;
   }, [anyBotRunning, appendRiskLog, dailyRealizedPnl, language, protection, showToast]);
 
-  // Mark-to-market update & TP hit evaluation without side-effects inside state updaters
+  // Mark-to-market update & TP hit evaluation strictly for DEMO simulated positions only
+  // (Exness Real/Trial positions are reconciled directly from Exness server snapshots)
   useEffect(() => {
-    if (openPositions.length === 0) return;
+    if (demoOpenPositions.length === 0) return;
 
-    const nextOpen: OpenPosition[] = [];
+    const nextDemoOpen: OpenPosition[] = [];
     const newlyClosed: ClosedTrade[] = [];
     const closedPosIds: string[] = [];
     let balanceDelta = 0;
     let changed = false;
 
-    for (const pos of openPositions) {
+    for (const pos of demoOpenPositions) {
       const q = quotes[pos.symbol];
       const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
       const pnl = calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
@@ -1131,17 +1184,18 @@ export default function App() {
           closedAt: Date.now(),
           reason: hitSl ? 'STOP_LOSS' : 'TP_HIT',
           botId: pos.botId,
+          mode: 'demo',
         });
       } else {
         if (mark !== pos.currentPrice || pnl !== pos.unrealizedPnl) {
           changed = true;
         }
-        nextOpen.push({ ...pos, currentPrice: mark, unrealizedPnl: pnl });
+        nextDemoOpen.push({ ...pos, currentPrice: mark, unrealizedPnl: pnl });
       }
     }
 
     if (changed) {
-      setOpenPositions(nextOpen);
+      setOpenPositions(nextDemoOpen);
     }
     if (newlyClosed.length > 0) {
       const nextBalance = Number((demoBalance + balanceDelta).toFixed(2));
@@ -1161,18 +1215,130 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuote?.timestamp]);
 
-  // Multi-Bot Intelligent Market Analysis & Execution Trigger
+  // Multi-Bot Intelligent Market Analysis & Strict Per-Bot Execution Engine (Demo vs Real Exness)
   useEffect(() => {
     if (runningBots.length === 0) return;
-    if (activeMode === 'exness_bridge' && !realTradeUnlocked) return;
 
     const now = Date.now();
     const CYCLE_COOLDOWN_MS = 60_000;
     const GRID_LEVEL_COOLDOWN_MS = 45_000;
     const CUSTOM_COOLDOWN_MS = 30_000;
-    const newEntries: OpenPosition[] = [];
+    const ERROR_COOLDOWN_MS = 60_000;
+    const newDemoEntries: OpenPosition[] = [];
+
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const todayStartMs = startOfDay.getTime();
+    const demoDailyRealized = closedTrades.reduce(
+      (acc, tr) => ((tr.mode || 'demo') === 'demo' && tr.closedAt >= todayStartMs ? acc + tr.pnl : acc),
+      0
+    );
+    const brokerDailyRealized = closedTrades.reduce(
+      (acc, tr) => (tr.mode === 'exness_bridge' && tr.closedAt >= todayStartMs ? acc + tr.pnl : acc),
+      0
+    );
+    const demoDrawdownPct =
+      demoFloatingPnl < 0 && demoBalance > 0
+        ? Number(((Math.abs(demoFloatingPnl) / demoBalance) * 100).toFixed(2))
+        : 0;
+    const brokerDrawdownPct =
+      brokerFloatingPnl < 0 && brokerBalance > 0
+        ? Number(((Math.abs(brokerFloatingPnl) / brokerBalance) * 100).toFixed(2))
+        : 0;
+
+    const submitBrokerOrder = async (
+      bot: ActiveBot,
+      params: {
+        symbol: string;
+        side: 'BUY' | 'SELL';
+        lot: number;
+        price: number;
+        takeProfit: number;
+        stopLoss: number;
+        gridLevel: number;
+        riskState: ProtectionStatus;
+        logMessage?: string;
+      }
+    ) => {
+      if (inFlightBrokerOrderRef.current[bot.id]) return;
+      const lastErrAt = brokerOrderErrorCooldownRef.current[bot.id] || 0;
+      if (Date.now() - lastErrAt < ERROR_COOLDOWN_MS) return;
+
+      inFlightBrokerOrderRef.current[bot.id] = true;
+      try {
+        const res = await fetch('/api/exness/order', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(firebaseTokenRef.current
+              ? { Authorization: `Bearer ${firebaseTokenRef.current}` }
+              : {}),
+          },
+          body: JSON.stringify({
+            sessionKey: sessionKeyRef.current,
+            symbol: params.symbol,
+            side: params.side,
+            volumeLot: params.lot,
+            price: params.price,
+            takeProfit: params.takeProfit,
+            stopLoss: params.stopLoss > 0 ? params.stopLoss : undefined,
+            riskState: params.riskState,
+          }),
+        });
+        const data = await safeParseJson<{
+          executed?: boolean;
+          orderId?: string;
+          positionId?: string;
+          resolvedSymbol?: string;
+          error?: string;
+        }>(res);
+
+        if (!res.ok || !data?.executed) {
+          brokerOrderErrorCooldownRef.current[bot.id] = Date.now();
+          const errText =
+            data?.error ||
+            (language === 'id'
+              ? 'Order Exness ditolak oleh broker.'
+              : 'Exness order rejected by broker.');
+          showToast(errText);
+          void appendRiskLog('BOT_START', 'WARNING', `${params.symbol} (Exness Real): ${errText}`);
+          return;
+        }
+
+        const brokerPosId = String(data.positionId || data.orderId || '');
+        if (brokerPosId) {
+          brokerPosBotMapRef.current[brokerPosId] = bot.id;
+        }
+        const resolvedLabel = data.resolvedSymbol || params.symbol;
+        const msg =
+          params.logMessage ||
+          `${resolvedLabel} ${params.side} ${params.lot} lot eksekusi ke Exness #${brokerProfile.accountLogin}`;
+        void appendRiskLog('BOT_START', 'INFO', msg);
+        showToast(
+          language === 'id'
+            ? `Order Real terkirim ke Exness #${brokerProfile.accountLogin} (${resolvedLabel} ${params.side})`
+            : `Real order executed on Exness #${brokerProfile.accountLogin} (${resolvedLabel} ${params.side})`
+        );
+        void syncExnessSnapshot();
+      } catch (err) {
+        brokerOrderErrorCooldownRef.current[bot.id] = Date.now();
+        const errMsg = err instanceof Error ? err.message : 'Network error';
+        showToast(errMsg);
+      } finally {
+        inFlightBrokerOrderRef.current[bot.id] = false;
+      }
+    };
 
     for (const bot of runningBots) {
+      const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
+      if (botMode === 'exness_bridge') {
+        const canRunBroker =
+          brokerProfile.connected &&
+          (brokerProfile.accountType === 'TRIAL' || realTradeUnlocked);
+        if (!canRunBroker) continue;
+        if (inFlightBrokerOrderRef.current[bot.id]) continue;
+      }
+
       const botCfg = bot.config;
       const q = quotes[botCfg.symbol];
       const botMeta = getSymbolMeta(botCfg.symbol, q?.mid);
@@ -1187,7 +1353,8 @@ export default function App() {
         q?.ask ??
         Number((symMid + (symSpread * botMeta.pointSize) / 2).toFixed(botMeta.decimals));
 
-      const botPositions = openPositions.filter(
+      const modePool = botMode === 'exness_bridge' ? brokerPositions : demoOpenPositions;
+      const botPositions = modePool.filter(
         (p) => p.botId === bot.id || (!p.botId && p.symbol === botCfg.symbol)
       );
 
@@ -1209,10 +1376,10 @@ export default function App() {
         botCfg,
         now,
         symSpread,
-        dailyDrawdownPct,
+        botMode === 'exness_bridge' ? brokerDrawdownPct : demoDrawdownPct,
         effectiveNewsEvents,
-        dailyRealizedPnl,
-        baseBalance
+        botMode === 'exness_bridge' ? brokerDailyRealized : demoDailyRealized,
+        botMode === 'exness_bridge' ? brokerBalance : demoBalance
       );
       if (botProtection.isLocked) continue;
 
@@ -1250,53 +1417,46 @@ export default function App() {
           lastCustomSignalBarRef.current[bot.id] = customState.confirmedBarTime;
           lastOrderTimeByBotRef.current[bot.id] = now;
           const entry = customState.signal === 'BUY' ? symAsk : symBid;
-          const uid = crypto.randomUUID().slice(0, 8);
           const nextLevel = botPositions.length + 1;
-          const newPos: OpenPosition = {
-            id: `pos-${now}-${customState.signal}${nextLevel}-${uid}`,
-            botId: bot.id,
-            symbol: botCfg.symbol,
-            side: customState.signal,
-            lot: botCfg.baseVolumeLot,
-            entryPrice: entry,
-            currentPrice: entry,
-            takeProfit: Number(
-              (customState.signal === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
-            ),
-            stopLoss:
-              slDist > 0
-                ? Number(
-                    (customState.signal === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals)
-                  )
-                : 0,
-            gridLevel: nextLevel,
-            unrealizedPnl: 0,
-            openedAt: now,
-            mode: activeMode,
-          };
+          const takeProfit = Number(
+            (customState.signal === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
+          );
+          const stopLoss =
+            slDist > 0
+              ? Number(
+                  (customState.signal === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals)
+                )
+              : 0;
 
-          if (activeMode === 'exness_bridge' && brokerProfile.connected && realTradeUnlocked) {
-            void fetch('/api/exness/order', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(firebaseTokenRef.current
-                  ? { Authorization: `Bearer ${firebaseTokenRef.current}` }
-                  : {}),
-              },
-              body: JSON.stringify({
-                sessionKey: sessionKeyRef.current,
-                symbol: botCfg.symbol,
-                side: customState.signal,
-                volumeLot: botCfg.baseVolumeLot,
-                price: entry,
-                takeProfit: newPos.takeProfit,
-                stopLoss: newPos.stopLoss > 0 ? newPos.stopLoss : undefined,
-                riskState: botProtection,
-              }),
+          if (botMode === 'exness_bridge') {
+            void submitBrokerOrder(bot, {
+              symbol: botCfg.symbol,
+              side: customState.signal,
+              lot: botCfg.baseVolumeLot,
+              price: entry,
+              takeProfit,
+              stopLoss,
+              gridLevel: nextLevel,
+              riskState: botProtection,
+            });
+          } else {
+            const uid = crypto.randomUUID().slice(0, 8);
+            newDemoEntries.push({
+              id: `pos-${now}-${customState.signal}${nextLevel}-${uid}`,
+              botId: bot.id,
+              symbol: botCfg.symbol,
+              side: customState.signal,
+              lot: botCfg.baseVolumeLot,
+              entryPrice: entry,
+              currentPrice: entry,
+              takeProfit,
+              stopLoss,
+              gridLevel: nextLevel,
+              unrealizedPnl: 0,
+              openedAt: now,
+              mode: 'demo',
             });
           }
-          newEntries.push(newPos);
         }
         continue;
       }
@@ -1310,65 +1470,57 @@ export default function App() {
 
         const analysis = analyzeMarketForEntry(botCfg, liveCandles, symMid);
         if (!analysis.signal) {
-          continue; // Market setup not confirmed — bot waits patiently
+          continue;
         }
 
         const entry = analysis.signal === 'BUY' ? symAsk : symBid;
-        const uid = crypto.randomUUID().slice(0, 8);
-        cycleAnchorByBotRef.current[bot.id] = entry;
         lastOrderTimeByBotRef.current[bot.id] = now;
-        hadOpenPosByBotRef.current[bot.id] = true;
+        const takeProfit = Number(
+          (analysis.signal === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
+        );
+        const stopLoss =
+          slDist > 0
+            ? Number(
+                (analysis.signal === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals)
+              )
+            : 0;
+        const entryReason = `${botCfg.symbol} ${analysis.signal} (${analysis.score}%) — ${
+          language === 'id' ? analysis.reasonId : analysis.reasonEn
+        }`;
 
-        const newPos: OpenPosition = {
-          id: `pos-${now}-${analysis.signal}1-${uid}`,
-          botId: bot.id,
-          symbol: botCfg.symbol,
-          side: analysis.signal,
-          lot: botCfg.baseVolumeLot,
-          entryPrice: entry,
-          currentPrice: entry,
-          takeProfit: Number(
-            (analysis.signal === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
-          ),
-          stopLoss:
-            slDist > 0
-              ? Number(
-                  (analysis.signal === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals)
-                )
-              : 0,
-          gridLevel: 1,
-          unrealizedPnl: 0,
-          openedAt: now,
-          mode: activeMode,
-        };
-
-        if (activeMode === 'exness_bridge' && brokerProfile.connected && realTradeUnlocked) {
-          void fetch('/api/exness/order', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(firebaseTokenRef.current
-                ? { Authorization: `Bearer ${firebaseTokenRef.current}` }
-                : {}),
-            },
-            body: JSON.stringify({
-              sessionKey: sessionKeyRef.current,
-              symbol: botCfg.symbol,
-              side: analysis.signal,
-              volumeLot: botCfg.baseVolumeLot,
-              price: entry,
-              takeProfit: newPos.takeProfit,
-              stopLoss: newPos.stopLoss > 0 ? newPos.stopLoss : undefined,
-              riskState: botProtection,
-            }),
+        if (botMode === 'exness_bridge') {
+          void submitBrokerOrder(bot, {
+            symbol: botCfg.symbol,
+            side: analysis.signal,
+            lot: botCfg.baseVolumeLot,
+            price: entry,
+            takeProfit,
+            stopLoss,
+            gridLevel: 1,
+            riskState: botProtection,
+            logMessage: entryReason,
+          });
+        } else {
+          const uid = crypto.randomUUID().slice(0, 8);
+          cycleAnchorByBotRef.current[bot.id] = entry;
+          hadOpenPosByBotRef.current[bot.id] = true;
+          void appendRiskLog('BOT_START', 'INFO', entryReason);
+          newDemoEntries.push({
+            id: `pos-${now}-${analysis.signal}1-${uid}`,
+            botId: bot.id,
+            symbol: botCfg.symbol,
+            side: analysis.signal,
+            lot: botCfg.baseVolumeLot,
+            entryPrice: entry,
+            currentPrice: entry,
+            takeProfit,
+            stopLoss,
+            gridLevel: 1,
+            unrealizedPnl: 0,
+            openedAt: now,
+            mode: 'demo',
           });
         }
-        void appendRiskLog(
-          'BOT_START',
-          'INFO',
-          `${botCfg.symbol} ${analysis.signal} (${analysis.score}%) — ${language === 'id' ? analysis.reasonId : analysis.reasonEn}`
-        );
-        newEntries.push(newPos);
         continue;
       }
 
@@ -1407,57 +1559,51 @@ export default function App() {
         if (tooCloseToExisting) continue;
 
         lastOrderTimeByBotRef.current[bot.id] = now;
-        const uid = crypto.randomUUID().slice(0, 8);
-        const gridPos: OpenPosition = {
-          id: `pos-${now}-${lvl.side}${lvl.level}-${uid}`,
-          botId: bot.id,
-          symbol: botCfg.symbol,
-          side: lvl.side,
-          lot: lvl.lot,
-          entryPrice: entry,
-          currentPrice: entry,
-          takeProfit: Number(
-            (lvl.side === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
-          ),
-          stopLoss:
-            slDist > 0
-              ? Number((lvl.side === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals))
-              : 0,
-          gridLevel: lvl.level,
-          unrealizedPnl: 0,
-          openedAt: now,
-          mode: activeMode,
-        };
-        if (activeMode === 'exness_bridge' && brokerProfile.connected && realTradeUnlocked) {
-          void fetch('/api/exness/order', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(firebaseTokenRef.current
-                ? { Authorization: `Bearer ${firebaseTokenRef.current}` }
-                : {}),
-            },
-            body: JSON.stringify({
-              sessionKey: sessionKeyRef.current,
-              symbol: botCfg.symbol,
-              side: lvl.side,
-              volumeLot: lvl.lot,
-              price: entry,
-              takeProfit: gridPos.takeProfit,
-              stopLoss: gridPos.stopLoss > 0 ? gridPos.stopLoss : undefined,
-              riskState: botProtection,
-            }),
+        const takeProfit = Number(
+          (lvl.side === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
+        );
+        const stopLoss =
+          slDist > 0
+            ? Number((lvl.side === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals))
+            : 0;
+
+        if (botMode === 'exness_bridge') {
+          void submitBrokerOrder(bot, {
+            symbol: botCfg.symbol,
+            side: lvl.side,
+            lot: lvl.lot,
+            price: entry,
+            takeProfit,
+            stopLoss,
+            gridLevel: lvl.level,
+            riskState: botProtection,
+          });
+        } else {
+          const uid = crypto.randomUUID().slice(0, 8);
+          newDemoEntries.push({
+            id: `pos-${now}-${lvl.side}${lvl.level}-${uid}`,
+            botId: bot.id,
+            symbol: botCfg.symbol,
+            side: lvl.side,
+            lot: lvl.lot,
+            entryPrice: entry,
+            currentPrice: entry,
+            takeProfit,
+            stopLoss,
+            gridLevel: lvl.level,
+            unrealizedPnl: 0,
+            openedAt: now,
+            mode: 'demo',
           });
         }
-        newEntries.push(gridPos);
         break;
       }
     }
 
-    if (newEntries.length > 0) {
-      const uniqueEntries = newEntries.filter(
+    if (newDemoEntries.length > 0) {
+      const uniqueEntries = newDemoEntries.filter(
         (entry) =>
-          !openPositions.some(
+          !demoOpenPositions.some(
             (p) =>
               p.botId === entry.botId &&
               p.symbol === entry.symbol &&
@@ -1475,19 +1621,25 @@ export default function App() {
       }
     }
   }, [
-    activeMode,
-    baseBalance,
+    brokerBalance,
+    brokerFloatingPnl,
+    brokerPositions,
+    brokerProfile.accountLogin,
+    brokerProfile.accountType,
     brokerProfile.connected,
     candles,
+    closedTrades,
     config.symbol,
     currentMid,
-    dailyDrawdownPct,
-    dailyRealizedPnl,
+    demoBalance,
+    demoFloatingPnl,
+    demoOpenPositions,
     effectiveNewsEvents,
-    openPositions,
+    language,
     quotes,
     realTradeUnlocked,
     runningBots,
+    showToast,
   ]);
 
   const activeQuota = PLAN_QUOTAS[planId];
@@ -1657,12 +1809,21 @@ export default function App() {
       setActiveTab('plans');
       return;
     }
+    const canDefaultExness =
+      activeMode === 'exness_bridge' &&
+      brokerProfile.connected &&
+      (brokerProfile.accountType === 'TRIAL' || realTradeUnlocked);
+    setDraftExecutionMode(canDefaultExness ? 'exness_bridge' : 'demo');
     setExpandedBotId(null);
     setShowBotCreator(true);
   };
 
   const handleLaunchDraftBot = () => {
-    if (activeMode === 'exness_bridge' && brokerProfile.accountType !== 'TRIAL' && !realTradeUnlocked) {
+    if (
+      draftExecutionMode === 'exness_bridge' &&
+      (!brokerProfile.connected ||
+        (brokerProfile.accountType !== 'TRIAL' && !realTradeUnlocked))
+    ) {
       showToast(t(language, 'mustVerifyReferralError'));
       setActiveTab('exness');
       return;
@@ -1688,9 +1849,13 @@ export default function App() {
       },
       running: true,
       startedAt: Date.now(),
+      executionMode: draftExecutionMode,
     };
     setActiveBots((prev) => [...prev, newBot]);
+    setActiveMode(draftExecutionMode);
     if (user) {
+      localStorage.setItem(`miratrade_active_mode_${user.uid}`, draftExecutionMode);
+      syncUserProfile({ activeMode: draftExecutionMode });
       void saveActiveBotToCloud(newBot);
     }
     setHasStartedFirstBot(true);
@@ -1698,7 +1863,7 @@ export default function App() {
     setShowBotCreator(false);
     setExpandedBotId(null);
     if (
-      activeMode === 'exness_bridge' &&
+      draftExecutionMode === 'exness_bridge' &&
       brokerProfile.connected &&
       brokerProfile.connectionMethod !== 'exness_api'
     ) {
@@ -1708,12 +1873,42 @@ export default function App() {
         body: JSON.stringify({ sessionKey: sessionKeyRef.current, action: 'deploy' }),
       });
     }
+    const accLabel =
+      draftExecutionMode === 'exness_bridge'
+        ? `Exness #${brokerProfile.accountLogin}`
+        : 'Demo';
     void appendRiskLog(
       'BOT_START',
       'INFO',
       config.botType === 'CUSTOM'
-        ? `Custom Bot started on ${config.symbol} (${formatCustomRuleSummary(config.customRule || DEFAULT_CUSTOM_RULE)}, ${config.baseVolumeLot} lot)`
-        : `Grid Bot started on ${config.symbol} (${config.direction}, ${config.baseVolumeLot} lot / ${config.gridLevels} levels)`
+        ? `Custom Bot [${accLabel}] started on ${config.symbol} (${formatCustomRuleSummary(config.customRule || DEFAULT_CUSTOM_RULE)}, ${config.baseVolumeLot} lot)`
+        : `Grid Bot [${accLabel}] started on ${config.symbol} (${config.direction}, ${config.baseVolumeLot} lot / ${config.gridLevels} levels)`
+    );
+  };
+
+  const handleChangeBotExecutionMode = (botId: string, nextMode: ExecutionMode) => {
+    if (
+      nextMode === 'exness_bridge' &&
+      (!brokerProfile.connected ||
+        (brokerProfile.accountType !== 'TRIAL' && !realTradeUnlocked))
+    ) {
+      showToast(t(language, 'mustVerifyReferralError'));
+      setActiveTab('exness');
+      return;
+    }
+    setActiveBots((prev) =>
+      prev.map((b) => {
+        if (b.id !== botId) return b;
+        const updated: ActiveBot = { ...b, executionMode: nextMode };
+        if (user) void saveActiveBotToCloud(updated);
+        return updated;
+      })
+    );
+    handleSelectExecutionMode(nextMode);
+    showToast(
+      nextMode === 'exness_bridge'
+        ? `${t(language, 'tradingOnLabel')}: Exness #${brokerProfile.accountLogin}`
+        : `${t(language, 'tradingOnLabel')}: ${t(language, 'accountDemoOption')}`
     );
   };
 
@@ -1725,9 +1920,11 @@ export default function App() {
       void deleteActiveBotFromCloud(botId);
     }
     if (expandedBotId === botId) setExpandedBotId(null);
+    const remainingBrokerBots = remaining.filter(
+      (b) => b.running && b.executionMode === 'exness_bridge'
+    );
     if (
-      remaining.length === 0 &&
-      activeMode === 'exness_bridge' &&
+      remainingBrokerBots.length === 0 &&
       brokerProfile.connected &&
       brokerProfile.connectionMethod !== 'exness_api'
     ) {
@@ -1792,42 +1989,102 @@ export default function App() {
     );
   };
 
-  const handleClosePosition = (posId: string) => {
-    const target = openPositions.find((p) => p.id === posId);
-    if (!target) return;
-    const q = quotes[target.symbol];
-    const mark = q ? (target.side === 'BUY' ? q.bid : q.ask) : target.currentPrice;
-    const pnl = calculatePositionPnl(target.symbol, target.side, target.lot, target.entryPrice, mark);
+  const handleClosePosition = async (posId: string) => {
+    const demoTarget = demoOpenPositions.find((p) => p.id === posId);
+    if (demoTarget) {
+      const q = quotes[demoTarget.symbol];
+      const mark = q ? (demoTarget.side === 'BUY' ? q.bid : q.ask) : demoTarget.currentPrice;
+      const pnl = calculatePositionPnl(
+        demoTarget.symbol,
+        demoTarget.side,
+        demoTarget.lot,
+        demoTarget.entryPrice,
+        mark
+      );
 
-    const closedItem: ClosedTrade = {
-      id: `${target.id}-manual-${crypto.randomUUID().slice(0, 6)}`,
-      symbol: target.symbol,
-      side: target.side,
-      lot: target.lot,
-      entryPrice: target.entryPrice,
-      exitPrice: mark,
-      pnl,
-      gridLevel: target.gridLevel,
-      openedAt: target.openedAt,
-      closedAt: Date.now(),
-      reason: 'SMART_CLOSE',
-      botId: target.botId,
-    };
-    const nextBalance = Number((demoBalance + pnl).toFixed(2));
-    setOpenPositions((prev) => prev.filter((p) => p.id !== posId));
-    setClosedTrades((c) => [closedItem, ...c]);
-    setDemoBalance(nextBalance);
-    notifyClosedOrders([closedItem]);
-    if (user) {
-      void deleteOpenPositionFromCloud(posId);
-      void saveClosedTradeToCloud(closedItem);
-      syncUserProfile({ demoBalance: nextBalance });
+      const closedItem: ClosedTrade = {
+        id: `${demoTarget.id}-manual-${crypto.randomUUID().slice(0, 6)}`,
+        symbol: demoTarget.symbol,
+        side: demoTarget.side,
+        lot: demoTarget.lot,
+        entryPrice: demoTarget.entryPrice,
+        exitPrice: mark,
+        pnl,
+        gridLevel: demoTarget.gridLevel,
+        openedAt: demoTarget.openedAt,
+        closedAt: Date.now(),
+        reason: 'SMART_CLOSE',
+        botId: demoTarget.botId,
+        mode: 'demo',
+      };
+      const nextBalance = Number((demoBalance + pnl).toFixed(2));
+      setOpenPositions((prev) => prev.filter((p) => p.id !== posId));
+      setClosedTrades((c) => [closedItem, ...c]);
+      setDemoBalance(nextBalance);
+      notifyClosedOrders([closedItem]);
+      if (user) {
+        void deleteOpenPositionFromCloud(posId);
+        void saveClosedTradeToCloud(closedItem);
+        syncUserProfile({ demoBalance: nextBalance });
+      }
+      return;
+    }
+
+    const brokerTarget = brokerPositions.find((p) => p.id === posId);
+    if (!brokerTarget) return;
+    const brokerPosId = brokerTarget.brokerPositionId || posId.replace(/^broker-/, '');
+    try {
+      const res = await fetch('/api/exness/close', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionKey: sessionKeyRef.current,
+          positionId: brokerPosId,
+        }),
+      });
+      const data = await safeParseJson<{ closed?: boolean; error?: string }>(res);
+      if (!res.ok || !data?.closed) {
+        showToast(
+          data?.error ||
+            (language === 'id'
+              ? 'Gagal menutup posisi di Exness.'
+              : 'Failed to close position on Exness.')
+        );
+        return;
+      }
+
+      const closedItem: ClosedTrade = {
+        id: `broker-close-${brokerPosId}-${Date.now()}`,
+        symbol: brokerTarget.symbol,
+        side: brokerTarget.side,
+        lot: brokerTarget.lot,
+        entryPrice: brokerTarget.entryPrice,
+        exitPrice: brokerTarget.currentPrice,
+        pnl: Number(brokerTarget.unrealizedPnl ?? 0),
+        gridLevel: brokerTarget.gridLevel,
+        openedAt: brokerTarget.openedAt,
+        closedAt: Date.now(),
+        reason: 'SMART_CLOSE',
+        botId: brokerTarget.botId,
+        mode: 'exness_bridge',
+      };
+      delete prevBrokerPosMapRef.current[brokerPosId];
+      setBrokerPositions((prev) => prev.filter((p) => p.id !== posId));
+      setClosedTrades((c) => [closedItem, ...c]);
+      notifyClosedOrders([closedItem]);
+      if (user) {
+        void saveClosedTradeToCloud(closedItem);
+      }
+      void syncExnessSnapshot();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Close position error');
     }
   };
 
   const handleKillSwitch = () => {
     const botsToDelete = [...activeBots];
-    const positionsToClose = [...openPositions];
+    const demoToClose = [...demoOpenPositions];
+    const brokerToClose = [...brokerPositions];
     setActiveBots([]);
     setExpandedBotId(null);
     setShowBotCreator(false);
@@ -1836,9 +2093,9 @@ export default function App() {
         void deleteActiveBotFromCloud(b.id);
       }
     }
-    if (positionsToClose.length > 0) {
+    if (demoToClose.length > 0) {
       let totalPnl = 0;
-      const closed: ClosedTrade[] = positionsToClose.map((pos) => {
+      const closed: ClosedTrade[] = demoToClose.map((pos) => {
         const q = quotes[pos.symbol];
         const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
         const pnl = calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
@@ -1856,6 +2113,7 @@ export default function App() {
           closedAt: Date.now(),
           reason: 'KILL_SWITCH',
           botId: pos.botId,
+          mode: 'demo',
         };
       });
       const nextBalance = Number((demoBalance + totalPnl).toFixed(2));
@@ -1864,7 +2122,7 @@ export default function App() {
       setDemoBalance(nextBalance);
       notifyClosedOrders(closed);
       if (user) {
-        for (const pos of positionsToClose) {
+        for (const pos of demoToClose) {
           void deleteOpenPositionFromCloud(pos.id);
         }
         for (const tr of closed) {
@@ -1873,8 +2131,23 @@ export default function App() {
         syncUserProfile({ demoBalance: nextBalance });
       }
     }
+    if (brokerToClose.length > 0) {
+      void Promise.all(
+        brokerToClose.map((pos) =>
+          fetch('/api/exness/close', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionKey: sessionKeyRef.current,
+              positionId: pos.brokerPositionId || pos.id.replace(/^broker-/, ''),
+            }),
+          }).catch(() => null)
+        )
+      ).then(() => {
+        void syncExnessSnapshot();
+      });
+    }
     if (
-      activeMode === 'exness_bridge' &&
       brokerProfile.connected &&
       brokerProfile.connectionMethod !== 'exness_api'
     ) {
@@ -2717,31 +2990,147 @@ export default function App() {
     }
   };
 
-  const handleRefreshExnessSnapshot = async () => {
-    if (!brokerProfile.connected) return;
-    try {
-      const res = await fetch(`/api/exness/snapshot?sessionKey=${encodeURIComponent(sessionKeyRef.current)}`);
-      const data = await safeParseJson<Record<string, any>>(res);
-      if (data && data.connected && !data.error) {
+  const syncExnessSnapshot = useCallback(
+    async (notifyOnSuccess = false) => {
+      if (!brokerProfile.connected) return;
+      try {
+        const res = await fetch(
+          `/api/exness/snapshot?sessionKey=${encodeURIComponent(sessionKeyRef.current)}`
+        );
+        const data = await safeParseJson<{
+          connected?: boolean;
+          balance?: number;
+          equity?: number;
+          margin?: number;
+          freeMargin?: number;
+          marginLevel?: number;
+          positions?: Array<{
+            positionId: string;
+            symbol: string;
+            side: 'BUY' | 'SELL';
+            lot: number;
+            entryPrice: number;
+            currentPrice: number;
+            takeProfit: number;
+            stopLoss: number;
+            unrealizedPnl: number;
+            openedAt: number;
+          }>;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data?.connected || data.error) return;
+
         setBrokerProfile((prev) => {
           const updated: BrokerProfile = {
             ...prev,
-            balance: data.balance,
-            equity: data.equity,
-            margin: data.margin,
-            freeMargin: data.freeMargin,
-            marginLevel: data.marginLevel,
+            balance: Number(data.balance ?? prev.balance ?? 0),
+            equity: Number(data.equity ?? prev.equity ?? data.balance ?? 0),
+            margin: Number(data.margin ?? prev.margin ?? 0),
+            freeMargin: Number(data.freeMargin ?? prev.freeMargin ?? data.equity ?? 0),
+            marginLevel: Number(data.marginLevel ?? prev.marginLevel ?? 1000),
           };
           if (user) {
             saveNonSecretBrokerCache(user.uid, updated);
           }
           return updated;
         });
-        showToast(`Exness #${brokerProfile.accountLogin}: $${Number(data.equity ?? 0).toFixed(2)}`);
+
+        if (Array.isArray(data.positions)) {
+          const nextMap: Record<string, OpenPosition> = {};
+          const nextBrokerPositions: OpenPosition[] = data.positions
+            .filter((p) => p && p.positionId)
+            .map((p, i) => {
+              const matchedBotId =
+                brokerPosBotMapRef.current[p.positionId] ||
+                runningBots.find(
+                  (b) =>
+                    (b.executionMode || 'demo') === 'exness_bridge' &&
+                    b.config.symbol === p.symbol
+                )?.id;
+              const mapped: OpenPosition = {
+                id: `broker-${p.positionId}`,
+                brokerPositionId: p.positionId,
+                symbol: p.symbol || 'XAUUSD',
+                side: p.side === 'SELL' ? 'SELL' : 'BUY',
+                lot: Number(p.lot || 0.01),
+                entryPrice: Number(p.entryPrice || 0),
+                currentPrice: Number(p.currentPrice || p.entryPrice || 0),
+                takeProfit: Number(p.takeProfit || 0),
+                stopLoss: Number(p.stopLoss || 0),
+                gridLevel: i + 1,
+                unrealizedPnl: Number(p.unrealizedPnl || 0),
+                openedAt: Number(p.openedAt || Date.now()),
+                mode: 'exness_bridge',
+                botId: matchedBotId,
+              };
+              nextMap[p.positionId] = mapped;
+              return mapped;
+            });
+
+          // Detect broker positions closed externally on Exness (TP/SL hit on server)
+          const newlyClosedBroker: ClosedTrade[] = [];
+          for (const [prevId, prevPos] of Object.entries(prevBrokerPosMapRef.current)) {
+            if (!nextMap[prevId]) {
+              newlyClosedBroker.push({
+                id: `broker-closed-${prevId}-${Date.now()}`,
+                symbol: prevPos.symbol,
+                side: prevPos.side,
+                lot: prevPos.lot,
+                entryPrice: prevPos.entryPrice,
+                exitPrice: prevPos.currentPrice,
+                pnl: Number(prevPos.unrealizedPnl ?? 0),
+                gridLevel: prevPos.gridLevel,
+                openedAt: prevPos.openedAt,
+                closedAt: Date.now(),
+                reason: Number(prevPos.unrealizedPnl ?? 0) >= 0 ? 'TP_HIT' : 'STOP_LOSS',
+                botId: prevPos.botId,
+                mode: 'exness_bridge',
+              });
+            }
+          }
+          prevBrokerPosMapRef.current = nextMap;
+          setBrokerPositions(nextBrokerPositions);
+          if (newlyClosedBroker.length > 0) {
+            setClosedTrades((c) => [...newlyClosedBroker, ...c]);
+            notifyClosedOrders(newlyClosedBroker);
+            if (user) {
+              for (const tr of newlyClosedBroker) {
+                void saveClosedTradeToCloud(tr);
+              }
+            }
+          }
+        }
+
+        if (notifyOnSuccess) {
+          showToast(`Exness #${brokerProfile.accountLogin}: $${Number(data.equity ?? 0).toFixed(2)}`);
+        }
+      } catch {
+        // silent refresh error
       }
-    } catch {
-      // silent refresh error
-    }
+    },
+    [
+      brokerProfile.accountLogin,
+      brokerProfile.connected,
+      notifyClosedOrders,
+      runningBots,
+      saveNonSecretBrokerCache,
+      showToast,
+      user,
+    ]
+  );
+
+  // Automatic 8s live Exness snapshot & positions sync whenever Exness is connected
+  useEffect(() => {
+    if (!brokerProfile.connected) return;
+    void syncExnessSnapshot(false);
+    const id = setInterval(() => {
+      void syncExnessSnapshot(false);
+    }, 8_000);
+    return () => clearInterval(id);
+  }, [brokerProfile.connected, syncExnessSnapshot]);
+
+  const handleRefreshExnessSnapshot = async () => {
+    await syncExnessSnapshot(true);
   };
 
   const handleDisconnectExness = async () => {
@@ -2758,6 +3147,8 @@ export default function App() {
     } catch {
       // static host safe ignore
     }
+    setBrokerPositions([]);
+    prevBrokerPosMapRef.current = {};
     setBrokerProfile((p) => {
       const next: BrokerProfile = { ...p, connected: false };
       if (user) {
@@ -2836,8 +3227,21 @@ export default function App() {
         {/* Clean Top Header Bar (Single Row) */}
         <header className="h-14 px-3 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1521] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 overflow-hidden">
-            {/* Account Metrics Strip */}
+            {/* Account Mode Indicator + Metrics Strip */}
             <div className="flex items-center gap-2 text-xs font-mono-num min-w-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('exness')}
+                className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold tracking-tight whitespace-nowrap shrink-0 cursor-pointer ${
+                  isExnessActiveView
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                    : 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {isExnessActiveView
+                  ? `${brokerProfile.accountType === 'TRIAL' ? 'TRIAL' : 'REAL'}`
+                  : 'DEMO'}
+              </button>
               <div className="flex flex-col leading-tight whitespace-nowrap">
                 <span className="text-[10px] text-slate-500 dark:text-slate-400">
                   {t(language, 'balance')}
@@ -3012,7 +3416,7 @@ export default function App() {
                   timeframe={timeframe}
                   onTimeframeChange={setTimeframe}
                   gridProjection={gridProjection}
-                  openPositions={openPositions.filter((p) => p.symbol === config.symbol)}
+                  openPositions={displayedOpenPositions.filter((p) => p.symbol === config.symbol)}
                   protection={protection}
                   theme={theme}
                   language={language}
@@ -3035,8 +3439,8 @@ export default function App() {
 
                 <PositionsLedger
                   symbol={config.symbol}
-                  openPositions={openPositions}
-                  closedTrades={closedTrades}
+                  openPositions={displayedOpenPositions}
+                  closedTrades={displayedClosedTrades}
                   projectedLevels={gridProjection.levels}
                   onClosePosition={handleClosePosition}
                   language={language}
@@ -3048,6 +3452,15 @@ export default function App() {
                 <GridConfigPanel
                   draftConfig={config}
                   onChangeDraft={setConfig}
+                  draftExecutionMode={draftExecutionMode}
+                  onChangeDraftExecutionMode={setDraftExecutionMode}
+                  selectedExecutionMode={activeMode}
+                  onChangeExecutionMode={handleSelectExecutionMode}
+                  onChangeBotExecutionMode={handleChangeBotExecutionMode}
+                  brokerProfile={brokerProfile}
+                  realTradeUnlocked={realTradeUnlocked}
+                  demoBalance={demoBalance}
+                  onOpenAccountSetup={() => setActiveTab('exness')}
                   activeBots={activeBots}
                   showCreator={showBotCreator}
                   onOpenCreator={handleOpenBotCreator}
@@ -3068,7 +3481,7 @@ export default function App() {
                   planId={planId}
                   onOpenPlans={() => setActiveTab('plans')}
                   language={language}
-                  openPositions={openPositions}
+                  openPositions={allOpenPositions}
                   closedTrades={closedTrades}
                   candles={candles}
                   dailyRealizedPnl={dailyRealizedPnl}
@@ -3132,8 +3545,8 @@ export default function App() {
               activeMode={activeMode}
               onSelectMode={handleSelectExecutionMode}
               demoBalance={demoBalance}
-              demoEquity={totalEquity}
-              floatingPnl={floatingPnl}
+              demoEquity={Number((demoBalance + demoFloatingPnl).toFixed(2))}
+              floatingPnl={demoFloatingPnl}
               onResetDemoBalance={() => {
                 if (user) {
                   for (const pos of openPositions) {
@@ -3165,8 +3578,7 @@ export default function App() {
               hasStartedFirstBot={hasStartedFirstBot}
               onStartFirstBot={() => {
                 setActiveTab('terminal');
-                setShowBotCreator(true);
-                setExpandedBotId(null);
+                handleOpenBotCreator();
               }}
               hasSelectedPlan={hasSelectedPlan}
               referralStatus={referralStatus}
@@ -3177,8 +3589,8 @@ export default function App() {
               isAdminUser={isAdminUser}
               onOpenAdminQueue={() => setActiveTab('admin')}
               realTradeUnlocked={realTradeUnlocked}
-              openPositions={openPositions}
-              closedTrades={closedTrades}
+              openPositions={displayedOpenPositions}
+              closedTrades={displayedClosedTrades}
               projectedLevels={gridProjection.levels}
               symbol={config.symbol}
             />
@@ -3268,11 +3680,14 @@ export default function App() {
             bot={targetBot}
             botIndex={idx}
             initialTab={profileInitialTab}
-            openPositions={openPositions}
+            openPositions={allOpenPositions}
             closedTrades={closedTrades}
             candles={symCandles}
             currentMid={botQuoteMid}
             baseBalance={baseBalance}
+            demoBalance={demoBalance}
+            brokerProfile={brokerProfile}
+            realTradeUnlocked={realTradeUnlocked}
             dailyRealizedPnl={dailyRealizedPnl}
             protection={protection}
             savingCloud={savingCloud}
@@ -3284,6 +3699,8 @@ export default function App() {
               setActiveTab('terminal');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
+            onOpenAccountSetup={() => setActiveTab('exness')}
+            onChangeBotExecutionMode={handleChangeBotExecutionMode}
             onUpdateConfig={handleUpdateActiveBotConfig}
             onSaveToCloud={handleSaveConfigToCloud}
             onStopBot={handleStopBot}

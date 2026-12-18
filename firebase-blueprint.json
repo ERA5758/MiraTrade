@@ -490,6 +490,10 @@
         "customMaxPositions": {
           "type": "integer"
         },
+        "executionMode": {
+          "type": "string",
+          "enum": ["demo", "exness_bridge"]
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -612,6 +616,10 @@
         "botId": {
           "type": "string",
           "maxLength": 128
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["demo", "exness_bridge"]
         },
         "createdAt": {
           "type": "string",

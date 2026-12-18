@@ -686,10 +686,90 @@ type ExnessSession =
       connectedAt: number;
       lastEquity: number;
       lastBalance: number;
+      resolvedSymbols?: Map<string, string>;
+      symbolsLoaded?: boolean;
     };
 
 const exnessSessions = new Map<string, ExnessSession>();
 const exnessSessionsByUid = new Map<string, string>();
+
+function canonicalizeBrokerSymbol(rawSym: string): string {
+  return String(rawSym || '')
+    .trim()
+    .toUpperCase()
+    .replace(/(M|C|Z|PRO|RAW|\.PRO|\.RAW)$/i, '')
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+async function resolveMetaApiBrokerSymbol(
+  session: Extract<ExnessSession, { method: 'metaapi' }>,
+  requestedSymbol: string
+): Promise<string> {
+  const cleanReq = String(requestedSymbol || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!cleanReq) return cleanReq;
+  if (!session.resolvedSymbols) {
+    session.resolvedSymbols = new Map<string, string>();
+  }
+  const cached = session.resolvedSymbols.get(cleanReq);
+  if (cached) return cached;
+
+  if (!session.symbolsLoaded) {
+    session.symbolsLoaded = true;
+    try {
+      const symRes = await metaApiFetchJson(
+        `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/symbols`,
+        session.apiToken,
+        { method: 'GET' },
+        6000
+      );
+      if (symRes.ok && Array.isArray(symRes.data)) {
+        const rawList = (symRes.data as unknown[]).filter(
+          (item): item is string => typeof item === 'string'
+        );
+        for (const rawSym of rawList) {
+          const upper = rawSym.toUpperCase();
+          if (!session.resolvedSymbols.has(upper)) {
+            session.resolvedSymbols.set(upper, rawSym);
+          }
+          const stripped = upper.replace(/(M|C|Z)$/i, '');
+          if (stripped && !session.resolvedSymbols.has(stripped)) {
+            session.resolvedSymbols.set(stripped, rawSym);
+          }
+        }
+        // Prefer exact match if broker supports un-suffixed symbol
+        for (const rawSym of rawList) {
+          session.resolvedSymbols.set(rawSym.toUpperCase(), rawSym);
+        }
+      }
+    } catch {
+      // ignore symbol lookup failure; fall back to cleanReq
+    }
+  }
+
+  return session.resolvedSymbols.get(cleanReq) || cleanReq;
+}
+
+function formatBrokerOrderError(rawMsg: string, accountBalance = 0): string {
+  const lower = rawMsg.toLowerCase();
+  if (
+    lower.includes('no money') ||
+    lower.includes('not enough money') ||
+    lower.includes('insufficient') ||
+    lower.includes('retcode_no_money')
+  ) {
+    return `Saldo/margin Exness tidak mencukupi ($${accountBalance.toFixed(2)}) untuk membuka posisi ini.`;
+  }
+  if (lower.includes('market is closed') || lower.includes('market closed')) {
+    return 'Market instrumen sedang tutup (Market Closed) di broker Exness.';
+  }
+  if (lower.includes('trade disabled') || lower.includes('auto trading disabled')) {
+    return 'Eksekusi trading dinonaktifkan pada akun Exness ini.';
+  }
+  if (lower.includes('unknown symbol') || lower.includes('symbol not found')) {
+    return `Instrumen tidak tersedia pada tipe akun Exness ini (${rawMsg}).`;
+  }
+  return rawMsg || 'Order ditolak oleh broker Exness.';
+}
 
 // Deterministic market price & candle generator fallback (seeded by time bucket so all clients agree)
 type ServerSymbolMeta = {
@@ -2138,7 +2218,7 @@ app.post('/api/exness/lifecycle', async (req, res) => {
   return res.json({ ok: Boolean(lifecycleRes?.ok), action });
 });
 
-// Endpoint: Refresh live Exness account snapshot (works for BOTH Official Exness API & MetaApi MT5)
+// Endpoint: Refresh live Exness account snapshot & open positions (works for BOTH Official Exness API & MetaApi MT5)
 app.get('/api/exness/snapshot', async (req, res) => {
   const sessionKey = String(req.query.sessionKey || '');
   const session = sessionKey ? exnessSessions.get(sessionKey) : undefined;
@@ -2148,12 +2228,20 @@ app.get('/api/exness/snapshot', async (req, res) => {
 
   try {
     if (session.method === 'metaapi') {
-      const infoRes = await metaApiFetchJson(
-        `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/account-information`,
-        session.apiToken,
-        { method: 'GET' },
-        7000
-      );
+      const [infoRes, posRes] = await Promise.all([
+        metaApiFetchJson(
+          `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/account-information`,
+          session.apiToken,
+          { method: 'GET' },
+          7000
+        ),
+        metaApiFetchJson(
+          `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/positions`,
+          session.apiToken,
+          { method: 'GET' },
+          7000
+        ).catch(() => ({ ok: false, status: 500, data: null })),
+      ]);
       if (!infoRes.ok || !infoRes.data || Array.isArray(infoRes.data)) {
         return res.status(502).json({ connected: true, error: 'Gagal membaca snapshot MT5 Cloud.' });
       }
@@ -2171,7 +2259,37 @@ app.get('/api/exness/snapshot', async (req, res) => {
       const marginLevel = Number(info.marginLevel ?? 1000);
       session.lastBalance = balance;
       session.lastEquity = equity;
-      return res.json({ connected: true, balance, equity, margin, freeMargin, marginLevel });
+
+      const rawPositions = Array.isArray(posRes.data) ? posRes.data : [];
+      const positions = rawPositions.map((p: Record<string, unknown>) => {
+        const rawSym = String(p.symbol || 'XAUUSD');
+        const sideRaw = String(p.type || '').toUpperCase();
+        return {
+          positionId: String(p.id || p.positionId || ''),
+          symbol: canonicalizeBrokerSymbol(rawSym) || rawSym,
+          rawSymbol: rawSym,
+          side: sideRaw.includes('SELL') ? 'SELL' : 'BUY',
+          lot: Number(p.volume ?? 0.01),
+          entryPrice: Number(p.openPrice ?? 0),
+          currentPrice: Number(p.currentPrice ?? p.openPrice ?? 0),
+          takeProfit: Number(p.takeProfit ?? 0),
+          stopLoss: Number(p.stopLoss ?? 0),
+          unrealizedPnl: Number(p.unrealizedProfit ?? p.profit ?? 0),
+          openedAt: p.time ? Date.parse(String(p.time)) || Date.now() : Date.now(),
+          comment: typeof p.comment === 'string' ? p.comment : '',
+        };
+      });
+
+      return res.json({
+        connected: true,
+        balance,
+        equity,
+        margin,
+        freeMargin,
+        marginLevel,
+        positionsCount: positions.length,
+        positions,
+      });
     }
 
     const snapRes = await exnessSignedFetchJson<{
@@ -2202,6 +2320,26 @@ app.get('/api/exness/snapshot', async (req, res) => {
     session.lastBalance = balance;
     session.lastEquity = equity;
 
+    const rawPositions = Array.isArray(snapRes.data.positions) ? snapRes.data.positions : [];
+    const positions = rawPositions.map((p) => {
+      const rawSym = String(p.instrument || p.symbol || 'XAUUSD');
+      const sideRaw = String(p.side || p.direction || '').toUpperCase();
+      return {
+        positionId: String(p.position_id || p.id || ''),
+        symbol: canonicalizeBrokerSymbol(rawSym) || rawSym,
+        rawSymbol: rawSym,
+        side: sideRaw === 'SELL' ? 'SELL' : 'BUY',
+        lot: Number(p.volume ?? 0.01),
+        entryPrice: Number(p.open_price ?? p.price_open ?? p.price ?? 0),
+        currentPrice: Number(p.current_price ?? p.price ?? p.open_price ?? 0),
+        takeProfit: Number(p.take_profit_price ?? p.take_profit ?? 0),
+        stopLoss: Number(p.stop_loss_price ?? p.stop_loss ?? 0),
+        unrealizedPnl: Number(p.profit ?? p.unrealized_pnl ?? p.pnl ?? 0),
+        openedAt: p.opened_at ? Date.parse(String(p.opened_at)) || Date.now() : Date.now(),
+        comment: typeof p.comment === 'string' ? p.comment : '',
+      };
+    });
+
     return res.json({
       connected: true,
       balance,
@@ -2209,8 +2347,9 @@ app.get('/api/exness/snapshot', async (req, res) => {
       margin: usedMargin,
       freeMargin,
       marginLevel,
-      positionsCount: Array.isArray(snapRes.data.positions) ? snapRes.data.positions.length : 0,
+      positionsCount: positions.length,
       ordersCount: Array.isArray(snapRes.data.orders) ? snapRes.data.orders.length : 0,
+      positions,
     });
   } catch (err) {
     return res.status(502).json({
@@ -2319,6 +2458,7 @@ app.post('/api/exness/order', async (req, res) => {
 
   try {
     if (session.method === 'metaapi') {
+      const resolvedSymbol = await resolveMetaApiBrokerSymbol(session, cleanInstrument);
       const targetUrl = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/trade`;
       const tradeRes = await metaApiFetchJson(
         targetUrl,
@@ -2327,7 +2467,7 @@ app.post('/api/exness/order', async (req, res) => {
           method: 'POST',
           body: JSON.stringify({
             actionType: side === 'SELL' ? 'ORDER_TYPE_SELL' : 'ORDER_TYPE_BUY',
-            symbol: cleanInstrument,
+            symbol: resolvedSymbol,
             volume: volumeLot,
             takeProfit,
             stopLoss,
@@ -2338,17 +2478,26 @@ app.post('/api/exness/order', async (req, res) => {
       );
 
       if (!tradeRes.ok) {
-        const msg =
-          (tradeRes.data as { message?: string } | null)?.message || 'Order MT5 Exness ditolak';
+        const rawMsg =
+          (tradeRes.data as { message?: string; stringCode?: string } | null)?.message ||
+          (tradeRes.data as { stringCode?: string } | null)?.stringCode ||
+          'Order MT5 Exness ditolak';
         return res.status(tradeRes.status >= 400 ? tradeRes.status : 502).json({
           executed: false,
-          error: msg,
+          error: formatBrokerOrderError(rawMsg, session.lastBalance),
         });
       }
 
-      const orderId =
-        (tradeRes.data as { orderId?: string } | null)?.orderId || `EX-${Date.now()}`;
-      return res.json({ executed: true, orderId, payload: tradeRes.data });
+      const payloadObj = (tradeRes.data || {}) as { orderId?: string; positionId?: string };
+      const orderId = payloadObj.orderId || `EX-${Date.now()}`;
+      const positionId = payloadObj.positionId || orderId;
+      return res.json({
+        executed: true,
+        orderId,
+        positionId,
+        resolvedSymbol,
+        payload: tradeRes.data,
+      });
     }
 
     // Official Exness API route
@@ -2428,13 +2577,15 @@ app.post('/api/exness/order', async (req, res) => {
     if (!tradeRes.ok) {
       return res.status(tradeRes.status >= 400 ? tradeRes.status : 502).json({
         executed: false,
-        error: tradeRes.errorText || 'Order ditolak oleh Exness API.',
+        error: formatBrokerOrderError(tradeRes.errorText || 'Order ditolak oleh Exness API.', session.lastBalance),
       });
     }
 
     return res.json({
       executed: true,
       orderId: tradeRes.data?.operation_id || idempotencyKey,
+      positionId: tradeRes.data?.operation_id || idempotencyKey,
+      resolvedSymbol: cleanInstrument,
       clientRequestId: tradeRes.data?.client_request_id || idempotencyKey,
       status: tradeRes.data?.status || 'accepted',
       payload: tradeRes.data,
@@ -2452,8 +2603,8 @@ app.post('/api/exness/close', async (req, res) => {
   const { sessionKey, positionId } = req.body || {};
   const session = sessionKey ? exnessSessions.get(sessionKey) : undefined;
   const cleanPosId = String(positionId || '').trim();
-  if (!session || !/^[1-9][0-9]*$/.test(cleanPosId)) {
-    return res.json({ closed: false });
+  if (!session || !/^[a-zA-Z0-9_-]{1,80}$/.test(cleanPosId)) {
+    return res.json({ closed: false, error: 'Sesi atau ID posisi Exness tidak valid.' });
   }
 
   try {

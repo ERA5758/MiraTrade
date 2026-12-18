@@ -470,6 +470,7 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
       customRsiOversold: Math.max(1, Math.min(99, Number(rule.rsiOversold) || 30)),
       customRsiOverbought: Math.max(1, Math.min(99, Number(rule.rsiOverbought) || 70)),
       customMaxPositions: Math.max(1, Math.min(25, Math.round(Number(rule.maxPositions) || 1))),
+      executionMode: bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo',
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -494,6 +495,7 @@ export async function loadActiveBotsFromCloud(uid: string): Promise<ActiveBot[]>
         id: docSnap.id,
         running: Boolean(d.running),
         startedAt: Number(d.startedAtMs ?? Date.now()),
+        executionMode: d.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo',
         config: {
           id: String(d.configId || docSnap.id),
           name: String(d.name),
@@ -652,6 +654,7 @@ export async function saveClosedTradeToCloud(trade: ClosedTrade): Promise<void> 
       closedAtMs: Math.max(0, Math.round(Number(trade.closedAt) || Date.now())),
       reason: validReason,
       botId: String(trade.botId || '').slice(0, 128),
+      mode: trade.mode === 'exness_bridge' ? 'exness_bridge' : 'demo',
       createdAt: serverTimestamp(),
     });
   } catch (error) {
@@ -684,6 +687,7 @@ export async function loadClosedTradesFromCloud(uid: string): Promise<ClosedTrad
         closedAt: Number(d.closedAtMs ?? Date.now()),
         reason: d.reason,
         botId: d.botId ? String(d.botId) : undefined,
+        mode: d.mode === 'exness_bridge' ? 'exness_bridge' : 'demo',
       };
     });
   } catch (error) {

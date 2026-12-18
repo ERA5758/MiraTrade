@@ -157,6 +157,7 @@ export interface OpenPosition {
   openedAt: number;
   mode: ExecutionMode;
   botId?: string;
+  brokerPositionId?: string;
 }
 
 export interface ClosedTrade {
@@ -172,6 +173,7 @@ export interface ClosedTrade {
   closedAt: number;
   reason: 'TP_HIT' | 'GRID_CYCLE' | 'STOP_LOSS' | 'KILL_SWITCH' | 'SMART_CLOSE';
   botId?: string;
+  mode?: ExecutionMode;
 }
 
 export interface ActiveBot {
@@ -179,6 +181,7 @@ export interface ActiveBot {
   config: BotConfig;
   running: boolean;
   startedAt: number;
+  executionMode?: ExecutionMode;
 }
 
 export interface EquityPoint {
