@@ -20,8 +20,10 @@ import {
   KeyRound,
   Eye,
   EyeOff,
-  RefreshCw,
+  UserCheck,
+  XCircle,
   Clock,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   BillingCycle,
@@ -33,7 +35,10 @@ import type {
   Language,
   OpenPosition,
   PlanId,
+  ReferralVerificationRecord,
+  ReferralVerificationStatus,
   RiskLogEntry,
+  ServerReferralCheckResponse,
   SymbolCode,
 } from '../types/trading';
 import { EXNESS_PARTNER_REGISTER_URL, getSymbolMeta, PLAN_QUOTAS } from '../types/trading';
@@ -48,7 +53,6 @@ interface ExnessRiskViewProps {
   floatingPnl: number;
   onResetDemoBalance: () => void;
   brokerProfile: BrokerProfile;
-  onActivatePartnerDemo: () => void;
   onConnectExness: (
     profile: BrokerProfile,
     credentials: ExnessConnectCredentials
@@ -67,13 +71,22 @@ interface ExnessRiskViewProps {
   language: Language;
   // Onboarding checklist & position tabs props
   userSignedIn: boolean;
+  userEmail: string;
   onSignIn: () => void;
   hasStartedFirstBot: boolean;
   onStartFirstBot: () => void;
   hasSelectedPlan: boolean;
-  partnerRegConfirmed: boolean;
-  firstDeposit100Confirmed: boolean;
-  onUpdatePartnerVerification: (partnerReg: boolean, deposit100: boolean) => void;
+  referralStatus: ReferralVerificationStatus;
+  referralRecord: ReferralVerificationRecord | null;
+  referralCheckResult: ServerReferralCheckResponse | null;
+  referralChecking: boolean;
+  onVerifyReferral: (
+    exnessEmail: string,
+    accountLogin: string,
+    serverName: string
+  ) => Promise<void>;
+  isAdminUser: boolean;
+  onOpenAdminQueue?: () => void;
   realTradeUnlocked: boolean;
   openPositions: OpenPosition[];
   closedTrades: ClosedTrade[];
@@ -96,7 +109,6 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   floatingPnl,
   onResetDemoBalance,
   brokerProfile,
-  onActivatePartnerDemo,
   onConnectExness,
   onRefreshExnessSnapshot,
   onDisconnectExness,
@@ -111,13 +123,18 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   onOpenPlans,
   language,
   userSignedIn,
+  userEmail,
   onSignIn,
   hasStartedFirstBot,
   onStartFirstBot,
   hasSelectedPlan,
-  partnerRegConfirmed,
-  firstDeposit100Confirmed,
-  onUpdatePartnerVerification,
+  referralStatus,
+  referralRecord,
+  referralCheckResult,
+  referralChecking,
+  onVerifyReferral,
+  isAdminUser,
+  onOpenAdminQueue,
   realTradeUnlocked,
   openPositions,
   closedTrades,
@@ -146,9 +163,17 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   const [gatewayUrl, setGatewayUrl] = useState(
     brokerProfile.bridgeEndpoint && !brokerProfile.bridgeEndpoint.includes('agiliumtrade')
       ? brokerProfile.bridgeEndpoint
-      : ''
+      : 'https://api.exness.com'
   );
-  const [accountLogin, setAccountLogin] = useState(brokerProfile.accountLogin || '');
+  const [accountLogin, setAccountLogin] = useState(
+    brokerProfile.accountLogin ||
+      (referralRecord?.accountLogin && referralRecord.accountLogin !== '0'
+        ? referralRecord.accountLogin
+        : '')
+  );
+  const [exnessEmail, setExnessEmail] = useState(
+    referralRecord?.exnessEmail || brokerProfile.exnessEmail || userEmail || ''
+  );
   const [apiKey, setApiKey] = useState('');
   const [privateKey, setPrivateKey] = useState('');
   const [showPrivateKey, setShowPrivateKey] = useState(false);
@@ -181,6 +206,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     .reduce((sum, p) => sum + p.lot * 1850, 0);
   const demoFreeMargin = Math.max(0, demoEquity - estimatedDemoUsedMargin);
 
+  const isReferralVerified =
+    referralStatus === 'AUTO_VERIFIED' || referralStatus === 'APPROVED';
+
   const checklistSteps = [
     {
       id: 'account',
@@ -199,7 +227,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     {
       id: 'exness',
       label: t(language, 'step3RegisterExness'),
-      done: partnerRegConfirmed && firstDeposit100Confirmed,
+      done: isReferralVerified,
       onClick: () => {
         setAccountSlide(1);
         scrollToBrokerSetup();
@@ -215,27 +243,29 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   const completedStepsCount = checklistSteps.filter((s) => s.done).length;
   const pendingLevels = projectedLevels.filter((lvl) => lvl.status === 'PENDING');
 
-  const handleActivateClick = () => {
-    if (!partnerRegConfirmed || !firstDeposit100Confirmed) {
-      setRegWarning(t(language, 'mustDeposit100Error'));
+  const handleRunReferralVerification = async () => {
+    const cleanEmail = (exnessEmail || userEmail || '').trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setRegWarning(
+        language === 'id'
+          ? 'Masukkan alamat email Exness Anda terlebih dahulu.'
+          : 'Please enter your registered Exness email first.'
+      );
       return;
     }
     setRegWarning(null);
-    onActivatePartnerDemo();
+    await onVerifyReferral(cleanEmail, accountLogin.trim().replace(/^#/, ''), serverName);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (accountQuotaFull) return;
-    if (!partnerRegConfirmed || !firstDeposit100Confirmed) {
-      setRegWarning(t(language, 'mustDeposit100Error'));
-      return;
-    }
     const cleanLogin = accountLogin.trim().replace(/^#/, '');
     if (!/^[1-9][0-9]*$/.test(cleanLogin)) {
       setRegWarning('ID Akun Trading Exness harus berupa angka yang valid.');
       return;
     }
+    const cleanExnessEmail = (exnessEmail || userEmail || '').trim().toLowerCase();
 
     if (connectionMethod === 'metaapi') {
       const cleanServer = serverName.trim();
@@ -257,9 +287,10 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
           bridgeEndpoint: brokerProfile.bridgeEndpoint || '',
           serverName: cleanServer,
           accountLogin: cleanLogin,
+          exnessEmail: cleanExnessEmail,
           accountType,
-          partnerRegistered: partnerRegConfirmed,
-          firstDeposit100Confirmed,
+          partnerRegistered: isReferralVerified,
+          firstDeposit100Confirmed: isReferralVerified,
         },
         {
           method: 'metaapi',
@@ -269,8 +300,18 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       return;
     }
 
-    const cleanGateway = gatewayUrl.trim().replace(/\/+$/, '');
-    if (!cleanGateway.startsWith('https://')) {
+    let cleanGateway = gatewayUrl.trim();
+    if (cleanGateway && !/^https?:\/\//i.test(cleanGateway)) {
+      cleanGateway = `https://${cleanGateway}`;
+    }
+    try {
+      const parsedUrl = new URL(cleanGateway);
+      if (parsedUrl.protocol !== 'https:') {
+        setRegWarning(t(language, 'limitReachedBroker'));
+        return;
+      }
+      cleanGateway = parsedUrl.origin;
+    } catch {
       setRegWarning(t(language, 'limitReachedBroker'));
       return;
     }
@@ -284,9 +325,10 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         bridgeEndpoint: cleanGateway,
         serverName: 'Exness-Official-API',
         accountLogin: cleanLogin,
+        exnessEmail: cleanExnessEmail,
         accountType: brokerProfile.accountType || 'REAL',
-        partnerRegistered: partnerRegConfirmed,
-        firstDeposit100Confirmed,
+        partnerRegistered: isReferralVerified,
+        firstDeposit100Confirmed: isReferralVerified,
       },
       {
         method: 'exness_api',
@@ -606,9 +648,13 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   <Lock className="w-4 h-4 text-amber-500 shrink-0" />
                 )}
                 <span className="font-display font-semibold text-xs text-slate-900 dark:text-white">
-                  {realTradeUnlocked
-                    ? t(language, 'realTradeUnlockedBadge')
-                    : t(language, 'realTradeLockedTitle')}
+                  {isAdminUser
+                    ? language === 'id'
+                      ? 'Akses Admin Aktif (Bebas Deposit $100 & Referral)'
+                      : 'Admin Access Active (No Deposit Required)'
+                    : realTradeUnlocked
+                      ? t(language, 'realTradeUnlockedBadge')
+                      : t(language, 'realTradeLockedTitle')}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
@@ -916,33 +962,121 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
               </div>
             </div>
 
-            {/* Two Mandatory Checkboxes: Referral Reg + $100 First Deposit */}
-            <div className="pt-2 border-t border-emerald-500/20 space-y-2 text-[11px]">
-              <label className="flex items-start gap-2 text-slate-700 dark:text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={partnerRegConfirmed}
-                  onChange={(e) => {
-                    onUpdatePartnerVerification(e.target.checked, firstDeposit100Confirmed);
-                    if (e.target.checked && firstDeposit100Confirmed) setRegWarning(null);
-                  }}
-                  className="accent-emerald-500 mt-0.5 rounded"
-                />
-                <span>{t(language, 'confirmPartnerReg')}</span>
-              </label>
+            {/* Option 3 Hybrid Verification: Partnership API + Admin Approval Queue */}
+            <div className="pt-3 border-t border-emerald-500/20 space-y-2.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor="exness-referral-email"
+                    className="block text-[11px] text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    {t(language, 'exnessEmailLabel')}
+                  </label>
+                  <input
+                    id="exness-referral-email"
+                    type="email"
+                    value={exnessEmail}
+                    onChange={(e) => setExnessEmail(e.target.value)}
+                    aria-label={t(language, 'exnessEmailLabel')}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="exness-referral-login"
+                    className="block text-[11px] text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    {t(language, 'accountLoginLabel')}
+                  </label>
+                  <input
+                    id="exness-referral-login"
+                    type="text"
+                    inputMode="numeric"
+                    value={accountLogin}
+                    onChange={(e) => setAccountLogin(e.target.value)}
+                    aria-label={t(language, 'accountLoginLabel')}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
 
-              <label className="flex items-start gap-2 text-slate-700 dark:text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={firstDeposit100Confirmed}
-                  onChange={(e) => {
-                    onUpdatePartnerVerification(partnerRegConfirmed, e.target.checked);
-                    if (partnerRegConfirmed && e.target.checked) setRegWarning(null);
+              {/* Current Verification Status Card */}
+              <div
+                className={`rounded-lg border p-3 space-y-1.5 text-[11px] ${
+                  isReferralVerified
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : referralStatus === 'PENDING_ADMIN'
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                      : referralStatus === 'REJECTED'
+                        ? 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                        : 'border-slate-200 dark:border-slate-700 bg-white/70 dark:bg-[#0B0F17]/70 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 font-semibold">
+                  {isReferralVerified ? (
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  ) : referralStatus === 'PENDING_ADMIN' ? (
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                  ) : referralStatus === 'REJECTED' ? (
+                    <XCircle className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {isAdminUser
+                      ? language === 'id'
+                        ? 'Akses Admin Eksklusif — Koneksi Exness API Tanpa Syarat Deposit $100'
+                        : 'Exclusive Admin Access — Connect Exness API Without $100 Deposit'
+                      : referralStatus === 'AUTO_VERIFIED'
+                        ? t(language, 'referralStatusAuto')
+                        : referralStatus === 'APPROVED'
+                          ? t(language, 'referralStatusApproved')
+                          : referralStatus === 'PENDING_ADMIN'
+                            ? t(language, 'referralStatusPending')
+                            : referralStatus === 'REJECTED'
+                              ? t(language, 'referralStatusRejected')
+                              : t(language, 'referralStatusUnverified')}
+                  </span>
+                </div>
+                {!isAdminUser && (referralCheckResult?.partnerNote || referralRecord?.partnerNote) && (
+                  <p className="leading-relaxed opacity-90">
+                    {referralStatus === 'REJECTED'
+                      ? referralRecord?.partnerNote || referralCheckResult?.partnerNote
+                      : referralCheckResult?.partnerNote || referralRecord?.partnerNote}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={referralChecking || !userSignedIn}
+                  onClick={() => {
+                    void handleRunReferralVerification();
                   }}
-                  className="accent-emerald-500 mt-0.5 rounded"
-                />
-                <span>{t(language, 'confirmDeposit100')}</span>
-              </label>
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${referralChecking ? 'animate-spin' : ''}`} />
+                  <span>
+                    {referralChecking
+                      ? t(language, 'verifyingReferralBtn')
+                      : t(language, 'verifyReferralBtn')}
+                  </span>
+                </button>
+
+                {isAdminUser && onOpenAdminQueue && (
+                  <button
+                    type="button"
+                    onClick={onOpenAdminQueue}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>
+                      {language === 'id' ? 'Buka Antrean Admin' : 'Open Admin Queue'}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1017,20 +1151,41 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   <Flag className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
                   <div className="text-xs space-y-0.5">
                     <div className="font-medium text-slate-900 dark:text-slate-100">
-                      {t(language, 'waitingActivation')}
+                      {isAdminUser
+                        ? language === 'id'
+                          ? 'Siap Dihubungkan (Mode Admin)'
+                          : 'Ready to Connect (Admin Mode)'
+                        : t(language, 'waitingActivation')}
                     </div>
                     <div className="text-slate-500 dark:text-slate-400">
-                      {t(language, 'makeDepositPrompt')} {accountLogin ? `#${accountLogin} ` : ''}(min. $100)
+                      {isAdminUser
+                        ? language === 'id'
+                          ? 'Sebagai Admin, Anda dapat langsung menghubungkan Exness API Resmi atau MT5 di formulir bawah tanpa deposit $100.'
+                          : 'As Admin, you can connect Official Exness API or MT5 directly below without a $100 deposit.'
+                        : `${t(language, 'makeDepositPrompt')} ${accountLogin ? `#${accountLogin} ` : ''}(min. $100)`}
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleActivateClick}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium whitespace-nowrap shrink-0"
-                >
-                  {t(language, 'activateAccountBtn')}
-                </button>
+                {isAdminUser ? (
+                  <button
+                    type="button"
+                    onClick={scrollToMt5Form}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {t(language, 'chooseBrokerBtn')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={referralChecking}
+                    onClick={() => {
+                      void handleRunReferralVerification();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {referralChecking ? '...' : t(language, 'activateAccountBtn')}
+                  </button>
+                )}
               </div>
 
               {regWarning && (
@@ -1277,6 +1432,25 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                     {t(language, 'gatewayUrlLabel')}
                   </label>
+                  <div className="flex flex-wrap gap-1.5 mb-1.5">
+                    {[
+                      { url: 'https://api.exness.com', label: t(language, 'gatewayPresetPrimary') },
+                      { url: 'https://api.exness-api.com', label: t(language, 'gatewayPresetAlt') },
+                    ].map((preset) => (
+                      <button
+                        key={preset.url}
+                        type="button"
+                        onClick={() => setGatewayUrl(preset.url)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono-num border transition-colors ${
+                          gatewayUrl.replace(/\/+$/, '') === preset.url
+                            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold'
+                            : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
                   <input
                     type="url"
                     value={gatewayUrl}
@@ -1334,7 +1508,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             </>
           )}
 
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-3 space-y-2 text-[11px]">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-3 space-y-1.5 text-[11px]">
             <div className="text-slate-600 dark:text-slate-400">
               {t(language, 'mandatoryPartnerNotice')}{' '}
               <a
@@ -1346,30 +1520,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                 {EXNESS_PARTNER_REGISTER_URL}
               </a>
             </div>
-            <label className="flex items-start gap-2 text-slate-700 dark:text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={partnerRegConfirmed}
-                onChange={(e) => {
-                  onUpdatePartnerVerification(e.target.checked, firstDeposit100Confirmed);
-                  if (e.target.checked && firstDeposit100Confirmed) setRegWarning(null);
-                }}
-                className="accent-emerald-500 mt-0.5 rounded"
-              />
-              <span>{t(language, 'confirmPartnerReg')}</span>
-            </label>
-            <label className="flex items-start gap-2 text-slate-700 dark:text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={firstDeposit100Confirmed}
-                onChange={(e) => {
-                  onUpdatePartnerVerification(partnerRegConfirmed, e.target.checked);
-                  if (partnerRegConfirmed && e.target.checked) setRegWarning(null);
-                }}
-                className="accent-emerald-500 mt-0.5 rounded"
-              />
-              <span>{t(language, 'confirmDeposit100')}</span>
-            </label>
+            <div className="text-slate-500 dark:text-slate-400">
+              {t(language, 'trialNoGateNote')}
+            </div>
           </div>
 
           {(exnessError || regWarning) && (

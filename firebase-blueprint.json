@@ -684,6 +684,102 @@
         "ownerId", "transactionId", "externalId", "planId", "billingCycle",
         "amountIdr", "status", "checkoutUrl", "createdAtMs", "createdAt", "updatedAt"
       ]
+    },
+    "ReferralVerification": {
+      "title": "ReferralVerification",
+      "description": "Option 3 Exness referral & $100 deposit verification record with admin approval queue.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userDisplayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "userEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "exnessEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "accountLogin": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[0-9]+$"
+        },
+        "serverName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING_ADMIN", "APPROVED", "REJECTED"]
+        },
+        "verificationMethod": {
+          "type": "string",
+          "enum": ["NONE", "ADMIN_MANUAL"]
+        },
+        "partnershipMatched": {
+          "type": "boolean"
+        },
+        "ftdVerified": {
+          "type": "boolean"
+        },
+        "verifiedBalanceUsd": {
+          "type": "number"
+        },
+        "clientUid": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "partnerNote": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "reviewedByEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "reviewedAtMs": {
+          "type": "integer"
+        },
+        "requestedAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "userDisplayName",
+        "userEmail",
+        "exnessEmail",
+        "accountLogin",
+        "serverName",
+        "status",
+        "verificationMethod",
+        "partnershipMatched",
+        "ftdVerified",
+        "verifiedBalanceUsd",
+        "clientUid",
+        "partnerNote",
+        "reviewedByEmail",
+        "reviewedAtMs",
+        "requestedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -722,6 +818,10 @@
     "/users/{userId}/subscriptions/{invoiceId}": {
       "schema": { "$ref": "#/entities/SubscriptionInvoice" },
       "description": "Fintar.id subscription payment invoices and receipts per user."
+    },
+    "/referralVerifications/{userId}": {
+      "schema": { "$ref": "#/entities/ReferralVerification" },
+      "description": "Exness partner referral & minimum $100 deposit verification requests and admin approvals."
     }
   }
 }

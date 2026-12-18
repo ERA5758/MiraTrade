@@ -19,6 +19,12 @@ service cloud.firestore {
       return isVerified() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'de.madjor.ryo@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -320,6 +326,92 @@ service cloud.firestore {
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
+    }
+
+    function isValidReferralVerification(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'userDisplayName', 'userEmail', 'exnessEmail', 'accountLogin',
+        'serverName', 'status', 'verificationMethod', 'partnershipMatched', 'ftdVerified',
+        'verifiedBalanceUsd', 'clientUid', 'partnerNote', 'reviewedByEmail',
+        'reviewedAtMs', 'requestedAtMs', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+        'ownerId', 'userDisplayName', 'userEmail', 'exnessEmail', 'accountLogin',
+        'serverName', 'status', 'verificationMethod', 'partnershipMatched', 'ftdVerified',
+        'verifiedBalanceUsd', 'clientUid', 'partnerNote', 'reviewedByEmail',
+        'reviewedAtMs', 'requestedAtMs', 'createdAt', 'updatedAt'
+      ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.userDisplayName is string && data.userDisplayName.size() >= 1 && data.userDisplayName.size() <= 100
+        && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160
+        && data.exnessEmail is string && data.exnessEmail.size() >= 3 && data.exnessEmail.size() <= 160
+        && data.accountLogin is string && data.accountLogin.size() >= 1 && data.accountLogin.size() <= 32 && data.accountLogin.matches('^[0-9]+$')
+        && data.serverName is string && data.serverName.size() >= 1 && data.serverName.size() <= 64
+        && data.status in ['PENDING_ADMIN', 'APPROVED', 'REJECTED']
+        && data.verificationMethod in ['NONE', 'ADMIN_MANUAL']
+        && data.partnershipMatched is bool
+        && data.ftdVerified is bool
+        && data.verifiedBalanceUsd is number && data.verifiedBalanceUsd >= 0 && data.verifiedBalanceUsd <= 100000000
+        && data.clientUid is string && data.clientUid.size() <= 64
+        && data.partnerNote is string && data.partnerNote.size() <= 280
+        && data.reviewedByEmail is string && data.reviewedByEmail.size() <= 160
+        && data.reviewedAtMs is int && data.reviewedAtMs >= 0
+        && data.requestedAtMs is int && data.requestedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    match /referralVerifications/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && parentUserExists(userId)
+        && isValidReferralVerification(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().status == 'PENDING_ADMIN'
+        && incoming().verificationMethod == 'NONE'
+        && incoming().partnershipMatched == false
+        && incoming().ftdVerified == false
+        && incoming().verifiedBalanceUsd == 0
+        && incoming().reviewedByEmail == ''
+        && incoming().reviewedAtMs == 0;
+      allow update: if isValidId(userId) && (
+        (isAdmin()
+          && isValidReferralVerification(incoming(), existing().ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().status in ['APPROVED', 'REJECTED', 'PENDING_ADMIN']
+          && incoming().verificationMethod == 'ADMIN_MANUAL'
+          && incoming().reviewedByEmail.lower() == 'de.madjor.ryo@gmail.com'
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'verificationMethod', 'partnershipMatched', 'ftdVerified',
+            'verifiedBalanceUsd', 'clientUid', 'partnerNote', 'reviewedByEmail',
+            'reviewedAtMs', 'updatedAt'
+          ])
+        ) ||
+        (isOwner(userId)
+          && existing().status in ['PENDING_ADMIN', 'REJECTED']
+          && isValidReferralVerification(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().status == 'PENDING_ADMIN'
+          && incoming().verificationMethod == 'NONE'
+          && incoming().partnershipMatched == false
+          && incoming().ftdVerified == false
+          && incoming().verifiedBalanceUsd == 0
+          && incoming().reviewedByEmail == ''
+          && incoming().reviewedAtMs == 0
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'exnessEmail', 'accountLogin', 'serverName', 'status', 'verificationMethod',
+            'partnershipMatched', 'ftdVerified', 'verifiedBalanceUsd', 'clientUid',
+            'partnerNote', 'reviewedByEmail', 'reviewedAtMs', 'requestedAtMs', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if false;
     }
 
     match /users/{userId} {

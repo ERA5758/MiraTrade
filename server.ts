@@ -140,14 +140,33 @@ function mapFintarStatus(rawStatus: unknown): FintarInvoiceRecord['status'] {
   return 'PENDING';
 }
 
-function getFirebaseWebApiKey(): string {
+const ADMIN_EMAIL = 'de.madjor.ryo@gmail.com';
+const EXNESS_PARTNER_API_BASE = 'https://my.exnessaffiliates.com';
+
+interface FirebaseAppletConfig {
+  apiKey: string;
+  projectId: string;
+  firestoreDatabaseId: string;
+}
+
+function getFirebaseConfig(): FirebaseAppletConfig {
   try {
     const cfgPath = path.join(__dirname, 'firebase-applet-config.json');
-    if (!fs.existsSync(cfgPath)) return '';
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
-    return String(parsed.apiKey || '').trim();
+    if (!fs.existsSync(cfgPath)) {
+      return { apiKey: '', projectId: '', firestoreDatabaseId: '' };
+    }
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+      apiKey?: string;
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    return {
+      apiKey: String(parsed.apiKey || '').trim(),
+      projectId: String(parsed.projectId || '').trim(),
+      firestoreDatabaseId: String(parsed.firestoreDatabaseId || '(default)').trim(),
+    };
   } catch {
-    return '';
+    return { apiKey: '', projectId: '', firestoreDatabaseId: '' };
   }
 }
 
@@ -155,6 +174,8 @@ interface VerifiedFirebaseUser {
   uid: string;
   email: string;
   displayName: string;
+  idToken: string;
+  isAdmin: boolean;
 }
 
 async function verifyFirebaseCaller(req: express.Request): Promise<VerifiedFirebaseUser | null> {
@@ -163,7 +184,7 @@ async function verifyFirebaseCaller(req: express.Request): Promise<VerifiedFireb
   const idToken = authHeader.slice(7).trim();
   if (!idToken || idToken.length > 4096) return null;
 
-  const apiKey = getFirebaseWebApiKey();
+  const { apiKey } = getFirebaseConfig();
   if (!apiKey) return null;
 
   const controller = new AbortController();
@@ -192,15 +213,353 @@ async function verifyFirebaseCaller(req: express.Request): Promise<VerifiedFireb
     if (!user?.localId || !user.email || user.emailVerified !== true) {
       return null;
     }
+    const email = String(user.email);
     return {
       uid: String(user.localId),
-      email: String(user.email),
-      displayName: String(user.displayName || user.email.split('@')[0] || 'MiraTrade User'),
+      email,
+      displayName: String(user.displayName || email.split('@')[0] || 'MiraTrade User'),
+      idToken,
+      isAdmin: email.trim().toLowerCase() === ADMIN_EMAIL,
     };
   } catch {
     clearTimeout(timer);
     return null;
   }
+}
+
+interface FirestoreReferralDoc {
+  status: 'PENDING_ADMIN' | 'APPROVED' | 'REJECTED';
+  exnessEmail: string;
+  accountLogin: string;
+  serverName: string;
+  verificationMethod: 'NONE' | 'ADMIN_MANUAL';
+  partnershipMatched: boolean;
+  ftdVerified: boolean;
+  verifiedBalanceUsd: number;
+  clientUid: string;
+  partnerNote: string;
+  reviewedByEmail: string;
+  reviewedAtMs: number;
+  requestedAtMs: number;
+}
+
+async function fetchCallerReferralVerificationDoc(
+  caller: VerifiedFirebaseUser
+): Promise<FirestoreReferralDoc | null> {
+  const { projectId, firestoreDatabaseId } = getFirebaseConfig();
+  if (!projectId || !firestoreDatabaseId) return null;
+
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/referralVerifications/${encodeURIComponent(caller.uid)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${caller.idToken}`,
+        Accept: 'application/json',
+      },
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const raw = (await res.json()) as {
+      fields?: Record<
+        string,
+        { stringValue?: string; booleanValue?: boolean; integerValue?: string; doubleValue?: number }
+      >;
+    };
+    const f = raw.fields;
+    if (!f) return null;
+    const statusRaw = String(f.status?.stringValue || 'PENDING_ADMIN');
+    const status: FirestoreReferralDoc['status'] =
+      statusRaw === 'APPROVED' || statusRaw === 'REJECTED' ? statusRaw : 'PENDING_ADMIN';
+    return {
+      status,
+      exnessEmail: String(f.exnessEmail?.stringValue || ''),
+      accountLogin: String(f.accountLogin?.stringValue || ''),
+      serverName: String(f.serverName?.stringValue || ''),
+      verificationMethod:
+        f.verificationMethod?.stringValue === 'ADMIN_MANUAL' ? 'ADMIN_MANUAL' : 'NONE',
+      partnershipMatched: Boolean(f.partnershipMatched?.booleanValue),
+      ftdVerified: Boolean(f.ftdVerified?.booleanValue),
+      verifiedBalanceUsd: Number(
+        f.verifiedBalanceUsd?.doubleValue ?? f.verifiedBalanceUsd?.integerValue ?? 0
+      ),
+      clientUid: String(f.clientUid?.stringValue || ''),
+      partnerNote: String(f.partnerNote?.stringValue || ''),
+      reviewedByEmail: String(f.reviewedByEmail?.stringValue || ''),
+      reviewedAtMs: Number(f.reviewedAtMs?.integerValue ?? 0),
+      requestedAtMs: Number(f.requestedAtMs?.integerValue ?? 0),
+    };
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+interface PartnerJwtCache {
+  token: string;
+  obtainedAtMs: number;
+}
+let partnerJwtCache: PartnerJwtCache | null = null;
+
+interface ReferralVerifiedCacheEntry {
+  uid: string;
+  accountLogin: string;
+  exnessEmail: string;
+  clientUid: string;
+  method: 'PARTNERSHIP_API' | 'ADMIN_MANUAL';
+  verifiedBalanceUsd: number;
+  verifiedAtMs: number;
+}
+const referralVerifiedCache = new Map<string, ReferralVerifiedCacheEntry>();
+
+function isExnessPartnershipConfigured(): boolean {
+  const staticToken = (process.env.EXNESS_PARTNER_TOKEN || '').trim();
+  const login = (process.env.EXNESS_PARTNER_LOGIN || '').trim();
+  const password = (process.env.EXNESS_PARTNER_PASSWORD || '').trim();
+  return Boolean(staticToken || (login && password));
+}
+
+async function getExnessPartnerJwt(forceRefresh = false): Promise<string> {
+  const login = (process.env.EXNESS_PARTNER_LOGIN || '').trim();
+  const password = (process.env.EXNESS_PARTNER_PASSWORD || '').trim();
+  const staticToken = (process.env.EXNESS_PARTNER_TOKEN || '').trim();
+
+  if (login && password) {
+    const now = Date.now();
+    if (!forceRefresh && partnerJwtCache && now - partnerJwtCache.obtainedAtMs < 12 * 60_000) {
+      return partnerJwtCache.token;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(`${EXNESS_PARTNER_API_BASE}/api/v2/auth/`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': 'MiraTradeAI/1.0',
+        },
+        body: JSON.stringify({ login, password }),
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as { token?: string } | null;
+        if (json?.token) {
+          partnerJwtCache = { token: String(json.token), obtainedAtMs: Date.now() };
+          return partnerJwtCache.token;
+        }
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+
+  return staticToken;
+}
+
+async function partnerApiFetch<T = Record<string, unknown>>(
+  apiPath: string,
+  options: RequestInit = {}
+): Promise<{ ok: boolean; status: number; data: T | null }> {
+  const exec = async (forceRefresh: boolean) => {
+    const jwt = await getExnessPartnerJwt(forceRefresh);
+    if (!jwt) return { ok: false, status: 503, data: null };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(`${EXNESS_PARTNER_API_BASE}${apiPath}`, {
+        ...options,
+        signal: controller.signal,
+        headers: {
+          Authorization: `JWT ${jwt}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': 'MiraTradeAI/1.0',
+          ...(options.headers || {}),
+        },
+      });
+      clearTimeout(timer);
+      const data = (await res.json().catch(() => null)) as T | null;
+      return { ok: res.ok, status: res.status, data };
+    } catch {
+      clearTimeout(timer);
+      return { ok: false, status: 502, data: null };
+    }
+  };
+
+  let result = await exec(false);
+  if (result.status === 401 && process.env.EXNESS_PARTNER_LOGIN && process.env.EXNESS_PARTNER_PASSWORD) {
+    result = await exec(true);
+  }
+  return result;
+}
+
+export interface PartnerVerificationResult {
+  partnershipConfigured: boolean;
+  partnershipMatched: boolean;
+  ftdVerified: boolean;
+  balanceVerified: boolean;
+  autoVerified: boolean;
+  verifiedBalanceUsd: number;
+  clientUid: string;
+  matchedAccounts: string[];
+  partnerNote: string;
+}
+
+async function verifyExnessPartnerReferral(params: {
+  exnessEmail?: string;
+  accountLogin?: string;
+  liveBalanceUsd?: number;
+}): Promise<PartnerVerificationResult> {
+  const cleanEmail = String(params.exnessEmail || '').trim().toLowerCase();
+  const cleanAccount = String(params.accountLogin || '').trim().replace(/^#/, '');
+  const hasValidLogin = /^[1-9][0-9]*$/.test(cleanAccount);
+  const liveBalance =
+    typeof params.liveBalanceUsd === 'number' && Number.isFinite(params.liveBalanceUsd)
+      ? params.liveBalanceUsd
+      : undefined;
+
+  if (!isExnessPartnershipConfigured()) {
+    return {
+      partnershipConfigured: false,
+      partnershipMatched: false,
+      ftdVerified: false,
+      balanceVerified: liveBalance !== undefined ? liveBalance >= 100 : false,
+      autoVerified: false,
+      verifiedBalanceUsd: liveBalance ?? 0,
+      clientUid: '',
+      matchedAccounts: [],
+      partnerNote:
+        'API Partnership Exness belum dikonfigurasi di server. Pengajuan akan masuk antrean verifikasi Admin.',
+    };
+  }
+
+  let partnershipMatched = false;
+  let clientUid = '';
+  const matchedAccounts = new Set<string>();
+
+  // Step 1: Check trading account directly in partner client accounts report
+  if (hasValidLogin) {
+    const accReport = await partnerApiFetch<{
+      data?: Array<{
+        client_uid?: string;
+        client_account?: string | number;
+      }>;
+    }>(`/api/reports/clients/accounts/?client_account=${encodeURIComponent(cleanAccount)}`, {
+      method: 'GET',
+    });
+
+    if (accReport.ok && Array.isArray(accReport.data?.data)) {
+      for (const row of accReport.data.data) {
+        const rowAcc = String(row.client_account || '').trim();
+        if (rowAcc) matchedAccounts.add(rowAcc);
+        if (rowAcc === cleanAccount && row.client_uid) {
+          partnershipMatched = true;
+          clientUid = String(row.client_uid).trim();
+          break;
+        }
+      }
+    }
+  }
+
+  // Step 2: Check affiliation via Exness email
+  if (cleanEmail && cleanEmail.includes('@')) {
+    const affRes = await partnerApiFetch<{
+      affiliation?: boolean;
+      accounts?: Array<string | number>;
+      client_uid?: string;
+    }>('/api/partner/affiliation/', {
+      method: 'POST',
+      body: JSON.stringify({ email: cleanEmail }),
+    });
+
+    if (affRes.ok && affRes.data) {
+      if (Array.isArray(affRes.data.accounts)) {
+        for (const a of affRes.data.accounts) {
+          const s = String(a || '').trim();
+          if (s) matchedAccounts.add(s);
+        }
+      }
+      if (affRes.data.affiliation === true) {
+        partnershipMatched = true;
+        if (!clientUid && affRes.data.client_uid) {
+          clientUid = String(affRes.data.client_uid).trim();
+        }
+      }
+    }
+  }
+
+  // Step 3: Check FTD & deposit bucket via v2/reports/clients
+  let ftdReceived = false;
+  let depositRangeId = 0;
+  let ftdRangeId = 0;
+  let balanceRangeId = 0;
+  let clientStatus = '';
+
+  if (clientUid) {
+    const clientRes = await partnerApiFetch<{
+      data?: Array<{
+        client_uid?: string;
+        ftd_received?: boolean;
+        client_status?: string;
+        client_balance?: number;
+        deposit_amount?: number;
+        ftd_amount?: number;
+      }>;
+    }>(`/api/v2/reports/clients/?client_uid=${encodeURIComponent(clientUid)}`, {
+      method: 'GET',
+    });
+
+    if (clientRes.ok && Array.isArray(clientRes.data?.data) && clientRes.data.data.length > 0) {
+      const row = clientRes.data.data[0];
+      ftdReceived = Boolean(row.ftd_received);
+      depositRangeId = Number(row.deposit_amount ?? 0);
+      ftdRangeId = Number(row.ftd_amount ?? 0);
+      balanceRangeId = Number(row.client_balance ?? 0);
+      clientStatus = String(row.client_status || '');
+    }
+  }
+
+  // Exness Partner V2 range IDs: 1=0, 2=<$50, 3=$50-$250, 4=$250-$1000, 5=$1000-$5000, 6=$5000+
+  const guaranteed250Plus = depositRangeId >= 4 || ftdRangeId >= 4 || balanceRangeId >= 4;
+  const ftdIn50To250Bucket = ftdReceived && (depositRangeId === 3 || ftdRangeId === 3 || balanceRangeId === 3);
+  const ftdVerified = ftdReceived && (guaranteed250Plus || ftdIn50To250Bucket);
+
+  const liveBalanceVerified = liveBalance !== undefined ? liveBalance >= 100 : false;
+  const balanceVerified = liveBalance !== undefined ? liveBalanceVerified : guaranteed250Plus;
+  const verifiedBalanceUsd =
+    liveBalance !== undefined ? liveBalance : guaranteed250Plus ? 250 : ftdIn50To250Bucket ? 50 : 0;
+
+  const autoVerified = partnershipMatched && ftdVerified && balanceVerified;
+
+  let partnerNote = '';
+  if (!partnershipMatched) {
+    partnerNote =
+      'Email atau ID Akun belum terdeteksi di daftar afiliasi Exness Partner. Jika baru daftar, sistem sinkronisasi Exness bisa membutuhkan beberapa menit atau ajukan verifikasi manual Admin.';
+  } else if (!ftdVerified) {
+    partnerNote = `Akun terdeteksi di referral Exness (${clientStatus || 'ACTIVE'}), namun FTD/deposit belum tercatat di laporan partner.`;
+  } else if (!balanceVerified) {
+    partnerNote =
+      'Referral & FTD terdeteksi di rentang $50-$250. Hubungkan akun Live MT5/API dengan saldo >= $100 untuk aktivasi otomatis, atau tunggu konfirmasi manual Admin.';
+  } else {
+    partnerNote = `Terverifikasi otomatis via Exness Partnership API (UID: ${clientUid || 'partner'}).`;
+  }
+
+  return {
+    partnershipConfigured: true,
+    partnershipMatched,
+    ftdVerified,
+    balanceVerified,
+    autoVerified,
+    verifiedBalanceUsd,
+    clientUid,
+    matchedAccounts: Array.from(matchedAccounts).slice(0, 12),
+    partnerNote,
+  };
 }
 
 const app = express();
@@ -297,6 +656,9 @@ interface ExnessInstrumentCondition {
 type ExnessSession =
   | {
       method: 'exness_api';
+      uid?: string;
+      isAdmin?: boolean;
+      exnessEmail?: string;
       gatewayUrl: string;
       accessPoint: string;
       accountId: string;
@@ -311,6 +673,9 @@ type ExnessSession =
     }
   | {
       method: 'metaapi';
+      uid?: string;
+      isAdmin?: boolean;
+      exnessEmail?: string;
       bridgeEndpoint: string;
       metaApiAccountId: string;
       region: string;
@@ -1013,17 +1378,24 @@ Provide an exact assessment of market regime, confidence score (0-100), actionab
 });
 
 function normalizeExnessBaseUrl(rawUrl: string): string {
-  const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+  let trimmed = String(rawUrl || '').trim();
+  if (trimmed && !/^https?:\/\//i.test(trimmed)) {
+    trimmed = `https://${trimmed}`;
+  }
   const url = new URL(trimmed);
+  const host = url.hostname.toLowerCase();
   if (
     url.protocol !== 'https:' ||
     url.username ||
     url.password ||
-    url.pathname !== '/' ||
-    url.search ||
-    url.hash
+    !host ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local')
   ) {
-    throw new Error('Gateway URL harus berupa alamat HTTPS utama yang valid tanpa path atau query.');
+    throw new Error('Gateway URL harus berupa alamat HTTPS publik resmi dari Widget DNS Exness.');
   }
   return url.origin;
 }
@@ -1193,10 +1565,12 @@ async function metaApiFetchJson(
 
 // Endpoint: Dual-Mode Exness Connect (Easy MT5 Cloud SaaS via MetaApi OR Official Exness Ed25519 API)
 app.post('/api/exness/connect', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
   const {
     sessionKey,
     connectionMethod,
     accountLogin,
+    exnessEmail,
     mt5Password,
     serverName,
     accountType,
@@ -1209,6 +1583,7 @@ app.post('/api/exness/connect', async (req, res) => {
     connectionMethod === 'exness_api' || (apiKey && privateKey) ? 'exness_api' : 'metaapi';
 
   const cleanAccountId = String(accountLogin || '').trim().replace(/^#/, '');
+  const cleanExnessEmail = String(exnessEmail || caller?.email || '').trim().toLowerCase();
 
   if (resolvedMethod === 'metaapi') {
     const masterToken = process.env.METAAPI_MASTER_TOKEN?.trim();
@@ -1391,6 +1766,9 @@ app.post('/api/exness/connect', async (req, res) => {
 
       exnessSessions.set(sessionKey, {
         method: 'metaapi',
+        uid: caller?.uid,
+        isAdmin: Boolean(caller?.isAdmin),
+        exnessEmail: cleanExnessEmail,
         bridgeEndpoint: clientBase,
         metaApiAccountId,
         region,
@@ -1402,6 +1780,47 @@ app.post('/api/exness/connect', async (req, res) => {
         lastBalance: balance,
         lastEquity: equity,
       });
+
+      let partnerVerification: PartnerVerificationResult | null = null;
+      if (resolvedAccType === 'REAL' && caller?.isAdmin) {
+        partnerVerification = {
+          partnershipConfigured: true,
+          partnershipMatched: true,
+          ftdVerified: true,
+          balanceVerified: true,
+          autoVerified: true,
+          verifiedBalanceUsd: Math.max(balance, equity),
+          clientUid: caller.uid,
+          matchedAccounts: [cleanAccountId],
+          partnerNote: 'Akses Admin terverifikasi: koneksi Exness tanpa syarat deposit minimal $100.',
+        };
+        referralVerifiedCache.set(caller.uid, {
+          uid: caller.uid,
+          accountLogin: cleanAccountId,
+          exnessEmail: cleanExnessEmail || caller.email,
+          clientUid: caller.uid,
+          method: 'ADMIN_MANUAL',
+          verifiedBalanceUsd: Math.max(balance, equity),
+          verifiedAtMs: Date.now(),
+        });
+      } else if (resolvedAccType === 'REAL' && caller) {
+        partnerVerification = await verifyExnessPartnerReferral({
+          exnessEmail: cleanExnessEmail,
+          accountLogin: cleanAccountId,
+          liveBalanceUsd: Math.max(balance, equity),
+        });
+        if (partnerVerification.autoVerified) {
+          referralVerifiedCache.set(caller.uid, {
+            uid: caller.uid,
+            accountLogin: cleanAccountId,
+            exnessEmail: cleanExnessEmail,
+            clientUid: partnerVerification.clientUid,
+            method: 'PARTNERSHIP_API',
+            verifiedBalanceUsd: Math.max(balance, equity),
+            verifiedAtMs: Date.now(),
+          });
+        }
+      }
 
       return res.json({
         connected: true,
@@ -1419,6 +1838,7 @@ app.post('/api/exness/connect', async (req, res) => {
         marginLevel,
         leverage: info.leverage ? `1:${info.leverage}` : '1:200',
         currency: info.currency || 'USD',
+        partnerVerification,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal menghubungi server MT5 Cloud.';
@@ -1461,18 +1881,42 @@ app.post('/api/exness/connect', async (req, res) => {
   }
 
   try {
-    const discoveryRes = await exnessSignedFetchJson<{ access_point?: string; account_id?: string }>(
-      normalizedGateway,
-      `/v1/trading/access-point?account_id=${cleanAccountId}`,
-      'GET',
-      cleanApiKey,
-      signingKey
-    );
+    let discoveryRes: { ok: boolean; status: number; data: { access_point?: string; account_id?: string } | null; errorText: string };
+    try {
+      discoveryRes = await exnessSignedFetchJson<{ access_point?: string; account_id?: string }>(
+        normalizedGateway,
+        `/v1/trading/access-point?account_id=${cleanAccountId}`,
+        'GET',
+        cleanApiKey,
+        signingKey
+      );
+    } catch (primaryErr) {
+      if (normalizedGateway === 'https://api.exness.com') {
+        discoveryRes = await exnessSignedFetchJson<{ access_point?: string; account_id?: string }>(
+          'https://api.exness-api.com',
+          `/v1/trading/access-point?account_id=${cleanAccountId}`,
+          'GET',
+          cleanApiKey,
+          signingKey
+        );
+      } else {
+        throw primaryErr;
+      }
+    }
 
     if (!discoveryRes.ok || !discoveryRes.data?.access_point) {
+      const rawErr = discoveryRes.errorText || 'access_point tidak ditemukan.';
+      const isInvalidApiKey =
+        rawErr.includes('AUTH_INVALID_API_KEY') ||
+        (discoveryRes.data as { code?: string } | null)?.code === 'AUTH_INVALID_API_KEY';
+
+      const friendlyErr = isInvalidApiKey
+        ? `Gateway URL (${normalizedGateway}) sudah benar dan merespons, tetapi Exness menolak Kunci API (AUTH_INVALID_API_KEY). Pastikan Kunci API dibuat di Wilayah Pribadi Trader (my.exness.com → Manajemen API), bukan portal Affiliate/Partners, dengan izin Trading untuk akun #${cleanAccountId}, tanpa blokir IP whitelist — atau gunakan tab "Login MT5 Mudah" untuk akun MT5 standar.`
+        : `Host Discovery Exness gagal: ${rawErr}`;
+
       return res.status(discoveryRes.status >= 400 ? discoveryRes.status : 502).json({
         connected: false,
-        error: `Host Discovery Exness gagal: ${discoveryRes.errorText || 'access_point tidak ditemukan.'}`,
+        error: friendlyErr,
       });
     }
 
@@ -1538,6 +1982,9 @@ app.post('/api/exness/connect', async (req, res) => {
 
     exnessSessions.set(sessionKey, {
       method: 'exness_api',
+      uid: caller?.uid,
+      isAdmin: Boolean(caller?.isAdmin),
+      exnessEmail: cleanExnessEmail,
       gatewayUrl: normalizedGateway,
       accessPoint,
       accountId: cleanAccountId,
@@ -1550,6 +1997,47 @@ app.post('/api/exness/connect', async (req, res) => {
       lastEquity: equity,
       instrumentConditions: new Map(),
     });
+
+    let partnerVerification: PartnerVerificationResult | null = null;
+    if (resolvedAccountType === 'REAL' && caller?.isAdmin) {
+      partnerVerification = {
+        partnershipConfigured: true,
+        partnershipMatched: true,
+        ftdVerified: true,
+        balanceVerified: true,
+        autoVerified: true,
+        verifiedBalanceUsd: Math.max(balance, equity),
+        clientUid: caller.uid,
+        matchedAccounts: [cleanAccountId],
+        partnerNote: 'Akses Admin terverifikasi: koneksi Exness API tanpa syarat deposit minimal $100.',
+      };
+      referralVerifiedCache.set(caller.uid, {
+        uid: caller.uid,
+        accountLogin: cleanAccountId,
+        exnessEmail: cleanExnessEmail || caller.email,
+        clientUid: caller.uid,
+        method: 'ADMIN_MANUAL',
+        verifiedBalanceUsd: Math.max(balance, equity),
+        verifiedAtMs: Date.now(),
+      });
+    } else if (resolvedAccountType === 'REAL' && caller) {
+      partnerVerification = await verifyExnessPartnerReferral({
+        exnessEmail: cleanExnessEmail,
+        accountLogin: cleanAccountId,
+        liveBalanceUsd: Math.max(balance, equity),
+      });
+      if (partnerVerification.autoVerified) {
+        referralVerifiedCache.set(caller.uid, {
+          uid: caller.uid,
+          accountLogin: cleanAccountId,
+          exnessEmail: cleanExnessEmail,
+          clientUid: partnerVerification.clientUid,
+          method: 'PARTNERSHIP_API',
+          verifiedBalanceUsd: Math.max(balance, equity),
+          verifiedAtMs: Date.now(),
+        });
+      }
+    }
 
     return res.json({
       connected: true,
@@ -1570,6 +2058,7 @@ app.post('/api/exness/connect', async (req, res) => {
       currency: settings.currency || 'USD',
       tradeMode: settings.trade_mode || 'enabled',
       executionMode: settings.execution_mode || 'market',
+      partnerVerification,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Gagal terhubung ke Official Exness API.';
@@ -1705,6 +2194,71 @@ app.post('/api/exness/order', async (req, res) => {
       executed: false,
       error: 'Sesi Exness belum aktif di server. Hubungkan akun Exness Anda terlebih dahulu.',
     });
+  }
+
+  // Server-side Option 3 enforcement for REAL accounts: Admin bypass OR Partnership API / Admin-approved referral + $100+ balance
+  if (session.accountType === 'REAL') {
+    const caller = await verifyFirebaseCaller(req);
+    const uid = caller?.uid || session.uid || '';
+    const liveBalance = Math.max(session.lastBalance, session.lastEquity);
+    let realAuthorized = Boolean(caller?.isAdmin || session.isAdmin);
+
+    if (!realAuthorized && uid && referralVerifiedCache.has(uid)) {
+      const cached = referralVerifiedCache.get(uid)!;
+      if (cached.method === 'ADMIN_MANUAL' || liveBalance >= 100) {
+        realAuthorized = true;
+      }
+    }
+
+    if (!realAuthorized && caller) {
+      const docData = await fetchCallerReferralVerificationDoc(caller);
+      if (docData?.status === 'APPROVED') {
+        referralVerifiedCache.set(caller.uid, {
+          uid: caller.uid,
+          accountLogin:
+            session.method === 'metaapi' ? session.accountLogin : session.accountId,
+          exnessEmail: session.exnessEmail || caller.email,
+          clientUid: docData.clientUid,
+          method: 'ADMIN_MANUAL',
+          verifiedBalanceUsd: Math.max(liveBalance, docData.verifiedBalanceUsd),
+          verifiedAtMs: Date.now(),
+        });
+        realAuthorized = true;
+      }
+    }
+
+    if (!realAuthorized) {
+      const sessionAccountLogin =
+        session.method === 'metaapi' ? session.accountLogin : session.accountId;
+      const partnerCheck = await verifyExnessPartnerReferral({
+        exnessEmail: session.exnessEmail || caller?.email,
+        accountLogin: sessionAccountLogin,
+        liveBalanceUsd: liveBalance,
+      });
+      if (partnerCheck.autoVerified) {
+        if (uid) {
+          referralVerifiedCache.set(uid, {
+            uid,
+            accountLogin: sessionAccountLogin,
+            exnessEmail: session.exnessEmail || caller?.email || '',
+            clientUid: partnerCheck.clientUid,
+            method: 'PARTNERSHIP_API',
+            verifiedBalanceUsd: liveBalance,
+            verifiedAtMs: Date.now(),
+          });
+        }
+        realAuthorized = true;
+      }
+    }
+
+    if (!realAuthorized) {
+      return res.status(403).json({
+        executed: false,
+        blockedBy: 'REFERRAL_VERIFICATION_REQUIRED',
+        error:
+          'Trade Real diblokir: Akun Exness Anda belum terverifikasi referral & deposit minimal $100 (via API Partnership atau persetujuan Admin).',
+      });
+    }
   }
 
   const cleanInstrument = String(symbol || '')
@@ -2175,6 +2729,169 @@ app.get('/api/billing/fintar/status/:transactionId', async (req, res) => {
     checkoutUrl: record.checkoutUrl,
     paidAtMs: record.paidAtMs ?? null,
     activeUntilMs: record.activeUntilMs ?? null,
+  });
+});
+
+// Endpoint: Option 3 Hybrid Exness Referral + $100 Deposit Verification (Partnership API + Firestore Admin Queue)
+app.post('/api/exness/verify-referral', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in with Google first.' });
+  }
+
+  const exnessEmail = String(req.body?.exnessEmail || caller.email || '').trim().toLowerCase();
+  const accountLogin = String(req.body?.accountLogin || '').trim().replace(/^#/, '');
+  const sessionKey = String(req.body?.sessionKey || '').trim();
+  const activeSession = sessionKey ? exnessSessions.get(sessionKey) : undefined;
+
+  const liveBalanceUsd = activeSession
+    ? Math.max(activeSession.lastBalance, activeSession.lastEquity)
+    : undefined;
+
+  if (caller.isAdmin) {
+    referralVerifiedCache.set(caller.uid, {
+      uid: caller.uid,
+      accountLogin,
+      exnessEmail: exnessEmail || caller.email,
+      clientUid: caller.uid,
+      method: 'ADMIN_MANUAL',
+      verifiedBalanceUsd: liveBalanceUsd ?? 0,
+      verifiedAtMs: Date.now(),
+    });
+
+    return res.json({
+      status: 'APPROVED',
+      verificationMethod: 'ADMIN_MANUAL',
+      realTradeAllowed: true,
+      isAdmin: true,
+      partnershipConfigured: true,
+      partnershipMatched: true,
+      ftdVerified: true,
+      balanceVerified: true,
+      verifiedBalanceUsd: liveBalanceUsd ?? 0,
+      clientUid: caller.uid,
+      matchedAccounts: accountLogin ? [accountLogin] : [],
+      partnerNote:
+        'Akses Admin Eksklusif (de.madjor.ryo@gmail.com): Koneksi Exness API & Trade Real aktif tanpa syarat referral atau minimal deposit $100.',
+      reviewedByEmail: caller.email,
+      reviewedAtMs: Date.now(),
+      checkedAtMs: Date.now(),
+    });
+  }
+
+  const [partnerResult, firestoreDoc] = await Promise.all([
+    verifyExnessPartnerReferral({
+      exnessEmail,
+      accountLogin,
+      liveBalanceUsd,
+    }),
+    fetchCallerReferralVerificationDoc(caller),
+  ]);
+
+  if (partnerResult.autoVerified) {
+    referralVerifiedCache.set(caller.uid, {
+      uid: caller.uid,
+      accountLogin,
+      exnessEmail,
+      clientUid: partnerResult.clientUid,
+      method: 'PARTNERSHIP_API',
+      verifiedBalanceUsd: partnerResult.verifiedBalanceUsd,
+      verifiedAtMs: Date.now(),
+    });
+
+    return res.json({
+      status: 'AUTO_VERIFIED',
+      verificationMethod: 'PARTNERSHIP_API',
+      realTradeAllowed: true,
+      isAdmin: caller.isAdmin,
+      ...partnerResult,
+      checkedAtMs: Date.now(),
+    });
+  }
+
+  if (firestoreDoc?.status === 'APPROVED') {
+    referralVerifiedCache.set(caller.uid, {
+      uid: caller.uid,
+      accountLogin: accountLogin || firestoreDoc.accountLogin,
+      exnessEmail: exnessEmail || firestoreDoc.exnessEmail,
+      clientUid: partnerResult.clientUid || firestoreDoc.clientUid,
+      method: 'ADMIN_MANUAL',
+      verifiedBalanceUsd: Math.max(
+        liveBalanceUsd ?? 0,
+        firestoreDoc.verifiedBalanceUsd,
+        partnerResult.verifiedBalanceUsd
+      ),
+      verifiedAtMs: Date.now(),
+    });
+
+    return res.json({
+      status: 'APPROVED',
+      verificationMethod: 'ADMIN_MANUAL',
+      realTradeAllowed: true,
+      isAdmin: caller.isAdmin,
+      partnershipConfigured: partnerResult.partnershipConfigured,
+      partnershipMatched: partnerResult.partnershipMatched || firestoreDoc.partnershipMatched,
+      ftdVerified: partnerResult.ftdVerified || firestoreDoc.ftdVerified,
+      balanceVerified: true,
+      verifiedBalanceUsd: Math.max(
+        liveBalanceUsd ?? 0,
+        firestoreDoc.verifiedBalanceUsd,
+        partnerResult.verifiedBalanceUsd
+      ),
+      clientUid: partnerResult.clientUid || firestoreDoc.clientUid,
+      matchedAccounts: partnerResult.matchedAccounts,
+      partnerNote: firestoreDoc.partnerNote || partnerResult.partnerNote,
+      reviewedByEmail: firestoreDoc.reviewedByEmail,
+      reviewedAtMs: firestoreDoc.reviewedAtMs,
+      checkedAtMs: Date.now(),
+    });
+  }
+
+  const effectiveStatus =
+    firestoreDoc?.status === 'REJECTED'
+      ? 'REJECTED'
+      : firestoreDoc?.status === 'PENDING_ADMIN'
+        ? 'PENDING_ADMIN'
+        : 'UNVERIFIED';
+
+  return res.json({
+    status: effectiveStatus,
+    verificationMethod: firestoreDoc?.verificationMethod || 'NONE',
+    realTradeAllowed: false,
+    isAdmin: caller.isAdmin,
+    ...partnerResult,
+    partnerNote:
+      effectiveStatus === 'REJECTED' && firestoreDoc?.partnerNote
+        ? firestoreDoc.partnerNote
+        : partnerResult.partnerNote,
+    reviewedByEmail: firestoreDoc?.reviewedByEmail || '',
+    reviewedAtMs: firestoreDoc?.reviewedAtMs || 0,
+    checkedAtMs: Date.now(),
+  });
+});
+
+// Endpoint: Admin-only live Exness Partnership API re-check for queue applicants
+app.post('/api/admin/partnership-check', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+  if (!caller.isAdmin) {
+    return res.status(403).json({ error: 'Forbidden: Admin access required' });
+  }
+
+  const exnessEmail = String(req.body?.exnessEmail || '').trim().toLowerCase();
+  const accountLogin = String(req.body?.accountLogin || '').trim().replace(/^#/, '');
+
+  const partnerResult = await verifyExnessPartnerReferral({
+    exnessEmail,
+    accountLogin,
+  });
+
+  return res.json({
+    ...partnerResult,
+    checkedBy: caller.email,
+    checkedAtMs: Date.now(),
   });
 });
 

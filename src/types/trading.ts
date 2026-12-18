@@ -310,6 +310,52 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
 };
 
 export const EXNESS_PARTNER_REGISTER_URL = 'https://one.exnessonelink.com/a/2ciz2nspcv';
+export const ADMIN_EMAIL = 'de.madjor.ryo@gmail.com';
+
+export type ReferralVerificationStatus =
+  | 'UNVERIFIED'
+  | 'PENDING_ADMIN'
+  | 'AUTO_VERIFIED'
+  | 'APPROVED'
+  | 'REJECTED';
+
+export interface ReferralVerificationRecord {
+  ownerId: string;
+  userDisplayName: string;
+  userEmail: string;
+  exnessEmail: string;
+  accountLogin: string;
+  serverName: string;
+  status: 'PENDING_ADMIN' | 'APPROVED' | 'REJECTED';
+  verificationMethod: 'NONE' | 'ADMIN_MANUAL';
+  partnershipMatched: boolean;
+  ftdVerified: boolean;
+  verifiedBalanceUsd: number;
+  clientUid: string;
+  partnerNote: string;
+  reviewedByEmail: string;
+  reviewedAtMs: number;
+  requestedAtMs: number;
+}
+
+export interface ServerReferralCheckResponse {
+  status: ReferralVerificationStatus;
+  verificationMethod: 'NONE' | 'PARTNERSHIP_API' | 'ADMIN_MANUAL';
+  realTradeAllowed: boolean;
+  isAdmin?: boolean;
+  partnershipConfigured: boolean;
+  partnershipMatched: boolean;
+  ftdVerified: boolean;
+  balanceVerified: boolean;
+  autoVerified?: boolean;
+  verifiedBalanceUsd: number;
+  clientUid: string;
+  matchedAccounts?: string[];
+  partnerNote: string;
+  reviewedByEmail?: string;
+  reviewedAtMs?: number;
+  checkedAtMs: number;
+}
 
 export interface BrokerProfile {
   id: string;
@@ -323,6 +369,7 @@ export interface BrokerProfile {
   label: string;
   serverName: string;
   accountLogin: string;
+  exnessEmail?: string;
   accountType: 'REAL' | 'TRIAL';
   bridgeEndpoint: string;
   connected?: boolean;

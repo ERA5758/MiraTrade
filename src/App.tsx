@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
+  UserCheck,
 } from 'lucide-react';
 import {
   computeSubscriptionExpiryMs,
@@ -44,9 +45,12 @@ import {
   saveOpenPositionToCloud,
   saveRiskLogToCloud,
   saveSubscriptionInvoiceToCloud,
+  submitReferralVerificationRequest,
+  subscribeMyReferralVerification,
   upsertUserProfile,
 } from './services/firestoreService';
 import {
+  ADMIN_EMAIL,
   DEFAULT_BOT_CONFIG,
   DEFAULT_CUSTOM_RULE,
   getSymbolMeta,
@@ -68,7 +72,10 @@ import {
   type OpenPosition,
   type OrderSoundPreset,
   type PlanId,
+  type ReferralVerificationRecord,
+  type ReferralVerificationStatus,
   type RiskLogEntry,
+  type ServerReferralCheckResponse,
   type SubscriptionInvoice,
   type ThemeMode,
   type Timeframe,
@@ -104,6 +111,7 @@ import { ExnessRiskView } from './components/ExnessRiskView';
 import { UsagePlanView } from './components/UsagePlanView';
 import { SettingsView } from './components/SettingsView';
 import { BotProfileView } from './components/BotProfileView';
+import { AdminReferralView } from './components/AdminReferralView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SplashScreen } from './components/SplashScreen';
@@ -115,7 +123,7 @@ import {
   type OrderNotificationItem,
 } from './components/OrderNotifications';
 
-type NavTab = 'exness' | 'terminal' | 'settings' | 'ai' | 'backtest' | 'plans';
+type NavTab = 'exness' | 'terminal' | 'settings' | 'ai' | 'backtest' | 'plans' | 'admin';
 
 function getTodayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
@@ -228,12 +236,10 @@ export default function App() {
   const [hasSelectedPlan, setHasSelectedPlan] = useState<boolean>(
     () => localStorage.getItem('aurum_selected_plan') === '1'
   );
-  const [partnerRegConfirmed, setPartnerRegConfirmed] = useState<boolean>(
-    () => localStorage.getItem('aurum_exness_partner_reg') === '1'
-  );
-  const [firstDeposit100Confirmed, setFirstDeposit100Confirmed] = useState<boolean>(
-    () => localStorage.getItem('aurum_exness_deposit_100') === '1'
-  );
+  const [referralRecord, setReferralRecord] = useState<ReferralVerificationRecord | null>(null);
+  const [serverReferralCheck, setServerReferralCheck] =
+    useState<ServerReferralCheckResponse | null>(null);
+  const [referralChecking, setReferralChecking] = useState(false);
   const [aiUsageDate, setAiUsageDate] = useState<string>(() => {
     const savedDate = localStorage.getItem('aurum_ai_date');
     const today = getTodayIsoDate();
@@ -267,6 +273,7 @@ export default function App() {
   const [exnessError, setExnessError] = useState<string | null>(null);
 
   const sessionKeyRef = useRef<string>(`sess-${Math.random().toString(36).slice(2, 10)}`);
+  const firebaseTokenRef = useRef<string>('');
   const candlesBySymbolRef = useRef<Record<string, Candle[]>>({});
   const lastCustomSignalBarRef = useRef<Record<string, number>>({});
   const cycleAnchorByBotRef = useRef<Record<string, number>>({});
@@ -408,15 +415,20 @@ export default function App() {
 
       if (fbUser) {
         setAuthError(null);
+        void fbUser
+          .getIdToken()
+          .then((tok) => {
+            firebaseTokenRef.current = tok;
+          })
+          .catch(() => {
+            firebaseTokenRef.current = '';
+          });
         try {
           const profile = await fetchUserProfile(fbUser.uid);
           if (profile) {
             setTheme(profile.theme);
             setLanguage(profile.language);
-            const canUseReal =
-              localStorage.getItem('aurum_exness_partner_reg') === '1' &&
-              localStorage.getItem('aurum_exness_deposit_100') === '1';
-            setActiveMode(profile.activeMode === 'exness_bridge' && canUseReal ? 'exness_bridge' : 'demo');
+            setActiveMode('demo');
             setDemoBalance(profile.demoBalance);
             setPlanId(profile.planId);
             setBillingCycle(profile.billingCycle);
@@ -540,11 +552,60 @@ export default function App() {
         } catch (err) {
           console.error('Cloud hydration error:', err);
         }
+      } else {
+        firebaseTokenRef.current = '';
+        setReferralRecord(null);
+        setServerReferralCheck(null);
       }
     });
     return unsub;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Subscribe to Firestore referral verification status + silently query Partnership API on login
+  useEffect(() => {
+    if (!authReady || !user) return;
+    let cancelled = false;
+    const unsub = subscribeMyReferralVerification(user.uid, (record) => {
+      if (!cancelled) {
+        setReferralRecord(record);
+      }
+    });
+
+    const syncTokenAndInitialCheck = async () => {
+      try {
+        const idToken = await user.getIdToken();
+        if (cancelled) return;
+        firebaseTokenRef.current = idToken;
+        if (!user.email) return;
+        const res = await fetch('/api/exness/verify-referral', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            exnessEmail: user.email,
+            accountLogin: brokerProfile.accountLogin || '',
+            sessionKey: sessionKeyRef.current,
+          }),
+        });
+        const data = await safeParseJson<ServerReferralCheckResponse>(res);
+        if (!cancelled && res.ok && data) {
+          setServerReferralCheck(data);
+        }
+      } catch {
+        // silent initial referral check failure
+      }
+    };
+
+    void syncTokenAndInitialCheck();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, user?.uid]);
 
   const appendRiskLog = useCallback(
     async (
@@ -791,10 +852,49 @@ export default function App() {
       clearInterval(id);
     };
   }, [extraBotSymbolsKey, timeframe]);
+  const isAdminUser = Boolean(
+    user?.emailVerified && user.email?.trim().toLowerCase() === ADMIN_EMAIL
+  );
+
+  const referralStatus: ReferralVerificationStatus = useMemo(() => {
+    if (isAdminUser) return 'APPROVED';
+    if (serverReferralCheck?.status === 'AUTO_VERIFIED') return 'AUTO_VERIFIED';
+    if (referralRecord?.status === 'APPROVED' || serverReferralCheck?.status === 'APPROVED') {
+      return 'APPROVED';
+    }
+    if (referralRecord?.status === 'REJECTED' || serverReferralCheck?.status === 'REJECTED') {
+      return 'REJECTED';
+    }
+    if (
+      referralRecord?.status === 'PENDING_ADMIN' ||
+      serverReferralCheck?.status === 'PENDING_ADMIN'
+    ) {
+      return 'PENDING_ADMIN';
+    }
+    return 'UNVERIFIED';
+  }, [isAdminUser, referralRecord, serverReferralCheck]);
+
+  const isReferralVerified =
+    isAdminUser || referralStatus === 'AUTO_VERIFIED' || referralStatus === 'APPROVED';
+
   const realTradeUnlocked =
-    partnerRegConfirmed &&
-    firstDeposit100Confirmed &&
-    (!brokerProfile.connected || Number(brokerProfile.balance ?? 0) >= 100);
+    Boolean(user) &&
+    (isAdminUser ||
+      referralStatus === 'APPROVED' ||
+      (referralStatus === 'AUTO_VERIFIED' &&
+        (!brokerProfile.connected ||
+          brokerProfile.accountType === 'TRIAL' ||
+          Number(brokerProfile.balance ?? 0) >= 100)));
+
+  useEffect(() => {
+    if (
+      activeMode === 'exness_bridge' &&
+      brokerProfile.accountType !== 'TRIAL' &&
+      !realTradeUnlocked
+    ) {
+      setActiveMode('demo');
+    }
+  }, [activeMode, brokerProfile.accountType, realTradeUnlocked]);
 
   // Live Bot Tick Loop: Updates open PnL, checks TP/SL, and opens Grid levels when unlocked
   const prevLockRef = useRef<boolean>(false);
@@ -1019,7 +1119,12 @@ export default function App() {
           if (activeMode === 'exness_bridge' && brokerProfile.connected && realTradeUnlocked) {
             void fetch('/api/exness/order', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                ...(firebaseTokenRef.current
+                  ? { Authorization: `Bearer ${firebaseTokenRef.current}` }
+                  : {}),
+              },
               body: JSON.stringify({
                 sessionKey: sessionKeyRef.current,
                 symbol: botCfg.symbol,
@@ -1081,7 +1186,12 @@ export default function App() {
         if (activeMode === 'exness_bridge' && brokerProfile.connected && realTradeUnlocked) {
           void fetch('/api/exness/order', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              ...(firebaseTokenRef.current
+                ? { Authorization: `Bearer ${firebaseTokenRef.current}` }
+                : {}),
+            },
             body: JSON.stringify({
               sessionKey: sessionKeyRef.current,
               symbol: botCfg.symbol,
@@ -1162,7 +1272,12 @@ export default function App() {
         if (activeMode === 'exness_bridge' && brokerProfile.connected && realTradeUnlocked) {
           void fetch('/api/exness/order', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              ...(firebaseTokenRef.current
+                ? { Authorization: `Bearer ${firebaseTokenRef.current}` }
+                : {}),
+            },
             body: JSON.stringify({
               sessionKey: sessionKeyRef.current,
               symbol: botCfg.symbol,
@@ -1220,26 +1335,93 @@ export default function App() {
   const traderAccountsUsed = 1 + (brokerProfile.connected || brokerProfile.activated ? 1 : 0);
   const activeBotsUsed = runningBots.length;
 
-  const handleUpdatePartnerVerification = useCallback((partnerReg: boolean, deposit100: boolean) => {
-    setPartnerRegConfirmed(partnerReg);
-    setFirstDeposit100Confirmed(deposit100);
-    localStorage.setItem('aurum_exness_partner_reg', partnerReg ? '1' : '0');
-    localStorage.setItem('aurum_exness_deposit_100', deposit100 ? '1' : '0');
-    if (!partnerReg || !deposit100) {
-      setActiveMode('demo');
-    }
-  }, []);
+  const handleVerifyReferral = useCallback(
+    async (exnessEmailInput: string, accountLoginInput: string, serverNameInput: string) => {
+      if (!auth.currentUser) {
+        showToast(t(language, 'loginPromptBody'));
+        return;
+      }
+      setReferralChecking(true);
+      setExnessError(null);
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        firebaseTokenRef.current = idToken;
+        const cleanEmail = exnessEmailInput.trim().toLowerCase();
+        const cleanLogin = accountLoginInput.trim().replace(/^#/, '');
+
+        const res = await fetch('/api/exness/verify-referral', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            exnessEmail: cleanEmail,
+            accountLogin: cleanLogin,
+            sessionKey: sessionKeyRef.current,
+          }),
+        });
+
+        const data = await safeParseJson<ServerReferralCheckResponse & { error?: string }>(res);
+        if (data && res.ok) {
+          setServerReferralCheck(data);
+        }
+
+        if (data?.status === 'AUTO_VERIFIED' || data?.status === 'APPROVED') {
+          setBrokerProfile((prev) => ({
+            ...prev,
+            exnessEmail: cleanEmail,
+            accountLogin: cleanLogin || prev.accountLogin,
+            partnerRegistered: true,
+            firstDeposit100Confirmed: true,
+          }));
+          showToast(
+            data.status === 'AUTO_VERIFIED'
+              ? t(language, 'referralStatusAuto')
+              : t(language, 'referralStatusApproved')
+          );
+          return;
+        }
+
+        await submitReferralVerificationRequest({
+          exnessEmail: cleanEmail,
+          accountLogin: cleanLogin,
+          serverName: serverNameInput || brokerProfile.serverName || 'Exness-MT5Real10',
+          partnerNote: data?.partnerNote || '',
+        });
+
+        setBrokerProfile((prev) => ({
+          ...prev,
+          exnessEmail: cleanEmail,
+          accountLogin: cleanLogin || prev.accountLogin,
+        }));
+
+        showToast(
+          data?.partnerNote
+            ? `${t(language, 'referralStatusPending')} — ${data.partnerNote}`
+            : t(language, 'referralStatusPending')
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Verification error';
+        setExnessError(msg);
+        showToast(msg);
+      } finally {
+        setReferralChecking(false);
+      }
+    },
+    [brokerProfile.serverName, language, showToast]
+  );
 
   const handleSelectExecutionMode = useCallback(
     (mode: ExecutionMode) => {
-      if (mode === 'exness_bridge' && !realTradeUnlocked) {
-        showToast(t(language, 'mustDeposit100Error'));
+      if (mode === 'exness_bridge' && brokerProfile.accountType !== 'TRIAL' && !realTradeUnlocked) {
+        showToast(t(language, 'mustVerifyReferralError'));
         setActiveTab('exness');
         return;
       }
       setActiveMode(mode);
     },
-    [language, realTradeUnlocked, showToast]
+    [brokerProfile.accountType, language, realTradeUnlocked, showToast]
   );
 
   const syncUserProfile = useCallback(
@@ -1315,8 +1497,8 @@ export default function App() {
   };
 
   const handleLaunchDraftBot = () => {
-    if (activeMode === 'exness_bridge' && !realTradeUnlocked) {
-      showToast(t(language, 'mustDeposit100Error'));
+    if (activeMode === 'exness_bridge' && brokerProfile.accountType !== 'TRIAL' && !realTradeUnlocked) {
+      showToast(t(language, 'mustVerifyReferralError'));
       setActiveTab('exness');
       return;
     }
@@ -2009,32 +2191,6 @@ export default function App() {
     syncUserProfile({ billingCycle: cycle });
   };
 
-  const handleActivatePartnerDemo = () => {
-    if (!partnerRegConfirmed || !firstDeposit100Confirmed) {
-      showToast(t(language, 'mustDeposit100Error'));
-      return;
-    }
-    if (traderAccountsUsed >= activeQuota.maxTraderAccounts && !brokerProfile.activated && !brokerProfile.connected) {
-      showToast(t(language, 'limitReachedAccounts'));
-      setActiveTab('plans');
-      return;
-    }
-    setBrokerProfile((prev) => ({
-      ...prev,
-      activated: true,
-      partnerRegistered: true,
-      firstDeposit100Confirmed: true,
-      leverage: '1:200',
-      balance: demoBalance,
-      equity: totalEquity,
-    }));
-    showToast(
-      brokerProfile.accountLogin
-        ? `Exness #${brokerProfile.accountLogin} ${t(language, 'activeAccountStatus')}`
-        : `Exness ${t(language, 'activeAccountStatus')}`
-    );
-  };
-
   const handleSaveConfigToCloud = async (targetConfig: BotConfig = config) => {
     if (!user) {
       showToast(t(language, 'loginPromptBody'));
@@ -2142,12 +2298,6 @@ export default function App() {
     profile: BrokerProfile,
     credentials: ExnessConnectCredentials
   ) => {
-    if (!partnerRegConfirmed || !firstDeposit100Confirmed) {
-      const msg = t(language, 'mustDeposit100Error');
-      setExnessError(msg);
-      showToast(msg);
-      return;
-    }
     if (credentials.method === 'metaapi' && !profile.serverName.toLowerCase().includes('exness')) {
       const msg = 'Gunakan server resmi Exness (contoh: Exness-MT5Real10 atau Exness-MT5Trial).';
       setExnessError(msg);
@@ -2174,12 +2324,17 @@ export default function App() {
     setExnessConnecting(true);
     setExnessError(null);
     try {
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+      if (idToken) firebaseTokenRef.current = idToken;
+      const exnessEmailToVerify = (profile.exnessEmail || user?.email || '').trim().toLowerCase();
+
       const payload =
         credentials.method === 'metaapi'
           ? {
               sessionKey: sessionKeyRef.current,
               connectionMethod: 'metaapi',
               accountLogin: profile.accountLogin,
+              exnessEmail: exnessEmailToVerify,
               mt5Password: credentials.mt5Password,
               serverName: profile.serverName,
               accountType: profile.accountType,
@@ -2188,6 +2343,7 @@ export default function App() {
               sessionKey: sessionKeyRef.current,
               connectionMethod: 'exness_api',
               accountLogin: profile.accountLogin,
+              exnessEmail: exnessEmailToVerify,
               apiKey: credentials.apiKey,
               privateKey: credentials.privateKey,
               gatewayUrl: credentials.gatewayUrl,
@@ -2195,15 +2351,18 @@ export default function App() {
 
       const res = await fetch('/api/exness/connect', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
         body: JSON.stringify(payload),
       });
       const data = await safeParseJson<Record<string, any>>(res);
       if (!data) {
         setExnessError(
           language === 'id'
-            ? 'Bridge Exness (/api/exness/connect) memerlukan backend server aktif (tidak tersedia di static hosting). Mode Demo & analisa market tetap berjalan normal.'
-            : 'Exness bridge (/api/exness/connect) requires an active Node.js backend server.'
+            ? `Server backend Exness tidak merespons JSON (HTTP ${res.status}). Pastikan aplikasi diakses melalui server Node.js aktif (bukan static hosting).`
+            : `Exness backend returned a non-JSON response (HTTP ${res.status}). Make sure the app is served via the active Node.js backend.`
         );
         return;
       }
@@ -2211,19 +2370,46 @@ export default function App() {
         setExnessError(data.error || 'Koneksi Exness gagal.');
         return;
       }
+
       const nextBalance = Number(data.balance ?? 0);
-      if (
-        data.accountType === 'REAL' &&
-        nextBalance < 100 &&
-        !(credentials.method === 'exness_api' && data.tradeMode === 'trading_disabled' && nextBalance === 0)
-      ) {
-        setExnessError(t(language, 'mustDeposit100Error'));
-        showToast(t(language, 'mustDeposit100Error'));
-        setActiveMode('demo');
-        return;
+      const partnerVerification = data.partnerVerification as
+        | {
+            partnershipMatched?: boolean;
+            ftdVerified?: boolean;
+            autoVerified?: boolean;
+            verifiedBalanceUsd?: number;
+            clientUid?: string;
+            partnerNote?: string;
+          }
+        | undefined;
+
+      if (partnerVerification?.autoVerified) {
+        setServerReferralCheck({
+          status: 'AUTO_VERIFIED',
+          verificationMethod: 'PARTNERSHIP_API',
+          partnershipConfigured: true,
+          partnershipMatched: true,
+          ftdVerified: true,
+          balanceVerified: true,
+          autoVerified: true,
+          realTradeAllowed: true,
+          verifiedBalanceUsd: Number(partnerVerification.verifiedBalanceUsd ?? nextBalance),
+          clientUid: partnerVerification.clientUid || '',
+          partnerNote: partnerVerification.partnerNote || '',
+          checkedAtMs: Date.now(),
+        });
       }
+
       const resolvedMethod: 'metaapi' | 'exness_api' =
         data.connectionMethod === 'exness_api' ? 'exness_api' : 'metaapi';
+      const resolvedAccountType: 'REAL' | 'TRIAL' =
+        data.accountType === 'TRIAL' ? 'TRIAL' : 'REAL';
+      const canActivateRealNow =
+        isAdminUser ||
+        resolvedAccountType === 'TRIAL' ||
+        referralRecord?.status === 'APPROVED' ||
+        Boolean(partnerVerification?.autoVerified);
+
       const nextProfile: BrokerProfile = {
         ...profile,
         brokerName: 'Exness',
@@ -2233,6 +2419,7 @@ export default function App() {
         accessPoint: data.accessPoint,
         accountName: data.accountName,
         tradeMode: data.tradeMode,
+        exnessEmail: exnessEmailToVerify,
         bridgeEndpoint:
           data.bridgeEndpoint ||
           data.gatewayUrl ||
@@ -2240,11 +2427,11 @@ export default function App() {
         serverName:
           data.serverName ||
           (resolvedMethod === 'exness_api' ? 'Exness-Official-API' : profile.serverName),
-        accountType: data.accountType === 'TRIAL' ? 'TRIAL' : 'REAL',
+        accountType: resolvedAccountType,
         connected: true,
         activated: true,
-        partnerRegistered: partnerRegConfirmed,
-        firstDeposit100Confirmed: firstDeposit100Confirmed,
+        partnerRegistered: canActivateRealNow,
+        firstDeposit100Confirmed: canActivateRealNow && nextBalance >= 100,
         balance: data.balance,
         equity: data.equity,
         margin: data.margin ?? 0,
@@ -2254,6 +2441,34 @@ export default function App() {
         currency: data.currency || 'USD',
       };
       setBrokerProfile(nextProfile);
+
+      if (user) {
+        await saveBrokerProfileToCloud(nextProfile);
+      }
+
+      if (!canActivateRealNow) {
+        setActiveMode('demo');
+        if (referralRecord?.status !== 'REJECTED' && exnessEmailToVerify) {
+          await submitReferralVerificationRequest({
+            exnessEmail: exnessEmailToVerify,
+            accountLogin: profile.accountLogin,
+            serverName: nextProfile.serverName,
+            partnerNote:
+              partnerVerification?.partnerNote ||
+              (nextBalance >= 100
+                ? `Saldo akun terdeteksi $${nextBalance.toFixed(2)}. Menunggu verifikasi referral Admin.`
+                : `Saldo terdeteksi $${nextBalance.toFixed(2)} (min. $100) — menunggu konfirmasi referral & deposit.`),
+          });
+        }
+        const gateMsg =
+          nextBalance < 100
+            ? t(language, 'mustDeposit100Error')
+            : t(language, 'mustVerifyReferralError');
+        setExnessError(gateMsg);
+        showToast(gateMsg);
+        return;
+      }
+
       setActiveMode('exness_bridge');
 
       let activatedValidityMsg = '';
@@ -2277,9 +2492,6 @@ export default function App() {
             : ` · ${PLAN_QUOTAS[planId].name} valid until ${formatValidityDate(computedExpiry, language)}`;
       }
 
-      if (user) {
-        await saveBrokerProfileToCloud(nextProfile);
-      }
       showToast(`Exness #${profile.accountLogin} ${t(language, 'activeAccountStatus')}${activatedValidityMsg}`);
     } catch (err) {
       setExnessError(err instanceof Error ? err.message : 'Connection error');
@@ -2328,12 +2540,13 @@ export default function App() {
     { id: 'exness', label: t(language, 'navAccount'), icon: Activity },
     { id: 'terminal', label: t(language, 'navMyBots'), icon: Brain },
     { id: 'settings', label: t(language, 'navSettings'), icon: CreditCard },
+    ...(isAdminUser ? [{ id: 'admin' as const, label: t(language, 'navAdmin'), icon: UserCheck }] : []),
   ];
 
   const onboardingStepsCompleted =
     (user ? 1 : 0) +
     (hasStartedFirstBot ? 1 : 0) +
-    (partnerRegConfirmed && firstDeposit100Confirmed ? 1 : 0) +
+    (isReferralVerified ? 1 : 0) +
     (hasSelectedPlan ? 1 : 0);
 
   return (
@@ -2696,7 +2909,6 @@ export default function App() {
                 showToast('Demo balance reset to $10,000');
               }}
               brokerProfile={brokerProfile}
-              onActivatePartnerDemo={handleActivatePartnerDemo}
               onConnectExness={handleConnectExness}
               onRefreshExnessSnapshot={handleRefreshExnessSnapshot}
               onDisconnectExness={handleDisconnectExness}
@@ -2711,6 +2923,7 @@ export default function App() {
               onOpenPlans={() => setActiveTab('plans')}
               language={language}
               userSignedIn={Boolean(user)}
+              userEmail={user?.email || ''}
               onSignIn={handleSignIn}
               hasStartedFirstBot={hasStartedFirstBot}
               onStartFirstBot={() => {
@@ -2719,15 +2932,23 @@ export default function App() {
                 setExpandedBotId(null);
               }}
               hasSelectedPlan={hasSelectedPlan}
-              partnerRegConfirmed={partnerRegConfirmed}
-              firstDeposit100Confirmed={firstDeposit100Confirmed}
-              onUpdatePartnerVerification={handleUpdatePartnerVerification}
+              referralStatus={referralStatus}
+              referralRecord={referralRecord}
+              referralCheckResult={serverReferralCheck}
+              referralChecking={referralChecking}
+              onVerifyReferral={handleVerifyReferral}
+              isAdminUser={isAdminUser}
+              onOpenAdminQueue={() => setActiveTab('admin')}
               realTradeUnlocked={realTradeUnlocked}
               openPositions={openPositions}
               closedTrades={closedTrades}
               projectedLevels={gridProjection.levels}
               symbol={config.symbol}
             />
+          )}
+
+          {activeTab === 'admin' && isAdminUser && (
+            <AdminReferralView language={language} onNotify={showToast} />
           )}
 
           {activeTab === 'plans' && (

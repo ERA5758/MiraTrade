@@ -209,7 +209,7 @@ export function generateDeterministicCandlesClient(
 
 export async function safeParseJson<T>(res: Response): Promise<T | null> {
   const ct = (res.headers.get('content-type') || '').toLowerCase();
-  if (!res.ok || !ct.includes('application/json')) return null;
+  if (!ct.includes('application/json')) return null;
   try {
     return (await res.json()) as T;
   } catch {

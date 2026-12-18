@@ -9,6 +9,7 @@
 6. Optional `dailyTargetEnabled` (boolean), `dailyTargetUnit` (`"USD"` or `"PCT"`), `dailyTargetUsd` (1 to 10,000,000), and `dailyTargetPct` (0.1 to 1000) in `botConfigs` and `activeBots` are strictly typed and bounded.
 7. Subscription invoices in `/users/{userId}/subscriptions/{invoiceId}` require `https://` `checkoutUrl`, valid `planId`/`billingCycle`/`amountIdr`, immutable `transactionId`/`externalId`/`createdAt`, terminal locking once `status == "PAID"`, and no client deletions.
 8. User profile `firstLiveConnectedAtMs` tracks the timestamp of the user's first Live (`REAL`) broker connection (non-negative integer) and becomes immutable once recorded so plan validity cannot be arbitrarily reset.
+9. Exness referral verification requests in `/referralVerifications/{userId}` can only be created/resubmitted by the verified owner in `PENDING_ADMIN` state with unverified flags (`partnershipMatched: false`, `ftdVerified: false`, `verifiedBalanceUsd: 0`). Only the verified admin (`de.madjor.ryo@gmail.com` with `email_verified == true`) can list all requests or approve/reject (`status` in `APPROVED`, `REJECTED`).
 
 ## 2. Adversarial "Dirty Dozen" Payloads Blocked
 1. Unauthenticated read/write to `/users/{userId}` -> `PERMISSION_DENIED`.
@@ -23,3 +24,6 @@
 10. Creating `brokerProfiles` with invalid `accountType` (e.g. `"ADMIN"`) -> `PERMISSION_DENIED`.
 11. Mutating an immutable `backtestRuns` score (`netProfit`) via update -> `PERMISSION_DENIED`.
 12. Accessing an undeclared path `/adminSecrets/keys` -> `PERMISSION_DENIED`.
+13. Non-admin creating or updating `/referralVerifications/{userId}` with `status: "APPROVED"` -> `PERMISSION_DENIED`.
+14. Spoofed admin email with `email_verified == false` attempting to list or approve `/referralVerifications` -> `PERMISSION_DENIED`.
+

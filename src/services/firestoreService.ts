@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -14,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  ADMIN_EMAIL,
   DEFAULT_CUSTOM_RULE,
   type ActiveBot,
   type BacktestResult,
@@ -26,6 +28,7 @@ import {
   type Language,
   type OpenPosition,
   type PlanId,
+  type ReferralVerificationRecord,
   type RiskLogEntry,
   type SubscriptionInvoice,
   type ThemeMode,
@@ -775,4 +778,207 @@ export async function loadSubscriptionInvoicesFromCloud(
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
+
+function mapReferralDoc(
+  docId: string,
+  d: Record<string, unknown>
+): ReferralVerificationRecord {
+  const statusRaw = String(d.status || 'PENDING_ADMIN');
+  const status: ReferralVerificationRecord['status'] =
+    statusRaw === 'APPROVED' || statusRaw === 'REJECTED' ? statusRaw : 'PENDING_ADMIN';
+  return {
+    ownerId: String(d.ownerId || docId),
+    userDisplayName: String(d.userDisplayName || 'Trader'),
+    userEmail: String(d.userEmail || ''),
+    exnessEmail: String(d.exnessEmail || ''),
+    accountLogin: String(d.accountLogin || '0'),
+    serverName: String(d.serverName || 'Exness-MT5Real10'),
+    status,
+    verificationMethod:
+      d.verificationMethod === 'ADMIN_MANUAL' ? 'ADMIN_MANUAL' : 'NONE',
+    partnershipMatched: Boolean(d.partnershipMatched),
+    ftdVerified: Boolean(d.ftdVerified),
+    verifiedBalanceUsd: Number(d.verifiedBalanceUsd ?? 0),
+    clientUid: String(d.clientUid || ''),
+    partnerNote: String(d.partnerNote || ''),
+    reviewedByEmail: String(d.reviewedByEmail || ''),
+    reviewedAtMs: Number(d.reviewedAtMs ?? 0),
+    requestedAtMs: Number(d.requestedAtMs ?? Date.now()),
+  };
+}
+
+export async function submitReferralVerificationRequest(input: {
+  exnessEmail: string;
+  accountLogin: string;
+  serverName: string;
+  partnerNote?: string;
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser?.uid || !currentUser.emailVerified) return;
+  const uid = currentUser.uid;
+  const path = `referralVerifications/${uid}`;
+  const ref = doc(db, 'referralVerifications', uid);
+
+  const cleanDigits = String(input.accountLogin || '')
+    .trim()
+    .replace(/\D/g, '')
+    .slice(0, 32);
+  const safeAccountLogin = cleanDigits.length >= 1 ? cleanDigits : '0';
+  const cleanExnessEmail = String(input.exnessEmail || currentUser.email || '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 160);
+  const safeExnessEmail = cleanExnessEmail.length >= 3 ? cleanExnessEmail : 'user@exness.com';
+  const safeServer =
+    String(input.serverName || 'Exness-MT5Real10').trim().slice(0, 64) || 'Exness-MT5Real10';
+  const safeNote = String(input.partnerNote || '').trim().slice(0, 280);
+  const safeUserEmail = String(currentUser.email || safeExnessEmail)
+    .trim()
+    .slice(0, 160);
+  const safeDisplayName = String(currentUser.displayName || safeUserEmail.split('@')[0] || 'Trader')
+    .trim()
+    .slice(0, 100) || 'Trader';
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        ownerId: uid,
+        userDisplayName: safeDisplayName,
+        userEmail: safeUserEmail,
+        exnessEmail: safeExnessEmail,
+        accountLogin: safeAccountLogin,
+        serverName: safeServer,
+        status: 'PENDING_ADMIN',
+        verificationMethod: 'NONE',
+        partnershipMatched: false,
+        ftdVerified: false,
+        verifiedBalanceUsd: 0,
+        clientUid: '',
+        partnerNote: safeNote,
+        reviewedByEmail: '',
+        reviewedAtMs: 0,
+        requestedAtMs: Date.now(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (snap.data().status !== 'APPROVED') {
+      await updateDoc(ref, {
+        exnessEmail: safeExnessEmail,
+        accountLogin: safeAccountLogin,
+        serverName: safeServer,
+        status: 'PENDING_ADMIN',
+        verificationMethod: 'NONE',
+        partnershipMatched: false,
+        ftdVerified: false,
+        verifiedBalanceUsd: 0,
+        clientUid: '',
+        partnerNote: safeNote,
+        reviewedByEmail: '',
+        reviewedAtMs: 0,
+        requestedAtMs: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadMyReferralVerification(
+  uid: string
+): Promise<ReferralVerificationRecord | null> {
+  const path = `referralVerifications/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'referralVerifications', uid));
+    if (!snap.exists()) return null;
+    return mapReferralDoc(snap.id, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export function subscribeMyReferralVerification(
+  uid: string,
+  onData: (record: ReferralVerificationRecord | null) => void
+): () => void {
+  const path = `referralVerifications/${uid}`;
+  return onSnapshot(
+    doc(db, 'referralVerifications', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(mapReferralDoc(snap.id, snap.data() as Record<string, unknown>));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
+export function subscribeAllReferralVerifications(
+  onData: (records: ReferralVerificationRecord[]) => void
+): () => void {
+  const path = 'referralVerifications';
+  const q = query(
+    collection(db, 'referralVerifications'),
+    orderBy('updatedAt', 'desc'),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) =>
+        mapReferralDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function reviewReferralVerificationAsAdmin(input: {
+  targetUserId: string;
+  decision: 'APPROVED' | 'REJECTED' | 'PENDING_ADMIN';
+  partnershipMatched: boolean;
+  ftdVerified: boolean;
+  verifiedBalanceUsd: number;
+  clientUid: string;
+  partnerNote: string;
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (
+    !currentUser?.email ||
+    !currentUser.emailVerified ||
+    currentUser.email.trim().toLowerCase() !== ADMIN_EMAIL
+  ) {
+    throw new Error('Admin privileges required');
+  }
+  const safeUid = sanitizeId(input.targetUserId);
+  const path = `referralVerifications/${safeUid}`;
+  try {
+    await updateDoc(doc(db, 'referralVerifications', safeUid), {
+      status: input.decision,
+      verificationMethod: 'ADMIN_MANUAL',
+      partnershipMatched: Boolean(input.partnershipMatched),
+      ftdVerified: Boolean(input.ftdVerified),
+      verifiedBalanceUsd: Math.max(
+        0,
+        Math.min(100_000_000, Number(input.verifiedBalanceUsd) || 0)
+      ),
+      clientUid: String(input.clientUid || '').slice(0, 64),
+      partnerNote: String(input.partnerNote || '').trim().slice(0, 280),
+      reviewedByEmail: ADMIN_EMAIL,
+      reviewedAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 
