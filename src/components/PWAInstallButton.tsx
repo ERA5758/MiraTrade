@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { Language } from '../types/trading';
@@ -15,6 +15,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const { isInstallable, isInstalled, isIOS, wantsInstall, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [autoDismissed, setAutoDismissed] = useState(false);
+  // Chrome fires beforeinstallprompt a moment after load; give it a few
+  // seconds before falling back to manual menu instructions.
+  const [promptWaited, setPromptWaited] = useState(false);
+  useEffect(() => {
+    if (!wantsInstall) return;
+    const t = window.setTimeout(() => setPromptWaited(true), 4000);
+    return () => window.clearTimeout(t);
+  }, [wantsInstall]);
 
   if (isInstalled) {
     return null;
@@ -64,9 +72,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   ? language === 'id'
                     ? 'Satu ketukan lagi, MiraTrade terpasang di layar utama dan terbuka layar penuh.'
                     : 'One more tap and MiraTrade installs to your home screen, full-screen.'
-                  : language === 'id'
-                    ? 'Buka menu browser (⋮) lalu pilih "Tambahkan ke layar utama / Install app".'
-                    : 'Open the browser menu (⋮) and choose "Add to Home screen / Install app".'}
+                  : !promptWaited
+                    ? language === 'id'
+                      ? 'Menyiapkan install dari Chrome, tunggu sebentar…'
+                      : 'Preparing the Chrome install prompt, one moment…'
+                    : language === 'id'
+                      ? 'Buka menu browser (⋮) lalu pilih "Tambahkan ke layar utama / Install app".'
+                      : 'Open the browser menu (⋮) and choose "Add to Home screen / Install app".'}
             </p>
           </div>
           {isInstallable && (
