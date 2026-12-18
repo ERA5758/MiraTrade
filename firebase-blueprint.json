@@ -494,6 +494,11 @@
           "type": "string",
           "enum": ["demo", "exness_bridge"]
         },
+        "brokerAccountId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

@@ -53,12 +53,17 @@ interface ExnessRiskViewProps {
   floatingPnl: number;
   onResetDemoBalance: () => void;
   brokerProfile: BrokerProfile;
+  brokerAccounts: BrokerProfile[];
+  activeBrokerId: string;
+  onSelectActiveBrokerAccount: (accountId: string) => void;
   onConnectExness: (
     profile: BrokerProfile,
     credentials: ExnessConnectCredentials
-  ) => Promise<void>;
-  onRefreshExnessSnapshot: () => Promise<void>;
-  onDisconnectExness: () => Promise<void>;
+  ) => Promise<boolean | void>;
+  onRefreshExnessSnapshot: (accountId?: string) => Promise<void>;
+  onDisconnectExness: (accountId?: string) => Promise<void>;
+  onRemoveBrokerAccount: (accountId: string) => Promise<void>;
+  startAddNewAccountTrigger?: number;
   exnessConnecting: boolean;
   exnessError: string | null;
   riskLogs: RiskLogEntry[];
@@ -109,9 +114,14 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   floatingPnl,
   onResetDemoBalance,
   brokerProfile,
+  brokerAccounts,
+  activeBrokerId,
+  onSelectActiveBrokerAccount,
   onConnectExness,
   onRefreshExnessSnapshot,
   onDisconnectExness,
+  onRemoveBrokerAccount,
+  startAddNewAccountTrigger = 0,
   exnessConnecting,
   exnessError,
   riskLogs,
@@ -141,7 +151,12 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   projectedLevels,
   symbol,
 }) => {
-  const [accountSlide, setAccountSlide] = useState<0 | 1>(activeMode === 'exness_bridge' ? 1 : 0);
+  const [accountSlide, setAccountSlide] = useState<'DEMO' | 'NEW' | string>(
+    activeMode === 'exness_bridge' && brokerProfile.id ? brokerProfile.id : 'DEMO'
+  );
+  const [isAddingNewAccount, setIsAddingNewAccount] = useState(
+    brokerAccounts.length === 0
+  );
   const [checklistOpen, setChecklistOpen] = useState(true);
   const [ordersTab, setOrdersTab] = useState<'OPEN' | 'PENDING' | 'CLOSED'>('OPEN');
 
@@ -198,8 +213,54 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     subscriptionExpiresAtMs: subscriptionExpiresAtMs ?? null,
     language,
   });
-  const isCurrentAccountCounted = Boolean(brokerProfile.connected || brokerProfile.activated);
-  const accountQuotaFull = traderAccountsUsed >= quota.maxTraderAccounts && !isCurrentAccountCounted;
+  const canAddMoreAccounts = brokerAccounts.length < quota.maxTraderAccounts;
+  const accountQuotaFull =
+    isAddingNewAccount
+      ? traderAccountsUsed >= quota.maxTraderAccounts
+      : traderAccountsUsed >= quota.maxTraderAccounts &&
+        !brokerAccounts.some(
+          (a) => a.accountLogin && a.accountLogin === accountLogin.trim().replace(/^#/, '')
+        );
+
+  const startAddingNewAccountFlow = () => {
+    if (!canAddMoreAccounts) {
+      setRegWarning(t(language, 'limitReachedAccounts'));
+      onOpenPlans();
+      return;
+    }
+    setIsAddingNewAccount(true);
+    setAccountSlide('NEW');
+    setAccountLogin('');
+    setMt5Password('');
+    setApiKey('');
+    setPrivateKey('');
+    setRegWarning(null);
+    setTimeout(() => {
+      mt5FormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
+  const selectExistingAccountForForm = (acc: BrokerProfile) => {
+    setIsAddingNewAccount(false);
+    setAccountSlide(acc.id);
+    onSelectActiveBrokerAccount(acc.id);
+    setConnectionMethod(
+      acc.connectionMethod || (acc.serverName === 'Exness-Official-API' ? 'exness_api' : 'metaapi')
+    );
+    if (acc.serverName && acc.serverName !== 'Exness-Official-API') {
+      setServerName(acc.serverName);
+    }
+    setAccountType(acc.accountType || 'REAL');
+    setAccountLogin(acc.accountLogin || '');
+    setRegWarning(null);
+  };
+
+  useEffect(() => {
+    if (startAddNewAccountTrigger > 0) {
+      startAddingNewAccountFlow();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startAddNewAccountTrigger]);
 
   const estimatedDemoUsedMargin = openPositions
     .filter((p) => p.mode === 'demo')
@@ -215,22 +276,25 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   };
 
   const verifiedRecordLogin =
-    isReferralVerified && !isAdminUser
+    isReferralVerified && !isAdminUser && !isAddingNewAccount
       ? extractValidLogin(referralRecord?.accountLogin) ||
         extractValidLogin(referralCheckResult?.matchedAccounts?.[0])
       : '';
-  const connectedLogin = brokerProfile.connected
-    ? extractValidLogin(brokerProfile.accountLogin)
-    : '';
-  const persistedRealLogin =
-    !isAdminUser && brokerProfile.activated && brokerProfile.accountType === 'REAL'
+  const connectedLogin =
+    !isAddingNewAccount && brokerProfile.connected
       ? extractValidLogin(brokerProfile.accountLogin)
       : '';
-  const lockedAccountLogin =
-    connectedLogin || verifiedRecordLogin || persistedRealLogin;
+  const persistedRealLogin =
+    !isAddingNewAccount && !isAdminUser && brokerProfile.activated && brokerProfile.accountType === 'REAL'
+      ? extractValidLogin(brokerProfile.accountLogin)
+      : '';
+  const lockedAccountLogin = isAddingNewAccount
+    ? ''
+    : connectedLogin || verifiedRecordLogin || persistedRealLogin;
   const isAccountLoginLocked = Boolean(lockedAccountLogin);
 
   useEffect(() => {
+    if (isAddingNewAccount) return;
     if (lockedAccountLogin) {
       setAccountLogin(lockedAccountLogin);
       return;
@@ -241,7 +305,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     if (hydratedLogin) {
       setAccountLogin((prev) => prev || hydratedLogin);
     }
-  }, [lockedAccountLogin, brokerProfile.accountLogin, referralRecord?.accountLogin]);
+  }, [isAddingNewAccount, lockedAccountLogin, brokerProfile.accountLogin, referralRecord?.accountLogin]);
 
   useEffect(() => {
     const hydratedEmail =
@@ -271,7 +335,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       label: t(language, 'step3RegisterExness'),
       done: isReferralVerified,
       onClick: () => {
-        setAccountSlide(1);
+        setAccountSlide(brokerProfile.id || 'NEW');
         scrollToBrokerSetup();
       },
     },
@@ -305,8 +369,15 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (accountQuotaFull) return;
     const cleanLogin = (lockedAccountLogin || accountLogin).trim().replace(/^#/, '');
+    const targetId = `exness-${cleanLogin}`;
+    const alreadyExists = brokerAccounts.some(
+      (a) => a.accountLogin === cleanLogin || a.id === targetId
+    );
+    if (traderAccountsUsed >= quota.maxTraderAccounts && !alreadyExists) {
+      setRegWarning(t(language, 'limitReachedAccounts'));
+      return;
+    }
     if (!/^[1-9][0-9]*$/.test(cleanLogin)) {
       setRegWarning('ID Akun Trading Exness harus berupa angka yang valid.');
       return;
@@ -315,6 +386,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       setAccountLogin(lockedAccountLogin);
     }
     const cleanExnessEmail = (exnessEmail || userEmail || '').trim().toLowerCase();
+    const existingTarget = brokerAccounts.find(
+      (a) => a.id === targetId || a.accountLogin === cleanLogin
+    );
 
     if (connectionMethod === 'metaapi') {
       const cleanServer = serverName.trim();
@@ -322,30 +396,35 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         setRegWarning('Gunakan nama server resmi Exness.');
         return;
       }
-      if (!mt5Password.trim() && !brokerProfile.connected) {
+      if (!mt5Password.trim() && !existingTarget?.connected) {
         setRegWarning('Masukkan Password Trading MT5 Exness Anda.');
         return;
       }
       setRegWarning(null);
-      await onConnectExness(
+      const ok = await onConnectExness(
         {
-          id: brokerProfile.id || 'exness-primary',
+          id: targetId,
           brokerName: 'Exness',
           connectionMethod: 'metaapi',
           label: `Exness #${cleanLogin}`,
-          bridgeEndpoint: brokerProfile.bridgeEndpoint || '',
+          bridgeEndpoint: existingTarget?.bridgeEndpoint || '',
           serverName: cleanServer,
           accountLogin: cleanLogin,
           exnessEmail: cleanExnessEmail,
           accountType,
-          partnerRegistered: isReferralVerified,
-          firstDeposit100Confirmed: isReferralVerified,
+          partnerRegistered: isReferralVerified || isAdminUser,
+          firstDeposit100Confirmed: isReferralVerified || isAdminUser,
         },
         {
           method: 'metaapi',
           mt5Password: mt5Password.trim(),
         }
       );
+      if (ok !== false) {
+        setIsAddingNewAccount(false);
+        setAccountSlide(targetId);
+        setMt5Password('');
+      }
       return;
     }
 
@@ -365,9 +444,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       return;
     }
     setRegWarning(null);
-    await onConnectExness(
+    const ok = await onConnectExness(
       {
-        id: brokerProfile.id || 'exness-primary',
+        id: targetId,
         brokerName: 'Exness',
         connectionMethod: 'exness_api',
         label: `Exness #${cleanLogin}`,
@@ -375,9 +454,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         serverName: 'Exness-Official-API',
         accountLogin: cleanLogin,
         exnessEmail: cleanExnessEmail,
-        accountType: brokerProfile.accountType || 'REAL',
-        partnerRegistered: isReferralVerified,
-        firstDeposit100Confirmed: isReferralVerified,
+        accountType: existingTarget?.accountType || accountType || 'REAL',
+        partnerRegistered: isReferralVerified || isAdminUser,
+        firstDeposit100Confirmed: isReferralVerified || isAdminUser,
       },
       {
         method: 'exness_api',
@@ -386,6 +465,12 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         gatewayUrl: cleanGateway,
       }
     );
+    if (ok !== false) {
+      setIsAddingNewAccount(false);
+      setAccountSlide(targetId);
+      setApiKey('');
+      setPrivateKey('');
+    }
   };
 
   const inputClass =
@@ -421,20 +506,41 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     <div className="space-y-5">
       {/* Top Account Hub (Matches Screenshot Sequence: Carousel + Checklist + Positions Tabs) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Column: Account Title, Carousel & 4-Step Checklist */}
+        {/* Left Column: Account Title, Multi-Account Carousel & 4-Step Checklist */}
         <div className="lg:col-span-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h1 className="font-display font-bold text-2xl text-slate-900 dark:text-white tracking-tight">
-              {t(language, 'accountPageTitle')}
-            </h1>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h1 className="font-display font-bold text-2xl text-slate-900 dark:text-white tracking-tight">
+                {t(language, 'accountPageTitle')}
+              </h1>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t(language, 'freeDemoAccountNote')}
+              </p>
+            </div>
             <div className="flex items-center gap-2">
-              <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+              <span className="text-[11px] font-mono-num text-slate-600 dark:text-slate-300 font-semibold">
                 {t(language, 'traderAccountsLabel')}: {traderAccountsUsed}/{quota.maxTraderAccounts}
               </span>
+              {canAddMoreAccounts && (
+                <button
+                  type="button"
+                  onClick={startAddingNewAccountFlow}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t(language, 'addAnotherExnessAccountBtn')}</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setAccountSlide((prev) => (prev === 0 ? 1 : 0))}
-                title={accountSlide === 0 ? t(language, 'addNewAccountTitle') : t(language, 'demoAccountTitle')}
+                onClick={() => {
+                  if (accountSlide === 'DEMO') {
+                    setAccountSlide(brokerProfile.id || 'NEW');
+                  } else {
+                    setAccountSlide('DEMO');
+                  }
+                }}
+                title={accountSlide === 'DEMO' ? t(language, 'addNewAccountTitle') : t(language, 'demoAccountTitle')}
                 className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors"
               >
                 <ArrowLeftRight className="w-4 h-4" />
@@ -442,171 +548,331 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             </div>
           </div>
 
-          {/* 2-Slide Account Carousel */}
+          {/* Multi-Account Carousel (Demo + Connected Exness Accounts + Add New Slot) */}
           <div className="space-y-2.5">
-            {accountSlide === 0 ? (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <Gamepad2 className="w-5 h-5 text-slate-700 dark:text-slate-200" />
-                    <span className="font-display font-semibold text-base text-slate-900 dark:text-white">
-                      {t(language, 'demoAccountTitle')}
-                    </span>
-                    {activeMode === 'demo' && (
-                      <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                        · {t(language, 'activeAccountStatus')}
+            {(() => {
+              const selectedSlideAcc =
+                brokerAccounts.find((a) => a.id === accountSlide) ||
+                (accountSlide !== 'DEMO' && accountSlide !== 'NEW' ? brokerProfile : null);
+
+              if (accountSlide === 'DEMO') {
+                return (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <Gamepad2 className="w-5 h-5 text-slate-700 dark:text-slate-200" />
+                        <span className="font-display font-semibold text-base text-slate-900 dark:text-white">
+                          {t(language, 'demoAccountTitle')}
+                        </span>
+                        {activeMode === 'demo' && (
+                          <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                            · {t(language, 'activeAccountStatus')}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onResetDemoBalance}
+                        title={t(language, 'resetDemoBalance')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] text-slate-600 dark:text-slate-300"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Reset</span>
+                      </button>
+                    </div>
+
+                    <div>
+                      <div className="font-mono-num font-bold text-3xl text-slate-900 dark:text-white tracking-tight">
+                        {formatUsdAmount(demoEquity)}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-num">
+                        {t(language, 'freeMarginShort')}: {formatUsdAmount(demoFreeMargin)}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={onStartFirstBot}
+                        className="flex-1 py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                      >
+                        <span>{t(language, 'goToTerminalBtn')}</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={startAddingNewAccountFlow}
+                        className="py-2.5 px-3 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>{t(language, 'addAnotherExnessAccountBtn')}</span>
+                      </button>
+                      {activeMode !== 'demo' && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectMode('demo')}
+                          className="px-3 py-2.5 rounded-lg border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 text-xs font-medium"
+                        >
+                          {t(language, 'modeDemo')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              if (selectedSlideAcc && selectedSlideAcc.accountLogin && accountSlide !== 'NEW') {
+                const isActiveHeaderAcc =
+                  activeMode === 'exness_bridge' && selectedSlideAcc.id === activeBrokerId;
+                const accTypeTag = selectedSlideAcc.accountType === 'TRIAL' ? 'Trial' : 'Real';
+                return (
+                  <div className="rounded-xl border border-emerald-500/40 bg-white dark:bg-[#111827] p-5 space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono-num font-bold text-sm text-amber-500">ex</span>
+                        <span className="font-display font-semibold text-base text-slate-900 dark:text-white">
+                          Exness {accTypeTag}
+                        </span>
+                        <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium font-mono-num">
+                          · #{selectedSlideAcc.accountLogin}
+                        </span>
+                      </div>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          selectedSlideAcc.connected
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-500'
+                        }`}
+                      >
+                        {selectedSlideAcc.connected
+                          ? isActiveHeaderAcc
+                            ? t(language, 'activeAccountStatus')
+                            : 'Connected'
+                          : 'Offline'}
                       </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onResetDemoBalance}
-                    title={t(language, 'resetDemoBalance')}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] text-slate-600 dark:text-slate-300"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>Reset</span>
-                  </button>
-                </div>
+                    </div>
 
-                <div>
-                  <div className="font-mono-num font-bold text-3xl text-slate-900 dark:text-white tracking-tight">
-                    {formatUsdAmount(demoEquity)}
-                  </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-num">
-                    {t(language, 'freeMarginShort')}: {formatUsdAmount(demoFreeMargin)}
-                  </div>
-                </div>
+                    <div>
+                      <div className="font-mono-num font-bold text-3xl text-slate-900 dark:text-white tracking-tight">
+                        {formatUsdAmount(selectedSlideAcc.equity ?? selectedSlideAcc.balance ?? 0)}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-num">
+                        {selectedSlideAcc.serverName} · {t(language, 'freeMarginShort')}:{' '}
+                        {formatUsdAmount(selectedSlideAcc.freeMargin ?? selectedSlideAcc.equity ?? 0)}
+                      </div>
+                    </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={onStartFirstBot}
-                    className="flex-1 py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-                  >
-                    <span>{t(language, 'goToTerminalBtn')}</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAccountSlide(1);
-                      scrollToBrokerSetup();
-                    }}
-                    className="py-2.5 px-3 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-                  >
-                    <Download className="w-3.5 h-3.5 text-emerald-500" />
-                    <span>{t(language, 'depositBtn')}</span>
-                  </button>
-                  {activeMode !== 'demo' && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectMode('demo')}
-                      className="px-3 py-2.5 rounded-lg border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 text-xs font-medium"
-                    >
-                      {t(language, 'modeDemo')}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectActiveBrokerAccount(selectedSlideAcc.id);
+                          onSelectMode('exness_bridge');
+                        }}
+                        disabled={isActiveHeaderAcc || !selectedSlideAcc.connected}
+                        className={`flex-1 py-2.5 px-4 rounded-lg text-xs font-medium transition-colors ${
+                          isActiveHeaderAcc
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                            : 'bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white'
+                        }`}
+                      >
+                        {isActiveHeaderAcc
+                          ? t(language, 'modeExness')
+                          : selectedSlideAcc.connected
+                            ? t(language, 'makeActiveAccountBtn')
+                            : language === 'id'
+                              ? 'Hubungkan Ulang'
+                              : 'Reconnect'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectExistingAccountForForm(selectedSlideAcc);
+                          scrollToMt5Form();
+                        }}
+                        className="px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200"
+                      >
+                        {t(language, 'botDetailsBtn')}
+                      </button>
+                      {canAddMoreAccounts && (
+                        <button
+                          type="button"
+                          onClick={startAddingNewAccountFlow}
+                          className="px-3 py-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{language === 'id' ? 'Tambah' : 'Add'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111827]/70 p-5 space-y-4">
+                  <div className="space-y-1">
+                    <div className="font-display font-semibold text-base text-slate-900 dark:text-white flex items-center justify-between gap-2">
+                      <span>{t(language, 'addNewAccountTitle')}</span>
+                      <span className="text-[11px] font-mono-num text-emerald-600 dark:text-emerald-400">
+                        {Math.max(0, quota.maxTraderAccounts - traderAccountsUsed)} {t(language, 'slotRemainingLabel')}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {t(language, 'addNewAccountDesc')}
+                    </p>
+                  </div>
+
+                  {!realTradeUnlocked && !isAdminUser && (
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300 flex items-start gap-2">
+                      <Lock className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                      <span>{t(language, 'realTradeLockedDesc')}</span>
+                    </div>
                   )}
-                </div>
-              </div>
-            ) : realTradeUnlocked && brokerProfile.connected ? (
-              <div className="rounded-xl border border-emerald-500/40 bg-white dark:bg-[#111827] p-5 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono-num font-bold text-sm text-amber-500">ex</span>
-                    <span className="font-display font-semibold text-base text-slate-900 dark:text-white">
-                      {t(language, 'realAccountTitle')}
-                    </span>
-                    <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                      · #{brokerProfile.accountLogin}
-                    </span>
-                  </div>
-                  <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                    {t(language, 'activeAccountStatus')}
-                  </span>
-                </div>
 
-                <div>
-                  <div className="font-mono-num font-bold text-3xl text-slate-900 dark:text-white tracking-tight">
-                    {formatUsdAmount(brokerProfile.equity ?? brokerProfile.balance ?? 0)}
-                  </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-num">
-                    {t(language, 'freeMarginShort')}: {formatUsdAmount(brokerProfile.freeMargin ?? brokerProfile.equity ?? 0)}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => onSelectMode('exness_bridge')}
-                    disabled={activeMode === 'exness_bridge'}
-                    className={`flex-1 py-2.5 px-4 rounded-lg text-xs font-medium transition-colors ${
-                      activeMode === 'exness_bridge'
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
-                        : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                    }`}
+                    onClick={startAddingNewAccountFlow}
+                    className="w-full py-2.5 px-4 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 text-xs font-semibold transition-colors"
                   >
-                    {activeMode === 'exness_bridge' ? t(language, 'modeExness') : t(language, 'switchToRealBtn')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={scrollToBrokerSetup}
-                    className="px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200"
-                  >
-                    {t(language, 'botDetailsBtn')}
+                    {t(language, 'chooseBrokerBtn')}
                   </button>
                 </div>
-              </div>
-            ) : (
-              <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111827]/70 p-5 space-y-4">
-                <div className="space-y-1">
-                  <div className="font-display font-semibold text-base text-slate-900 dark:text-white">
-                    {t(language, 'addNewAccountTitle')}
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    {t(language, 'addNewAccountDesc')}
-                  </p>
-                </div>
+              );
+            })()}
 
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300 flex items-start gap-2">
-                  <Lock className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                  <span>{t(language, 'realTradeLockedDesc')}</span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={scrollToMt5Form}
-                  className="w-full py-2.5 px-4 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 text-xs font-semibold transition-colors"
-                >
-                  {t(language, 'chooseBrokerBtn')}
-                </button>
-              </div>
-            )}
-
-            {/* Carousel Dots: • + */}
+            {/* Carousel Dots: Demo • Each Exness Account • + Add New */}
             <div className="flex items-center justify-center gap-2 pt-0.5">
               <button
                 type="button"
-                onClick={() => setAccountSlide(0)}
+                onClick={() => setAccountSlide('DEMO')}
                 aria-label={t(language, 'demoAccountTitle')}
                 className={`w-2 h-2 rounded-full transition-colors ${
-                  accountSlide === 0 ? 'bg-slate-900 dark:bg-white' : 'bg-slate-300 dark:bg-slate-700'
+                  accountSlide === 'DEMO' ? 'bg-slate-900 dark:bg-white' : 'bg-slate-300 dark:bg-slate-700'
                 }`}
               />
-              <button
-                type="button"
-                onClick={() => setAccountSlide(1)}
-                aria-label={t(language, 'addNewAccountTitle')}
-                className={`p-0.5 rounded transition-colors ${
-                  accountSlide === 1
-                    ? 'text-slate-900 dark:text-white'
-                    : 'text-slate-400 dark:text-slate-600 hover:text-slate-700 dark:hover:text-slate-300'
-                }`}
-              >
-                <Plus className="w-3 h-3" />
-              </button>
+              {brokerAccounts.map((acc) => (
+                <button
+                  key={acc.id}
+                  type="button"
+                  onClick={() => selectExistingAccountForForm(acc)}
+                  aria-label={acc.label}
+                  className={`w-2 h-2 rounded-full transition-colors ${
+                    accountSlide === acc.id
+                      ? 'bg-emerald-500'
+                      : acc.connected
+                        ? 'bg-emerald-500/40 hover:bg-emerald-500/70'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                />
+              ))}
+              {canAddMoreAccounts && (
+                <button
+                  type="button"
+                  onClick={startAddingNewAccountFlow}
+                  aria-label={t(language, 'addAnotherExnessAccountBtn')}
+                  className={`p-0.5 rounded transition-colors ${
+                    accountSlide === 'NEW'
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-400 dark:text-slate-600 hover:text-slate-700 dark:hover:text-slate-300'
+                  }`}
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              )}
             </div>
           </div>
+
+          {/* Connected Exness Accounts Switcher List */}
+          {brokerAccounts.length > 0 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display font-semibold text-xs text-slate-900 dark:text-slate-100">
+                  {t(language, 'connectedExnessAccountsTitle')} ({traderAccountsUsed}/{quota.maxTraderAccounts})
+                </h2>
+                {canAddMoreAccounts ? (
+                  <button
+                    type="button"
+                    onClick={startAddingNewAccountFlow}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{t(language, 'addAnotherExnessAccountBtn')}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenPlans}
+                    className="text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
+                  >
+                    {t(language, 'upgradeNowBtn')}
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                {brokerAccounts.map((acc) => {
+                  const isActiveAcc = acc.id === activeBrokerId;
+                  return (
+                    <div
+                      key={acc.id}
+                      className={`rounded-lg border p-2.5 flex items-center justify-between gap-2 text-xs ${
+                        isActiveAcc
+                          ? 'border-emerald-500/50 bg-emerald-500/5'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B0F17]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => selectExistingAccountForForm(acc)}
+                        className="min-w-0 text-left flex-1 cursor-pointer"
+                      >
+                        <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                          <span className="font-mono-num">#{acc.accountLogin}</span>
+                          <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                            {acc.accountType}
+                          </span>
+                          <span
+                            className={`text-[10px] font-medium ${
+                              acc.connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'
+                            }`}
+                          >
+                            {acc.connected ? 'ONLINE' : 'OFFLINE'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {acc.serverName} · ${Number(acc.balance ?? 0).toFixed(2)}
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!isActiveAcc && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              selectExistingAccountForForm(acc);
+                              if (acc.connected) onSelectMode('exness_bridge');
+                            }}
+                            className="px-2 py-1 rounded border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 text-[11px] font-medium hover:bg-emerald-500/10 cursor-pointer"
+                          >
+                            {t(language, 'makeActiveAccountBtn')}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void onRemoveBrokerAccount(acc.id)}
+                          title={t(language, 'removeAccountBtn')}
+                          className="px-2 py-1 rounded border border-rose-500/30 text-rose-500 text-[11px] font-medium hover:bg-rose-500/10 cursor-pointer"
+                        >
+                          {t(language, 'removeAccountBtn')}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* 4-Step Collapsible Onboarding Checklist */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
@@ -1327,15 +1593,32 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             <div className="min-w-0">
               <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <Link2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                <span>{t(language, 'mt5ConnectTitle')}</span>
+                <span>
+                  {isAddingNewAccount
+                    ? language === 'id'
+                      ? `Tambah Akun Exness Baru (${Math.min(quota.maxTraderAccounts, traderAccountsUsed + 1)}/${quota.maxTraderAccounts})`
+                      : `Add New Exness Account (${Math.min(quota.maxTraderAccounts, traderAccountsUsed + 1)}/${quota.maxTraderAccounts})`
+                    : t(language, 'mt5ConnectTitle')}
+                </span>
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
                 {t(language, 'mt5ConnectSubtitle')}
               </p>
             </div>
-            <span className="text-xs font-mono-num text-emerald-600 dark:text-emerald-400 whitespace-nowrap shrink-0">
-              {brokerProfile.connected ? 'CONNECTED' : `Demo: $${demoBalance.toFixed(0)}`}
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {isAddingNewAccount && brokerAccounts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => selectExistingAccountForForm(brokerProfile)}
+                  className="text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {language === 'id' ? 'Batal' : 'Cancel'}
+                </button>
+              )}
+              <span className="text-xs font-mono-num text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                {!isAddingNewAccount && brokerProfile.connected ? 'CONNECTED' : `Slot ${traderAccountsUsed}/${quota.maxTraderAccounts}`}
+              </span>
+            </div>
           </div>
 
           {accountQuotaFull && (
@@ -1493,7 +1776,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                       value={mt5Password}
                       onChange={(e) => setMt5Password(e.target.value)}
                       aria-label={t(language, 'mt5TradePasswordLabel')}
-                      required={!brokerProfile.connected}
+                      required={isAddingNewAccount || !brokerProfile.connected}
                       autoComplete="off"
                       className={`${inputClass} pr-9`}
                     />
@@ -1681,11 +1964,11 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             >
               {exnessConnecting ? '...' : t(language, 'connectExnessBtn')}
             </button>
-            {brokerProfile.connected && (
+            {!isAddingNewAccount && brokerProfile.connected && (
               <>
                 <button
                   type="button"
-                  onClick={onRefreshExnessSnapshot}
+                  onClick={() => void onRefreshExnessSnapshot(brokerProfile.id)}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -1693,7 +1976,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={onDisconnectExness}
+                  onClick={() => void onDisconnectExness(brokerProfile.id)}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-medium"
                 >
                   <Unplug className="w-3.5 h-3.5" />

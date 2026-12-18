@@ -27,6 +27,7 @@ import { auth, googleProvider } from './firebase';
 import {
   deleteActiveBotFromCloud,
   deleteBotConfigFromCloud,
+  deleteBrokerProfileFromCloud,
   deleteOpenPositionFromCloud,
   fetchUserProfile,
   loadActiveBotsFromCloud,
@@ -46,6 +47,7 @@ import {
   saveRiskLogToCloud,
   saveSubscriptionInvoiceToCloud,
   submitReferralVerificationRequest,
+  subscribeAllReferralVerifications,
   subscribeMyReferralVerification,
   upsertUserProfile,
 } from './services/firestoreService';
@@ -130,6 +132,22 @@ function getTodayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+const EMPTY_BROKER_PROFILE: BrokerProfile = {
+  id: 'exness-primary',
+  brokerName: 'Exness',
+  connectionMethod: 'metaapi',
+  label: 'Exness',
+  serverName: 'Exness-MT5Real10',
+  accountLogin: '',
+  accountType: 'REAL',
+  bridgeEndpoint: '',
+  connected: false,
+  activated: false,
+  partnerRegistered: false,
+  firstDeposit100Confirmed: false,
+  leverage: '1:1',
+};
+
 export default function App() {
   // Preferences: Dark/Light + ID/EN
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -156,6 +174,8 @@ export default function App() {
   // Trading & Execution State
   const [activeMode, setActiveMode] = useState<ExecutionMode>('demo');
   const [draftExecutionMode, setDraftExecutionMode] = useState<ExecutionMode>('demo');
+  const [draftBrokerAccountId, setDraftBrokerAccountId] = useState<string>('');
+  const [startAddNewAccountTrigger, setStartAddNewAccountTrigger] = useState<number>(0);
   const [demoBalance, setDemoBalance] = useState<number>(() => {
     const raw = Number(localStorage.getItem('miratrade_demo_balance'));
     return Number.isFinite(raw) && raw >= 0 ? raw : 10000;
@@ -259,24 +279,37 @@ export default function App() {
     return Number.isFinite(raw) && raw >= 0 ? raw : 0;
   });
 
-  // Dual-Mode Exness SaaS State (Easy MT5 Cloud + Official Exness API)
-  const [brokerProfile, setBrokerProfile] = useState<BrokerProfile>({
-    id: 'exness-primary',
-    brokerName: 'Exness',
-    connectionMethod: 'metaapi',
-    label: 'Exness',
-    serverName: 'Exness-MT5Real10',
-    accountLogin: '',
-    accountType: 'REAL',
-    bridgeEndpoint: '',
-    connected: false,
-    activated: false,
-    partnerRegistered: false,
-    firstDeposit100Confirmed: false,
-    leverage: '1:1',
-  });
+  // Dual-Mode Multi-Account Exness SaaS State (Easy MT5 Cloud + Official Exness API)
+  const [brokerAccounts, setBrokerAccounts] = useState<BrokerProfile[]>([]);
+  const [activeBrokerId, setActiveBrokerId] = useState<string>('');
   const [exnessConnecting, setExnessConnecting] = useState(false);
   const [exnessError, setExnessError] = useState<string | null>(null);
+
+  const brokerProfile = useMemo<BrokerProfile>(
+    () =>
+      brokerAccounts.find((a) => a.id === activeBrokerId) ||
+      brokerAccounts.find((a) => a.connected) ||
+      brokerAccounts[0] ||
+      EMPTY_BROKER_PROFILE,
+    [activeBrokerId, brokerAccounts]
+  );
+
+  const resolveBrokerAccount = useCallback(
+    (brokerAccountId?: string): BrokerProfile | undefined => {
+      if (brokerAccountId) {
+        const found = brokerAccounts.find(
+          (a) => a.id === brokerAccountId || a.accountLogin === brokerAccountId
+        );
+        if (found) return found;
+      }
+      return (
+        brokerAccounts.find((a) => a.id === activeBrokerId) ||
+        brokerAccounts.find((a) => a.connected) ||
+        brokerAccounts[0]
+      );
+    },
+    [activeBrokerId, brokerAccounts]
+  );
 
   const getPersistentSessionKey = (): string => {
     try {
@@ -291,6 +324,10 @@ export default function App() {
   };
 
   const sessionKeyRef = useRef<string>(getPersistentSessionKey());
+  const resolveAccountSessionKey = useCallback((acc?: BrokerProfile | null): string => {
+    if (acc?.sessionKey && acc.sessionKey.trim()) return acc.sessionKey.trim();
+    return sessionKeyRef.current;
+  }, []);
   const firebaseTokenRef = useRef<string>('');
   const candlesBySymbolRef = useRef<Record<string, Candle[]>>({});
   const lastCustomSignalBarRef = useRef<Record<string, number>>({});
@@ -429,49 +466,79 @@ export default function App() {
     }
   }, [closedTrades]);
 
-  const saveNonSecretBrokerCache = useCallback((uid: string, profile: BrokerProfile) => {
-    try {
-      const safeSnapshot: Partial<BrokerProfile> = {
-        id: profile.id,
-        brokerName: profile.brokerName,
-        connectionMethod: profile.connectionMethod,
-        label: profile.label,
-        serverName: profile.serverName,
-        accountLogin: profile.accountLogin,
-        accountType: profile.accountType,
-        bridgeEndpoint: profile.bridgeEndpoint,
-        exnessEmail: profile.exnessEmail,
-        metaApiAccountId: profile.metaApiAccountId,
-        region: profile.region,
-        accessPoint: profile.accessPoint,
-        accountName: profile.accountName,
-        tradeMode: profile.tradeMode,
-        connected: Boolean(profile.connected),
-        activated: Boolean(profile.activated),
-        partnerRegistered: Boolean(profile.partnerRegistered),
-        firstDeposit100Confirmed: Boolean(profile.firstDeposit100Confirmed),
-        balance: profile.balance,
-        equity: profile.equity,
-        margin: profile.margin,
-        freeMargin: profile.freeMargin,
-        marginLevel: profile.marginLevel,
-        leverage: profile.leverage,
-        currency: profile.currency,
-      };
-      localStorage.setItem(`miratrade_broker_cache_${uid}`, JSON.stringify(safeSnapshot));
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
+  const sanitizeBrokerForCache = useCallback((profile: BrokerProfile): BrokerProfile => ({
+    id: profile.id || (profile.accountLogin ? `exness-${profile.accountLogin}` : 'exness-primary'),
+    brokerName: profile.brokerName || 'Exness',
+    connectionMethod: profile.connectionMethod || 'metaapi',
+    label: profile.label || (profile.accountLogin ? `Exness #${profile.accountLogin}` : 'Exness'),
+    serverName: profile.serverName || 'Exness-MT5Real10',
+    accountLogin: profile.accountLogin || '',
+    accountType: profile.accountType || 'REAL',
+    bridgeEndpoint: profile.bridgeEndpoint || '',
+    exnessEmail: profile.exnessEmail,
+    metaApiAccountId: profile.metaApiAccountId,
+    region: profile.region,
+    accessPoint: profile.accessPoint,
+    accountName: profile.accountName,
+    tradeMode: profile.tradeMode,
+    sessionKey: profile.sessionKey,
+    connected: Boolean(profile.connected),
+    activated: Boolean(profile.activated),
+    partnerRegistered: Boolean(profile.partnerRegistered),
+    firstDeposit100Confirmed: Boolean(profile.firstDeposit100Confirmed),
+    balance: profile.balance,
+    equity: profile.equity,
+    margin: profile.margin,
+    freeMargin: profile.freeMargin,
+    marginLevel: profile.marginLevel,
+    leverage: profile.leverage || '1:200',
+    currency: profile.currency || 'USD',
+  }), []);
 
-  const readNonSecretBrokerCache = (uid: string): Partial<BrokerProfile> | null => {
+  const saveNonSecretBrokerAccountsCache = useCallback(
+    (uid: string, accounts: BrokerProfile[], nextActiveId?: string) => {
+      try {
+        const safeList = accounts.slice(0, 15).map(sanitizeBrokerForCache);
+        localStorage.setItem(`miratrade_broker_accounts_${uid}`, JSON.stringify(safeList));
+        if (nextActiveId !== undefined) {
+          localStorage.setItem(`miratrade_active_broker_${uid}`, nextActiveId);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [sanitizeBrokerForCache]
+  );
+
+  const readNonSecretBrokerAccountsCache = (
+    uid: string
+  ): { accounts: BrokerProfile[]; activeId: string } => {
     try {
-      const raw = localStorage.getItem(`miratrade_broker_cache_${uid}`);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : null;
+      const activeId = localStorage.getItem(`miratrade_active_broker_${uid}`) || '';
+      const rawList = localStorage.getItem(`miratrade_broker_accounts_${uid}`);
+      if (rawList) {
+        const parsed = JSON.parse(rawList);
+        if (Array.isArray(parsed)) {
+          return {
+            accounts: parsed.filter((x) => x && typeof x === 'object'),
+            activeId,
+          };
+        }
+      }
+      // Migrate legacy single-account cache if present
+      const legacyRaw = localStorage.getItem(`miratrade_broker_cache_${uid}`);
+      if (legacyRaw) {
+        const parsed = JSON.parse(legacyRaw);
+        if (parsed && typeof parsed === 'object' && (parsed.accountLogin || parsed.id)) {
+          return {
+            accounts: [sanitizeBrokerForCache(parsed as BrokerProfile)],
+            activeId: String(parsed.id || ''),
+          };
+        }
+      }
+      return { accounts: [], activeId };
     } catch {
-      return null;
+      return { accounts: [], activeId: '' };
     }
   };
 
@@ -486,14 +553,17 @@ export default function App() {
         setReferralHydrated(false);
         const idToken = await fbUser.getIdToken().catch(() => '');
         firebaseTokenRef.current = idToken;
-        const cachedBroker = readNonSecretBrokerCache(fbUser.uid);
+        const cachedData = readNonSecretBrokerAccountsCache(fbUser.uid);
         const savedLocalMode = localStorage.getItem(`miratrade_active_mode_${fbUser.uid}`);
 
-        if (cachedBroker) {
-          setBrokerProfile((prev) => ({
-            ...prev,
-            ...cachedBroker,
-          }));
+        if (cachedData.accounts.length > 0) {
+          setBrokerAccounts(cachedData.accounts);
+          setActiveBrokerId(
+            cachedData.activeId ||
+              cachedData.accounts.find((a) => a.connected)?.id ||
+              cachedData.accounts[0]?.id ||
+              ''
+          );
         }
 
         try {
@@ -612,107 +682,166 @@ export default function App() {
             }
           }
 
-          const loadedBroker = brokers.length > 0 ? brokers[0] : null;
-          const baseHydratedMethod: 'metaapi' | 'exness_api' =
-            loadedBroker?.serverName === 'Exness-Official-API' ||
-            cachedBroker?.connectionMethod === 'exness_api'
-              ? 'exness_api'
-              : 'metaapi';
-          const baseHydratedLogin =
-            loadedBroker?.accountLogin || cachedBroker?.accountLogin || '';
-          const baseHydratedServer =
-            loadedBroker?.serverName || cachedBroker?.serverName || 'Exness-MT5Real10';
-          const baseHydratedType =
-            loadedBroker?.accountType || cachedBroker?.accountType || 'REAL';
-
-          if (loadedBroker || cachedBroker) {
-            setBrokerProfile((prev) => ({
-              ...prev,
-              ...(cachedBroker || {}),
-              ...(loadedBroker || {}),
-              connectionMethod: baseHydratedMethod,
-              connected: Boolean(cachedBroker?.connected),
-            }));
+          // Merge cloud brokers & local cached accounts deduplicated by accountLogin
+          const mergedMap = new Map<string, BrokerProfile>();
+          for (const cb of brokers) {
+            const key = cb.accountLogin?.trim() || cb.id;
+            if (!key) continue;
+            mergedMap.set(key, sanitizeBrokerForCache(cb));
+          }
+          for (const lc of cachedData.accounts) {
+            const key = lc.accountLogin?.trim() || lc.id;
+            if (!key) continue;
+            const prevAcc = mergedMap.get(key);
+            if (prevAcc) {
+              mergedMap.set(
+                key,
+                sanitizeBrokerForCache({
+                  ...prevAcc,
+                  ...lc,
+                  id: prevAcc.id || lc.id,
+                  connected: Boolean(lc.connected),
+                })
+              );
+            } else {
+              mergedMap.set(key, sanitizeBrokerForCache(lc));
+            }
+          }
+          const mergedAccounts = Array.from(mergedMap.values());
+          if (mergedAccounts.length > 0) {
+            setBrokerAccounts(mergedAccounts);
           }
 
           if (idToken) {
             try {
-              const restoreRes = await fetch('/api/exness/restore', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${idToken}`,
-                },
-                body: JSON.stringify({
-                  sessionKey: sessionKeyRef.current,
-                  accountLogin: baseHydratedLogin,
-                  serverName: baseHydratedServer,
-                  connectionMethod: baseHydratedMethod,
-                  accountType: baseHydratedType,
-                }),
-              });
-              const restoreData = await safeParseJson<Record<string, any>>(restoreRes);
-              if (restoreRes.ok && restoreData?.connected) {
-                if (typeof restoreData.sessionKey === 'string' && restoreData.sessionKey) {
-                  sessionKeyRef.current = restoreData.sessionKey;
-                  localStorage.setItem('miratrade_exness_session_key', restoreData.sessionKey);
-                }
+              const accountsToRestore =
+                mergedAccounts.length > 0
+                  ? mergedAccounts
+                  : [
+                      {
+                        ...EMPTY_BROKER_PROFILE,
+                        id: 'exness-restore-probe',
+                        sessionKey: sessionKeyRef.current,
+                      },
+                    ];
+
+              const restoreResults = await Promise.allSettled(
+                accountsToRestore.map(async (acc) => {
+                  const accMethod: 'metaapi' | 'exness_api' =
+                    acc.serverName === 'Exness-Official-API' || acc.connectionMethod === 'exness_api'
+                      ? 'exness_api'
+                      : 'metaapi';
+                  const restoreRes = await fetch('/api/exness/restore', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${idToken}`,
+                    },
+                    body: JSON.stringify({
+                      sessionKey: acc.sessionKey || sessionKeyRef.current,
+                      accountLogin: acc.accountLogin || '',
+                      serverName: acc.serverName || 'Exness-MT5Real10',
+                      connectionMethod: accMethod,
+                      accountType: acc.accountType || 'REAL',
+                    }),
+                  });
+                  const restoreData = await safeParseJson<Record<string, any>>(restoreRes);
+                  return { acc, ok: restoreRes.ok, data: restoreData };
+                })
+              );
+
+              const finalAccountsMap = new Map<string, BrokerProfile>();
+              for (const acc of mergedAccounts) {
+                const key = acc.accountLogin?.trim() || acc.id;
+                finalAccountsMap.set(key, { ...acc, connected: false });
+              }
+
+              let anyRestored = false;
+              for (const item of restoreResults) {
+                if (item.status !== 'fulfilled') continue;
+                const { acc, ok, data: restoreData } = item.value;
+                if (!ok || !restoreData?.connected) continue;
+                anyRestored = true;
+                const restoredLogin = String(restoreData.accountLogin || acc.accountLogin || '').trim();
                 const restoredMethod: 'metaapi' | 'exness_api' =
                   restoreData.connectionMethod === 'exness_api' ? 'exness_api' : 'metaapi';
                 const restoredType: 'REAL' | 'TRIAL' =
                   restoreData.accountType === 'TRIAL' ? 'TRIAL' : 'REAL';
+                const restoredId =
+                  acc.id && acc.id !== 'exness-restore-probe'
+                    ? acc.id
+                    : restoredLogin
+                      ? `exness-${restoredLogin}`
+                      : 'exness-primary';
                 const restoredProfile: BrokerProfile = {
-                  id: loadedBroker?.id || cachedBroker?.id || 'exness-primary',
+                  id: restoredId,
                   brokerName: 'Exness',
                   connectionMethod: restoredMethod,
-                  label: `Exness #${restoreData.accountLogin || baseHydratedLogin}`,
+                  label: `Exness #${restoredLogin}`,
                   serverName:
                     restoreData.serverName ||
-                    (restoredMethod === 'exness_api' ? 'Exness-Official-API' : baseHydratedServer),
-                  accountLogin: String(restoreData.accountLogin || baseHydratedLogin),
+                    (restoredMethod === 'exness_api'
+                      ? 'Exness-Official-API'
+                      : acc.serverName || 'Exness-MT5Real10'),
+                  accountLogin: restoredLogin,
                   accountType: restoredType,
                   bridgeEndpoint:
                     restoreData.bridgeEndpoint ||
                     restoreData.gatewayUrl ||
-                    loadedBroker?.bridgeEndpoint ||
-                    cachedBroker?.bridgeEndpoint ||
+                    acc.bridgeEndpoint ||
                     '',
                   exnessEmail:
-                    cachedBroker?.exnessEmail || fbUser.email?.trim().toLowerCase() || '',
-                  metaApiAccountId: restoreData.metaApiAccountId,
-                  region: restoreData.region,
-                  accessPoint: restoreData.accessPoint,
-                  accountName: restoreData.accountName,
+                    acc.exnessEmail || fbUser.email?.trim().toLowerCase() || '',
+                  metaApiAccountId: restoreData.metaApiAccountId || acc.metaApiAccountId,
+                  region: restoreData.region || acc.region,
+                  accessPoint: restoreData.accessPoint || acc.accessPoint,
+                  accountName: restoreData.accountName || acc.accountName,
+                  sessionKey:
+                    typeof restoreData.sessionKey === 'string' && restoreData.sessionKey
+                      ? restoreData.sessionKey
+                      : acc.sessionKey || sessionKeyRef.current,
                   connected: true,
                   activated: true,
                   partnerRegistered: Boolean(
-                    restoreData.realTradeAllowed || cachedBroker?.partnerRegistered
+                    restoreData.realTradeAllowed || acc.partnerRegistered
                   ),
                   firstDeposit100Confirmed:
                     Number(restoreData.balance ?? 0) >= 100 ||
-                    Boolean(cachedBroker?.firstDeposit100Confirmed),
+                    Boolean(acc.firstDeposit100Confirmed),
                   balance: Number(restoreData.balance ?? 0),
                   equity: Number(restoreData.equity ?? restoreData.balance ?? 0),
                   margin: Number(restoreData.margin ?? 0),
                   freeMargin: Number(restoreData.freeMargin ?? restoreData.equity ?? 0),
                   marginLevel: Number(restoreData.marginLevel ?? 1000),
-                  leverage: String(restoreData.leverage || '1:200'),
-                  currency: String(restoreData.currency || 'USD'),
+                  leverage: String(restoreData.leverage || acc.leverage || '1:200'),
+                  currency: String(restoreData.currency || acc.currency || 'USD'),
                 };
-                setBrokerProfile(restoredProfile);
+                if (restoredLogin) {
+                  finalAccountsMap.set(restoredLogin, restoredProfile);
+                } else {
+                  finalAccountsMap.set(restoredId, restoredProfile);
+                }
+              }
+
+              const finalAccounts = Array.from(finalAccountsMap.values());
+              const chosenActive =
+                finalAccounts.find((a) => a.id === cachedData.activeId && a.connected)?.id ||
+                finalAccounts.find((a) => a.connected)?.id ||
+                finalAccounts.find((a) => a.id === cachedData.activeId)?.id ||
+                finalAccounts[0]?.id ||
+                '';
+              setBrokerAccounts(finalAccounts);
+              setActiveBrokerId(chosenActive);
+              saveNonSecretBrokerAccountsCache(fbUser.uid, finalAccounts, chosenActive);
+
+              if (anyRestored) {
                 setExnessError(null);
-                saveNonSecretBrokerCache(fbUser.uid, restoredProfile);
                 const wantsExness =
                   savedLocalMode === 'exness_bridge' ||
                   profile?.activeMode === 'exness_bridge' ||
-                  Boolean(cachedBroker?.connected);
+                  cachedData.accounts.some((a) => a.connected);
                 setActiveMode(wantsExness ? 'exness_bridge' : 'demo');
               } else {
-                setBrokerProfile((prev) => {
-                  const disconnected: BrokerProfile = { ...prev, connected: false };
-                  saveNonSecretBrokerCache(fbUser.uid, disconnected);
-                  return disconnected;
-                });
                 setActiveMode('demo');
               }
             } catch {
@@ -729,7 +858,8 @@ export default function App() {
         setReferralHydrated(false);
         setBrokerPositions([]);
         prevBrokerPosMapRef.current = {};
-        setBrokerProfile((prev) => ({ ...prev, connected: false }));
+        setBrokerAccounts([]);
+        setActiveBrokerId('');
         setActiveMode('demo');
       }
     });
@@ -1077,6 +1207,40 @@ export default function App() {
     user?.emailVerified && user.email?.trim().toLowerCase() === ADMIN_EMAIL
   );
 
+  const [adminVerifications, setAdminVerifications] = useState<ReferralVerificationRecord[]>([]);
+  const prevAdminPendingCountRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!isAdminUser) {
+      setAdminVerifications([]);
+      return;
+    }
+    const unsubscribe = subscribeAllReferralVerifications((list) => {
+      setAdminVerifications(list);
+    });
+    return unsubscribe;
+  }, [isAdminUser]);
+
+  const pendingAdminVerificationCount = useMemo(() => {
+    return adminVerifications.filter((r) => r.status === 'PENDING_ADMIN').length;
+  }, [adminVerifications]);
+
+  useEffect(() => {
+    if (isAdminUser && pendingAdminVerificationCount > 0) {
+      if (
+        pendingAdminVerificationCount > prevAdminPendingCountRef.current &&
+        prevAdminPendingCountRef.current >= 0
+      ) {
+        showToast(
+          language === 'id'
+            ? `[Admin] Terdapat ${pendingAdminVerificationCount} Antrean Verifikasi Referral Exness baru!`
+            : `[Admin] ${pendingAdminVerificationCount} new Exness Referral Verification request(s) pending!`
+        );
+      }
+    }
+    prevAdminPendingCountRef.current = pendingAdminVerificationCount;
+  }, [isAdminUser, pendingAdminVerificationCount, language, showToast]);
+
   const referralStatus: ReferralVerificationStatus = useMemo(() => {
     if (isAdminUser) return 'APPROVED';
     if (serverReferralCheck?.status === 'AUTO_VERIFIED') return 'AUTO_VERIFIED';
@@ -1098,25 +1262,37 @@ export default function App() {
   const isReferralVerified =
     isAdminUser || referralStatus === 'AUTO_VERIFIED' || referralStatus === 'APPROVED';
 
-  const realTradeUnlocked =
-    Boolean(user) &&
-    (isAdminUser ||
-      referralStatus === 'APPROVED' ||
-      (referralStatus === 'AUTO_VERIFIED' &&
-        (!brokerProfile.connected ||
-          brokerProfile.accountType === 'TRIAL' ||
-          Number(brokerProfile.balance ?? 0) >= 100)));
+  const isAccountUnlockedForReal = useCallback(
+    (acc?: BrokerProfile | null): boolean => {
+      if (!user) return false;
+      if (isAdminUser) return true;
+      if (acc?.accountType === 'TRIAL') return true;
+      if (acc?.partnerRegistered) return true;
+      if (referralStatus === 'APPROVED') return true;
+      if (referralStatus === 'AUTO_VERIFIED') {
+        return !acc?.connected || Number(acc?.balance ?? 0) >= 100;
+      }
+      return false;
+    },
+    [isAdminUser, referralStatus, user]
+  );
+
+  const realTradeUnlocked = useMemo(
+    () =>
+      brokerAccounts.some((a) => isAccountUnlockedForReal(a)) ||
+      isAccountUnlockedForReal(brokerProfile),
+    [brokerAccounts, brokerProfile, isAccountUnlockedForReal]
+  );
 
   useEffect(() => {
     if (
       (referralHydrated || isAdminUser) &&
       activeMode === 'exness_bridge' &&
-      brokerProfile.accountType !== 'TRIAL' &&
-      !realTradeUnlocked
+      !isAccountUnlockedForReal(brokerProfile)
     ) {
       setActiveMode('demo');
     }
-  }, [activeMode, brokerProfile.accountType, isAdminUser, realTradeUnlocked, referralHydrated]);
+  }, [activeMode, brokerProfile, isAccountUnlockedForReal, isAdminUser, referralHydrated]);
 
   // Live Bot Tick Loop: Updates open PnL, checks TP/SL, and opens Grid levels when unlocked
   const prevLockRef = useRef<boolean>(false);
@@ -1248,6 +1424,7 @@ export default function App() {
 
     const submitBrokerOrder = async (
       bot: ActiveBot,
+      targetAccount: BrokerProfile,
       params: {
         symbol: string;
         side: 'BUY' | 'SELL';
@@ -1275,7 +1452,7 @@ export default function App() {
               : {}),
           },
           body: JSON.stringify({
-            sessionKey: sessionKeyRef.current,
+            sessionKey: resolveAccountSessionKey(targetAccount),
             symbol: params.symbol,
             side: params.side,
             volumeLot: params.lot,
@@ -1301,25 +1478,26 @@ export default function App() {
               ? 'Order Exness ditolak oleh broker.'
               : 'Exness order rejected by broker.');
           showToast(errText);
-          void appendRiskLog('BOT_START', 'WARNING', `${params.symbol} (Exness Real): ${errText}`);
+          void appendRiskLog('BOT_START', 'WARNING', `${params.symbol} (Exness #${targetAccount.accountLogin}): ${errText}`);
           return;
         }
 
         const brokerPosId = String(data.positionId || data.orderId || '');
         if (brokerPosId) {
+          brokerPosBotMapRef.current[`${targetAccount.id}:${brokerPosId}`] = bot.id;
           brokerPosBotMapRef.current[brokerPosId] = bot.id;
         }
         const resolvedLabel = data.resolvedSymbol || params.symbol;
         const msg =
           params.logMessage ||
-          `${resolvedLabel} ${params.side} ${params.lot} lot eksekusi ke Exness #${brokerProfile.accountLogin}`;
+          `${resolvedLabel} ${params.side} ${params.lot} lot eksekusi ke Exness #${targetAccount.accountLogin}`;
         void appendRiskLog('BOT_START', 'INFO', msg);
         showToast(
           language === 'id'
-            ? `Order Real terkirim ke Exness #${brokerProfile.accountLogin} (${resolvedLabel} ${params.side})`
-            : `Real order executed on Exness #${brokerProfile.accountLogin} (${resolvedLabel} ${params.side})`
+            ? `Order Real terkirim ke Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
+            : `Real order executed on Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
         );
-        void syncExnessSnapshot();
+        void syncExnessSnapshot(false, targetAccount.id);
       } catch (err) {
         brokerOrderErrorCooldownRef.current[bot.id] = Date.now();
         const errMsg = err instanceof Error ? err.message : 'Network error';
@@ -1331,11 +1509,12 @@ export default function App() {
 
     for (const bot of runningBots) {
       const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
+      const targetAccount =
+        botMode === 'exness_bridge' ? resolveBrokerAccount(bot.brokerAccountId) : undefined;
       if (botMode === 'exness_bridge') {
         const canRunBroker =
-          brokerProfile.connected &&
-          (brokerProfile.accountType === 'TRIAL' || realTradeUnlocked);
-        if (!canRunBroker) continue;
+          Boolean(targetAccount?.connected) && isAccountUnlockedForReal(targetAccount);
+        if (!canRunBroker || !targetAccount) continue;
         if (inFlightBrokerOrderRef.current[bot.id]) continue;
       }
 
@@ -1353,7 +1532,12 @@ export default function App() {
         q?.ask ??
         Number((symMid + (symSpread * botMeta.pointSize) / 2).toFixed(botMeta.decimals));
 
-      const modePool = botMode === 'exness_bridge' ? brokerPositions : demoOpenPositions;
+      const modePool =
+        botMode === 'exness_bridge' && targetAccount
+          ? brokerPositions.filter(
+              (p) => !p.brokerAccountId || p.brokerAccountId === targetAccount.id
+            )
+          : demoOpenPositions;
       const botPositions = modePool.filter(
         (p) => p.botId === bot.id || (!p.botId && p.symbol === botCfg.symbol)
       );
@@ -1372,14 +1556,27 @@ export default function App() {
         }
       }
 
+      const targetBal =
+        botMode === 'exness_bridge' && targetAccount
+          ? Number(targetAccount.balance ?? 0)
+          : demoBalance;
+      const targetFloating =
+        botMode === 'exness_bridge' && targetAccount
+          ? Number((targetAccount.equity ?? targetBal) - targetBal)
+          : demoFloatingPnl;
+      const targetDdPct =
+        targetFloating < 0 && targetBal > 0
+          ? Number(((Math.abs(targetFloating) / targetBal) * 100).toFixed(2))
+          : 0;
+
       const botProtection = evaluateSmartProtection(
         botCfg,
         now,
         symSpread,
-        botMode === 'exness_bridge' ? brokerDrawdownPct : demoDrawdownPct,
+        botMode === 'exness_bridge' ? Math.max(targetDdPct, brokerDrawdownPct) : demoDrawdownPct,
         effectiveNewsEvents,
         botMode === 'exness_bridge' ? brokerDailyRealized : demoDailyRealized,
-        botMode === 'exness_bridge' ? brokerBalance : demoBalance
+        targetBal
       );
       if (botProtection.isLocked) continue;
 
@@ -1428,8 +1625,8 @@ export default function App() {
                 )
               : 0;
 
-          if (botMode === 'exness_bridge') {
-            void submitBrokerOrder(bot, {
+          if (botMode === 'exness_bridge' && targetAccount) {
+            void submitBrokerOrder(bot, targetAccount, {
               symbol: botCfg.symbol,
               side: customState.signal,
               lot: botCfg.baseVolumeLot,
@@ -1488,8 +1685,8 @@ export default function App() {
           language === 'id' ? analysis.reasonId : analysis.reasonEn
         }`;
 
-        if (botMode === 'exness_bridge') {
-          void submitBrokerOrder(bot, {
+        if (botMode === 'exness_bridge' && targetAccount) {
+          void submitBrokerOrder(bot, targetAccount, {
             symbol: botCfg.symbol,
             side: analysis.signal,
             lot: botCfg.baseVolumeLot,
@@ -1567,8 +1764,8 @@ export default function App() {
             ? Number((lvl.side === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals))
             : 0;
 
-        if (botMode === 'exness_bridge') {
-          void submitBrokerOrder(bot, {
+        if (botMode === 'exness_bridge' && targetAccount) {
+          void submitBrokerOrder(bot, targetAccount, {
             symbol: botCfg.symbol,
             side: lvl.side,
             lot: lvl.lot,
@@ -1624,9 +1821,6 @@ export default function App() {
     brokerBalance,
     brokerFloatingPnl,
     brokerPositions,
-    brokerProfile.accountLogin,
-    brokerProfile.accountType,
-    brokerProfile.connected,
     candles,
     closedTrades,
     config.symbol,
@@ -1635,15 +1829,18 @@ export default function App() {
     demoFloatingPnl,
     demoOpenPositions,
     effectiveNewsEvents,
+    isAccountUnlockedForReal,
     language,
     quotes,
-    realTradeUnlocked,
+    resolveAccountSessionKey,
+    resolveBrokerAccount,
     runningBots,
     showToast,
   ]);
 
   const activeQuota = PLAN_QUOTAS[planId];
-  const traderAccountsUsed = 1 + (brokerProfile.connected || brokerProfile.activated ? 1 : 0);
+  // Built-in Demo account is free and does not consume Exness trader account slots
+  const traderAccountsUsed = brokerAccounts.length;
   const activeBotsUsed = runningBots.length;
 
   const handleVerifyReferral = useCallback(
@@ -1679,13 +1876,24 @@ export default function App() {
         }
 
         if (data?.status === 'AUTO_VERIFIED' || data?.status === 'APPROVED') {
-          setBrokerProfile((prev) => ({
-            ...prev,
-            exnessEmail: cleanEmail,
-            accountLogin: cleanLogin || prev.accountLogin,
-            partnerRegistered: true,
-            firstDeposit100Confirmed: true,
-          }));
+          setBrokerAccounts((prev) => {
+            if (prev.length === 0) return prev;
+            const next = prev.map((acc) =>
+              (!cleanLogin || acc.accountLogin === cleanLogin || acc.id === activeBrokerId)
+                ? {
+                    ...acc,
+                    exnessEmail: cleanEmail,
+                    accountLogin: cleanLogin || acc.accountLogin,
+                    partnerRegistered: true,
+                    firstDeposit100Confirmed: true,
+                  }
+                : acc
+            );
+            if (user) {
+              saveNonSecretBrokerAccountsCache(user.uid, next);
+            }
+            return next;
+          });
           showToast(
             data.status === 'AUTO_VERIFIED'
               ? t(language, 'referralStatusAuto')
@@ -1701,11 +1909,22 @@ export default function App() {
           partnerNote: data?.partnerNote || '',
         });
 
-        setBrokerProfile((prev) => ({
-          ...prev,
-          exnessEmail: cleanEmail,
-          accountLogin: cleanLogin || prev.accountLogin,
-        }));
+        setBrokerAccounts((prev) => {
+          if (prev.length === 0) return prev;
+          const next = prev.map((acc) =>
+            (!cleanLogin || acc.accountLogin === cleanLogin || acc.id === activeBrokerId)
+              ? {
+                  ...acc,
+                  exnessEmail: cleanEmail,
+                  accountLogin: cleanLogin || acc.accountLogin,
+                }
+              : acc
+          );
+          if (user) {
+            saveNonSecretBrokerAccountsCache(user.uid, next);
+          }
+          return next;
+        });
 
         showToast(
           data?.partnerNote
@@ -1720,7 +1939,7 @@ export default function App() {
         setReferralChecking(false);
       }
     },
-    [brokerProfile.serverName, language, showToast]
+    [activeBrokerId, brokerProfile.serverName, language, saveNonSecretBrokerAccountsCache, showToast, user]
   );
 
   const syncUserProfile = useCallback(
@@ -1774,12 +1993,29 @@ export default function App() {
     ]
   );
 
+  const handleSelectActiveBrokerAccount = useCallback(
+    (accountId: string) => {
+      setActiveBrokerId(accountId);
+      if (user) {
+        saveNonSecretBrokerAccountsCache(user.uid, brokerAccounts, accountId);
+      }
+    },
+    [brokerAccounts, saveNonSecretBrokerAccountsCache, user]
+  );
+
   const handleSelectExecutionMode = useCallback(
-    (mode: ExecutionMode) => {
-      if (mode === 'exness_bridge' && brokerProfile.accountType !== 'TRIAL' && !realTradeUnlocked) {
-        showToast(t(language, 'mustVerifyReferralError'));
-        setActiveTab('exness');
-        return;
+    (mode: ExecutionMode, brokerAccountId?: string) => {
+      const targetAcc = mode === 'exness_bridge' ? resolveBrokerAccount(brokerAccountId) : undefined;
+      if (mode === 'exness_bridge') {
+        if (!targetAcc || !isAccountUnlockedForReal(targetAcc)) {
+          showToast(t(language, 'mustVerifyReferralError'));
+          setActiveTab('exness');
+          return;
+        }
+        setActiveBrokerId(targetAcc.id);
+        if (user) {
+          localStorage.setItem(`miratrade_active_broker_${user.uid}`, targetAcc.id);
+        }
       }
       setActiveMode(mode);
       if (user) {
@@ -1787,7 +2023,7 @@ export default function App() {
         syncUserProfile({ activeMode: mode });
       }
     },
-    [brokerProfile.accountType, language, realTradeUnlocked, showToast, syncUserProfile, user]
+    [isAccountUnlockedForReal, language, resolveBrokerAccount, showToast, syncUserProfile, user]
   );
 
   const planValidity = useMemo(
@@ -1809,20 +2045,24 @@ export default function App() {
       setActiveTab('plans');
       return;
     }
-    const canDefaultExness =
-      activeMode === 'exness_bridge' &&
-      brokerProfile.connected &&
-      (brokerProfile.accountType === 'TRIAL' || realTradeUnlocked);
+    const defaultTargetAcc =
+      brokerAccounts.find((a) => a.id === activeBrokerId && a.connected && isAccountUnlockedForReal(a)) ||
+      brokerAccounts.find((a) => a.connected && isAccountUnlockedForReal(a));
+    const canDefaultExness = activeMode === 'exness_bridge' && Boolean(defaultTargetAcc);
     setDraftExecutionMode(canDefaultExness ? 'exness_bridge' : 'demo');
+    setDraftBrokerAccountId(defaultTargetAcc?.id || activeBrokerId || brokerAccounts[0]?.id || '');
     setExpandedBotId(null);
     setShowBotCreator(true);
   };
 
   const handleLaunchDraftBot = () => {
+    const targetAcc =
+      draftExecutionMode === 'exness_bridge'
+        ? resolveBrokerAccount(draftBrokerAccountId)
+        : undefined;
     if (
       draftExecutionMode === 'exness_bridge' &&
-      (!brokerProfile.connected ||
-        (brokerProfile.accountType !== 'TRIAL' && !realTradeUnlocked))
+      (!targetAcc || !targetAcc.connected || !isAccountUnlockedForReal(targetAcc))
     ) {
       showToast(t(language, 'mustVerifyReferralError'));
       setActiveTab('exness');
@@ -1850,11 +2090,20 @@ export default function App() {
       running: true,
       startedAt: Date.now(),
       executionMode: draftExecutionMode,
+      ...(draftExecutionMode === 'exness_bridge' && targetAcc
+        ? { brokerAccountId: targetAcc.id }
+        : {}),
     };
     setActiveBots((prev) => [...prev, newBot]);
     setActiveMode(draftExecutionMode);
+    if (draftExecutionMode === 'exness_bridge' && targetAcc) {
+      setActiveBrokerId(targetAcc.id);
+    }
     if (user) {
       localStorage.setItem(`miratrade_active_mode_${user.uid}`, draftExecutionMode);
+      if (draftExecutionMode === 'exness_bridge' && targetAcc) {
+        localStorage.setItem(`miratrade_active_broker_${user.uid}`, targetAcc.id);
+      }
       syncUserProfile({ activeMode: draftExecutionMode });
       void saveActiveBotToCloud(newBot);
     }
@@ -1864,18 +2113,21 @@ export default function App() {
     setExpandedBotId(null);
     if (
       draftExecutionMode === 'exness_bridge' &&
-      brokerProfile.connected &&
-      brokerProfile.connectionMethod !== 'exness_api'
+      targetAcc?.connected &&
+      targetAcc.connectionMethod !== 'exness_api'
     ) {
       void fetch('/api/exness/lifecycle', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionKey: sessionKeyRef.current, action: 'deploy' }),
+        body: JSON.stringify({
+          sessionKey: resolveAccountSessionKey(targetAcc),
+          action: 'deploy',
+        }),
       });
     }
     const accLabel =
-      draftExecutionMode === 'exness_bridge'
-        ? `Exness #${brokerProfile.accountLogin}`
+      draftExecutionMode === 'exness_bridge' && targetAcc
+        ? `Exness #${targetAcc.accountLogin}`
         : 'Demo';
     void appendRiskLog(
       'BOT_START',
@@ -1886,11 +2138,16 @@ export default function App() {
     );
   };
 
-  const handleChangeBotExecutionMode = (botId: string, nextMode: ExecutionMode) => {
+  const handleChangeBotExecutionMode = (
+    botId: string,
+    nextMode: ExecutionMode,
+    brokerAccountId?: string
+  ) => {
+    const targetAcc =
+      nextMode === 'exness_bridge' ? resolveBrokerAccount(brokerAccountId) : undefined;
     if (
       nextMode === 'exness_bridge' &&
-      (!brokerProfile.connected ||
-        (brokerProfile.accountType !== 'TRIAL' && !realTradeUnlocked))
+      (!targetAcc || !targetAcc.connected || !isAccountUnlockedForReal(targetAcc))
     ) {
       showToast(t(language, 'mustVerifyReferralError'));
       setActiveTab('exness');
@@ -1899,15 +2156,21 @@ export default function App() {
     setActiveBots((prev) =>
       prev.map((b) => {
         if (b.id !== botId) return b;
-        const updated: ActiveBot = { ...b, executionMode: nextMode };
+        const updated: ActiveBot = {
+          ...b,
+          executionMode: nextMode,
+          ...(nextMode === 'exness_bridge' && targetAcc
+            ? { brokerAccountId: targetAcc.id }
+            : { brokerAccountId: undefined }),
+        };
         if (user) void saveActiveBotToCloud(updated);
         return updated;
       })
     );
-    handleSelectExecutionMode(nextMode);
+    handleSelectExecutionMode(nextMode, targetAcc?.id);
     showToast(
-      nextMode === 'exness_bridge'
-        ? `${t(language, 'tradingOnLabel')}: Exness #${brokerProfile.accountLogin}`
+      nextMode === 'exness_bridge' && targetAcc
+        ? `${t(language, 'tradingOnLabel')}: Exness #${targetAcc.accountLogin}`
         : `${t(language, 'tradingOnLabel')}: ${t(language, 'accountDemoOption')}`
     );
   };
@@ -1920,19 +2183,26 @@ export default function App() {
       void deleteActiveBotFromCloud(botId);
     }
     if (expandedBotId === botId) setExpandedBotId(null);
-    const remainingBrokerBots = remaining.filter(
-      (b) => b.running && b.executionMode === 'exness_bridge'
-    );
-    if (
-      remainingBrokerBots.length === 0 &&
-      brokerProfile.connected &&
-      brokerProfile.connectionMethod !== 'exness_api'
-    ) {
-      void fetch('/api/exness/lifecycle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionKey: sessionKeyRef.current, action: 'undeploy' }),
-      });
+    if (target?.executionMode === 'exness_bridge') {
+      const targetAcc = resolveBrokerAccount(target.brokerAccountId);
+      if (targetAcc && targetAcc.connected && targetAcc.connectionMethod !== 'exness_api') {
+        const stillUsingAcc = remaining.some(
+          (b) =>
+            b.running &&
+            b.executionMode === 'exness_bridge' &&
+            (b.brokerAccountId ? b.brokerAccountId === targetAcc.id : targetAcc.id === activeBrokerId)
+        );
+        if (!stillUsingAcc) {
+          void fetch('/api/exness/lifecycle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionKey: resolveAccountSessionKey(targetAcc),
+              action: 'undeploy',
+            }),
+          });
+        }
+      }
     }
     if (target) {
       void appendRiskLog(
@@ -2033,12 +2303,15 @@ export default function App() {
     const brokerTarget = brokerPositions.find((p) => p.id === posId);
     if (!brokerTarget) return;
     const brokerPosId = brokerTarget.brokerPositionId || posId.replace(/^broker-/, '');
+    const targetAccount = resolveBrokerAccount(
+      brokerTarget.brokerAccountId || brokerTarget.accountLogin
+    );
     try {
       const res = await fetch('/api/exness/close', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          sessionKey: sessionKeyRef.current,
+          sessionKey: resolveAccountSessionKey(targetAccount),
           positionId: brokerPosId,
         }),
       });
@@ -2067,7 +2340,13 @@ export default function App() {
         reason: 'SMART_CLOSE',
         botId: brokerTarget.botId,
         mode: 'exness_bridge',
+        brokerAccountId: brokerTarget.brokerAccountId,
+        accountLogin: brokerTarget.accountLogin,
       };
+      const mapKey = targetAccount
+        ? `${targetAccount.id}:${brokerPosId}`
+        : brokerPosId;
+      delete prevBrokerPosMapRef.current[mapKey];
       delete prevBrokerPosMapRef.current[brokerPosId];
       setBrokerPositions((prev) => prev.filter((p) => p.id !== posId));
       setClosedTrades((c) => [closedItem, ...c]);
@@ -2075,7 +2354,7 @@ export default function App() {
       if (user) {
         void saveClosedTradeToCloud(closedItem);
       }
-      void syncExnessSnapshot();
+      void syncExnessSnapshot(false, targetAccount?.id);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Close position error');
     }
@@ -2133,29 +2412,32 @@ export default function App() {
     }
     if (brokerToClose.length > 0) {
       void Promise.all(
-        brokerToClose.map((pos) =>
-          fetch('/api/exness/close', {
+        brokerToClose.map((pos) => {
+          const targetAcc = resolveBrokerAccount(pos.brokerAccountId || pos.accountLogin);
+          return fetch('/api/exness/close', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              sessionKey: sessionKeyRef.current,
+              sessionKey: resolveAccountSessionKey(targetAcc),
               positionId: pos.brokerPositionId || pos.id.replace(/^broker-/, ''),
             }),
-          }).catch(() => null)
-        )
+          }).catch(() => null);
+        })
       ).then(() => {
-        void syncExnessSnapshot();
+        void syncExnessSnapshot(false);
       });
     }
-    if (
-      brokerProfile.connected &&
-      brokerProfile.connectionMethod !== 'exness_api'
-    ) {
-      void fetch('/api/exness/lifecycle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionKey: sessionKeyRef.current, action: 'undeploy' }),
-      });
+    for (const acc of brokerAccounts) {
+      if (acc.connected && acc.connectionMethod !== 'exness_api') {
+        void fetch('/api/exness/lifecycle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionKey: resolveAccountSessionKey(acc),
+            action: 'undeploy',
+          }),
+        });
+      }
     }
     void appendRiskLog('BOT_STOP', 'CRITICAL', 'Emergency Kill-Switch activated: all positions flattened.');
     showToast('Kill-Switch executed');
@@ -2209,14 +2491,25 @@ export default function App() {
   const handleSignOut = async () => {
     const token = firebaseTokenRef.current || (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
     try {
-      await fetch('/api/exness/disconnect', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ sessionKey: sessionKeyRef.current }),
-      });
+      const toDisconnect =
+        brokerAccounts.length > 0
+          ? brokerAccounts.map((acc) => ({
+              sessionKey: resolveAccountSessionKey(acc),
+              accountLogin: acc.accountLogin,
+            }))
+          : [{ sessionKey: sessionKeyRef.current, accountLogin: '' }];
+      await Promise.allSettled(
+        toDisconnect.map((item) =>
+          fetch('/api/exness/disconnect', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify(item),
+          })
+        )
+      );
     } catch {
       // ignore disconnect network errors during sign-out
     }
@@ -2756,49 +3049,30 @@ export default function App() {
   const handleConnectExness = async (
     profile: BrokerProfile,
     credentials: ExnessConnectCredentials
-  ) => {
+  ): Promise<boolean> => {
     if (credentials.method === 'metaapi' && !profile.serverName.toLowerCase().includes('exness')) {
       const msg = 'Gunakan server resmi Exness (contoh: Exness-MT5Real10 atau Exness-MT5Trial).';
       setExnessError(msg);
       showToast(msg);
-      return;
+      return false;
     }
     if (credentials.method === 'exness_api' && !credentials.gatewayUrl.startsWith('https://')) {
       const msg = t(language, 'limitReachedBroker');
       setExnessError(msg);
       showToast(msg);
-      return;
-    }
-    const approvedLogin =
-      !isAdminUser &&
-      referralRecord?.status === 'APPROVED' &&
-      /^[1-9][0-9]*$/.test(String(referralRecord.accountLogin || '').trim())
-        ? String(referralRecord.accountLogin).trim()
-        : '';
-    const connectedLogin =
-      brokerProfile.connected && /^[1-9][0-9]*$/.test(String(brokerProfile.accountLogin || '').trim())
-        ? String(brokerProfile.accountLogin).trim()
-        : '';
-    const enforcedLogin = connectedLogin || approvedLogin;
-    if (enforcedLogin && profile.accountType !== 'TRIAL' && profile.accountLogin !== enforcedLogin) {
-      const msg =
-        language === 'id'
-          ? `ID Akun Trading Exness terkunci ke #${enforcedLogin} agar sesuai dengan akun yang login/disetujui.`
-          : `Exness Trading Account ID is locked to #${enforcedLogin} to match your logged-in/approved account.`;
-      setExnessError(msg);
-      showToast(msg);
-      return;
+      return false;
     }
 
-    if (
-      traderAccountsUsed >= activeQuota.maxTraderAccounts &&
-      !brokerProfile.connected &&
-      !brokerProfile.activated
-    ) {
+    const cleanLogin = String(profile.accountLogin || '').trim().replace(/^#/, '');
+    const existingMatch = brokerAccounts.find(
+      (a) => (cleanLogin && a.accountLogin === cleanLogin) || (profile.id && a.id === profile.id)
+    );
+    const isNewAccount = !existingMatch;
+    if (isNewAccount && traderAccountsUsed >= activeQuota.maxTraderAccounts) {
       const msg = t(language, 'limitReachedAccounts');
       setExnessError(msg);
       showToast(msg);
-      return;
+      return false;
     }
 
     setExnessConnecting(true);
@@ -2807,22 +3081,25 @@ export default function App() {
       const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
       if (idToken) firebaseTokenRef.current = idToken;
       const exnessEmailToVerify = (profile.exnessEmail || user?.email || '').trim().toLowerCase();
+      const targetSessionKey =
+        existingMatch?.sessionKey ||
+        (cleanLogin ? `sess-${user?.uid || 'local'}-${cleanLogin}` : sessionKeyRef.current);
 
       const payload =
         credentials.method === 'metaapi'
           ? {
-              sessionKey: sessionKeyRef.current,
+              sessionKey: targetSessionKey,
               connectionMethod: 'metaapi',
-              accountLogin: profile.accountLogin,
+              accountLogin: cleanLogin,
               exnessEmail: exnessEmailToVerify,
               mt5Password: credentials.mt5Password,
               serverName: profile.serverName,
               accountType: profile.accountType,
             }
           : {
-              sessionKey: sessionKeyRef.current,
+              sessionKey: targetSessionKey,
               connectionMethod: 'exness_api',
-              accountLogin: profile.accountLogin,
+              accountLogin: cleanLogin,
               exnessEmail: exnessEmailToVerify,
               apiKey: credentials.apiKey,
               privateKey: credentials.privateKey,
@@ -2844,11 +3121,11 @@ export default function App() {
             ? `Server backend Exness tidak merespons JSON (HTTP ${res.status}). Pastikan aplikasi diakses melalui server Node.js aktif (bukan static hosting).`
             : `Exness backend returned a non-JSON response (HTTP ${res.status}). Make sure the app is served via the active Node.js backend.`
         );
-        return;
+        return false;
       }
       if (!res.ok || !data.connected) {
         setExnessError(data.error || 'Koneksi Exness gagal.');
-        return;
+        return false;
       }
 
       const nextBalance = Number(data.balance ?? 0);
@@ -2890,15 +3167,27 @@ export default function App() {
         referralRecord?.status === 'APPROVED' ||
         Boolean(partnerVerification?.autoVerified);
 
+      const resolvedAccountId =
+        existingMatch?.id ||
+        (cleanLogin ? `exness-${cleanLogin}` : profile.id || 'exness-primary');
+      const resolvedSessionKey =
+        typeof data.sessionKey === 'string' && data.sessionKey.trim()
+          ? data.sessionKey.trim()
+          : targetSessionKey;
+
       const nextProfile: BrokerProfile = {
         ...profile,
+        id: resolvedAccountId,
         brokerName: 'Exness',
         connectionMethod: resolvedMethod,
+        label: `Exness #${cleanLogin}`,
+        accountLogin: cleanLogin,
         metaApiAccountId: data.metaApiAccountId,
         region: data.region,
         accessPoint: data.accessPoint,
         accountName: data.accountName,
         tradeMode: data.tradeMode,
+        sessionKey: resolvedSessionKey,
         exnessEmail: exnessEmailToVerify,
         bridgeEndpoint:
           data.bridgeEndpoint ||
@@ -2920,22 +3209,33 @@ export default function App() {
         leverage: data.leverage || '1:200',
         currency: data.currency || 'USD',
       };
-      setBrokerProfile(nextProfile);
+
+      const nextAccounts = (() => {
+        const filtered = brokerAccounts.filter(
+          (a) => a.id !== nextProfile.id && a.accountLogin !== nextProfile.accountLogin
+        );
+        return [...filtered, nextProfile];
+      })();
+
+      setBrokerAccounts(nextAccounts);
+      setActiveBrokerId(nextProfile.id);
 
       if (user) {
-        saveNonSecretBrokerCache(user.uid, nextProfile);
+        saveNonSecretBrokerAccountsCache(user.uid, nextAccounts, nextProfile.id);
         await saveBrokerProfileToCloud(nextProfile);
       }
 
       if (!canActivateRealNow) {
-        setActiveMode('demo');
-        if (user) {
-          localStorage.setItem(`miratrade_active_mode_${user.uid}`, 'demo');
+        if (!brokerAccounts.some((a) => a.connected && isAccountUnlockedForReal(a))) {
+          setActiveMode('demo');
+          if (user) {
+            localStorage.setItem(`miratrade_active_mode_${user.uid}`, 'demo');
+          }
         }
         if (referralRecord?.status !== 'REJECTED' && exnessEmailToVerify) {
           await submitReferralVerificationRequest({
             exnessEmail: exnessEmailToVerify,
-            accountLogin: profile.accountLogin,
+            accountLogin: cleanLogin,
             serverName: nextProfile.serverName,
             partnerNote:
               partnerVerification?.partnerNote ||
@@ -2950,7 +3250,7 @@ export default function App() {
             : t(language, 'mustVerifyReferralError');
         setExnessError(gateMsg);
         showToast(gateMsg);
-        return;
+        return true;
       }
 
       setActiveMode('exness_bridge');
@@ -2982,158 +3282,222 @@ export default function App() {
         syncUserProfile({ activeMode: 'exness_bridge' });
       }
 
-      showToast(`Exness #${profile.accountLogin} ${t(language, 'activeAccountStatus')}${activatedValidityMsg}`);
+      showToast(`Exness #${cleanLogin} ${t(language, 'activeAccountStatus')}${activatedValidityMsg}`);
+      return true;
     } catch (err) {
       setExnessError(err instanceof Error ? err.message : 'Connection error');
+      return false;
     } finally {
       setExnessConnecting(false);
     }
   };
 
   const syncExnessSnapshot = useCallback(
-    async (notifyOnSuccess = false) => {
-      if (!brokerProfile.connected) return;
+    async (notifyOnSuccess = false, targetAccountId?: string) => {
+      const connectedAccounts = brokerAccounts.filter((a) => a.connected);
+      if (connectedAccounts.length === 0) return;
+
+      const toPoll = targetAccountId
+        ? connectedAccounts.filter((a) => a.id === targetAccountId)
+        : connectedAccounts;
+      if (toPoll.length === 0) return;
+
       try {
-        const res = await fetch(
-          `/api/exness/snapshot?sessionKey=${encodeURIComponent(sessionKeyRef.current)}`
+        const results = await Promise.allSettled(
+          toPoll.map(async (acc) => {
+            const res = await fetch(
+              `/api/exness/snapshot?sessionKey=${encodeURIComponent(
+                resolveAccountSessionKey(acc)
+              )}`
+            );
+            const data = await safeParseJson<{
+              connected?: boolean;
+              balance?: number;
+              equity?: number;
+              margin?: number;
+              freeMargin?: number;
+              marginLevel?: number;
+              positions?: Array<{
+                positionId: string;
+                symbol: string;
+                side: 'BUY' | 'SELL';
+                lot: number;
+                entryPrice: number;
+                currentPrice: number;
+                takeProfit: number;
+                stopLoss: number;
+                unrealizedPnl: number;
+                openedAt: number;
+              }>;
+              error?: string;
+            }>(res);
+            return { acc, ok: res.ok, data };
+          })
         );
-        const data = await safeParseJson<{
-          connected?: boolean;
-          balance?: number;
-          equity?: number;
-          margin?: number;
-          freeMargin?: number;
-          marginLevel?: number;
-          positions?: Array<{
-            positionId: string;
-            symbol: string;
-            side: 'BUY' | 'SELL';
-            lot: number;
-            entryPrice: number;
-            currentPrice: number;
-            takeProfit: number;
-            stopLoss: number;
-            unrealizedPnl: number;
-            openedAt: number;
-          }>;
-          error?: string;
-        }>(res);
-        if (!res.ok || !data?.connected || data.error) return;
 
-        setBrokerProfile((prev) => {
-          const updated: BrokerProfile = {
-            ...prev,
-            balance: Number(data.balance ?? prev.balance ?? 0),
-            equity: Number(data.equity ?? prev.equity ?? data.balance ?? 0),
-            margin: Number(data.margin ?? prev.margin ?? 0),
-            freeMargin: Number(data.freeMargin ?? prev.freeMargin ?? data.equity ?? 0),
-            marginLevel: Number(data.marginLevel ?? prev.marginLevel ?? 1000),
-          };
-          if (user) {
-            saveNonSecretBrokerCache(user.uid, updated);
-          }
-          return updated;
-        });
+        const updatesByAccId = new Map<
+          string,
+          { balance: number; equity: number; margin: number; freeMargin: number; marginLevel: number }
+        >();
+        const polledIds = new Set<string>();
+        const nextMappedForPolled: OpenPosition[] = [];
+        const newlyClosedBroker: ClosedTrade[] = [];
 
-        if (Array.isArray(data.positions)) {
-          const nextMap: Record<string, OpenPosition> = {};
-          const nextBrokerPositions: OpenPosition[] = data.positions
-            .filter((p) => p && p.positionId)
-            .map((p, i) => {
-              const matchedBotId =
-                brokerPosBotMapRef.current[p.positionId] ||
-                runningBots.find(
-                  (b) =>
-                    (b.executionMode || 'demo') === 'exness_bridge' &&
-                    b.config.symbol === p.symbol
-                )?.id;
-              const mapped: OpenPosition = {
-                id: `broker-${p.positionId}`,
-                brokerPositionId: p.positionId,
-                symbol: p.symbol || 'XAUUSD',
-                side: p.side === 'SELL' ? 'SELL' : 'BUY',
-                lot: Number(p.lot || 0.01),
-                entryPrice: Number(p.entryPrice || 0),
-                currentPrice: Number(p.currentPrice || p.entryPrice || 0),
-                takeProfit: Number(p.takeProfit || 0),
-                stopLoss: Number(p.stopLoss || 0),
-                gridLevel: i + 1,
-                unrealizedPnl: Number(p.unrealizedPnl || 0),
-                openedAt: Number(p.openedAt || Date.now()),
-                mode: 'exness_bridge',
-                botId: matchedBotId,
-              };
-              nextMap[p.positionId] = mapped;
-              return mapped;
-            });
+        for (const resItem of results) {
+          if (resItem.status !== 'fulfilled') continue;
+          const { acc, ok, data } = resItem.value;
+          if (!ok || !data?.connected || data.error) continue;
 
-          // Detect broker positions closed externally on Exness (TP/SL hit on server)
-          const newlyClosedBroker: ClosedTrade[] = [];
-          for (const [prevId, prevPos] of Object.entries(prevBrokerPosMapRef.current)) {
-            if (!nextMap[prevId]) {
-              newlyClosedBroker.push({
-                id: `broker-closed-${prevId}-${Date.now()}`,
-                symbol: prevPos.symbol,
-                side: prevPos.side,
-                lot: prevPos.lot,
-                entryPrice: prevPos.entryPrice,
-                exitPrice: prevPos.currentPrice,
-                pnl: Number(prevPos.unrealizedPnl ?? 0),
-                gridLevel: prevPos.gridLevel,
-                openedAt: prevPos.openedAt,
-                closedAt: Date.now(),
-                reason: Number(prevPos.unrealizedPnl ?? 0) >= 0 ? 'TP_HIT' : 'STOP_LOSS',
-                botId: prevPos.botId,
-                mode: 'exness_bridge',
+          polledIds.add(acc.id);
+          updatesByAccId.set(acc.id, {
+            balance: Number(data.balance ?? acc.balance ?? 0),
+            equity: Number(data.equity ?? acc.equity ?? data.balance ?? 0),
+            margin: Number(data.margin ?? acc.margin ?? 0),
+            freeMargin: Number(data.freeMargin ?? acc.freeMargin ?? data.equity ?? 0),
+            marginLevel: Number(data.marginLevel ?? acc.marginLevel ?? 1000),
+          });
+
+          if (Array.isArray(data.positions)) {
+            const accNextMap: Record<string, OpenPosition> = {};
+            const accMapped: OpenPosition[] = data.positions
+              .filter((p) => p && p.positionId)
+              .map((p, i) => {
+                const keyWithAcc = `${acc.id}:${p.positionId}`;
+                const matchedBotId =
+                  brokerPosBotMapRef.current[keyWithAcc] ||
+                  brokerPosBotMapRef.current[p.positionId] ||
+                  runningBots.find(
+                    (b) =>
+                      (b.executionMode || 'demo') === 'exness_bridge' &&
+                      (!b.brokerAccountId || b.brokerAccountId === acc.id) &&
+                      b.config.symbol === p.symbol
+                  )?.id;
+                const mapped: OpenPosition = {
+                  id: `broker-${acc.accountLogin || acc.id}-${p.positionId}`,
+                  brokerPositionId: p.positionId,
+                  brokerAccountId: acc.id,
+                  accountLogin: acc.accountLogin,
+                  symbol: p.symbol || 'XAUUSD',
+                  side: p.side === 'SELL' ? 'SELL' : 'BUY',
+                  lot: Number(p.lot || 0.01),
+                  entryPrice: Number(p.entryPrice || 0),
+                  currentPrice: Number(p.currentPrice || p.entryPrice || 0),
+                  takeProfit: Number(p.takeProfit || 0),
+                  stopLoss: Number(p.stopLoss || 0),
+                  gridLevel: i + 1,
+                  unrealizedPnl: Number(p.unrealizedPnl || 0),
+                  openedAt: Number(p.openedAt || Date.now()),
+                  mode: 'exness_bridge',
+                  botId: matchedBotId,
+                };
+                accNextMap[keyWithAcc] = mapped;
+                return mapped;
               });
-            }
-          }
-          prevBrokerPosMapRef.current = nextMap;
-          setBrokerPositions(nextBrokerPositions);
-          if (newlyClosedBroker.length > 0) {
-            setClosedTrades((c) => [...newlyClosedBroker, ...c]);
-            notifyClosedOrders(newlyClosedBroker);
-            if (user) {
-              for (const tr of newlyClosedBroker) {
-                void saveClosedTradeToCloud(tr);
+
+            for (const [prevKey, prevPos] of Object.entries(prevBrokerPosMapRef.current)) {
+              const belongsToAcc =
+                prevPos.brokerAccountId === acc.id ||
+                (!prevPos.brokerAccountId && prevKey.startsWith(`${acc.id}:`));
+              if (!belongsToAcc) continue;
+              if (!accNextMap[prevKey]) {
+                newlyClosedBroker.push({
+                  id: `broker-closed-${prevPos.brokerPositionId || prevKey}-${Date.now()}`,
+                  symbol: prevPos.symbol,
+                  side: prevPos.side,
+                  lot: prevPos.lot,
+                  entryPrice: prevPos.entryPrice,
+                  exitPrice: prevPos.currentPrice,
+                  pnl: Number(prevPos.unrealizedPnl ?? 0),
+                  gridLevel: prevPos.gridLevel,
+                  openedAt: prevPos.openedAt,
+                  closedAt: Date.now(),
+                  reason: Number(prevPos.unrealizedPnl ?? 0) >= 0 ? 'TP_HIT' : 'STOP_LOSS',
+                  botId: prevPos.botId,
+                  mode: 'exness_bridge',
+                  brokerAccountId: acc.id,
+                  accountLogin: acc.accountLogin,
+                });
+                delete prevBrokerPosMapRef.current[prevKey];
               }
+            }
+            for (const [k, v] of Object.entries(accNextMap)) {
+              prevBrokerPosMapRef.current[k] = v;
+            }
+            nextMappedForPolled.push(...accMapped);
+          }
+        }
+
+        if (updatesByAccId.size > 0) {
+          setBrokerAccounts((prev) => {
+            const nextList = prev.map((acc) => {
+              const upd = updatesByAccId.get(acc.id);
+              return upd ? { ...acc, ...upd } : acc;
+            });
+            if (user) {
+              saveNonSecretBrokerAccountsCache(user.uid, nextList);
+            }
+            return nextList;
+          });
+        }
+
+        if (polledIds.size > 0) {
+          setBrokerPositions((prev) => [
+            ...prev.filter((p) => !p.brokerAccountId || !polledIds.has(p.brokerAccountId)),
+            ...nextMappedForPolled,
+          ]);
+        }
+
+        if (newlyClosedBroker.length > 0) {
+          setClosedTrades((c) => [...newlyClosedBroker, ...c]);
+          notifyClosedOrders(newlyClosedBroker);
+          if (user) {
+            for (const tr of newlyClosedBroker) {
+              void saveClosedTradeToCloud(tr);
             }
           }
         }
 
         if (notifyOnSuccess) {
-          showToast(`Exness #${brokerProfile.accountLogin}: $${Number(data.equity ?? 0).toFixed(2)}`);
+          const focusAcc = toPoll.find((a) => a.id === activeBrokerId) || toPoll[0];
+          const upd = focusAcc ? updatesByAccId.get(focusAcc.id) : undefined;
+          if (focusAcc && upd) {
+            showToast(`Exness #${focusAcc.accountLogin}: $${upd.equity.toFixed(2)}`);
+          }
         }
       } catch {
         // silent refresh error
       }
     },
     [
-      brokerProfile.accountLogin,
-      brokerProfile.connected,
+      activeBrokerId,
+      brokerAccounts,
       notifyClosedOrders,
+      resolveAccountSessionKey,
       runningBots,
-      saveNonSecretBrokerCache,
+      saveNonSecretBrokerAccountsCache,
       showToast,
       user,
     ]
   );
 
-  // Automatic 8s live Exness snapshot & positions sync whenever Exness is connected
+  // Automatic 8s live Exness snapshot & positions sync whenever at least one Exness account is connected
+  const anyExnessConnected = brokerAccounts.some((a) => a.connected);
   useEffect(() => {
-    if (!brokerProfile.connected) return;
+    if (!anyExnessConnected) return;
     void syncExnessSnapshot(false);
     const id = setInterval(() => {
       void syncExnessSnapshot(false);
     }, 8_000);
     return () => clearInterval(id);
-  }, [brokerProfile.connected, syncExnessSnapshot]);
+  }, [anyExnessConnected, syncExnessSnapshot]);
 
-  const handleRefreshExnessSnapshot = async () => {
-    await syncExnessSnapshot(true);
+  const handleRefreshExnessSnapshot = async (accountId?: string) => {
+    await syncExnessSnapshot(true, accountId);
   };
 
-  const handleDisconnectExness = async () => {
+  const handleDisconnectExness = async (accountId?: string) => {
+    const target = resolveBrokerAccount(accountId);
+    if (!target) return;
     try {
       const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
       await fetch('/api/exness/disconnect', {
@@ -3142,26 +3506,105 @@ export default function App() {
           'Content-Type': 'application/json',
           ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
         },
-        body: JSON.stringify({ sessionKey: sessionKeyRef.current }),
+        body: JSON.stringify({
+          sessionKey: resolveAccountSessionKey(target),
+          accountLogin: target.accountLogin,
+        }),
       });
     } catch {
       // static host safe ignore
     }
-    setBrokerPositions([]);
-    prevBrokerPosMapRef.current = {};
-    setBrokerProfile((p) => {
-      const next: BrokerProfile = { ...p, connected: false };
-      if (user) {
-        saveNonSecretBrokerCache(user.uid, next);
+    setBrokerPositions((prev) => prev.filter((p) => p.brokerAccountId !== target.id));
+    for (const key of Object.keys(prevBrokerPosMapRef.current)) {
+      if (key.startsWith(`${target.id}:`)) {
+        delete prevBrokerPosMapRef.current[key];
       }
-      return next;
-    });
-    setActiveMode('demo');
-    if (user) {
-      localStorage.setItem(`miratrade_active_mode_${user.uid}`, 'demo');
-      syncUserProfile({ activeMode: 'demo' });
     }
-    showToast(t(language, 'modeDemo'));
+
+    const nextAccounts = brokerAccounts.map((acc) =>
+      acc.id === target.id ? { ...acc, connected: false } : acc
+    );
+    const remainingConnected = nextAccounts.find((a) => a.connected);
+    const nextActiveId =
+      remainingConnected?.id ||
+      (activeBrokerId === target.id ? target.id : activeBrokerId);
+
+    setBrokerAccounts(nextAccounts);
+    setActiveBrokerId(nextActiveId);
+    if (user) {
+      saveNonSecretBrokerAccountsCache(user.uid, nextAccounts, nextActiveId);
+    }
+
+    if (!remainingConnected) {
+      setActiveMode('demo');
+      if (user) {
+        localStorage.setItem(`miratrade_active_mode_${user.uid}`, 'demo');
+        syncUserProfile({ activeMode: 'demo' });
+      }
+      showToast(t(language, 'modeDemo'));
+    } else {
+      showToast(`Exness #${target.accountLogin} disconnected`);
+    }
+  };
+
+  const handleRemoveBrokerAccount = async (accountId: string) => {
+    const target = brokerAccounts.find((a) => a.id === accountId);
+    if (!target) return;
+    if (target.connected) {
+      try {
+        const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+        await fetch('/api/exness/disconnect', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
+          body: JSON.stringify({
+            sessionKey: resolveAccountSessionKey(target),
+            accountLogin: target.accountLogin,
+          }),
+        });
+      } catch {
+        // ignore network errors
+      }
+    }
+    setBrokerPositions((prev) => prev.filter((p) => p.brokerAccountId !== accountId));
+    for (const key of Object.keys(prevBrokerPosMapRef.current)) {
+      if (key.startsWith(`${accountId}:`)) {
+        delete prevBrokerPosMapRef.current[key];
+      }
+    }
+
+    const remainingAccounts = brokerAccounts.filter((a) => a.id !== accountId);
+    const nextActive =
+      remainingAccounts.find((a) => a.id === activeBrokerId && a.id !== accountId)?.id ||
+      remainingAccounts.find((a) => a.connected)?.id ||
+      remainingAccounts[0]?.id ||
+      '';
+
+    setBrokerAccounts(remainingAccounts);
+    setActiveBrokerId(nextActive);
+    setActiveBots((prev) =>
+      prev.map((b) => {
+        if (b.brokerAccountId !== accountId) return b;
+        const updated: ActiveBot = { ...b, executionMode: 'demo', brokerAccountId: undefined };
+        if (user) void saveActiveBotToCloud(updated);
+        return updated;
+      })
+    );
+
+    if (user) {
+      saveNonSecretBrokerAccountsCache(user.uid, remainingAccounts, nextActive);
+      void deleteBrokerProfileFromCloud(accountId);
+    }
+    if (!remainingAccounts.some((a) => a.connected)) {
+      setActiveMode('demo');
+      if (user) {
+        localStorage.setItem(`miratrade_active_mode_${user.uid}`, 'demo');
+        syncUserProfile({ activeMode: 'demo' });
+      }
+    }
+    showToast(`Exness #${target.accountLogin} ${t(language, 'removeAccountBtn')}`);
   };
 
   const navItems: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
@@ -3205,17 +3648,25 @@ export default function App() {
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
+          const badgeCount = item.id === 'admin' ? pendingAdminVerificationCount : 0;
           return (
             <button
               key={item.id}
               onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-1 py-1 px-4 rounded-xl transition-colors ${
+              className={`relative flex flex-col items-center justify-center gap-1 py-1 px-4 rounded-xl transition-colors ${
                 active
                   ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              <Icon className="w-5 h-5" />
+              <div className="relative">
+                <Icon className="w-5 h-5" />
+                {badgeCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-bold font-mono-num shadow">
+                    {badgeCount}
+                  </span>
+                )}
+              </div>
               <span className="text-[10px] tracking-tight">{item.label}</span>
             </button>
           );
@@ -3271,8 +3722,20 @@ export default function App() {
             </div>
           </div>
 
-          {/* Right Controls: PWA Install, Language & Theme Switcher */}
+          {/* Right Controls: PWA Install, Admin Queue Alert, Language & Theme Switcher */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {isAdminUser && pendingAdminVerificationCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('admin')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-semibold animate-pulse cursor-pointer whitespace-nowrap"
+                title={language === 'id' ? 'Klik untuk review antrean verifikasi referral' : 'Click to review referral verification queue'}
+              >
+                <span>🔔</span>
+                <span>{language === 'id' ? `${pendingAdminVerificationCount} Pending` : `${pendingAdminVerificationCount} Pending`}</span>
+              </button>
+            )}
+
             <PWAInstallButton language={language} variant="compact" />
 
             <button
@@ -3453,14 +3916,24 @@ export default function App() {
                   draftConfig={config}
                   onChangeDraft={setConfig}
                   draftExecutionMode={draftExecutionMode}
-                  onChangeDraftExecutionMode={setDraftExecutionMode}
+                  draftBrokerAccountId={draftBrokerAccountId}
+                  onChangeDraftExecutionMode={(mode, brokerAccId) => {
+                    setDraftExecutionMode(mode);
+                    if (brokerAccId !== undefined) setDraftBrokerAccountId(brokerAccId);
+                  }}
                   selectedExecutionMode={activeMode}
                   onChangeExecutionMode={handleSelectExecutionMode}
                   onChangeBotExecutionMode={handleChangeBotExecutionMode}
                   brokerProfile={brokerProfile}
+                  brokerAccounts={brokerAccounts}
                   realTradeUnlocked={realTradeUnlocked}
                   demoBalance={demoBalance}
-                  onOpenAccountSetup={() => setActiveTab('exness')}
+                  onOpenAccountSetup={(startAddingNew) => {
+                    setActiveTab('exness');
+                    if (startAddingNew) {
+                      setStartAddNewAccountTrigger((n) => n + 1);
+                    }
+                  }}
                   activeBots={activeBots}
                   showCreator={showBotCreator}
                   onOpenCreator={handleOpenBotCreator}
@@ -3559,9 +4032,14 @@ export default function App() {
                 showToast('Demo balance reset to $10,000');
               }}
               brokerProfile={brokerProfile}
+              brokerAccounts={brokerAccounts}
+              activeBrokerId={brokerProfile.id}
+              onSelectActiveBrokerAccount={handleSelectActiveBrokerAccount}
               onConnectExness={handleConnectExness}
               onRefreshExnessSnapshot={handleRefreshExnessSnapshot}
               onDisconnectExness={handleDisconnectExness}
+              onRemoveBrokerAccount={handleRemoveBrokerAccount}
+              startAddNewAccountTrigger={startAddNewAccountTrigger}
               exnessConnecting={exnessConnecting}
               exnessError={exnessError}
               riskLogs={riskLogs}
@@ -3687,6 +4165,7 @@ export default function App() {
             baseBalance={baseBalance}
             demoBalance={demoBalance}
             brokerProfile={brokerProfile}
+            brokerAccounts={brokerAccounts}
             realTradeUnlocked={realTradeUnlocked}
             dailyRealizedPnl={dailyRealizedPnl}
             protection={protection}
@@ -3699,7 +4178,13 @@ export default function App() {
               setActiveTab('terminal');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            onOpenAccountSetup={() => setActiveTab('exness')}
+            onOpenAccountSetup={(startAddingNew) => {
+              setProfileBotId(null);
+              setActiveTab('exness');
+              if (startAddingNew) {
+                setStartAddNewAccountTrigger((n) => n + 1);
+              }
+            }}
             onChangeBotExecutionMode={handleChangeBotExecutionMode}
             onUpdateConfig={handleUpdateActiveBotConfig}
             onSaveToCloud={handleSaveConfigToCloud}

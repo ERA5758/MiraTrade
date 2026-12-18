@@ -55,14 +55,20 @@ interface GridConfigPanelProps {
   draftConfig: BotConfig;
   onChangeDraft: (next: BotConfig) => void;
   draftExecutionMode: ExecutionMode;
-  onChangeDraftExecutionMode: (mode: ExecutionMode) => void;
+  draftBrokerAccountId?: string;
+  onChangeDraftExecutionMode: (mode: ExecutionMode, brokerAccountId?: string) => void;
   selectedExecutionMode: ExecutionMode;
-  onChangeExecutionMode: (mode: ExecutionMode) => void;
-  onChangeBotExecutionMode: (botId: string, mode: ExecutionMode) => void;
+  onChangeExecutionMode: (mode: ExecutionMode, brokerAccountId?: string) => void;
+  onChangeBotExecutionMode: (
+    botId: string,
+    mode: ExecutionMode,
+    brokerAccountId?: string
+  ) => void;
   brokerProfile: BrokerProfile;
+  brokerAccounts: BrokerProfile[];
   realTradeUnlocked: boolean;
   demoBalance: number;
-  onOpenAccountSetup: () => void;
+  onOpenAccountSetup: (startAddingNew?: boolean) => void;
   activeBots: ActiveBot[];
   showCreator: boolean;
   onOpenCreator: () => void;
@@ -1145,46 +1151,63 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
 
 interface ExecutionAccountPickerProps {
   value: ExecutionMode;
-  onChange: (mode: ExecutionMode) => void;
+  selectedBrokerAccountId?: string;
+  onChange: (mode: ExecutionMode, brokerAccountId?: string) => void;
   brokerProfile: BrokerProfile;
+  brokerAccounts?: BrokerProfile[];
   realTradeUnlocked: boolean;
   demoBalance: number;
-  onOpenAccountSetup: () => void;
+  onOpenAccountSetup: (startAddingNew?: boolean) => void;
   language: Language;
   label: string;
+  canAddMoreAccounts?: boolean;
 }
 
 export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
   value,
+  selectedBrokerAccountId,
   onChange,
   brokerProfile,
+  brokerAccounts,
   realTradeUnlocked,
   demoBalance,
   onOpenAccountSetup,
   language,
   label,
+  canAddMoreAccounts = false,
 }) => {
-  const canUseExness =
-    brokerProfile.connected &&
-    (brokerProfile.accountType === 'TRIAL' || realTradeUnlocked);
-  const exnessBalance = Number(brokerProfile.balance ?? 0);
-  const exnessTag =
-    brokerProfile.accountType === 'TRIAL' ? 'Trial' : 'Real';
+  const accountsList =
+    brokerAccounts && brokerAccounts.length > 0
+      ? brokerAccounts
+      : brokerProfile.connected || brokerProfile.accountLogin
+        ? [brokerProfile]
+        : [];
+  const activeTargetId = selectedBrokerAccountId || brokerProfile.id;
+  const activeExnessAcc =
+    accountsList.find((a) => a.id === activeTargetId) ||
+    accountsList.find((a) => a.connected) ||
+    accountsList[0] ||
+    brokerProfile;
+  const exnessBalance = Number(activeExnessAcc?.balance ?? 0);
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-[11px]">
+      <div className="flex items-center justify-between text-[11px] gap-2">
         <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5 font-medium">
           <Wallet className="w-3.5 h-3.5 text-emerald-500" />
           <span>{label}</span>
         </span>
-        {!brokerProfile.connected && (
+        {(accountsList.length === 0 || canAddMoreAccounts) && (
           <button
             type="button"
-            onClick={onOpenAccountSetup}
-            className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+            onClick={() => onOpenAccountSetup(accountsList.length > 0)}
+            className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
           >
-            {language === 'id' ? 'Hubungkan Exness' : 'Connect Exness'}
+            {accountsList.length === 0
+              ? language === 'id'
+                ? 'Hubungkan Exness'
+                : 'Connect Exness'
+              : `+ ${t(language, 'addAnotherExnessAccountBtn')}`}
           </button>
         )}
       </div>
@@ -1212,51 +1235,77 @@ export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (!canUseExness) {
-              onOpenAccountSetup();
-              return;
-            }
-            onChange('exness_bridge');
-          }}
-          className={`px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
-            value === 'exness_bridge'
-              ? 'bg-emerald-600 text-white shadow-sm'
-              : canUseExness
-                ? 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
-                : 'text-slate-500 dark:text-slate-500 border border-dashed border-slate-300 dark:border-slate-700/80'
-          }`}
-        >
-          <div className="text-[11px] font-semibold leading-tight flex items-center justify-between gap-1">
-            <span className="truncate">
-              {brokerProfile.connected
-                ? `Exness ${exnessTag}`
-                : t(language, 'accountExnessOption')}
-            </span>
-            {!canUseExness && <Lock className="w-3 h-3 shrink-0" />}
-          </div>
-          <div
-            className={`text-[10px] font-mono-num mt-0.5 truncate ${
-              value === 'exness_bridge'
-                ? 'text-emerald-50/90'
-                : 'text-slate-500 dark:text-slate-400'
-            }`}
+        {accountsList.length === 0 ? (
+          <button
+            type="button"
+            onClick={() => onOpenAccountSetup(false)}
+            className="px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer text-slate-500 dark:text-slate-400 border border-dashed border-slate-300 dark:border-slate-700/80 hover:border-emerald-500/50"
           >
-            {brokerProfile.connected
-              ? `#${brokerProfile.accountLogin} · $${exnessBalance.toFixed(2)}`
-              : language === 'id'
-                ? 'Belum terhubung'
-                : 'Not connected'}
-          </div>
-        </button>
+            <div className="text-[11px] font-semibold leading-tight flex items-center justify-between gap-1">
+              <span className="truncate">{t(language, 'accountExnessOption')}</span>
+              <Lock className="w-3 h-3 shrink-0" />
+            </div>
+            <div className="text-[10px] font-mono-num mt-0.5 truncate">
+              {language === 'id' ? 'Belum terhubung' : 'Not connected'}
+            </div>
+          </button>
+        ) : (
+          accountsList.map((acc) => {
+            const isSelected =
+              value === 'exness_bridge' &&
+              (selectedBrokerAccountId
+                ? acc.id === selectedBrokerAccountId
+                : acc.id === activeTargetId);
+            const accCanUse =
+              Boolean(acc.connected) &&
+              (acc.accountType === 'TRIAL' || Boolean(acc.partnerRegistered) || realTradeUnlocked);
+            const accBal = Number(acc.balance ?? 0);
+            const accTag = acc.accountType === 'TRIAL' ? 'Trial' : 'Real';
+
+            return (
+              <button
+                key={acc.id}
+                type="button"
+                onClick={() => {
+                  if (!accCanUse) {
+                    onOpenAccountSetup(false);
+                    return;
+                  }
+                  onChange('exness_bridge', acc.id);
+                }}
+                className={`px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : accCanUse
+                      ? 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+                      : 'text-slate-500 dark:text-slate-500 border border-dashed border-slate-300 dark:border-slate-700/80'
+                }`}
+              >
+                <div className="text-[11px] font-semibold leading-tight flex items-center justify-between gap-1">
+                  <span className="truncate">Exness {accTag}</span>
+                  {!accCanUse && <Lock className="w-3 h-3 shrink-0" />}
+                </div>
+                <div
+                  className={`text-[10px] font-mono-num mt-0.5 truncate ${
+                    isSelected
+                      ? 'text-emerald-50/90'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {acc.connected
+                    ? `#${acc.accountLogin} · $${accBal.toFixed(2)}`
+                    : `#${acc.accountLogin} · Offline`}
+                </div>
+              </button>
+            );
+          })
+        )}
       </div>
-      {value === 'exness_bridge' && brokerProfile.connected && exnessBalance < 1 && (
+      {value === 'exness_bridge' && activeExnessAcc?.connected && exnessBalance < 1 && (
         <p className="text-[10px] text-amber-600 dark:text-amber-400 leading-snug">
           {language === 'id'
-            ? `Saldo akun Exness #${brokerProfile.accountLogin} saat ini $${exnessBalance.toFixed(2)}. Deposit dana ke Exness agar order real tidak ditolak broker.`
-            : `Exness #${brokerProfile.accountLogin} balance is $${exnessBalance.toFixed(2)}. Deposit funds to Exness so real orders can execute.`}
+            ? `Saldo akun Exness #${activeExnessAcc.accountLogin} saat ini $${exnessBalance.toFixed(2)}. Deposit dana ke Exness agar order real tidak ditolak broker.`
+            : `Exness #${activeExnessAcc.accountLogin} balance is $${exnessBalance.toFixed(2)}. Deposit funds to Exness so real orders can execute.`}
         </p>
       )}
     </div>
@@ -1267,11 +1316,13 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   draftConfig,
   onChangeDraft,
   draftExecutionMode,
+  draftBrokerAccountId,
   onChangeDraftExecutionMode,
   selectedExecutionMode,
   onChangeExecutionMode,
   onChangeBotExecutionMode,
   brokerProfile,
+  brokerAccounts,
   realTradeUnlocked,
   demoBalance,
   onOpenAccountSetup,
@@ -1299,6 +1350,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   accountBalance,
 }) => {
   const quota = PLAN_QUOTAS[planId];
+  const canAddMoreAccounts = brokerAccounts.length < quota.maxTraderAccounts;
   const runningBots = activeBots.filter((b) => b.running);
   const activeBotsUsed = runningBots.length;
   const botLimitReached = activeBotsUsed >= quota.maxActiveBots;
@@ -1312,9 +1364,11 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
 
   // If user is currently creating a new bot, display the Create Bot form
   if (showCreator) {
+    const draftTargetAcc =
+      brokerAccounts.find((a) => a.id === draftBrokerAccountId) || brokerProfile;
     const creatorBalance =
-      draftExecutionMode === 'exness_bridge' && brokerProfile.connected
-        ? Number(brokerProfile.balance ?? 0)
+      draftExecutionMode === 'exness_bridge' && draftTargetAcc.connected
+        ? Number(draftTargetAcc.balance ?? 0)
         : demoBalance;
     return (
       <aside className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
@@ -1352,13 +1406,16 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         <div className="px-4 pt-3.5">
           <ExecutionAccountPicker
             value={draftExecutionMode}
+            selectedBrokerAccountId={draftBrokerAccountId}
             onChange={onChangeDraftExecutionMode}
             brokerProfile={brokerProfile}
+            brokerAccounts={brokerAccounts}
             realTradeUnlocked={realTradeUnlocked}
             demoBalance={demoBalance}
             onOpenAccountSetup={onOpenAccountSetup}
             language={language}
             label={t(language, 'botExecutionAccountLabel')}
+            canAddMoreAccounts={canAddMoreAccounts}
           />
         </div>
 
@@ -1439,13 +1496,16 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
 
         <ExecutionAccountPicker
           value={selectedExecutionMode}
+          selectedBrokerAccountId={brokerProfile.id}
           onChange={onChangeExecutionMode}
           brokerProfile={brokerProfile}
+          brokerAccounts={brokerAccounts}
           realTradeUnlocked={realTradeUnlocked}
           demoBalance={demoBalance}
           onOpenAccountSetup={onOpenAccountSetup}
           language={language}
           label={t(language, 'viewingAccountLabel')}
+          canAddMoreAccounts={canAddMoreAccounts}
         />
 
         {activeBotsUsed === 0 && (
@@ -1472,14 +1532,16 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
       {runningBots.map((bot, idx) => {
         const isExpanded = expandedBotId === bot.id;
         const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
+        const botTargetAccount =
+          brokerAccounts.find((a) => a.id === bot.brokerAccountId) || brokerProfile;
         const botAccountBalance =
-          botMode === 'exness_bridge' && brokerProfile.connected
-            ? Number(brokerProfile.balance ?? 0)
+          botMode === 'exness_bridge' && botTargetAccount.connected
+            ? Number(botTargetAccount.balance ?? 0)
             : demoBalance;
         const botAccountLabel =
           botMode === 'exness_bridge'
-            ? brokerProfile.connected
-              ? `Exness ${brokerProfile.accountType === 'TRIAL' ? 'Trial' : 'Real'} #${brokerProfile.accountLogin}`
+            ? botTargetAccount.accountLogin
+              ? `Exness ${botTargetAccount.accountType === 'TRIAL' ? 'Trial' : 'Real'} #${botTargetAccount.accountLogin}${botTargetAccount.connected ? '' : ' (Offline)'}`
               : 'Exness (Disconnected)'
             : t(language, 'accountDemoOption');
 
@@ -1545,13 +1607,18 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               <div className="px-4 pt-3.5">
                 <ExecutionAccountPicker
                   value={botMode}
-                  onChange={(nextMode) => onChangeBotExecutionMode(bot.id, nextMode)}
+                  selectedBrokerAccountId={bot.brokerAccountId || brokerProfile.id}
+                  onChange={(nextMode, nextAccId) =>
+                    onChangeBotExecutionMode(bot.id, nextMode, nextAccId)
+                  }
                   brokerProfile={brokerProfile}
+                  brokerAccounts={brokerAccounts}
                   realTradeUnlocked={realTradeUnlocked}
                   demoBalance={demoBalance}
                   onOpenAccountSetup={onOpenAccountSetup}
                   language={language}
                   label={t(language, 'botExecutionAccountLabel')}
+                  canAddMoreAccounts={canAddMoreAccounts}
                 />
               </div>
 

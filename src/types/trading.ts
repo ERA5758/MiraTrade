@@ -158,6 +158,8 @@ export interface OpenPosition {
   mode: ExecutionMode;
   botId?: string;
   brokerPositionId?: string;
+  brokerAccountId?: string;
+  accountLogin?: string;
 }
 
 export interface ClosedTrade {
@@ -174,6 +176,8 @@ export interface ClosedTrade {
   reason: 'TP_HIT' | 'GRID_CYCLE' | 'STOP_LOSS' | 'KILL_SWITCH' | 'SMART_CLOSE';
   botId?: string;
   mode?: ExecutionMode;
+  brokerAccountId?: string;
+  accountLogin?: string;
 }
 
 export interface ActiveBot {
@@ -182,6 +186,7 @@ export interface ActiveBot {
   running: boolean;
   startedAt: number;
   executionMode?: ExecutionMode;
+  brokerAccountId?: string;
 }
 
 export interface EquityPoint {
@@ -362,6 +367,7 @@ export interface ServerReferralCheckResponse {
 
 export interface BrokerProfile {
   id: string;
+  sessionKey?: string;
   brokerName?: 'Exness';
   connectionMethod?: 'metaapi' | 'exness_api';
   metaApiAccountId?: string;

@@ -46,6 +46,7 @@ interface BotProfileViewProps {
   baseBalance: number;
   demoBalance: number;
   brokerProfile: BrokerProfile;
+  brokerAccounts: BrokerProfile[];
   realTradeUnlocked: boolean;
   dailyRealizedPnl: number;
   protection: ProtectionStatus;
@@ -54,8 +55,12 @@ interface BotProfileViewProps {
   language: Language;
   onClose: () => void;
   onOpenChart: (symbol: string) => void;
-  onOpenAccountSetup: () => void;
-  onChangeBotExecutionMode: (botId: string, mode: ExecutionMode) => void;
+  onOpenAccountSetup: (startAddingNew?: boolean) => void;
+  onChangeBotExecutionMode: (
+    botId: string,
+    mode: ExecutionMode,
+    brokerAccountId?: string
+  ) => void;
   onUpdateConfig: (botId: string, next: BotConfig) => void;
   onSaveToCloud: (cfg: BotConfig) => void;
   onStopBot: (botId: string) => void;
@@ -106,6 +111,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
   baseBalance,
   demoBalance,
   brokerProfile,
+  brokerAccounts,
   realTradeUnlocked,
   dailyRealizedPnl,
   protection,
@@ -131,14 +137,16 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
   const [showProfitHint, setShowProfitHint] = useState(false);
 
   const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
+  const botTargetAccount =
+    brokerAccounts.find((a) => a.id === bot.brokerAccountId) || brokerProfile;
   const botAccountBalance =
-    botMode === 'exness_bridge' && brokerProfile.connected
-      ? Number(brokerProfile.balance ?? 0)
+    botMode === 'exness_bridge' && botTargetAccount.connected
+      ? Number(botTargetAccount.balance ?? 0)
       : demoBalance;
   const botAccountLabel =
     botMode === 'exness_bridge'
-      ? brokerProfile.connected
-        ? `Exness ${brokerProfile.accountType === 'TRIAL' ? 'Trial' : 'Real'} #${brokerProfile.accountLogin}`
+      ? botTargetAccount.accountLogin
+        ? `Exness ${botTargetAccount.accountType === 'TRIAL' ? 'Trial' : 'Real'} #${botTargetAccount.accountLogin}${botTargetAccount.connected ? '' : ' (Offline)'}`
         : 'Exness (Disconnected)'
       : t(language, 'accountDemoOption');
 
@@ -877,13 +885,17 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
             <div className="px-4 pt-4">
               <ExecutionAccountPicker
                 value={botMode}
-                onChange={(nextMode) => onChangeBotExecutionMode(bot.id, nextMode)}
+                selectedBrokerAccountId={bot.brokerAccountId || brokerProfile.id}
+                onChange={(nextMode, nextAccId) =>
+                  onChangeBotExecutionMode(bot.id, nextMode, nextAccId)
+                }
                 brokerProfile={brokerProfile}
+                brokerAccounts={brokerAccounts}
                 realTradeUnlocked={realTradeUnlocked}
                 demoBalance={demoBalance}
-                onOpenAccountSetup={() => {
+                onOpenAccountSetup={(startAddingNew) => {
                   onClose();
-                  onOpenAccountSetup();
+                  onOpenAccountSetup(startAddingNew);
                 }}
                 language={language}
                 label={t(language, 'botExecutionAccountLabel')}

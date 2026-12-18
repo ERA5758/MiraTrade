@@ -249,6 +249,9 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
               );
             })}
           </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {t(language, 'freeDemoAccountNote')}.
+          </p>
         </div>
       </div>
 

@@ -358,22 +358,38 @@ export async function saveBrokerProfileToCloud(profile: BrokerProfile): Promise<
   if (!uid) return;
   const profileId = sanitizeId(profile.id);
   const path = `users/${uid}/brokerProfiles/${profileId}`;
+  const safeEndpoint = (
+    profile.bridgeEndpoint ||
+    (profile.connectionMethod === 'exness_api' ? 'https://api.exness.com' : 'metaapi')
+  ).slice(0, 200);
   try {
     const existingSnap = await getDoc(doc(db, 'users', uid, 'brokerProfiles', profileId));
     const existingCreatedAt = existingSnap.exists() ? existingSnap.data().createdAt : null;
 
     await setDoc(doc(db, 'users', uid, 'brokerProfiles', profileId), {
       ownerId: uid,
-      label: profile.label.slice(0, 60),
-      serverName: profile.serverName.slice(0, 64),
-      accountLogin: profile.accountLogin.slice(0, 32),
+      label: (profile.label || `Exness #${profile.accountLogin}`).slice(0, 60),
+      serverName: (profile.serverName || 'Exness-MT5Real10').slice(0, 64),
+      accountLogin: String(profile.accountLogin || '').slice(0, 32),
       accountType: profile.accountType,
-      bridgeEndpoint: profile.bridgeEndpoint.slice(0, 200),
+      bridgeEndpoint: safeEndpoint,
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteBrokerProfileFromCloud(profileId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const safeId = sanitizeId(profileId);
+  const path = `users/${uid}/brokerProfiles/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'brokerProfiles', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -384,18 +400,22 @@ export async function loadBrokerProfilesFromCloud(uid: string): Promise<BrokerPr
       collection(db, 'users', uid, 'brokerProfiles'),
       where('ownerId', '==', uid),
       orderBy('updatedAt', 'desc'),
-      limit(10)
+      limit(15)
     );
     const snap = await getDocs(q);
     return snap.docs.map((docSnap) => {
       const d = docSnap.data();
+      const srv = String(d.serverName || 'Exness-MT5Real10');
       return {
         id: docSnap.id,
+        brokerName: 'Exness',
+        connectionMethod: srv === 'Exness-Official-API' ? 'exness_api' : 'metaapi',
         label: String(d.label),
-        serverName: String(d.serverName),
+        serverName: srv,
         accountLogin: String(d.accountLogin),
-        accountType: d.accountType === 'REAL' ? 'REAL' : 'TRIAL',
-        bridgeEndpoint: String(d.bridgeEndpoint),
+        accountType: d.accountType === 'TRIAL' ? 'TRIAL' : 'REAL',
+        bridgeEndpoint: String(d.bridgeEndpoint || ''),
+        activated: true,
       };
     });
   } catch (error) {
@@ -471,6 +491,7 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
       customRsiOverbought: Math.max(1, Math.min(99, Number(rule.rsiOverbought) || 70)),
       customMaxPositions: Math.max(1, Math.min(25, Math.round(Number(rule.maxPositions) || 1))),
       executionMode: bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo',
+      brokerAccountId: bot.brokerAccountId ? sanitizeId(bot.brokerAccountId).slice(0, 64) : '',
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -496,6 +517,7 @@ export async function loadActiveBotsFromCloud(uid: string): Promise<ActiveBot[]>
         running: Boolean(d.running),
         startedAt: Number(d.startedAtMs ?? Date.now()),
         executionMode: d.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo',
+        brokerAccountId: d.brokerAccountId ? String(d.brokerAccountId) : undefined,
         config: {
           id: String(d.configId || docSnap.id),
           name: String(d.name),

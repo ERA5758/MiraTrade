@@ -203,7 +203,7 @@ service cloud.firestore {
         'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
         'dailyTargetUsd', 'dailyTargetPct', 'customFastIndicator', 'customFastPeriod',
         'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
-        'customRsiOverbought', 'customMaxPositions', 'executionMode', 'createdAt', 'updatedAt'
+        'customRsiOverbought', 'customMaxPositions', 'executionMode', 'brokerAccountId', 'createdAt', 'updatedAt'
       ])
         && data.ownerId == userId
         && isValidId(data.ownerId)
@@ -245,6 +245,7 @@ service cloud.firestore {
         && data.customRsiOverbought is number && data.customRsiOverbought >= 1 && data.customRsiOverbought <= 99
         && data.customMaxPositions is int && data.customMaxPositions >= 1 && data.customMaxPositions <= 25
         && (!('executionMode' in data) || data.executionMode in ['demo', 'exness_bridge'])
+        && (!('brokerAccountId' in data) || (data.brokerAccountId is string && data.brokerAccountId.size() <= 64 && (data.brokerAccountId == '' || isValidId(data.brokerAccountId))))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
@@ -515,7 +516,7 @@ service cloud.firestore {
             'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
             'dailyTargetUsd', 'dailyTargetPct', 'customFastIndicator', 'customFastPeriod',
             'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
-            'customRsiOverbought', 'customMaxPositions', 'executionMode', 'updatedAt'
+            'customRsiOverbought', 'customMaxPositions', 'executionMode', 'brokerAccountId', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(botId) && isOwner(userId);
       }
