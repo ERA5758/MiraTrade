@@ -50,6 +50,7 @@ import {
   getLatestCustomIndicatorState,
 } from '../engine/indicators';
 import { t } from '../i18n/translations';
+import { formatTimeUntilOpen, getMarketSessionStatus } from '../utils/marketHours';
 
 interface GridConfigPanelProps {
   draftConfig: BotConfig;
@@ -1578,9 +1579,30 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {bot.config.botType} · {bot.config.symbol} ·{' '}
-                    <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                      {protection.isLocked ? t(language, 'botPaused') : t(language, 'botRunning')}
-                    </span>
+                    {(() => {
+                      const expMarket = getMarketSessionStatus(bot.config.symbol);
+                      const expNonMarketLock =
+                        protection.isLocked && protection.reasonCode !== 'MARKET_CLOSED';
+                      return (
+                        <span
+                          className={`font-medium ${
+                            !expMarket.isOpen
+                              ? 'text-slate-500 dark:text-slate-400'
+                              : expNonMarketLock
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {!expMarket.isOpen
+                            ? t(language, 'botStandbyMarketClosed')
+                            : expNonMarketLock
+                              ? t(language, 'botPaused')
+                              : expMarket.reason === 'OPEN_24_7'
+                                ? `${t(language, 'botRunning')} · 24/7`
+                                : t(language, 'botRunning')}
+                        </span>
+                      );
+                    })()}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -1680,6 +1702,9 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {bot.config.botType} · {bot.config.symbol} ·{' '}
                   {(() => {
+                    const botMarket = getMarketSessionStatus(bot.config.symbol);
+                    const nonMarketLock =
+                      protection.isLocked && protection.reasonCode !== 'MARKET_CLOSED';
                     const botEffectiveUsd = resolveDailyTargetUsd(bot.config, accountBalance);
                     const botTargetHit =
                       Boolean(bot.config.dailyTargetEnabled) &&
@@ -1688,18 +1713,24 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     return (
                       <span
                         className={
-                          botTargetHit
-                            ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                            : protection.isLocked
-                              ? 'text-amber-600 dark:text-amber-400 font-medium'
-                              : 'text-emerald-600 dark:text-emerald-400 font-medium'
+                          !botMarket.isOpen
+                            ? 'text-slate-500 dark:text-slate-400 font-medium'
+                            : botTargetHit
+                              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                              : nonMarketLock
+                                ? 'text-amber-600 dark:text-amber-400 font-medium'
+                                : 'text-emerald-600 dark:text-emerald-400 font-medium'
                         }
                       >
-                        {botTargetHit
-                          ? t(language, 'dailyTargetReachedStatus')
-                          : protection.isLocked
-                            ? t(language, 'botPaused')
-                            : t(language, 'botRunning')}
+                        {!botMarket.isOpen
+                          ? t(language, 'botStandbyMarketClosed')
+                          : botTargetHit
+                            ? t(language, 'dailyTargetReachedStatus')
+                            : nonMarketLock
+                              ? t(language, 'botPaused')
+                              : botMarket.reason === 'OPEN_24_7'
+                                ? `${t(language, 'botRunning')} · 24/7`
+                                : t(language, 'botRunning')}
                       </span>
                     );
                   })()}
@@ -1885,6 +1916,30 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               {bot.config.botType === 'GRID' &&
                 candles.length >= 30 &&
                 (() => {
+                  const botMarket = getMarketSessionStatus(bot.config.symbol);
+                  if (!botMarket.isOpen) {
+                    const reopen = formatTimeUntilOpen(
+                      botMarket.nextOpenAtMs,
+                      Date.now(),
+                      language
+                    );
+                    return (
+                      <div className="pt-2.5 space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {t(language, 'botAnalysisTitle')}
+                          </span>
+                          <span className="font-mono-num font-semibold text-slate-500 dark:text-slate-400">
+                            {t(language, 'marketClosedShort')}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                          {language === 'id' ? botMarket.labelId : botMarket.labelEn}
+                          {reopen ? ` · ${reopen}` : ''}
+                        </p>
+                      </div>
+                    );
+                  }
                   const a = analyzeMarketForEntry(
                     bot.config,
                     candles,

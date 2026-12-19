@@ -11,6 +11,7 @@ import {
   type SymbolCode,
 } from '../types/trading';
 import { t } from '../i18n/translations';
+import { getMarketSessionStatus } from '../utils/marketHours';
 
 interface TradingViewSymbolPickerProps {
   isOpen: boolean;
@@ -203,6 +204,8 @@ export const TradingViewSymbolPicker: React.FC<TradingViewSymbolPickerProps> = (
             filtered.map((item) => {
               const selected = item.symbol === currentSymbol;
               const liveQuote = quotes[item.symbol];
+              const mktStatus = getMarketSessionStatus(item.symbol);
+              const isOpen = liveQuote?.marketOpen ?? mktStatus.isOpen;
               const displayPrice = liveQuote ? liveQuote.bid : item.basePrice;
               return (
                 <button
@@ -223,6 +226,15 @@ export const TradingViewSymbolPicker: React.FC<TradingViewSymbolPickerProps> = (
                       <span className="text-[10px] font-mono-num uppercase px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
                         {item.assetClass}
                       </span>
+                      {mktStatus.reason === 'OPEN_24_7' ? (
+                        <span className="text-[10px] font-mono-num font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          {t(language, 'marketOpen247')}
+                        </span>
+                      ) : !isOpen ? (
+                        <span className="text-[10px] font-mono-num font-semibold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                          {t(language, 'marketClosedShort')}
+                        </span>
+                      ) : null}
                       {selected && <Check className="w-3.5 h-3.5 text-emerald-500" />}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">

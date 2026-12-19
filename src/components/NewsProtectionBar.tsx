@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ShieldCheck, ShieldAlert, Clock, Zap, Target } from 'lucide-react';
 import type { DailyTargetUnit, Language, NewsEvent, ProtectionStatus } from '../types/trading';
 import { t } from '../i18n/translations';
+import { formatTimeUntilOpen } from '../utils/marketHours';
 
 interface NewsProtectionBarProps {
   protection: ProtectionStatus;
@@ -36,6 +37,10 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
   const targetHit =
     dailyTargetEnabled && effectiveDailyTargetUsd > 0 && dailyRealizedPnl >= effectiveDailyTargetUsd;
   const isTargetLock = protection.reasonCode === 'DAILY_PROFIT_TARGET' || targetHit;
+  const isMarketClosed = protection.reasonCode === 'MARKET_CLOSED';
+  const reopenCountdown = isMarketClosed
+    ? formatTimeUntilOpen(protection.unlockAt, now, language)
+    : '';
   const formattedTargetUsd = Number.isInteger(effectiveDailyTargetUsd)
     ? effectiveDailyTargetUsd.toFixed(0)
     : effectiveDailyTargetUsd.toFixed(2);
@@ -79,6 +84,8 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
         <div className="flex items-center gap-2.5 min-w-0">
           {isTargetLock ? (
             <Target className="w-4 h-4 text-emerald-500 shrink-0" />
+          ) : isMarketClosed ? (
+            <Clock className="w-4 h-4 text-slate-400 dark:text-slate-400 shrink-0" />
           ) : protection.isLocked ? (
             <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />
           ) : (
@@ -89,20 +96,25 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
               className={`font-semibold ${
                 isTargetLock
                   ? 'text-emerald-600 dark:text-emerald-400'
-                  : protection.isLocked
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-emerald-600 dark:text-emerald-400'
+                  : isMarketClosed
+                    ? 'text-slate-700 dark:text-slate-200'
+                    : protection.isLocked
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
               }`}
             >
               {isTargetLock
                 ? t(language, 'dailyTargetReachedStatus')
-                : protection.isLocked
-                  ? t(language, 'protectionLocked')
-                  : t(language, 'protectionActive')}
+                : isMarketClosed
+                  ? t(language, 'marketClosedStatus')
+                  : protection.isLocked
+                    ? t(language, 'protectionLocked')
+                    : t(language, 'protectionActive')}
             </span>
             {protection.activeEventTitle && (
               <span className="text-slate-500 dark:text-slate-400 ml-2">
                 · {protection.activeEventTitle}
+                {reopenCountdown ? ` (${reopenCountdown})` : ''}
               </span>
             )}
           </div>

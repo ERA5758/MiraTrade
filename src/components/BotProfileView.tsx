@@ -28,6 +28,7 @@ import {
 } from '../types/trading';
 import { computeProjectedGridLevels } from '../engine/gridEngine';
 import { t } from '../i18n/translations';
+import { getMarketSessionStatus } from '../utils/marketHours';
 import { ConfigFields, ExecutionAccountPicker } from './GridConfigPanel';
 
 type ProfileTab = 'overview' | 'details';
@@ -359,15 +360,30 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
               Bot {bot.config.botType} · {bot.config.symbol}
             </p>
           </div>
-          <span
-            className={`text-[11px] font-medium px-2 py-1 rounded-md shrink-0 ${
-              protection.isLocked
-                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-            }`}
-          >
-            {protection.isLocked ? t(language, 'botPaused') : t(language, 'botRunning')}
-          </span>
+          {(() => {
+            const botMarket = getMarketSessionStatus(bot.config.symbol);
+            const nonMarketLock =
+              protection.isLocked && protection.reasonCode !== 'MARKET_CLOSED';
+            return (
+              <span
+                className={`text-[11px] font-medium px-2 py-1 rounded-md shrink-0 ${
+                  !botMarket.isOpen
+                    ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    : nonMarketLock
+                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                {!botMarket.isOpen
+                  ? t(language, 'botStandbyMarketClosed')
+                  : nonMarketLock
+                    ? t(language, 'botPaused')
+                    : botMarket.reason === 'OPEN_24_7'
+                      ? `${t(language, 'botRunning')} · 24/7`
+                      : t(language, 'botRunning')}
+              </span>
+            );
+          })()}
         </header>
 
         {/* Top Tabs: Ikhtisar | Rincian bot */}

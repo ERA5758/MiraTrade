@@ -8,6 +8,7 @@ import {
   type ProtectionStatus,
   type StrategyMode,
 } from '../types/trading';
+import { getMarketSessionStatus } from '../utils/marketHours';
 import { computeTechnicalSnapshot } from './indicators';
 
 export function getPresetOverrides(mode: StrategyMode, symbol: BotConfig['symbol']): Partial<BotConfig> {
@@ -116,6 +117,17 @@ export function evaluateSmartProtection(
         config.dailyTargetUnit === 'PCT'
           ? `Target ${pctVal}% (+$${targetUsd.toFixed(2)})`
           : `Target +$${targetUsd.toFixed(2)}`,
+    };
+  }
+
+  // Exchange market hours are mandatory (cannot be bypassed even if smartProtectionEnabled is false)
+  const marketStatus = getMarketSessionStatus(config.symbol, nowMs);
+  if (!marketStatus.isOpen) {
+    return {
+      isLocked: true,
+      reasonCode: 'MARKET_CLOSED',
+      activeEventTitle: marketStatus.labelId,
+      unlockAt: marketStatus.nextOpenAtMs ?? undefined,
     };
   }
 

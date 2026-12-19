@@ -1037,6 +1037,154 @@ const TF_SECONDS: Record<string, number> = {
   H4: 14400,
 };
 
+type ServerAssetClass = 'CRYPTO' | 'FOREX' | 'METAL' | 'COMMODITY' | 'INDEX' | 'STOCK';
+type ServerMarketReason = 'OPEN' | 'OPEN_24_7' | 'WEEKEND' | 'DAILY_BREAK' | 'AFTER_HOURS';
+
+const serverNyFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+const SERVER_WEEKDAY_IDX: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+function getServerAssetClass(rawSymbol: string): ServerAssetClass {
+  const sym = rawSymbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (sym === 'XAUUSD' || sym === 'XAGUSD' || sym.startsWith('XAU') || sym.startsWith('XAG')) return 'METAL';
+  if (sym === 'USOIL' || sym === 'UKOIL') return 'COMMODITY';
+  if (['US30', 'NAS100', 'SPX500', 'GER40', 'UK100', 'JP225'].includes(sym)) return 'INDEX';
+  if (['AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMZN'].includes(sym)) return 'STOCK';
+  if (getServerSymbolMeta(sym).isCrypto) return 'CRYPTO';
+  if (/^[A-Z]{6}$/.test(sym)) return 'FOREX';
+  return 'STOCK';
+}
+
+function getServerNyClock(ms: number): { day: number; hour: number; minute: number } {
+  const parts = serverNyFormatter.formatToParts(new Date(ms));
+  const wd = parts.find((p) => p.type === 'weekday')?.value || 'Mon';
+  const rawHour = Number(parts.find((p) => p.type === 'hour')?.value || '0');
+  return {
+    day: SERVER_WEEKDAY_IDX[wd] ?? 1,
+    hour: rawHour === 24 ? 0 : rawHour,
+    minute: Number(parts.find((p) => p.type === 'minute')?.value || '0'),
+  };
+}
+
+function isServerAssetOpenAt(
+  assetClass: ServerAssetClass,
+  ms: number
+): { isOpen: boolean; reason: ServerMarketReason } {
+  if (assetClass === 'CRYPTO') return { isOpen: true, reason: 'OPEN_24_7' };
+  const { day, hour, minute } = getServerNyClock(ms);
+  const minsOfDay = hour * 60 + minute;
+
+  if (assetClass === 'STOCK') {
+    if (day === 0 || day === 6) return { isOpen: false, reason: 'WEEKEND' };
+    return minsOfDay >= 9 * 60 + 30 && minsOfDay < 16 * 60
+      ? { isOpen: true, reason: 'OPEN' }
+      : { isOpen: false, reason: 'AFTER_HOURS' };
+  }
+  if (assetClass === 'FOREX') {
+    if (day === 6) return { isOpen: false, reason: 'WEEKEND' };
+    if (day === 5 && minsOfDay >= 17 * 60) return { isOpen: false, reason: 'WEEKEND' };
+    if (day === 0 && minsOfDay < 17 * 60) return { isOpen: false, reason: 'WEEKEND' };
+    return { isOpen: true, reason: 'OPEN' };
+  }
+  // METAL, COMMODITY, INDEX
+  if (day === 6) return { isOpen: false, reason: 'WEEKEND' };
+  if (day === 5 && minsOfDay >= 17 * 60) return { isOpen: false, reason: 'WEEKEND' };
+  if (day === 0 && minsOfDay < 18 * 60) return { isOpen: false, reason: 'WEEKEND' };
+  if (day >= 1 && day <= 4 && hour === 17) return { isOpen: false, reason: 'DAILY_BREAK' };
+  return { isOpen: true, reason: 'OPEN' };
+}
+
+function getServerMarketSessionStatus(rawSymbol: string, nowMs: number = Date.now()) {
+  const assetClass = getServerAssetClass(rawSymbol);
+  const state = isServerAssetOpenAt(assetClass, nowMs);
+  if (state.isOpen) {
+    return {
+      isOpen: true,
+      assetClass,
+      reason: state.reason,
+      labelId: state.reason === 'OPEN_24_7' ? 'Buka 24/7' : 'Pasar Buka',
+      nextOpenAtMs: null as number | null,
+      lastCloseAtMs: null as number | null,
+    };
+  }
+  const startMin = Math.floor(nowMs / 60_000) * 60_000;
+  let lastCloseAtMs: number | null = null;
+  for (let offsetMin = 15; offsetMin <= 96 * 60; offsetMin += 15) {
+    const candidate = startMin - offsetMin * 60_000;
+    if (isServerAssetOpenAt(assetClass, candidate).isOpen) {
+      let c = candidate + 60_000;
+      while (c < startMin && isServerAssetOpenAt(assetClass, c).isOpen) c += 60_000;
+      lastCloseAtMs = c - 60_000;
+      break;
+    }
+  }
+  let nextOpenAtMs: number | null = null;
+  const ceilMin = Math.ceil(nowMs / 60_000) * 60_000;
+  for (let offsetMin = 15; offsetMin <= 96 * 60; offsetMin += 15) {
+    const candidate = ceilMin + offsetMin * 60_000;
+    if (isServerAssetOpenAt(assetClass, candidate).isOpen) {
+      let exact = candidate;
+      while (exact - 60_000 >= ceilMin && isServerAssetOpenAt(assetClass, exact - 60_000).isOpen) {
+        exact -= 60_000;
+      }
+      nextOpenAtMs = exact;
+      break;
+    }
+  }
+  const labelId =
+    state.reason === 'WEEKEND'
+      ? 'Pasar Tutup (Akhir Pekan)'
+      : state.reason === 'DAILY_BREAK'
+        ? 'Jeda Sesi Harian (Maintenance)'
+        : 'Pasar Tutup (Di Luar Jam Bursa)';
+  return { isOpen: false, assetClass, reason: state.reason, labelId, nextOpenAtMs, lastCloseAtMs };
+}
+
+function buildServerOpenBarTimestamps(
+  assetClass: ServerAssetClass,
+  nowSec: number,
+  stepSec: number,
+  count: number
+): number[] {
+  const safeStep = Math.max(60, stepSec);
+  if (assetClass === 'CRYPTO') {
+    const currentBucket = Math.floor(nowSec / safeStep) * safeStep;
+    const out: number[] = [];
+    for (let i = count - 1; i >= 0; i--) out.push(currentBucket - i * safeStep);
+    return out;
+  }
+  let cursor = Math.floor(nowSec / safeStep) * safeStep;
+  const rev: number[] = [];
+  let steps = 0;
+  const maxSteps = Math.max(count * 8, 2500);
+  while (rev.length < count && steps < maxSteps) {
+    if (isServerAssetOpenAt(assetClass, cursor * 1000).isOpen) {
+      rev.push(cursor);
+    }
+    cursor -= safeStep;
+    steps += 1;
+  }
+  if (rev.length === 0) {
+    const end = Math.floor(nowSec / safeStep) * safeStep;
+    for (let i = 0; i < count; i++) rev.push(end - i * safeStep);
+  }
+  return rev.reverse();
+}
+
 function seededRandom(seed: number): number {
   const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
   return x - Math.floor(x);
@@ -1099,9 +1247,17 @@ function generateDeterministicCandles(
 ) {
   const meta = getServerSymbolMeta(symbol);
   const stepSec = TF_SECONDS[timeframe] || 900;
-  const nowSec = Math.floor(Date.now() / 1000);
-  const currentBucket = Math.floor(nowSec / stepSec) * stepSec;
-  const startBucket = currentBucket - (count - 1) * stepSec;
+  const nowMs = Date.now();
+  const marketStatus = getServerMarketSessionStatus(symbol, nowMs);
+  const effectiveNowSec = Math.floor(
+    (!marketStatus.isOpen && marketStatus.lastCloseAtMs ? marketStatus.lastCloseAtMs : nowMs) / 1000
+  );
+  const barTimestamps = buildServerOpenBarTimestamps(
+    marketStatus.assetClass,
+    effectiveNowSec,
+    stepSec,
+    count
+  );
 
   const base = anchorEndPrice || meta.price;
   const candles: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }> = [];
@@ -1110,8 +1266,8 @@ function generateDeterministicCandles(
   let price = base * 0.992;
   const symSeedOffset = symbol.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
 
-  for (let i = 0; i < count; i++) {
-    const t = startBucket + i * stepSec;
+  for (let i = 0; i < barTimestamps.length; i++) {
+    const t = barTimestamps[i];
     const seed = t / stepSec + symSeedOffset * 17;
     const r1 = seededRandom(seed);
     const r2 = seededRandom(seed + 1.37);
@@ -1241,9 +1397,9 @@ app.get('/api/market/quotes', async (req, res) => {
   const allSymbols = [...Object.keys(SYMBOL_BASE), ...extraSyms];
   const quotes = allSymbols.map((sym) => {
     const meta = getServerSymbolMeta(sym);
+    const marketStatus = getServerMarketSessionStatus(sym, now);
     const secTick = Math.floor(now / 1000);
     const seedChar = sym.charCodeAt(0) + (sym.charCodeAt(1) || 0);
-    const jitter = (seededRandom(secTick + seedChar) - 0.5) * meta.volPct * 0.45;
 
     if (meta.isCrypto && cryptoMap[sym]) {
       const bid = cryptoMap[sym].bid;
@@ -1261,6 +1417,9 @@ app.get('/api/market/quotes', async (req, res) => {
         change24hPct: Number(((seededRandom(seedChar) - 0.42) * 4.5).toFixed(2)),
         timestamp: now,
         source: 'binance_live',
+        marketOpen: true,
+        marketStatus: 'OPEN_24_7',
+        nextOpenAtMs: null,
       };
     }
 
@@ -1272,7 +1431,13 @@ app.get('/api/market/quotes', async (req, res) => {
       source = 'fx_live';
     }
 
-    const wave = Math.sin(secTick / 19 + seedChar) * meta.volPct * 0.85;
+    const effectiveTickSec = marketStatus.isOpen
+      ? secTick
+      : Math.floor((marketStatus.lastCloseAtMs ?? now) / 1000);
+    const wave = Math.sin(effectiveTickSec / 19 + seedChar) * meta.volPct * 0.85;
+    const jitter = marketStatus.isOpen
+      ? (seededRandom(secTick + seedChar) - 0.5) * meta.volPct * 0.45
+      : 0;
     const mid = baseAnchor * (1 + wave + jitter);
     const halfSpread = (meta.spreadPts * meta.point) / 2;
     const bid = mid - halfSpread;
@@ -1284,9 +1449,12 @@ app.get('/api/market/quotes', async (req, res) => {
       ask: Number(ask.toFixed(meta.decimals)),
       mid: Number(mid.toFixed(meta.decimals)),
       spreadPoints: meta.spreadPts,
-      change24hPct: Number((Math.sin(secTick / 3600 + seedChar) * 1.45).toFixed(2)),
-      timestamp: now,
+      change24hPct: Number((Math.sin(effectiveTickSec / 3600 + seedChar) * 1.45).toFixed(2)),
+      timestamp: marketStatus.isOpen ? now : (marketStatus.lastCloseAtMs ?? now),
       source,
+      marketOpen: marketStatus.isOpen,
+      marketStatus: marketStatus.reason,
+      nextOpenAtMs: marketStatus.nextOpenAtMs,
     };
   });
 
@@ -2738,6 +2906,16 @@ app.post('/api/exness/order', async (req, res) => {
     return res.status(400).json({ executed: false, error: 'Instrumen order tidak valid.' });
   }
 
+  // Hard server-side exchange hours guard: never submit real/trial orders while market is closed
+  const marketCheck = getServerMarketSessionStatus(cleanInstrument, Date.now());
+  if (!marketCheck.isOpen) {
+    return res.status(403).json({
+      executed: false,
+      blockedBy: 'MARKET_CLOSED',
+      error: `Order ditolak: Pasar ${cleanInstrument} sedang tutup (${marketCheck.labelId}). Hanya instrumen Crypto yang aktif 24/7.`,
+    });
+  }
+
   try {
     if (session.method === 'metaapi') {
       const resolvedSymbol = await resolveMetaApiBrokerSymbol(session, cleanInstrument);
@@ -2882,11 +3060,22 @@ app.post('/api/exness/order', async (req, res) => {
 
 // Endpoint: Close Position (Official Exness API & MetaApi)
 app.post('/api/exness/close', async (req, res) => {
-  const { sessionKey, positionId } = req.body || {};
+  const { sessionKey, positionId, symbol } = req.body || {};
   const session = sessionKey ? exnessSessions.get(sessionKey) : undefined;
   const cleanPosId = String(positionId || '').trim();
   if (!session || !/^[a-zA-Z0-9_-]{1,80}$/.test(cleanPosId)) {
     return res.json({ closed: false, error: 'Sesi atau ID posisi Exness tidak valid.' });
+  }
+  const cleanSym = String(symbol || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (cleanSym) {
+    const marketCheck = getServerMarketSessionStatus(cleanSym, Date.now());
+    if (!marketCheck.isOpen) {
+      return res.status(403).json({
+        closed: false,
+        blockedBy: 'MARKET_CLOSED',
+        error: `Posisi ${cleanSym} tidak dapat ditutup saat pasar sedang tutup (${marketCheck.labelId}).`,
+      });
+    }
   }
 
   try {

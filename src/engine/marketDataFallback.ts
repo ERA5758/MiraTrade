@@ -1,4 +1,8 @@
 import type { Candle, MarketQuote, NewsEvent, Timeframe } from '../types/trading';
+import {
+  buildOpenMarketBarTimestamps,
+  getMarketSessionStatus,
+} from '../utils/marketHours';
 
 interface FallbackSymbolMeta {
   price: number;
@@ -163,9 +167,17 @@ export function generateDeterministicCandlesClient(
   const symbol = normalizeSymbol(rawSymbol);
   const meta = getFallbackSymbolMeta(symbol);
   const stepSec = TF_SECONDS[timeframe] || 900;
-  const nowSec = Math.floor(Date.now() / 1000);
-  const currentBucket = Math.floor(nowSec / stepSec) * stepSec;
-  const startBucket = currentBucket - (count - 1) * stepSec;
+  const nowMs = Date.now();
+  const marketStatus = getMarketSessionStatus(symbol, nowMs);
+  const effectiveNowSec = Math.floor(
+    (!marketStatus.isOpen && marketStatus.lastCloseAtMs ? marketStatus.lastCloseAtMs : nowMs) / 1000
+  );
+  const barTimestamps = buildOpenMarketBarTimestamps(
+    marketStatus.assetClass,
+    effectiveNowSec,
+    stepSec,
+    count
+  );
 
   const base = anchorEndPrice || meta.price;
   const candles: Candle[] = [];
@@ -173,8 +185,8 @@ export function generateDeterministicCandlesClient(
   let price = base * 0.992;
   const symSeedOffset = symbol.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
 
-  for (let i = 0; i < count; i++) {
-    const t = startBucket + i * stepSec;
+  for (let i = 0; i < barTimestamps.length; i++) {
+    const t = barTimestamps[i];
     const seed = t / stepSec + symSeedOffset * 17;
     const r1 = seededRandom(seed);
     const r2 = seededRandom(seed + 1.37);
@@ -340,8 +352,8 @@ export async function fetchMarketQuotesResilient(extraSymbols: string[] = []): P
 
   return allSymbols.map((sym) => {
     const meta = getFallbackSymbolMeta(sym);
+    const marketStatus = getMarketSessionStatus(sym, now);
     const seedChar = sym.charCodeAt(0) + (sym.charCodeAt(1) || 0);
-    const jitter = (seededRandom(secTick + seedChar) - 0.5) * meta.volPct * 0.45;
 
     if (meta.isCrypto && binanceTickerCache.map[sym]) {
       const { bid, ask } = binanceTickerCache.map[sym];
@@ -358,6 +370,9 @@ export async function fetchMarketQuotesResilient(extraSymbols: string[] = []): P
         change24hPct: Number(((seededRandom(seedChar) - 0.42) * 4.5).toFixed(2)),
         timestamp: now,
         source: 'binance_live',
+        marketOpen: true,
+        marketStatus: 'OPEN_24_7',
+        nextOpenAtMs: null,
       };
     }
 
@@ -369,7 +384,13 @@ export async function fetchMarketQuotesResilient(extraSymbols: string[] = []): P
       source = 'fx_live';
     }
 
-    const wave = Math.sin(secTick / 19 + seedChar) * meta.volPct * 0.85;
+    const effectiveTickSec = marketStatus.isOpen
+      ? secTick
+      : Math.floor((marketStatus.lastCloseAtMs ?? now) / 1000);
+    const wave = Math.sin(effectiveTickSec / 19 + seedChar) * meta.volPct * 0.85;
+    const jitter = marketStatus.isOpen
+      ? (seededRandom(secTick + seedChar) - 0.5) * meta.volPct * 0.45
+      : 0;
     const mid = baseAnchor * (1 + wave + jitter);
     const halfSpread = (meta.spreadPts * meta.point) / 2;
     const bid = mid - halfSpread;
@@ -381,9 +402,12 @@ export async function fetchMarketQuotesResilient(extraSymbols: string[] = []): P
       ask: Number(ask.toFixed(meta.decimals)),
       mid: Number(mid.toFixed(meta.decimals)),
       spreadPoints: meta.spreadPts,
-      change24hPct: Number((Math.sin(secTick / 3600 + seedChar) * 1.45).toFixed(2)),
-      timestamp: now,
+      change24hPct: Number((Math.sin(effectiveTickSec / 3600 + seedChar) * 1.45).toFixed(2)),
+      timestamp: marketStatus.isOpen ? now : (marketStatus.lastCloseAtMs ?? now),
       source,
+      marketOpen: marketStatus.isOpen,
+      marketStatus: marketStatus.reason,
+      nextOpenAtMs: marketStatus.nextOpenAtMs,
     };
   });
 }

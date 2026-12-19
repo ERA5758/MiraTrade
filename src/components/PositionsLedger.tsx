@@ -8,6 +8,7 @@ import {
   type SymbolCode,
 } from '../types/trading';
 import { t } from '../i18n/translations';
+import { getMarketSessionStatus } from '../utils/marketHours';
 
 interface PositionsLedgerProps {
   symbol: SymbolCode;
@@ -89,9 +90,20 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 font-mono-num">
-                {openPositions.map((pos) => (
+                {openPositions.map((pos) => {
+                  const posMarket = getMarketSessionStatus(pos.symbol);
+                  return (
                   <tr key={pos.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="px-4 py-2 font-medium text-slate-900 dark:text-slate-100">{pos.symbol}</td>
+                    <td className="px-4 py-2 font-medium text-slate-900 dark:text-slate-100">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>{pos.symbol}</span>
+                        {!posMarket.isOpen && (
+                          <span className="text-[9px] font-semibold px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                            {t(language, 'marketClosedShort')}
+                          </span>
+                        )}
+                      </span>
+                    </td>
                     <td className={`px-3 py-2 font-semibold ${pos.side === 'BUY' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {pos.side}
                     </td>
@@ -115,13 +127,19 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                     <td className="px-4 py-2 text-right">
                       <button
                         onClick={() => onClosePosition(pos.id)}
-                        className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-rose-500/10 hover:text-rose-500 text-[11px] font-sans font-medium transition-colors"
+                        title={!posMarket.isOpen ? t(language, 'marketClosedCloseBlocked') : undefined}
+                        className={`px-2 py-1 rounded border text-[11px] font-sans font-medium transition-colors ${
+                          !posMarket.isOpen
+                            ? 'border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 opacity-70'
+                            : 'border-slate-200 dark:border-slate-700 hover:bg-rose-500/10 hover:text-rose-500'
+                        }`}
                       >
                         {t(language, 'closeBtn')}
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )

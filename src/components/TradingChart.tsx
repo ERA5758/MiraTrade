@@ -202,10 +202,21 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           ? isDark
             ? 'rgba(16, 185, 129, 0.12)'
             : 'rgba(16, 185, 129, 0.16)'
-          : isDark
-            ? 'rgba(245, 158, 11, 0.12)'
-            : 'rgba(245, 158, 11, 0.16)';
+          : protection.reasonCode === 'MARKET_CLOSED'
+            ? isDark
+              ? 'rgba(148, 163, 184, 0.10)'
+              : 'rgba(100, 116, 139, 0.12)'
+            : isDark
+              ? 'rgba(245, 158, 11, 0.12)'
+              : 'rgba(245, 158, 11, 0.16)';
       ctx.fillRect(padLeft + chartW - lockWidth, padTop, lockWidth, chartH);
+      if (protection.reasonCode === 'MARKET_CLOSED') {
+        ctx.font = 'bold 9px "JetBrains Mono", monospace';
+        ctx.fillStyle = isDark ? '#94A3B8' : '#475569';
+        ctx.textAlign = 'center';
+        ctx.fillText('CLOSED', padLeft + chartW - lockWidth / 2, padTop + 14);
+        ctx.textAlign = 'left';
+      }
     }
 
     const candleSlot = chartW / visibleCandles.length;

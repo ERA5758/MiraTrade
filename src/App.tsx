@@ -23,6 +23,7 @@ import {
   formatValidityDate,
   getPlanDurationDays,
 } from './utils/planValidity';
+import { formatTimeUntilOpen, getMarketSessionStatus } from './utils/marketHours';
 import { auth, googleProvider } from './firebase';
 import {
   deleteActiveBotFromCloud,
@@ -1018,6 +1019,13 @@ export default function App() {
 
   useEffect(() => {
     if (!activeQuote || candles.length === 0) return;
+    // Never draw fake live candles when the symbol's market is closed
+    if (
+      activeQuote.marketOpen === false ||
+      !getMarketSessionStatus(config.symbol, activeQuote.timestamp).isOpen
+    ) {
+      return;
+    }
     setCandles((prev) => {
       if (prev.length === 0) return prev;
       const last = prev[prev.length - 1];
@@ -1133,6 +1141,17 @@ export default function App() {
     [baseBalance, config]
   );
 
+  // Refresh market-session evaluation every 15s even when closed-market quotes are frozen
+  const [marketClockMinute, setMarketClockMinute] = useState<number>(() =>
+    Math.floor(Date.now() / 15_000)
+  );
+  useEffect(() => {
+    const id = setInterval(() => {
+      setMarketClockMinute(Math.floor(Date.now() / 15_000));
+    }, 15_000);
+    return () => clearInterval(id);
+  }, []);
+
   // Smart Protection Evaluation
   const protection = useMemo(
     () =>
@@ -1145,7 +1164,8 @@ export default function App() {
         dailyRealizedPnl,
         baseBalance
       ),
-    [baseBalance, config, currentSpread, dailyDrawdownPct, dailyRealizedPnl, effectiveNewsEvents]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [baseBalance, config, currentSpread, dailyDrawdownPct, dailyRealizedPnl, effectiveNewsEvents, marketClockMinute]
   );
 
   const runningBots = useMemo(() => activeBots.filter((b) => b.running), [activeBots]);
@@ -1378,17 +1398,20 @@ export default function App() {
             ? 'DRAWDOWN_GUARD'
             : protection.reasonCode === 'SPREAD_SPIKE'
               ? 'SPREAD_GUARD'
-              : protection.reasonCode === 'NO_TRADING_WINDOW'
+              : protection.reasonCode === 'NO_TRADING_WINDOW' ||
+                  protection.reasonCode === 'MARKET_CLOSED'
                 ? 'NO_TRADE_WINDOW'
                 : 'NEWS_PAUSE',
         protection.reasonCode === 'DAILY_PROFIT_TARGET' ? 'INFO' : 'WARNING',
         protection.reasonCode === 'DAILY_PROFIT_TARGET'
           ? `${t(language, 'dailyTargetReachedStatus')} (+$${dailyRealizedPnl.toFixed(2)})`
-          : `${t(language, 'protectionLocked')} (${protection.reasonCode}${protection.activeEventTitle ? `: ${protection.activeEventTitle}` : ''})`
+          : protection.reasonCode === 'MARKET_CLOSED'
+            ? `${config.symbol}: ${protection.activeEventTitle || t(language, 'marketClosedStatus')}`
+            : `${t(language, 'protectionLocked')} (${protection.reasonCode}${protection.activeEventTitle ? `: ${protection.activeEventTitle}` : ''})`
       );
     }
     prevLockRef.current = protection.isLocked;
-  }, [anyBotRunning, appendRiskLog, dailyRealizedPnl, language, protection, showToast]);
+  }, [anyBotRunning, appendRiskLog, config.symbol, dailyRealizedPnl, language, protection, showToast]);
 
   // Mark-to-market update & TP hit evaluation strictly for DEMO simulated positions only
   // (Exness Real/Trial positions are reconciled directly from Exness server snapshots)
@@ -1401,8 +1424,18 @@ export default function App() {
     let balanceDelta = 0;
     let changed = false;
 
+    const markNow = Date.now();
     for (const pos of demoOpenPositions) {
+      // Freeze floating PnL & prevent impossible TP/SL fills when that instrument's market is closed
+      if (!getMarketSessionStatus(pos.symbol, markNow).isOpen) {
+        nextDemoOpen.push(pos);
+        continue;
+      }
       const q = quotes[pos.symbol];
+      if (q?.marketOpen === false) {
+        nextDemoOpen.push(pos);
+        continue;
+      }
       const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
       const pnl = calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
       const hitSl =
@@ -1589,7 +1622,9 @@ export default function App() {
       }
 
       const botCfg = bot.config;
+      if (!getMarketSessionStatus(botCfg.symbol, now).isOpen) continue;
       const q = quotes[botCfg.symbol];
+      if (q?.marketOpen === false) continue;
       const botMeta = getSymbolMeta(botCfg.symbol, q?.mid);
       const symMid =
         q?.mid ??
@@ -2215,12 +2250,21 @@ export default function App() {
       draftExecutionMode === 'exness_bridge' && targetAcc
         ? `Exness #${targetAcc.accountLogin}`
         : 'Demo';
+    const mktStatus = getMarketSessionStatus(config.symbol, Date.now());
+    if (!mktStatus.isOpen) {
+      const reopen = formatTimeUntilOpen(mktStatus.nextOpenAtMs, Date.now(), language);
+      showToast(
+        language === 'id'
+          ? `Bot ${config.symbol} standby: ${mktStatus.labelId}${reopen ? ` (${reopen})` : ''}. Bot otomatis berjalan saat pasar buka.`
+          : `${config.symbol} bot on standby: ${mktStatus.labelEn}${reopen ? ` (${reopen})` : ''}. Auto-resumes when market opens.`
+      );
+    }
     void appendRiskLog(
       'BOT_START',
       'INFO',
       config.botType === 'CUSTOM'
-        ? `Custom Bot [${accLabel}] started on ${config.symbol} (${formatCustomRuleSummary(config.customRule || DEFAULT_CUSTOM_RULE)}, ${config.baseVolumeLot} lot)`
-        : `Grid Bot [${accLabel}] started on ${config.symbol} (${config.direction}, ${config.baseVolumeLot} lot / ${config.gridLevels} levels)`
+        ? `Custom Bot [${accLabel}] started on ${config.symbol} (${formatCustomRuleSummary(config.customRule || DEFAULT_CUSTOM_RULE)}, ${config.baseVolumeLot} lot)${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
+        : `Grid Bot [${accLabel}] started on ${config.symbol} (${config.direction}, ${config.baseVolumeLot} lot / ${config.gridLevels} levels)${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
     );
   };
 
@@ -2348,6 +2392,16 @@ export default function App() {
   const handleClosePosition = async (posId: string) => {
     const demoTarget = demoOpenPositions.find((p) => p.id === posId);
     if (demoTarget) {
+      const mktStatus = getMarketSessionStatus(demoTarget.symbol, Date.now());
+      if (!mktStatus.isOpen) {
+        const reopen = formatTimeUntilOpen(mktStatus.nextOpenAtMs, Date.now(), language);
+        showToast(
+          language === 'id'
+            ? `Pasar ${demoTarget.symbol} sedang tutup (${mktStatus.labelId}${reopen ? ` · ${reopen}` : ''}). Posisi tidak dapat ditutup hingga pasar buka.`
+            : `${demoTarget.symbol} market is closed (${mktStatus.labelEn}${reopen ? ` · ${reopen}` : ''}). Position cannot be closed until market reopens.`
+        );
+        return;
+      }
       const q = quotes[demoTarget.symbol];
       const mark = q ? (demoTarget.side === 'BUY' ? q.bid : q.ask) : demoTarget.currentPrice;
       const pnl = calculatePositionPnl(
@@ -2399,6 +2453,7 @@ export default function App() {
         body: JSON.stringify({
           sessionKey: resolveAccountSessionKey(targetAccount),
           positionId: brokerPosId,
+          symbol: brokerTarget.symbol,
         }),
       });
       const data = await safeParseJson<{ closed?: boolean; error?: string }>(res);
@@ -2458,9 +2513,12 @@ export default function App() {
         void deleteActiveBotFromCloud(b.id);
       }
     }
-    if (demoToClose.length > 0) {
+    const killNow = Date.now();
+    const demoClosable = demoToClose.filter((pos) => getMarketSessionStatus(pos.symbol, killNow).isOpen);
+    const demoHeldClosed = demoToClose.filter((pos) => !getMarketSessionStatus(pos.symbol, killNow).isOpen);
+    if (demoClosable.length > 0) {
       let totalPnl = 0;
-      const closed: ClosedTrade[] = demoToClose.map((pos) => {
+      const closed: ClosedTrade[] = demoClosable.map((pos) => {
         const q = quotes[pos.symbol];
         const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
         const pnl = calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
@@ -2475,19 +2533,19 @@ export default function App() {
           pnl,
           gridLevel: pos.gridLevel,
           openedAt: pos.openedAt,
-          closedAt: Date.now(),
+          closedAt: killNow,
           reason: 'KILL_SWITCH',
           botId: pos.botId,
           mode: 'demo',
         };
       });
       const nextBalance = Number((demoBalance + totalPnl).toFixed(2));
-      setOpenPositions([]);
+      setOpenPositions(demoHeldClosed);
       setClosedTrades((c) => [...closed, ...c]);
       setDemoBalance(nextBalance);
       notifyClosedOrders(closed);
       if (user) {
-        for (const pos of demoToClose) {
+        for (const pos of demoClosable) {
           void deleteOpenPositionFromCloud(pos.id);
         }
         for (const tr of closed) {
@@ -2496,9 +2554,11 @@ export default function App() {
         syncUserProfile({ demoBalance: nextBalance });
       }
     }
-    if (brokerToClose.length > 0) {
+    const brokerClosable = brokerToClose.filter((pos) => getMarketSessionStatus(pos.symbol, killNow).isOpen);
+    const brokerHeldClosedCount = brokerToClose.length - brokerClosable.length;
+    if (brokerClosable.length > 0) {
       void Promise.all(
-        brokerToClose.map((pos) => {
+        brokerClosable.map((pos) => {
           const targetAcc = resolveBrokerAccount(pos.brokerAccountId || pos.accountLogin);
           return fetch('/api/exness/close', {
             method: 'POST',
@@ -2506,6 +2566,7 @@ export default function App() {
             body: JSON.stringify({
               sessionKey: resolveAccountSessionKey(targetAcc),
               positionId: pos.brokerPositionId || pos.id.replace(/^broker-/, ''),
+              symbol: pos.symbol,
             }),
           }).catch(() => null);
         })
@@ -2525,8 +2586,22 @@ export default function App() {
         });
       }
     }
-    void appendRiskLog('BOT_STOP', 'CRITICAL', 'Emergency Kill-Switch activated: all positions flattened.');
-    showToast('Kill-Switch executed');
+    const totalHeldClosed = demoHeldClosed.length + brokerHeldClosedCount;
+    if (totalHeldClosed > 0) {
+      void appendRiskLog(
+        'BOT_STOP',
+        'CRITICAL',
+        `Kill-Switch activated: all bots stopped; ${totalHeldClosed} position(s) remain open because their market is closed.`
+      );
+      showToast(
+        language === 'id'
+          ? `Kill-Switch aktif: semua bot berhenti. ${totalHeldClosed} posisi tetap terbuka karena pasar sedang tutup.`
+          : `Kill-Switch executed: all bots stopped. ${totalHeldClosed} position(s) kept open while market is closed.`
+      );
+    } else {
+      void appendRiskLog('BOT_STOP', 'CRITICAL', 'Emergency Kill-Switch activated: all positions flattened.');
+      showToast('Kill-Switch executed');
+    }
   };
 
   const handleSignIn = async () => {

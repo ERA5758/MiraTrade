@@ -105,6 +105,9 @@ export interface MarketQuote {
   change24hPct: number;
   timestamp: number;
   source: 'binance_live' | 'fx_live' | 'precision_sim';
+  marketOpen?: boolean;
+  marketStatus?: 'OPEN' | 'OPEN_24_7' | 'WEEKEND' | 'DAILY_BREAK' | 'AFTER_HOURS';
+  nextOpenAtMs?: number | null;
 }
 
 export interface NewsEvent {
@@ -125,6 +128,7 @@ export interface ProtectionStatus {
     | 'HIGH_IMPACT_NEWS'
     | 'MEDIUM_IMPACT_NEWS'
     | 'NO_TRADING_WINDOW'
+    | 'MARKET_CLOSED'
     | 'SPREAD_SPIKE'
     | 'DAILY_DRAWDOWN_LIMIT'
     | 'DAILY_PROFIT_TARGET'
