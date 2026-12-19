@@ -813,6 +813,7 @@ function mapReferralDoc(
   const status: ReferralVerificationRecord['status'] =
     statusRaw === 'APPROVED' || statusRaw === 'REJECTED' ? statusRaw : 'PENDING_ADMIN';
   return {
+    docId,
     ownerId: String(d.ownerId || docId),
     userDisplayName: String(d.userDisplayName || 'Trader'),
     userEmail: String(d.userEmail || ''),
@@ -833,23 +834,37 @@ function mapReferralDoc(
   };
 }
 
+export function buildReferralDocId(
+  uid: string,
+  accountLogin?: string,
+  isAdditionalAccount = false
+): string {
+  const cleanDigits = String(accountLogin || '').trim().replace(/\D/g, '').slice(0, 32);
+  if (isAdditionalAccount && cleanDigits.length >= 1 && cleanDigits !== '0') {
+    return `${sanitizeId(uid)}_acc_${cleanDigits}`.slice(0, 128);
+  }
+  return sanitizeId(uid);
+}
+
 export async function submitReferralVerificationRequest(input: {
   exnessEmail: string;
   accountLogin: string;
   serverName: string;
   partnerNote?: string;
-}): Promise<void> {
+  isAdditionalAccount?: boolean;
+}): Promise<string | undefined> {
   const currentUser = auth.currentUser;
-  if (!currentUser?.uid || !currentUser.emailVerified) return;
+  if (!currentUser?.uid || !currentUser.emailVerified) return undefined;
   const uid = currentUser.uid;
-  const path = `referralVerifications/${uid}`;
-  const ref = doc(db, 'referralVerifications', uid);
 
   const cleanDigits = String(input.accountLogin || '')
     .trim()
     .replace(/\D/g, '')
     .slice(0, 32);
   const safeAccountLogin = cleanDigits.length >= 1 ? cleanDigits : '0';
+  const docId = buildReferralDocId(uid, safeAccountLogin, Boolean(input.isAdditionalAccount));
+  const path = `referralVerifications/${docId}`;
+  const ref = doc(db, 'referralVerifications', docId);
   const cleanExnessEmail = String(input.exnessEmail || currentUser.email || '')
     .trim()
     .toLowerCase()
@@ -906,8 +921,10 @@ export async function submitReferralVerificationRequest(input: {
         updatedAt: serverTimestamp(),
       });
     }
+    return docId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+    return undefined;
   }
 }
 
@@ -944,6 +961,30 @@ export function subscribeMyReferralVerification(
   );
 }
 
+export function subscribeMyReferralVerifications(
+  uid: string,
+  onData: (records: ReferralVerificationRecord[]) => void
+): () => void {
+  const path = 'referralVerifications';
+  const q = query(
+    collection(db, 'referralVerifications'),
+    where('ownerId', '==', uid),
+    limit(20)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) =>
+        mapReferralDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
 export function subscribeAllReferralVerifications(
   onData: (records: ReferralVerificationRecord[]) => void
 ): () => void {
@@ -951,7 +992,7 @@ export function subscribeAllReferralVerifications(
   const q = query(
     collection(db, 'referralVerifications'),
     orderBy('updatedAt', 'desc'),
-    limit(50)
+    limit(100)
   );
   return onSnapshot(
     q,
@@ -968,6 +1009,7 @@ export function subscribeAllReferralVerifications(
 }
 
 export async function reviewReferralVerificationAsAdmin(input: {
+  docId?: string;
   targetUserId: string;
   decision: 'APPROVED' | 'REJECTED' | 'PENDING_ADMIN';
   partnershipMatched: boolean;
@@ -984,10 +1026,10 @@ export async function reviewReferralVerificationAsAdmin(input: {
   ) {
     throw new Error('Admin privileges required');
   }
-  const safeUid = sanitizeId(input.targetUserId);
-  const path = `referralVerifications/${safeUid}`;
+  const safeDocId = sanitizeId(input.docId || input.targetUserId);
+  const path = `referralVerifications/${safeDocId}`;
   try {
-    await updateDoc(doc(db, 'referralVerifications', safeUid), {
+    await updateDoc(doc(db, 'referralVerifications', safeDocId), {
       status: input.decision,
       verificationMethod: 'ADMIN_MANUAL',
       partnershipMatched: Boolean(input.partnershipMatched),

@@ -832,9 +832,9 @@
       "schema": { "$ref": "#/entities/SubscriptionInvoice" },
       "description": "Fintar.id subscription payment invoices and receipts per user."
     },
-    "/referralVerifications/{userId}": {
+    "/referralVerifications/{verificationId}": {
       "schema": { "$ref": "#/entities/ReferralVerification" },
-      "description": "Exness partner referral & minimum $100 deposit verification requests and admin approvals."
+      "description": "Exness partner referral & deposit verification requests and admin approvals (primary {uid} and additional accounts {uid}_acc_{accountLogin})."
     }
   }
 }

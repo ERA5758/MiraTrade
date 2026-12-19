@@ -366,13 +366,21 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
-    match /referralVerifications/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(userId)
-        && isOwner(userId)
-        && parentUserExists(userId)
-        && isValidReferralVerification(incoming(), userId)
+    function isOwnReferralDocId(docId, userId) {
+      return docId == userId
+        || (docId.size() > userId.size() + 5
+          && docId[0:userId.size() + 5] == userId + '_acc_');
+    }
+
+    match /referralVerifications/{docId} {
+      allow get: if isValidId(docId) && (isAdmin() || (isVerified() && isOwnReferralDocId(docId, request.auth.uid)));
+      allow list: if isAdmin() || (isVerified() && existing().ownerId == request.auth.uid);
+      allow create: if isValidId(docId)
+        && isVerified()
+        && isOwnReferralDocId(docId, request.auth.uid)
+        && isOwner(incoming().ownerId)
+        && parentUserExists(request.auth.uid)
+        && isValidReferralVerification(incoming(), request.auth.uid)
         && incoming().createdAt == request.time
         && incoming().status == 'PENDING_ADMIN'
         && incoming().verificationMethod == 'NONE'
@@ -381,7 +389,7 @@ service cloud.firestore {
         && incoming().verifiedBalanceUsd == 0
         && incoming().reviewedByEmail == ''
         && incoming().reviewedAtMs == 0;
-      allow update: if isValidId(userId) && (
+      allow update: if isValidId(docId) && (
         (isAdmin()
           && isValidReferralVerification(incoming(), existing().ownerId)
           && incoming().ownerId == existing().ownerId
@@ -395,9 +403,10 @@ service cloud.firestore {
             'reviewedAtMs', 'updatedAt'
           ])
         ) ||
-        (isOwner(userId)
+        (isOwner(existing().ownerId)
+          && isOwnReferralDocId(docId, request.auth.uid)
           && existing().status in ['PENDING_ADMIN', 'REJECTED']
-          && isValidReferralVerification(incoming(), userId)
+          && isValidReferralVerification(incoming(), existing().ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().status == 'PENDING_ADMIN'

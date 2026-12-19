@@ -243,13 +243,14 @@ interface FirestoreReferralDoc {
   requestedAtMs: number;
 }
 
-async function fetchCallerReferralVerificationDoc(
-  caller: VerifiedFirebaseUser
+async function fetchCallerReferralVerificationDocById(
+  caller: VerifiedFirebaseUser,
+  docId: string
 ): Promise<FirestoreReferralDoc | null> {
   const { projectId, firestoreDatabaseId } = getFirebaseConfig();
-  if (!projectId || !firestoreDatabaseId) return null;
+  if (!projectId || !firestoreDatabaseId || !docId) return null;
 
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/referralVerifications/${encodeURIComponent(caller.uid)}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/referralVerifications/${encodeURIComponent(docId)}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
@@ -298,6 +299,12 @@ async function fetchCallerReferralVerificationDoc(
   }
 }
 
+async function fetchCallerReferralVerificationDoc(
+  caller: VerifiedFirebaseUser
+): Promise<FirestoreReferralDoc | null> {
+  return fetchCallerReferralVerificationDocById(caller, caller.uid);
+}
+
 interface PartnerJwtCache {
   token: string;
   obtainedAtMs: number;
@@ -314,6 +321,82 @@ interface ReferralVerifiedCacheEntry {
   verifiedAtMs: number;
 }
 const referralVerifiedCache = new Map<string, ReferralVerifiedCacheEntry>();
+
+function getReferralCacheKey(uid: string, accountLogin?: string): string {
+  const cleanLogin = String(accountLogin || '').trim().replace(/^#/, '');
+  return `${uid}:${cleanLogin || 'primary'}`;
+}
+
+async function resolveAccountVerificationPolicy(
+  caller: VerifiedFirebaseUser,
+  rawAccountId: string,
+  requestedAdditional = false
+): Promise<{
+  cleanAccountId: string;
+  isAdditionalAccount: boolean;
+  primaryDoc: FirestoreReferralDoc | null;
+  perAccountDoc: FirestoreReferralDoc | null;
+  isManualApprovedAccount: boolean;
+}> {
+  const cleanAccountId = String(rawAccountId || '').trim().replace(/^#/, '');
+  const hasValidLogin = /^[1-9][0-9]*$/.test(cleanAccountId);
+  const perAccountDocId = hasValidLogin ? `${caller.uid}_acc_${cleanAccountId}` : '';
+
+  const [primaryDoc, perAccountDoc] = await Promise.all([
+    fetchCallerReferralVerificationDocById(caller, caller.uid),
+    perAccountDocId
+      ? fetchCallerReferralVerificationDocById(caller, perAccountDocId)
+      : Promise.resolve(null),
+  ]);
+
+  const primaryKnownLogin =
+    primaryDoc?.accountLogin && /^[1-9][0-9]*$/.test(primaryDoc.accountLogin)
+      ? primaryDoc.accountLogin
+      : '';
+
+  let hasOtherActiveSession = false;
+  const sessionKeys = exnessSessionKeysByUid.get(caller.uid);
+  if (sessionKeys && sessionKeys.size > 0) {
+    for (const k of sessionKeys) {
+      const s = exnessSessions.get(k);
+      if (!s) continue;
+      const sLogin = getExnessSessionAccountId(s);
+      if (sLogin && cleanAccountId && sLogin !== cleanAccountId) {
+        hasOtherActiveSession = true;
+        break;
+      }
+    }
+  }
+
+  const isAdditionalAccount =
+    !caller.isAdmin &&
+    Boolean(
+      requestedAdditional ||
+        perAccountDoc ||
+        (primaryKnownLogin && hasValidLogin && primaryKnownLogin !== cleanAccountId) ||
+        hasOtherActiveSession
+    );
+
+  const isManualApprovedAccount = isAdditionalAccount
+    ? Boolean(
+        hasValidLogin &&
+          perAccountDoc?.status === 'APPROVED' &&
+          perAccountDoc.verificationMethod === 'ADMIN_MANUAL' &&
+          perAccountDoc.accountLogin === cleanAccountId
+      )
+    : Boolean(
+        primaryDoc?.status === 'APPROVED' &&
+          (!hasValidLogin || primaryDoc.accountLogin === cleanAccountId)
+      );
+
+  return {
+    cleanAccountId,
+    isAdditionalAccount,
+    primaryDoc,
+    perAccountDoc,
+    isManualApprovedAccount,
+  };
+}
 
 function isExnessPartnershipConfigured(): boolean {
   const staticToken = (process.env.EXNESS_PARTNER_TOKEN || '').trim();
@@ -408,6 +491,7 @@ export interface PartnerVerificationResult {
   clientUid: string;
   matchedAccounts: string[];
   partnerNote: string;
+  requiresAdminApproval?: boolean;
 }
 
 async function verifyExnessPartnerReferral(params: {
@@ -1744,6 +1828,7 @@ app.post('/api/exness/connect', async (req, res) => {
     apiKey,
     privateKey,
     gatewayUrl,
+    isAdditionalAccount: reqIsAdditionalAccount,
   } = req.body || {};
 
   const resolvedMethod: 'metaapi' | 'exness_api' =
@@ -1973,7 +2058,7 @@ app.post('/api/exness/connect', async (req, res) => {
           matchedAccounts: [cleanAccountId],
           partnerNote: 'Akses Admin terverifikasi: koneksi Exness tanpa syarat deposit minimal $100.',
         };
-        referralVerifiedCache.set(caller.uid, {
+        referralVerifiedCache.set(getReferralCacheKey(caller.uid, cleanAccountId), {
           uid: caller.uid,
           accountLogin: cleanAccountId,
           exnessEmail: cleanExnessEmail || caller.email,
@@ -1983,37 +2068,67 @@ app.post('/api/exness/connect', async (req, res) => {
           verifiedAtMs: Date.now(),
         });
       } else if (resolvedAccType === 'REAL' && caller) {
-        const firestoreDoc = await fetchCallerReferralVerificationDoc(caller);
-        const isManualApprovedAccount =
-          firestoreDoc?.status === 'APPROVED' && firestoreDoc.accountLogin === cleanAccountId;
+        const policy = await resolveAccountVerificationPolicy(
+          caller,
+          cleanAccountId,
+          Boolean(reqIsAdditionalAccount)
+        );
 
-        partnerVerification = await verifyExnessPartnerReferral({
-          exnessEmail: cleanExnessEmail,
-          accountLogin: cleanAccountId,
-          liveBalanceUsd: Math.max(balance, equity),
-        });
-        if (isManualApprovedAccount && !partnerVerification.autoVerified) {
+        if (policy.isAdditionalAccount) {
           partnerVerification = {
-            ...partnerVerification,
-            partnershipMatched: true,
-            ftdVerified: true,
-            balanceVerified: true,
-            autoVerified: true,
+            partnershipConfigured: isExnessPartnershipConfigured(),
+            partnershipMatched: policy.isManualApprovedAccount,
+            ftdVerified: policy.isManualApprovedAccount,
+            balanceVerified: policy.isManualApprovedAccount || Math.max(balance, equity) >= 100,
+            autoVerified: policy.isManualApprovedAccount,
+            requiresAdminApproval: !policy.isManualApprovedAccount,
             verifiedBalanceUsd: Math.max(balance, equity),
-            matchedAccounts: [cleanAccountId],
-            partnerNote: `Akun #${cleanAccountId} telah disetujui Admin.`,
+            clientUid: policy.perAccountDoc?.clientUid || '',
+            matchedAccounts: policy.isManualApprovedAccount ? [cleanAccountId] : [],
+            partnerNote: policy.isManualApprovedAccount
+              ? `Akun tambahan #${cleanAccountId} telah diverifikasi & disetujui manual oleh Admin.`
+              : 'Akun ke-2 dst wajib diverifikasi & disetujui manual oleh Admin sebelum dapat trading real.',
           };
-        }
-        if (partnerVerification.autoVerified) {
-          referralVerifiedCache.set(caller.uid, {
-            uid: caller.uid,
-            accountLogin: cleanAccountId,
+          if (policy.isManualApprovedAccount) {
+            referralVerifiedCache.set(getReferralCacheKey(caller.uid, cleanAccountId), {
+              uid: caller.uid,
+              accountLogin: cleanAccountId,
+              exnessEmail: cleanExnessEmail,
+              clientUid: policy.perAccountDoc?.clientUid || '',
+              method: 'ADMIN_MANUAL',
+              verifiedBalanceUsd: Math.max(balance, equity),
+              verifiedAtMs: Date.now(),
+            });
+          }
+        } else {
+          partnerVerification = await verifyExnessPartnerReferral({
             exnessEmail: cleanExnessEmail,
-            clientUid: partnerVerification.clientUid,
-            method: isManualApprovedAccount ? 'ADMIN_MANUAL' : 'PARTNERSHIP_API',
-            verifiedBalanceUsd: Math.max(balance, equity),
-            verifiedAtMs: Date.now(),
+            accountLogin: cleanAccountId,
+            liveBalanceUsd: Math.max(balance, equity),
           });
+          if (policy.isManualApprovedAccount && !partnerVerification.autoVerified) {
+            partnerVerification = {
+              ...partnerVerification,
+              partnershipMatched: true,
+              ftdVerified: true,
+              balanceVerified: true,
+              autoVerified: true,
+              verifiedBalanceUsd: Math.max(balance, equity),
+              matchedAccounts: [cleanAccountId],
+              partnerNote: `Akun #${cleanAccountId} telah disetujui Admin.`,
+            };
+          }
+          if (partnerVerification.autoVerified) {
+            referralVerifiedCache.set(getReferralCacheKey(caller.uid, cleanAccountId), {
+              uid: caller.uid,
+              accountLogin: cleanAccountId,
+              exnessEmail: cleanExnessEmail,
+              clientUid: partnerVerification.clientUid,
+              method: policy.isManualApprovedAccount ? 'ADMIN_MANUAL' : 'PARTNERSHIP_API',
+              verifiedBalanceUsd: Math.max(balance, equity),
+              verifiedAtMs: Date.now(),
+            });
+          }
         }
       }
 
@@ -2218,7 +2333,7 @@ app.post('/api/exness/connect', async (req, res) => {
         matchedAccounts: [cleanAccountId],
         partnerNote: 'Akses Admin terverifikasi: koneksi Exness API tanpa syarat deposit minimal $100.',
       };
-      referralVerifiedCache.set(caller.uid, {
+      referralVerifiedCache.set(getReferralCacheKey(caller.uid, cleanAccountId), {
         uid: caller.uid,
         accountLogin: cleanAccountId,
         exnessEmail: cleanExnessEmail || caller.email,
@@ -2228,37 +2343,67 @@ app.post('/api/exness/connect', async (req, res) => {
         verifiedAtMs: Date.now(),
       });
     } else if (resolvedAccountType === 'REAL' && caller) {
-      const firestoreDoc = await fetchCallerReferralVerificationDoc(caller);
-      const isManualApprovedAccount =
-        firestoreDoc?.status === 'APPROVED' && firestoreDoc.accountLogin === cleanAccountId;
+      const policy = await resolveAccountVerificationPolicy(
+        caller,
+        cleanAccountId,
+        Boolean(reqIsAdditionalAccount)
+      );
 
-      partnerVerification = await verifyExnessPartnerReferral({
-        exnessEmail: cleanExnessEmail,
-        accountLogin: cleanAccountId,
-        liveBalanceUsd: Math.max(balance, equity),
-      });
-      if (isManualApprovedAccount && !partnerVerification.autoVerified) {
+      if (policy.isAdditionalAccount) {
         partnerVerification = {
-          ...partnerVerification,
-          partnershipMatched: true,
-          ftdVerified: true,
-          balanceVerified: true,
-          autoVerified: true,
+          partnershipConfigured: isExnessPartnershipConfigured(),
+          partnershipMatched: policy.isManualApprovedAccount,
+          ftdVerified: policy.isManualApprovedAccount,
+          balanceVerified: policy.isManualApprovedAccount || Math.max(balance, equity) >= 100,
+          autoVerified: policy.isManualApprovedAccount,
+          requiresAdminApproval: !policy.isManualApprovedAccount,
           verifiedBalanceUsd: Math.max(balance, equity),
-          matchedAccounts: [cleanAccountId],
-          partnerNote: `Akun #${cleanAccountId} telah disetujui Admin.`,
+          clientUid: policy.perAccountDoc?.clientUid || '',
+          matchedAccounts: policy.isManualApprovedAccount ? [cleanAccountId] : [],
+          partnerNote: policy.isManualApprovedAccount
+            ? `Akun tambahan #${cleanAccountId} telah diverifikasi & disetujui manual oleh Admin.`
+            : 'Akun ke-2 dst wajib diverifikasi & disetujui manual oleh Admin sebelum dapat trading real.',
         };
-      }
-      if (partnerVerification.autoVerified) {
-        referralVerifiedCache.set(caller.uid, {
-          uid: caller.uid,
-          accountLogin: cleanAccountId,
+        if (policy.isManualApprovedAccount) {
+          referralVerifiedCache.set(getReferralCacheKey(caller.uid, cleanAccountId), {
+            uid: caller.uid,
+            accountLogin: cleanAccountId,
+            exnessEmail: cleanExnessEmail,
+            clientUid: policy.perAccountDoc?.clientUid || '',
+            method: 'ADMIN_MANUAL',
+            verifiedBalanceUsd: Math.max(balance, equity),
+            verifiedAtMs: Date.now(),
+          });
+        }
+      } else {
+        partnerVerification = await verifyExnessPartnerReferral({
           exnessEmail: cleanExnessEmail,
-          clientUid: partnerVerification.clientUid,
-          method: isManualApprovedAccount ? 'ADMIN_MANUAL' : 'PARTNERSHIP_API',
-          verifiedBalanceUsd: Math.max(balance, equity),
-          verifiedAtMs: Date.now(),
+          accountLogin: cleanAccountId,
+          liveBalanceUsd: Math.max(balance, equity),
         });
+        if (policy.isManualApprovedAccount && !partnerVerification.autoVerified) {
+          partnerVerification = {
+            ...partnerVerification,
+            partnershipMatched: true,
+            ftdVerified: true,
+            balanceVerified: true,
+            autoVerified: true,
+            verifiedBalanceUsd: Math.max(balance, equity),
+            matchedAccounts: [cleanAccountId],
+            partnerNote: `Akun #${cleanAccountId} telah disetujui Admin.`,
+          };
+        }
+        if (partnerVerification.autoVerified) {
+          referralVerifiedCache.set(getReferralCacheKey(caller.uid, cleanAccountId), {
+            uid: caller.uid,
+            accountLogin: cleanAccountId,
+            exnessEmail: cleanExnessEmail,
+            clientUid: partnerVerification.clientUid,
+            method: policy.isManualApprovedAccount ? 'ADMIN_MANUAL' : 'PARTNERSHIP_API',
+            verifiedBalanceUsd: Math.max(balance, equity),
+            verifiedAtMs: Date.now(),
+          });
+        }
       }
     }
 
@@ -2479,48 +2624,86 @@ app.post('/api/exness/order', async (req, res) => {
     });
   }
 
-  // Server-side Option 3 enforcement for REAL accounts: Admin bypass OR Partnership API / Admin-approved referral + $100+ balance
+  // Server-side enforcement for REAL accounts:
+  // - Admin bypasses
+  // - 1st account: Admin-approved OR Partnership API + $100+ balance
+  // - 2nd+ additional account: strictly requires manual Admin approval for that specific accountLogin
   if (session.accountType === 'REAL') {
     const caller = await verifyFirebaseCaller(req);
     const uid = caller?.uid || session.uid || '';
+    const sessionAccountLogin =
+      session.method === 'metaapi' ? session.accountLogin : session.accountId;
+    const cacheKey = uid ? getReferralCacheKey(uid, sessionAccountLogin) : '';
     const liveBalance = Math.max(session.lastBalance, session.lastEquity);
     let realAuthorized = Boolean(caller?.isAdmin || session.isAdmin);
-
-    if (!realAuthorized && uid && referralVerifiedCache.has(uid)) {
-      const cached = referralVerifiedCache.get(uid)!;
-      if (cached.method === 'ADMIN_MANUAL' || liveBalance >= 100) {
-        realAuthorized = true;
-      }
-    }
+    let blockedAsAdditional = false;
 
     if (!realAuthorized && caller) {
-      const docData = await fetchCallerReferralVerificationDoc(caller);
-      if (docData?.status === 'APPROVED') {
-        referralVerifiedCache.set(caller.uid, {
-          uid: caller.uid,
-          accountLogin:
-            session.method === 'metaapi' ? session.accountLogin : session.accountId,
-          exnessEmail: session.exnessEmail || caller.email,
-          clientUid: docData.clientUid,
-          method: 'ADMIN_MANUAL',
-          verifiedBalanceUsd: Math.max(liveBalance, docData.verifiedBalanceUsd),
-          verifiedAtMs: Date.now(),
-        });
+      const policy = await resolveAccountVerificationPolicy(caller, sessionAccountLogin, false);
+      if (policy.isAdditionalAccount) {
+        if (policy.isManualApprovedAccount) {
+          referralVerifiedCache.set(cacheKey, {
+            uid: caller.uid,
+            accountLogin: sessionAccountLogin,
+            exnessEmail: session.exnessEmail || caller.email,
+            clientUid: policy.perAccountDoc?.clientUid || '',
+            method: 'ADMIN_MANUAL',
+            verifiedBalanceUsd: Math.max(
+              liveBalance,
+              policy.perAccountDoc?.verifiedBalanceUsd ?? 0
+            ),
+            verifiedAtMs: Date.now(),
+          });
+          realAuthorized = true;
+        } else {
+          blockedAsAdditional = true;
+        }
+      } else {
+        if (cacheKey && referralVerifiedCache.has(cacheKey)) {
+          const cached = referralVerifiedCache.get(cacheKey)!;
+          if (
+            cached.accountLogin === sessionAccountLogin &&
+            (cached.method === 'ADMIN_MANUAL' || liveBalance >= 100)
+          ) {
+            realAuthorized = true;
+          }
+        }
+
+        if (!realAuthorized && policy.isManualApprovedAccount) {
+          referralVerifiedCache.set(cacheKey, {
+            uid: caller.uid,
+            accountLogin: sessionAccountLogin,
+            exnessEmail: session.exnessEmail || caller.email,
+            clientUid: policy.primaryDoc?.clientUid || '',
+            method: 'ADMIN_MANUAL',
+            verifiedBalanceUsd: Math.max(
+              liveBalance,
+              policy.primaryDoc?.verifiedBalanceUsd ?? 0
+            ),
+            verifiedAtMs: Date.now(),
+          });
+          realAuthorized = true;
+        }
+      }
+    } else if (!realAuthorized && cacheKey && referralVerifiedCache.has(cacheKey)) {
+      const cached = referralVerifiedCache.get(cacheKey)!;
+      if (
+        cached.accountLogin === sessionAccountLogin &&
+        (cached.method === 'ADMIN_MANUAL' || liveBalance >= 100)
+      ) {
         realAuthorized = true;
       }
     }
 
-    if (!realAuthorized) {
-      const sessionAccountLogin =
-        session.method === 'metaapi' ? session.accountLogin : session.accountId;
+    if (!realAuthorized && !blockedAsAdditional) {
       const partnerCheck = await verifyExnessPartnerReferral({
         exnessEmail: session.exnessEmail || caller?.email,
         accountLogin: sessionAccountLogin,
         liveBalanceUsd: liveBalance,
       });
       if (partnerCheck.autoVerified) {
-        if (uid) {
-          referralVerifiedCache.set(uid, {
+        if (cacheKey) {
+          referralVerifiedCache.set(cacheKey, {
             uid,
             accountLogin: sessionAccountLogin,
             exnessEmail: session.exnessEmail || caller?.email || '',
@@ -2537,9 +2720,12 @@ app.post('/api/exness/order', async (req, res) => {
     if (!realAuthorized) {
       return res.status(403).json({
         executed: false,
-        blockedBy: 'REFERRAL_VERIFICATION_REQUIRED',
-        error:
-          'Trade Real diblokir: Akun Exness Anda belum terverifikasi referral & deposit minimal $100 (via API Partnership atau persetujuan Admin).',
+        blockedBy: blockedAsAdditional
+          ? 'ADDITIONAL_ACCOUNT_ADMIN_APPROVAL_REQUIRED'
+          : 'REFERRAL_VERIFICATION_REQUIRED',
+        error: blockedAsAdditional
+          ? 'Trade Real diblokir: Akun tambahan ke-2 dst wajib diverifikasi & disetujui manual oleh Admin.'
+          : 'Trade Real diblokir: Akun Exness Anda belum terverifikasi referral & deposit minimal $100 (via API Partnership atau persetujuan Admin).',
       });
     }
   }
@@ -2892,12 +3078,10 @@ app.post('/api/exness/restore', async (req, res) => {
     masterToken !== 'MY_METAAPI_MASTER_TOKEN'
   ) {
     try {
-      const firestoreDoc = await fetchCallerReferralVerificationDoc(caller);
-      const isApprovedForAccount =
-        firestoreDoc?.status === 'APPROVED' && firestoreDoc.accountLogin === cleanAccountId;
-      let isAuthorizedReattach = Boolean(caller.isAdmin || isApprovedForAccount);
+      const policy = await resolveAccountVerificationPolicy(caller, cleanAccountId, false);
+      let isAuthorizedReattach = Boolean(caller.isAdmin || policy.isManualApprovedAccount);
 
-      if (!isAuthorizedReattach) {
+      if (!isAuthorizedReattach && !policy.isAdditionalAccount) {
         const partnerCheck = await verifyExnessPartnerReferral({
           exnessEmail: caller.email,
           accountLogin: cleanAccountId,
@@ -3003,7 +3187,7 @@ app.post('/api/exness/restore', async (req, res) => {
                 leverage: info.leverage ? `1:${info.leverage}` : '1:200',
                 currency: info.currency || 'USD',
                 realTradeAllowed: Boolean(
-                  caller.isAdmin || isApprovedForAccount || resolvedAccType === 'TRIAL'
+                  caller.isAdmin || policy.isManualApprovedAccount || resolvedAccType === 'TRIAL'
                 ),
               });
             }
@@ -3336,6 +3520,7 @@ app.post('/api/exness/verify-referral', async (req, res) => {
 
   const exnessEmail = String(req.body?.exnessEmail || caller.email || '').trim().toLowerCase();
   const accountLogin = String(req.body?.accountLogin || '').trim().replace(/^#/, '');
+  const reqIsAdditional = Boolean(req.body?.isAdditionalAccount);
   const sessionKey = String(req.body?.sessionKey || '').trim();
   const activeSession = sessionKey ? exnessSessions.get(sessionKey) : undefined;
 
@@ -3344,7 +3529,7 @@ app.post('/api/exness/verify-referral', async (req, res) => {
     : undefined;
 
   if (caller.isAdmin) {
-    referralVerifiedCache.set(caller.uid, {
+    referralVerifiedCache.set(getReferralCacheKey(caller.uid, accountLogin), {
       uid: caller.uid,
       accountLogin,
       exnessEmail: exnessEmail || caller.email,
@@ -3374,17 +3559,82 @@ app.post('/api/exness/verify-referral', async (req, res) => {
     });
   }
 
-  const [partnerResult, firestoreDoc] = await Promise.all([
-    verifyExnessPartnerReferral({
-      exnessEmail,
-      accountLogin,
-      liveBalanceUsd,
-    }),
-    fetchCallerReferralVerificationDoc(caller),
-  ]);
+  const policy = await resolveAccountVerificationPolicy(caller, accountLogin, reqIsAdditional);
+
+  if (policy.isAdditionalAccount) {
+    const perDoc = policy.perAccountDoc;
+    if (policy.isManualApprovedAccount && perDoc) {
+      referralVerifiedCache.set(getReferralCacheKey(caller.uid, accountLogin), {
+        uid: caller.uid,
+        accountLogin,
+        exnessEmail: exnessEmail || perDoc.exnessEmail,
+        clientUid: perDoc.clientUid || '',
+        method: 'ADMIN_MANUAL',
+        verifiedBalanceUsd: Math.max(liveBalanceUsd ?? 0, perDoc.verifiedBalanceUsd),
+        verifiedAtMs: Date.now(),
+      });
+
+      return res.json({
+        status: 'APPROVED',
+        verificationMethod: 'ADMIN_MANUAL',
+        realTradeAllowed: true,
+        requiresAdminApproval: false,
+        isAdmin: false,
+        partnershipConfigured: isExnessPartnershipConfigured(),
+        partnershipMatched: true,
+        ftdVerified: true,
+        balanceVerified: true,
+        verifiedBalanceUsd: Math.max(liveBalanceUsd ?? 0, perDoc.verifiedBalanceUsd),
+        clientUid: perDoc.clientUid || '',
+        matchedAccounts: accountLogin ? [accountLogin] : [],
+        partnerNote:
+          perDoc.partnerNote ||
+          `Akun tambahan #${accountLogin} telah diverifikasi & disetujui manual oleh Admin.`,
+        reviewedByEmail: perDoc.reviewedByEmail,
+        reviewedAtMs: perDoc.reviewedAtMs,
+        checkedAtMs: Date.now(),
+      });
+    }
+
+    const effectiveStatus =
+      perDoc?.status === 'REJECTED'
+        ? 'REJECTED'
+        : perDoc?.status === 'PENDING_ADMIN'
+          ? 'PENDING_ADMIN'
+          : 'UNVERIFIED';
+
+    return res.json({
+      status: effectiveStatus,
+      verificationMethod: perDoc?.verificationMethod || 'NONE',
+      realTradeAllowed: false,
+      requiresAdminApproval: true,
+      isAdmin: false,
+      partnershipConfigured: isExnessPartnershipConfigured(),
+      partnershipMatched: false,
+      ftdVerified: false,
+      balanceVerified: (liveBalanceUsd ?? 0) >= 100,
+      verifiedBalanceUsd: liveBalanceUsd ?? perDoc?.verifiedBalanceUsd ?? 0,
+      clientUid: perDoc?.clientUid || '',
+      matchedAccounts: [],
+      partnerNote:
+        effectiveStatus === 'REJECTED' && perDoc?.partnerNote
+          ? perDoc.partnerNote
+          : 'Akun ke-2 dst wajib diverifikasi & disetujui manual oleh Admin sebelum dapat trading real.',
+      reviewedByEmail: perDoc?.reviewedByEmail || '',
+      reviewedAtMs: perDoc?.reviewedAtMs || 0,
+      checkedAtMs: Date.now(),
+    });
+  }
+
+  const partnerResult = await verifyExnessPartnerReferral({
+    exnessEmail,
+    accountLogin,
+    liveBalanceUsd,
+  });
+  const firestoreDoc = policy.primaryDoc;
 
   if (partnerResult.autoVerified) {
-    referralVerifiedCache.set(caller.uid, {
+    referralVerifiedCache.set(getReferralCacheKey(caller.uid, accountLogin), {
       uid: caller.uid,
       accountLogin,
       exnessEmail,
@@ -3416,7 +3666,7 @@ app.post('/api/exness/verify-referral', async (req, res) => {
       ? 'Disetujui Admin: Referral Exness & deposit min. $100 terverifikasi.'
       : rawNote;
 
-    referralVerifiedCache.set(caller.uid, {
+    referralVerifiedCache.set(getReferralCacheKey(caller.uid, lockedLogin), {
       uid: caller.uid,
       accountLogin: lockedLogin,
       exnessEmail: exnessEmail || firestoreDoc.exnessEmail,

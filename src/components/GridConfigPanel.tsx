@@ -1350,7 +1350,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   accountBalance,
 }) => {
   const quota = PLAN_QUOTAS[planId];
-  const canAddMoreAccounts = brokerAccounts.length < quota.maxTraderAccounts;
+  const canAddMoreAccounts = 1 + brokerAccounts.length < quota.maxTraderAccounts;
   const runningBots = activeBots.filter((b) => b.running);
   const activeBotsUsed = runningBots.length;
   const botLimitReached = activeBotsUsed >= quota.maxActiveBots;

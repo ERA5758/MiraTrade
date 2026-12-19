@@ -48,7 +48,7 @@ import {
   saveSubscriptionInvoiceToCloud,
   submitReferralVerificationRequest,
   subscribeAllReferralVerifications,
-  subscribeMyReferralVerification,
+  subscribeMyReferralVerifications,
   upsertUserProfile,
 } from './services/firestoreService';
 import {
@@ -261,7 +261,15 @@ export default function App() {
   const [hasSelectedPlan, setHasSelectedPlan] = useState<boolean>(
     () => localStorage.getItem('aurum_selected_plan') === '1'
   );
-  const [referralRecord, setReferralRecord] = useState<ReferralVerificationRecord | null>(null);
+  const [referralRecords, setReferralRecords] = useState<ReferralVerificationRecord[]>([]);
+  const referralRecord = useMemo(() => {
+    if (!user) return null;
+    return (
+      referralRecords.find((r) => r.docId === user.uid) ||
+      referralRecords.find((r) => !String(r.docId || '').includes('_acc_')) ||
+      null
+    );
+  }, [referralRecords, user]);
   const [serverReferralCheck, setServerReferralCheck] =
     useState<ServerReferralCheckResponse | null>(null);
   const [referralChecking, setReferralChecking] = useState(false);
@@ -853,7 +861,7 @@ export default function App() {
         }
       } else {
         firebaseTokenRef.current = '';
-        setReferralRecord(null);
+        setReferralRecords([]);
         setServerReferralCheck(null);
         setReferralHydrated(false);
         setBrokerPositions([]);
@@ -871,9 +879,9 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !user) return;
     let cancelled = false;
-    const unsub = subscribeMyReferralVerification(user.uid, (record) => {
+    const unsub = subscribeMyReferralVerifications(user.uid, (records) => {
       if (!cancelled) {
-        setReferralRecord(record);
+        setReferralRecords(records);
         setReferralHydrated(true);
       }
     });
@@ -1262,11 +1270,73 @@ export default function App() {
   const isReferralVerified =
     isAdminUser || referralStatus === 'AUTO_VERIFIED' || referralStatus === 'APPROVED';
 
+  const getAccountVerificationRecord = useCallback(
+    (accountLogin?: string | null): ReferralVerificationRecord | null => {
+      if (!user) return null;
+      const cleanLogin = String(accountLogin || '').trim().replace(/^#/, '');
+      if (cleanLogin) {
+        const perAccDocId = `${user.uid}_acc_${cleanLogin}`;
+        const perAcc = referralRecords.find((r) => r.docId === perAccDocId);
+        if (perAcc) return perAcc;
+      }
+      return referralRecord;
+    },
+    [referralRecord, referralRecords, user]
+  );
+
+  const isAdditionalBrokerAccount = useCallback(
+    (accOrLogin?: BrokerProfile | string | null): boolean => {
+      if (!user || isAdminUser) return false;
+      const cleanLogin = String(
+        typeof accOrLogin === 'string' ? accOrLogin : accOrLogin?.accountLogin || ''
+      )
+        .trim()
+        .replace(/^#/, '');
+      if (!cleanLogin) return false;
+
+      if (referralRecords.some((r) => r.docId === `${user.uid}_acc_${cleanLogin}`)) {
+        return true;
+      }
+
+      const primaryLogin =
+        referralRecord?.accountLogin && /^[1-9][0-9]*$/.test(referralRecord.accountLogin)
+          ? referralRecord.accountLogin.trim().replace(/^#/, '')
+          : '';
+      if (primaryLogin && primaryLogin !== cleanLogin) {
+        return true;
+      }
+
+      if (
+        !primaryLogin &&
+        brokerAccounts.length > 0 &&
+        brokerAccounts[0]?.accountLogin &&
+        brokerAccounts[0].accountLogin !== cleanLogin
+      ) {
+        return true;
+      }
+
+      return false;
+    },
+    [brokerAccounts, isAdminUser, referralRecord, referralRecords, user]
+  );
+
   const isAccountUnlockedForReal = useCallback(
     (acc?: BrokerProfile | null): boolean => {
       if (!user) return false;
       if (isAdminUser) return true;
       if (acc?.accountType === 'TRIAL') return true;
+
+      const cleanLogin = String(acc?.accountLogin || '').trim().replace(/^#/, '');
+      if (isAdditionalBrokerAccount(acc)) {
+        if (!cleanLogin) return false;
+        const perAcc = referralRecords.find((r) => r.docId === `${user.uid}_acc_${cleanLogin}`);
+        return Boolean(
+          perAcc?.status === 'APPROVED' &&
+            perAcc.verificationMethod === 'ADMIN_MANUAL' &&
+            perAcc.accountLogin === cleanLogin
+        );
+      }
+
       if (acc?.partnerRegistered) return true;
       if (referralStatus === 'APPROVED') return true;
       if (referralStatus === 'AUTO_VERIFIED') {
@@ -1274,7 +1344,7 @@ export default function App() {
       }
       return false;
     },
-    [isAdminUser, referralStatus, user]
+    [isAdditionalBrokerAccount, isAdminUser, referralRecords, referralStatus, user]
   );
 
   const realTradeUnlocked = useMemo(
@@ -1839,8 +1909,8 @@ export default function App() {
   ]);
 
   const activeQuota = PLAN_QUOTAS[planId];
-  // Built-in Demo account is free and does not consume Exness trader account slots
-  const traderAccountsUsed = brokerAccounts.length;
+  // Built-in Demo account consumes 1 slot of trader account quota
+  const traderAccountsUsed = 1 + brokerAccounts.length;
   const activeBotsUsed = runningBots.length;
 
   const handleVerifyReferral = useCallback(
@@ -1856,6 +1926,7 @@ export default function App() {
         firebaseTokenRef.current = idToken;
         const cleanEmail = exnessEmailInput.trim().toLowerCase();
         const cleanLogin = accountLoginInput.trim().replace(/^#/, '');
+        const isAdditionalTarget = isAdditionalBrokerAccount(cleanLogin);
 
         const res = await fetch('/api/exness/verify-referral', {
           method: 'POST',
@@ -1866,16 +1937,20 @@ export default function App() {
           body: JSON.stringify({
             exnessEmail: cleanEmail,
             accountLogin: cleanLogin,
+            isAdditionalAccount: isAdditionalTarget,
             sessionKey: sessionKeyRef.current,
           }),
         });
 
         const data = await safeParseJson<ServerReferralCheckResponse & { error?: string }>(res);
-        if (data && res.ok) {
+        if (data && res.ok && !isAdditionalTarget) {
           setServerReferralCheck(data);
         }
 
-        if (data?.status === 'AUTO_VERIFIED' || data?.status === 'APPROVED') {
+        if (
+          data?.status === 'APPROVED' ||
+          (!isAdditionalTarget && data?.status === 'AUTO_VERIFIED')
+        ) {
           setBrokerAccounts((prev) => {
             if (prev.length === 0) return prev;
             const next = prev.map((acc) =>
@@ -1906,6 +1981,7 @@ export default function App() {
           exnessEmail: cleanEmail,
           accountLogin: cleanLogin,
           serverName: serverNameInput || brokerProfile.serverName || 'Exness-MT5Real10',
+          isAdditionalAccount: isAdditionalTarget,
           partnerNote: data?.partnerNote || '',
         });
 
@@ -1927,9 +2003,11 @@ export default function App() {
         });
 
         showToast(
-          data?.partnerNote
-            ? `${t(language, 'referralStatusPending')} — ${data.partnerNote}`
-            : t(language, 'referralStatusPending')
+          isAdditionalTarget
+            ? t(language, 'additionalAccountAdminNote')
+            : data?.partnerNote
+              ? `${t(language, 'referralStatusPending')} — ${data.partnerNote}`
+              : t(language, 'referralStatusPending')
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Verification error';
@@ -1939,7 +2017,15 @@ export default function App() {
         setReferralChecking(false);
       }
     },
-    [activeBrokerId, brokerProfile.serverName, language, saveNonSecretBrokerAccountsCache, showToast, user]
+    [
+      activeBrokerId,
+      brokerProfile.serverName,
+      isAdditionalBrokerAccount,
+      language,
+      saveNonSecretBrokerAccountsCache,
+      showToast,
+      user,
+    ]
   );
 
   const syncUserProfile = useCallback(
@@ -3085,6 +3171,7 @@ export default function App() {
         existingMatch?.sessionKey ||
         (cleanLogin ? `sess-${user?.uid || 'local'}-${cleanLogin}` : sessionKeyRef.current);
 
+      const isAdditionalConnect = isAdditionalBrokerAccount(cleanLogin);
       const payload =
         credentials.method === 'metaapi'
           ? {
@@ -3095,6 +3182,7 @@ export default function App() {
               mt5Password: credentials.mt5Password,
               serverName: profile.serverName,
               accountType: profile.accountType,
+              isAdditionalAccount: isAdditionalConnect,
             }
           : {
               sessionKey: targetSessionKey,
@@ -3104,6 +3192,7 @@ export default function App() {
               apiKey: credentials.apiKey,
               privateKey: credentials.privateKey,
               gatewayUrl: credentials.gatewayUrl,
+              isAdditionalAccount: isAdditionalConnect,
             };
 
       const res = await fetch('/api/exness/connect', {
@@ -3140,7 +3229,7 @@ export default function App() {
           }
         | undefined;
 
-      if (partnerVerification?.autoVerified) {
+      if (!isAdditionalConnect && partnerVerification?.autoVerified) {
         setServerReferralCheck({
           status: 'AUTO_VERIFIED',
           verificationMethod: 'PARTNERSHIP_API',
@@ -3161,11 +3250,22 @@ export default function App() {
         data.connectionMethod === 'exness_api' ? 'exness_api' : 'metaapi';
       const resolvedAccountType: 'REAL' | 'TRIAL' =
         data.accountType === 'TRIAL' ? 'TRIAL' : 'REAL';
-      const canActivateRealNow =
-        isAdminUser ||
-        resolvedAccountType === 'TRIAL' ||
-        referralRecord?.status === 'APPROVED' ||
-        Boolean(partnerVerification?.autoVerified);
+      const targetVerificationDoc = getAccountVerificationRecord(cleanLogin);
+      const isPerAccountManualApproved = Boolean(
+        isAdditionalConnect &&
+          targetVerificationDoc?.docId === `${user?.uid}_acc_${cleanLogin}` &&
+          targetVerificationDoc.status === 'APPROVED' &&
+          targetVerificationDoc.verificationMethod === 'ADMIN_MANUAL'
+      );
+      const canActivateRealNow = isAdditionalConnect
+        ? isAdminUser ||
+          resolvedAccountType === 'TRIAL' ||
+          isPerAccountManualApproved ||
+          Boolean(partnerVerification?.autoVerified)
+        : isAdminUser ||
+          resolvedAccountType === 'TRIAL' ||
+          referralRecord?.status === 'APPROVED' ||
+          Boolean(partnerVerification?.autoVerified);
 
       const resolvedAccountId =
         existingMatch?.id ||
@@ -3232,20 +3332,24 @@ export default function App() {
             localStorage.setItem(`miratrade_active_mode_${user.uid}`, 'demo');
           }
         }
-        if (referralRecord?.status !== 'REJECTED' && exnessEmailToVerify) {
+        if (targetVerificationDoc?.status !== 'REJECTED' && exnessEmailToVerify) {
           await submitReferralVerificationRequest({
             exnessEmail: exnessEmailToVerify,
             accountLogin: cleanLogin,
             serverName: nextProfile.serverName,
+            isAdditionalAccount: isAdditionalConnect,
             partnerNote:
               partnerVerification?.partnerNote ||
-              (nextBalance >= 100
-                ? `Saldo akun terdeteksi $${nextBalance.toFixed(2)}. Menunggu verifikasi referral Admin.`
-                : `Saldo terdeteksi $${nextBalance.toFixed(2)} (min. $100) — menunggu konfirmasi referral & deposit.`),
+              (isAdditionalConnect
+                ? `Pengajuan akun tambahan #${cleanLogin} (saldo $${nextBalance.toFixed(2)}). Wajib verifikasi & persetujuan manual Admin.`
+                : nextBalance >= 100
+                  ? `Saldo akun terdeteksi $${nextBalance.toFixed(2)}. Menunggu verifikasi referral Admin.`
+                  : `Saldo terdeteksi $${nextBalance.toFixed(2)} (min. $100) — menunggu konfirmasi referral & deposit.`),
           });
         }
-        const gateMsg =
-          nextBalance < 100
+        const gateMsg = isAdditionalConnect
+          ? t(language, 'additionalAccountAdminNote')
+          : nextBalance < 100
             ? t(language, 'mustDeposit100Error')
             : t(language, 'mustVerifyReferralError');
         setExnessError(gateMsg);
@@ -4061,12 +4165,14 @@ export default function App() {
               hasSelectedPlan={hasSelectedPlan}
               referralStatus={referralStatus}
               referralRecord={referralRecord}
+              referralRecords={referralRecords}
               referralCheckResult={serverReferralCheck}
               referralChecking={referralChecking}
               onVerifyReferral={handleVerifyReferral}
               isAdminUser={isAdminUser}
               onOpenAdminQueue={() => setActiveTab('admin')}
               realTradeUnlocked={realTradeUnlocked}
+              isAccountUnlockedForReal={isAccountUnlockedForReal}
               openPositions={displayedOpenPositions}
               closedTrades={displayedClosedTrades}
               projectedLevels={gridProjection.levels}

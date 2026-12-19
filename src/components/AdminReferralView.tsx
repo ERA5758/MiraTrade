@@ -98,7 +98,8 @@ export const AdminReferralView: React.FC<AdminReferralViewProps> = ({
 
   const handleRunPartnerCheck = async (item: ReferralVerificationRecord) => {
     if (!auth.currentUser) return;
-    setCheckingUid(item.ownerId);
+    const recordKey = item.docId || item.ownerId;
+    setCheckingUid(recordKey);
     setErrorMsg(null);
     try {
       const idToken = await auth.currentUser.getIdToken();
@@ -127,9 +128,9 @@ export const AdminReferralView: React.FC<AdminReferralViewProps> = ({
         return;
       }
 
-      setDiagnosticByUid((prev) => ({ ...prev, [item.ownerId]: data }));
-      if (!noteByUid[item.ownerId] && data.partnerNote) {
-        setNoteByUid((prev) => ({ ...prev, [item.ownerId]: data.partnerNote }));
+      setDiagnosticByUid((prev) => ({ ...prev, [recordKey]: data }));
+      if (!noteByUid[recordKey] && data.partnerNote) {
+        setNoteByUid((prev) => ({ ...prev, [recordKey]: data.partnerNote }));
       }
       onNotify?.(
         data.partnershipMatched
@@ -151,11 +152,12 @@ export const AdminReferralView: React.FC<AdminReferralViewProps> = ({
     item: ReferralVerificationRecord,
     decision: 'APPROVED' | 'REJECTED'
   ) => {
-    setSavingUid(item.ownerId);
+    const recordKey = item.docId || item.ownerId;
+    setSavingUid(recordKey);
     setErrorMsg(null);
     try {
-      const diag = diagnosticByUid[item.ownerId];
-      const customNote = (noteByUid[item.ownerId] ?? '').trim();
+      const diag = diagnosticByUid[recordKey];
+      const customNote = (noteByUid[recordKey] ?? '').trim();
       const fallbackNote =
         decision === 'APPROVED'
           ? isId
@@ -166,6 +168,7 @@ export const AdminReferralView: React.FC<AdminReferralViewProps> = ({
             : 'Rejected by Admin: Register via official referral link & complete min. $100 deposit.';
 
       await reviewReferralVerificationAsAdmin({
+        docId: recordKey,
         targetUserId: item.ownerId,
         decision,
         partnershipMatched:
@@ -333,10 +336,12 @@ export const AdminReferralView: React.FC<AdminReferralViewProps> = ({
       ) : (
         <div className="space-y-3">
           {filteredRecords.map((item) => {
-            const diag = diagnosticByUid[item.ownerId];
-            const isChecking = checkingUid === item.ownerId;
-            const isSaving = savingUid === item.ownerId;
-            const noteVal = noteByUid[item.ownerId] ?? item.partnerNote ?? '';
+            const recordKey = item.docId || item.ownerId;
+            const isAdditionalAccount = Boolean(item.docId?.includes('_acc_'));
+            const diag = diagnosticByUid[recordKey];
+            const isChecking = checkingUid === recordKey;
+            const isSaving = savingUid === recordKey;
+            const noteVal = noteByUid[recordKey] ?? item.partnerNote ?? '';
             const statusColor =
               item.status === 'APPROVED'
                 ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
@@ -346,13 +351,20 @@ export const AdminReferralView: React.FC<AdminReferralViewProps> = ({
 
             return (
               <div
-                key={item.ownerId}
+                key={recordKey}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="space-y-0.5 min-w-0">
-                    <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-                      {item.userDisplayName}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                        {item.userDisplayName}
+                      </span>
+                      {isAdditionalAccount && (
+                        <span className="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-semibold">
+                          {isId ? 'Akun Tambahan · Wajib Admin' : 'Additional Account · Admin Required'}
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 break-all">
                       Google: <span className="font-mono-num">{item.userEmail}</span>
@@ -435,18 +447,18 @@ export const AdminReferralView: React.FC<AdminReferralViewProps> = ({
                 {/* Admin Note Input (No placeholder attribute) */}
                 <div>
                   <label
-                    htmlFor={`note-${item.ownerId}`}
+                    htmlFor={`note-${recordKey}`}
                     className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1"
                   >
                     {isId ? 'Catatan Verifikasi Admin' : 'Admin Verification Note'}
                   </label>
                   <input
-                    id={`note-${item.ownerId}`}
+                    id={`note-${recordKey}`}
                     type="text"
                     maxLength={280}
                     value={noteVal}
                     onChange={(e) =>
-                      setNoteByUid((prev) => ({ ...prev, [item.ownerId]: e.target.value }))
+                      setNoteByUid((prev) => ({ ...prev, [recordKey]: e.target.value }))
                     }
                     aria-label={isId ? 'Catatan Verifikasi Admin' : 'Admin Verification Note'}
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"

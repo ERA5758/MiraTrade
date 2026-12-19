@@ -328,6 +328,7 @@ export type ReferralVerificationStatus =
   | 'REJECTED';
 
 export interface ReferralVerificationRecord {
+  docId?: string;
   ownerId: string;
   userDisplayName: string;
   userEmail: string;
@@ -356,6 +357,7 @@ export interface ServerReferralCheckResponse {
   ftdVerified: boolean;
   balanceVerified: boolean;
   autoVerified?: boolean;
+  requiresAdminApproval?: boolean;
   verifiedBalanceUsd: number;
   clientUid: string;
   matchedAccounts?: string[];

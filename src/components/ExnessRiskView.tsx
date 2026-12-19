@@ -83,6 +83,7 @@ interface ExnessRiskViewProps {
   hasSelectedPlan: boolean;
   referralStatus: ReferralVerificationStatus;
   referralRecord: ReferralVerificationRecord | null;
+  referralRecords?: ReferralVerificationRecord[];
   referralCheckResult: ServerReferralCheckResponse | null;
   referralChecking: boolean;
   onVerifyReferral: (
@@ -93,6 +94,7 @@ interface ExnessRiskViewProps {
   isAdminUser: boolean;
   onOpenAdminQueue?: () => void;
   realTradeUnlocked: boolean;
+  isAccountUnlockedForReal?: (acc?: BrokerProfile | null) => boolean;
   openPositions: OpenPosition[];
   closedTrades: ClosedTrade[];
   projectedLevels: GridLevelOrder[];
@@ -140,12 +142,14 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   hasSelectedPlan,
   referralStatus,
   referralRecord,
+  referralRecords = [],
   referralCheckResult,
   referralChecking,
   onVerifyReferral,
   isAdminUser,
   onOpenAdminQueue,
   realTradeUnlocked,
+  isAccountUnlockedForReal,
   openPositions,
   closedTrades,
   projectedLevels,
@@ -213,11 +217,11 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     subscriptionExpiresAtMs: subscriptionExpiresAtMs ?? null,
     language,
   });
-  const canAddMoreAccounts = brokerAccounts.length < quota.maxTraderAccounts;
+  const canAddMoreAccounts = traderAccountsUsed < quota.maxTraderAccounts;
   const accountQuotaFull =
     isAddingNewAccount
       ? traderAccountsUsed >= quota.maxTraderAccounts
-      : traderAccountsUsed >= quota.maxTraderAccounts &&
+      : traderAccountsUsed > quota.maxTraderAccounts &&
         !brokerAccounts.some(
           (a) => a.accountLogin && a.accountLogin === accountLogin.trim().replace(/^#/, '')
         );
@@ -400,6 +404,17 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         setRegWarning('Masukkan Password Trading MT5 Exness Anda.');
         return;
       }
+      const isTargetPreApproved = isAdminUser
+        ? true
+        : existingTarget
+          ? Boolean(
+              isAccountUnlockedForReal
+                ? isAccountUnlockedForReal(existingTarget)
+                : existingTarget.partnerRegistered
+            )
+          : brokerAccounts.length === 0 &&
+            referralRecords.length === 0 &&
+            isReferralVerified;
       setRegWarning(null);
       const ok = await onConnectExness(
         {
@@ -412,8 +427,8 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
           accountLogin: cleanLogin,
           exnessEmail: cleanExnessEmail,
           accountType,
-          partnerRegistered: isReferralVerified || isAdminUser,
-          firstDeposit100Confirmed: isReferralVerified || isAdminUser,
+          partnerRegistered: isTargetPreApproved,
+          firstDeposit100Confirmed: isTargetPreApproved,
         },
         {
           method: 'metaapi',
@@ -443,6 +458,17 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       setRegWarning(t(language, 'limitReachedBroker'));
       return;
     }
+    const isApiTargetPreApproved = isAdminUser
+      ? true
+      : existingTarget
+        ? Boolean(
+            isAccountUnlockedForReal
+              ? isAccountUnlockedForReal(existingTarget)
+              : existingTarget.partnerRegistered
+          )
+        : brokerAccounts.length === 0 &&
+          referralRecords.length === 0 &&
+          isReferralVerified;
     setRegWarning(null);
     const ok = await onConnectExness(
       {
@@ -455,8 +481,8 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         accountLogin: cleanLogin,
         exnessEmail: cleanExnessEmail,
         accountType: existingTarget?.accountType || accountType || 'REAL',
-        partnerRegistered: isReferralVerified || isAdminUser,
-        firstDeposit100Confirmed: isReferralVerified || isAdminUser,
+        partnerRegistered: isApiTargetPreApproved,
+        firstDeposit100Confirmed: isApiTargetPreApproved,
       },
       {
         method: 'exness_api',
@@ -827,7 +853,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                         onClick={() => selectExistingAccountForForm(acc)}
                         className="min-w-0 text-left flex-1 cursor-pointer"
                       >
-                        <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-1.5">
                           <span className="font-mono-num">#{acc.accountLogin}</span>
                           <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                             {acc.accountType}
@@ -839,6 +865,15 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                           >
                             {acc.connected ? 'ONLINE' : 'OFFLINE'}
                           </span>
+                          {acc.accountType === 'REAL' &&
+                            !isAdminUser &&
+                            !(isAccountUnlockedForReal
+                              ? isAccountUnlockedForReal(acc)
+                              : acc.partnerRegistered) && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                                {t(language, 'awaitingAdminBadge')}
+                              </span>
+                            )}
                         </div>
                         <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 truncate mt-0.5">
                           {acc.serverName} · ${Number(acc.balance ?? 0).toFixed(2)}
@@ -1631,6 +1666,13 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
               >
                 {t(language, 'upgradeNowBtn')}
               </button>
+            </div>
+          )}
+
+          {isAddingNewAccount && brokerAccounts.length > 0 && !isAdminUser && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2">
+              <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{t(language, 'additionalAccountAdminNote')}</span>
             </div>
           )}
 

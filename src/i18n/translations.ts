@@ -101,7 +101,9 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     connectedExnessAccountsTitle: 'Akun Exness Terhubung',
     makeActiveAccountBtn: 'Aktifkan',
     removeAccountBtn: 'Hapus',
-    freeDemoAccountNote: 'Akun Demo gratis selalu tersedia & tidak memotong kuota akun trading',
+    freeDemoAccountNote: 'Akun Demo termasuk dalam kuota akun trading Anda (1 slot)',
+    additionalAccountAdminNote: 'Penambahan akun trading ke-2 dst wajib verifikasi & persetujuan manual Admin sebelum trading real aktif.',
+    awaitingAdminBadge: 'MENUNGGU ADMIN',
     slotRemainingLabel: 'slot tersisa',
     // Chart & Positions
     gridOverlayMode: 'Level Grid',
@@ -420,7 +422,9 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     connectedExnessAccountsTitle: 'Connected Exness Accounts',
     makeActiveAccountBtn: 'Set Active',
     removeAccountBtn: 'Remove',
-    freeDemoAccountNote: 'Free Demo account is included and does not use trading account quota',
+    freeDemoAccountNote: 'Demo account counts toward your trading account quota (1 slot)',
+    additionalAccountAdminNote: 'Adding a 2nd+ trading account requires manual Admin verification and approval before real trading is enabled.',
+    awaitingAdminBadge: 'PENDING ADMIN',
     slotRemainingLabel: 'slots left',
     // Chart & Positions
     gridOverlayMode: 'Grid Levels',
