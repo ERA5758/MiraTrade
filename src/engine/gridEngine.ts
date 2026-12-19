@@ -9,7 +9,75 @@ import {
   type StrategyMode,
 } from '../types/trading';
 import { getMarketSessionStatus } from '../utils/marketHours';
-import { computeTechnicalSnapshot } from './indicators';
+import { computeTechnicalSnapshot, formatCustomRuleSummary } from './indicators';
+
+const AUTO_GRID_NAME_RE =
+  /^[A-Z0-9]+ (?:Precision|Conservative|Optimal|Aggressive) (?:Reversal|Trend|Neutral) Grid$/i;
+const SHORT_GRID_NAME_RE = /^[A-Z0-9]+ Grid$/i;
+
+export function buildDefaultBotName(
+  cfg: Pick<BotConfig, 'symbol' | 'botType' | 'direction' | 'strategyMode' | 'customRule'>
+): string {
+  const sym = String(cfg.symbol || 'XAUUSD')
+    .trim()
+    .toUpperCase()
+    .replace(/^.*:/, '')
+    .replace(/[^A-Z0-9]/g, '') || 'XAUUSD';
+
+  if (cfg.botType === 'CUSTOM') {
+    const ruleSummary = cfg.customRule ? formatCustomRuleSummary(cfg.customRule) : 'Custom Rule';
+    return `${sym} ${ruleSummary}`.slice(0, 80);
+  }
+
+  const modeWord =
+    cfg.strategyMode === 'CONSERVATIVE'
+      ? 'Conservative'
+      : cfg.strategyMode === 'OPTIMAL'
+        ? 'Optimal'
+        : cfg.strategyMode === 'AGGRESSIVE'
+          ? 'Aggressive'
+          : 'Precision';
+  const dirWord =
+    cfg.direction === 'TREND'
+      ? 'Trend'
+      : cfg.direction === 'NEUTRAL'
+        ? 'Neutral'
+        : 'Reversal';
+
+  return `${sym} ${modeWord} ${dirWord} Grid`;
+}
+
+export function isStaleOrAutoBotName(
+  rawName: string | undefined,
+  cfg: Pick<BotConfig, 'symbol' | 'botType' | 'direction' | 'strategyMode' | 'customRule'>
+): boolean {
+  const name = (rawName || '').trim();
+  if (!name) return true;
+  const sym = String(cfg.symbol || 'XAUUSD')
+    .trim()
+    .toUpperCase()
+    .replace(/^.*:/, '')
+    .replace(/[^A-Z0-9]/g, '') || 'XAUUSD';
+
+  // Legacy bug: bots created on non-XAUUSD pairs inherited "XAUUSD Precision Reversal Grid"
+  if (sym !== 'XAUUSD' && /^XAUUSD\b/i.test(name)) return true;
+  if (AUTO_GRID_NAME_RE.test(name) || SHORT_GRID_NAME_RE.test(name)) return true;
+  if (name === buildDefaultBotName(cfg)) return true;
+  return false;
+}
+
+export function resolveDisplayBotName(cfg: BotConfig): string {
+  const trimmed = (cfg.name || '').trim();
+  const sym = String(cfg.symbol || 'XAUUSD')
+    .trim()
+    .toUpperCase()
+    .replace(/^.*:/, '')
+    .replace(/[^A-Z0-9]/g, '') || 'XAUUSD';
+  if (!trimmed || (sym !== 'XAUUSD' && /^XAUUSD\b/i.test(trimmed))) {
+    return buildDefaultBotName(cfg);
+  }
+  return trimmed;
+}
 
 export interface InstrumentPointDefaults {
   gridStepPoints: number;
@@ -48,17 +116,17 @@ const SYMBOL_POINT_DEFAULTS: Record<string, InstrumentPointDefaults> = {
   GER40: { gridStepPoints: 300, takeProfitPoints: 420, stopLossPoints: 700, maxSpreadPoints: 50 },
   UK100: { gridStepPoints: 150, takeProfitPoints: 220, stopLossPoints: 380, maxSpreadPoints: 40 },
   JP225: { gridStepPoints: 120, takeProfitPoints: 180, stopLossPoints: 300, maxSpreadPoints: 35 },
-  // Crypto (24/7 higher volatility & wider spreads)
-  BTCUSDT: { gridStepPoints: 15000, takeProfitPoints: 22000, stopLossPoints: 38000, maxSpreadPoints: 3500 },
-  ETHUSDT: { gridStepPoints: 1200, takeProfitPoints: 1800, stopLossPoints: 3000, maxSpreadPoints: 500 },
-  SOLUSDT: { gridStepPoints: 100, takeProfitPoints: 150, stopLossPoints: 260, maxSpreadPoints: 60 },
-  BNBUSDT: { gridStepPoints: 250, takeProfitPoints: 360, stopLossPoints: 620, maxSpreadPoints: 120 },
-  XRPUSDT: { gridStepPoints: 150, takeProfitPoints: 220, stopLossPoints: 380, maxSpreadPoints: 40 },
-  DOGEUSDT: { gridStepPoints: 200, takeProfitPoints: 300, stopLossPoints: 500, maxSpreadPoints: 80 },
-  ADAUSDT: { gridStepPoints: 80, takeProfitPoints: 120, stopLossPoints: 200, maxSpreadPoints: 35 },
-  AVAXUSDT: { gridStepPoints: 25, takeProfitPoints: 38, stopLossPoints: 65, maxSpreadPoints: 30 },
-  LINKUSDT: { gridStepPoints: 150, takeProfitPoints: 220, stopLossPoints: 380, maxSpreadPoints: 45 },
-  SUIUSDT: { gridStepPoints: 250, takeProfitPoints: 360, stopLossPoints: 600, maxSpreadPoints: 45 },
+  // Crypto (24/7 higher volatility & wider spreads, calibrated to current live prices)
+  BTCUSDT: { gridStepPoints: 7500, takeProfitPoints: 11000, stopLossPoints: 19000, maxSpreadPoints: 2500 },
+  ETHUSDT: { gridStepPoints: 550, takeProfitPoints: 800, stopLossPoints: 1350, maxSpreadPoints: 350 },
+  SOLUSDT: { gridStepPoints: 30, takeProfitPoints: 45, stopLossPoints: 75, maxSpreadPoints: 30 },
+  BNBUSDT: { gridStepPoints: 160, takeProfitPoints: 240, stopLossPoints: 400, maxSpreadPoints: 100 },
+  XRPUSDT: { gridStepPoints: 50, takeProfitPoints: 75, stopLossPoints: 130, maxSpreadPoints: 30 },
+  DOGEUSDT: { gridStepPoints: 30, takeProfitPoints: 45, stopLossPoints: 75, maxSpreadPoints: 30 },
+  ADAUSDT: { gridStepPoints: 15, takeProfitPoints: 25, stopLossPoints: 40, maxSpreadPoints: 20 },
+  AVAXUSDT: { gridStepPoints: 10, takeProfitPoints: 15, stopLossPoints: 25, maxSpreadPoints: 20 },
+  LINKUSDT: { gridStepPoints: 50, takeProfitPoints: 75, stopLossPoints: 130, maxSpreadPoints: 35 },
+  SUIUSDT: { gridStepPoints: 40, takeProfitPoints: 60, stopLossPoints: 100, maxSpreadPoints: 30 },
   // US Stocks
   AAPL: { gridStepPoints: 100, takeProfitPoints: 150, stopLossPoints: 250, maxSpreadPoints: 30 },
   NVDA: { gridStepPoints: 80, takeProfitPoints: 120, stopLossPoints: 200, maxSpreadPoints: 35 },
@@ -676,14 +744,39 @@ export function calculatePositionPnl(
   side: 'BUY' | 'SELL',
   lot: number,
   entryPrice: number,
-  exitPrice: number
+  exitPrice: number,
+  quoteToUsdRate?: number
 ): number {
   const meta = getSymbolMeta(symbol);
+  const clean = String(symbol || '')
+    .trim()
+    .toUpperCase()
+    .replace(/^.*:/, '')
+    .replace(/[^A-Z0-9]/g, '');
   const diff = side === 'BUY' ? exitPrice - entryPrice : entryPrice - exitPrice;
-  const rawUsd = diff * lot * meta.contractSize;
-  // Normalize JPY quote-currency profit roughly to USD
-  if (symbol.endsWith('JPY')) {
-    return Number((rawUsd / Math.max(1, exitPrice)).toFixed(2));
+  const rawQuotePnl = diff * lot * meta.contractSize;
+
+  // Explicit conversion factor wins if caller provides live FX cross rate
+  if (quoteToUsdRate && Number.isFinite(quoteToUsdRate) && quoteToUsdRate > 0) {
+    return Number((rawQuotePnl * quoteToUsdRate).toFixed(2));
   }
-  return Number(rawUsd.toFixed(2));
+
+  // Exact USD conversion for USD-base forex pairs (USDJPY, USDCHF, USDCAD, USDIDR)
+  if (
+    clean.startsWith('USD') &&
+    (clean.endsWith('JPY') ||
+      clean.endsWith('CHF') ||
+      clean.endsWith('CAD') ||
+      clean.endsWith('IDR'))
+  ) {
+    return Number((rawQuotePnl / Math.max(0.0001, exitPrice)).toFixed(2));
+  }
+
+  // Approximate fallback conversion for JPY cross pairs & Nikkei 225 when no USDJPY rate is passed
+  if (clean.endsWith('JPY') || clean === 'JP225') {
+    return Number((rawQuotePnl / Math.max(1, exitPrice)).toFixed(2));
+  }
+
+  // Quote currency is USD / USDT (metals, oil, US indices, major FX XXXUSD, crypto *USDT, US stocks)
+  return Number(rawQuotePnl.toFixed(2));
 }

@@ -41,10 +41,13 @@ import {
 } from '../types/trading';
 import {
   analyzeMarketForEntry,
+  buildDefaultBotName,
   formatPointsUnitDetail,
   getDefaultPointsForSymbol,
   getPresetOverrides,
+  isStaleOrAutoBotName,
   resolveDailyTargetUsd,
+  resolveDisplayBotName,
 } from '../engine/gridEngine';
 import {
   formatCustomRuleSummary,
@@ -136,29 +139,38 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   const customRule: CustomIndicatorRule = config.customRule || DEFAULT_CUSTOM_RULE;
 
   const updateField = <K extends keyof BotConfig>(key: K, value: BotConfig[K]) => {
-    onChange({
+    const nextCfg: BotConfig = {
       ...config,
       [key]: value,
       strategyMode: key === 'strategyMode' ? (value as StrategyMode) : 'CUSTOM',
-    });
+    };
+    if (
+      (key === 'direction' || key === 'strategyMode' || key === 'symbol') &&
+      isStaleOrAutoBotName(config.name, config)
+    ) {
+      nextCfg.name = buildDefaultBotName(nextCfg);
+    }
+    onChange(nextCfg);
   };
 
   const updateBotType = (nextType: BotType) => {
     if (nextType === 'CUSTOM') {
       const rule = config.customRule || DEFAULT_CUSTOM_RULE;
-      onChange({
+      const nextCfg: BotConfig = {
         ...config,
         botType: 'CUSTOM',
         strategyMode: 'CUSTOM',
         customRule: rule,
-        name: `${config.symbol} ${formatCustomRuleSummary(rule)}`,
-      });
+      };
+      nextCfg.name = buildDefaultBotName(nextCfg);
+      onChange(nextCfg);
     } else {
-      onChange({
+      const nextCfg: BotConfig = {
         ...config,
         botType: 'GRID',
-        name: `${config.symbol} Grid`,
-      });
+      };
+      nextCfg.name = buildDefaultBotName(nextCfg);
+      onChange(nextCfg);
     }
   };
 
@@ -184,24 +196,37 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
 
   const applyStrategyPreset = (mode: StrategyMode) => {
     if (mode === 'CUSTOM') {
-      onChange({ ...config, strategyMode: 'CUSTOM' });
+      const nextCfg: BotConfig = { ...config, strategyMode: 'CUSTOM' };
+      if (isStaleOrAutoBotName(config.name, config)) {
+        nextCfg.name = buildDefaultBotName(nextCfg);
+      }
+      onChange(nextCfg);
       return;
     }
     const latestPrice = candles[candles.length - 1]?.close;
     const overrides = getPresetOverrides(mode, config.symbol, latestPrice);
-    onChange({ ...config, ...overrides, strategyMode: mode });
+    const nextCfg: BotConfig = { ...config, ...overrides, strategyMode: mode };
+    if (isStaleOrAutoBotName(config.name, config)) {
+      nextCfg.name = buildDefaultBotName(nextCfg);
+    }
+    onChange(nextCfg);
   };
 
   const handleSymbolChange = (sym: SymbolCode) => {
     const defaults = getDefaultPointsForSymbol(sym);
-    onChange({
+    const shouldUpdateName = isStaleOrAutoBotName(config.name, config);
+    const nextCfg: BotConfig = {
       ...config,
       symbol: sym,
       gridStepPoints: defaults.gridStepPoints,
       takeProfitPoints: defaults.takeProfitPoints,
       stopLossPoints: defaults.stopLossPoints,
       maxSpreadPoints: defaults.maxSpreadPoints,
-    });
+    };
+    if (shouldUpdateName) {
+      nextCfg.name = buildDefaultBotName(nextCfg);
+    }
+    onChange(nextCfg);
   };
 
   const handleAutoFitPoints = () => {
@@ -274,6 +299,28 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               ))}
             </select>
           </div>
+        </div>
+
+        <div>
+          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+            {t(language, 'botNameLabel')}
+          </label>
+          <input
+            type="text"
+            value={
+              config.symbol !== 'XAUUSD' && /^XAUUSD\b/i.test(config.name || '')
+                ? resolveDisplayBotName(config)
+                : config.name
+            }
+            maxLength={60}
+            onChange={(e) => onChange({ ...config, name: e.target.value })}
+            onBlur={() => {
+              if (!config.name.trim()) {
+                onChange({ ...config, name: buildDefaultBotName(config) });
+              }
+            }}
+            className={inputBase}
+          />
         </div>
 
         {config.botType === 'GRID' ? (
@@ -379,19 +426,6 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
           </>
         ) : (
           <div className="space-y-3">
-            <div>
-              <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                {t(language, 'botNameLabel')}
-              </label>
-              <input
-                type="text"
-                value={config.name}
-                maxLength={60}
-                onChange={(e) => onChange({ ...config, name: e.target.value })}
-                className={inputBase}
-              />
-            </div>
-
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
@@ -1587,6 +1621,12 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         const closedWinCount = botClosedTrades.filter((c) => c.pnl > 0).length;
         const closedLossCount = botClosedTrades.filter((c) => c.pnl < 0).length;
         const realizedBotPnl = botClosedTrades.reduce((s, c) => s + c.pnl, 0);
+        const startOfDayMs = new Date().setHours(0, 0, 0, 0);
+        const botDailyRealizedPnl = Number(
+          botClosedTrades
+            .reduce((s, c) => (c.closedAt >= startOfDayMs ? s + c.pnl : s), 0)
+            .toFixed(2)
+        );
         const totalBotProfit = Number((realizedBotPnl + floatingBotPnl).toFixed(2));
 
         if (isExpanded) {
@@ -1672,7 +1712,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 onChange={(next) => onUpdateActiveBotConfig(bot.id, next)}
                 language={language}
                 candles={candles}
-                dailyRealizedPnl={dailyRealizedPnl}
+                dailyRealizedPnl={botDailyRealizedPnl}
                 accountBalance={botAccountBalance}
               />
 
@@ -1720,7 +1760,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
-                  {bot.config.name || `${t(language, 'activeBotSummary')} #${idx + 1}`}
+                  {resolveDisplayBotName(bot.config) || `${t(language, 'activeBotSummary')} #${idx + 1}`}
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {bot.config.botType} · {bot.config.symbol} ·{' '}
@@ -1728,11 +1768,11 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     const botMarket = getMarketSessionStatus(bot.config.symbol);
                     const nonMarketLock =
                       protection.isLocked && protection.reasonCode !== 'MARKET_CLOSED';
-                    const botEffectiveUsd = resolveDailyTargetUsd(bot.config, accountBalance);
+                    const botEffectiveUsd = resolveDailyTargetUsd(bot.config, botAccountBalance);
                     const botTargetHit =
                       Boolean(bot.config.dailyTargetEnabled) &&
                       botEffectiveUsd > 0 &&
-                      dailyRealizedPnl >= botEffectiveUsd;
+                      botDailyRealizedPnl >= botEffectiveUsd;
                     return (
                       <span
                         className={
@@ -1748,7 +1788,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                         {!botMarket.isOpen
                           ? t(language, 'botStandbyMarketClosed')
                           : botTargetHit
-                            ? t(language, 'dailyTargetReachedStatus')
+                            ? t(language, 'botTargetReachedLabel')
                             : nonMarketLock
                               ? t(language, 'botPaused')
                               : botMarket.reason === 'OPEN_24_7'
@@ -1902,7 +1942,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               <div className="py-2 flex items-center justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1">
                   <Target className="w-3 h-3 text-emerald-500" />
-                  <span>{t(language, 'dailyTargetTitle')}</span>
+                  <span>{t(language, 'botTargetTitle')}</span>
                 </span>
                 <div className="flex items-center gap-2">
                   {(() => {
@@ -1917,7 +1957,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     return (
                       <span className="font-mono-num text-[11px] text-slate-700 dark:text-slate-200">
                         {bot.config.dailyTargetEnabled
-                          ? `${dailyRealizedPnl >= 0 ? `+$${dailyRealizedPnl.toFixed(2)}` : `-$${Math.abs(dailyRealizedPnl).toFixed(2)}`} / ${targetLabel}`
+                          ? `${botDailyRealizedPnl >= 0 ? `+$${botDailyRealizedPnl.toFixed(2)}` : `-$${Math.abs(botDailyRealizedPnl).toFixed(2)}`} / ${targetLabel}`
                           : targetLabel}
                       </span>
                     );

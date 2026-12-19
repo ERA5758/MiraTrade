@@ -909,75 +909,77 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             </div>
           )}
 
-          {/* 4-Step Collapsible Onboarding Checklist */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
-            <button
-              type="button"
-              onClick={() => setChecklistOpen((v) => !v)}
-              className="w-full flex items-center justify-between text-left"
-            >
-              <div>
-                <h2 className="font-display font-semibold text-base text-slate-900 dark:text-white">
-                  {t(language, 'checklistTitle')}
-                </h2>
-                <p className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 mt-0.5">
-                  {completedStepsCount} / 4
-                </p>
-              </div>
-              <span className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                {checklistOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-              </span>
-            </button>
+          {/* 4-Step Collapsible Onboarding Checklist (auto-hides once all 4 steps are completed) */}
+          {completedStepsCount < 4 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
+              <button
+                type="button"
+                onClick={() => setChecklistOpen((v) => !v)}
+                className="w-full flex items-center justify-between text-left"
+              >
+                <div>
+                  <h2 className="font-display font-semibold text-base text-slate-900 dark:text-white">
+                    {t(language, 'checklistTitle')}
+                  </h2>
+                  <p className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 mt-0.5">
+                    {completedStepsCount} / 4
+                  </p>
+                </div>
+                <span className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                  {checklistOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </span>
+              </button>
 
-            {/* 4-segment progress bar */}
-            <div className="grid grid-cols-4 gap-1.5">
-              {checklistSteps.map((step, idx) => (
-                <div
-                  key={step.id}
-                  className={`h-1.5 rounded-full transition-colors ${
-                    idx < completedStepsCount
-                      ? 'bg-emerald-500'
-                      : 'bg-slate-200 dark:bg-slate-800'
-                  }`}
-                />
-              ))}
-            </div>
-
-            {checklistOpen && (
-              <div className="space-y-2.5 pt-1">
+              {/* 4-segment progress bar */}
+              <div className="grid grid-cols-4 gap-1.5">
                 {checklistSteps.map((step, idx) => (
-                  <button
+                  <div
                     key={step.id}
-                    type="button"
-                    onClick={step.onClick}
-                    className="w-full flex items-center justify-between gap-3 py-1.5 text-left group"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span
-                        className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-colors ${
-                          step.done
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-200 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-transparent'
-                        }`}
-                      >
-                        <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                      </span>
-                      <span
-                        className={`text-xs truncate transition-colors ${
-                          step.done
-                            ? 'text-slate-500 dark:text-slate-400'
-                            : 'text-slate-900 dark:text-slate-100 font-medium group-hover:text-emerald-600 dark:group-hover:text-emerald-400'
-                        }`}
-                      >
-                        {idx + 1}. {step.label}
-                      </span>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 group-hover:translate-x-0.5 transition-transform" />
-                  </button>
+                    className={`h-1.5 rounded-full transition-colors ${
+                      idx < completedStepsCount
+                        ? 'bg-emerald-500'
+                        : 'bg-slate-200 dark:bg-slate-800'
+                    }`}
+                  />
                 ))}
               </div>
-            )}
-          </div>
+
+              {checklistOpen && (
+                <div className="space-y-2.5 pt-1">
+                  {checklistSteps.map((step, idx) => (
+                    <button
+                      key={step.id}
+                      type="button"
+                      onClick={step.onClick}
+                      className="w-full flex items-center justify-between gap-3 py-1.5 text-left group"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-colors ${
+                            step.done
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-200 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-transparent'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                        </span>
+                        <span
+                          className={`text-xs truncate transition-colors ${
+                            step.done
+                              ? 'text-slate-500 dark:text-slate-400'
+                              : 'text-slate-900 dark:text-slate-100 font-medium group-hover:text-emerald-600 dark:group-hover:text-emerald-400'
+                          }`}
+                        >
+                          {idx + 1}. {step.label}
+                        </span>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right Column: Buka / Tertunda / Ditutup Preview + Real Trade Lock Status */}

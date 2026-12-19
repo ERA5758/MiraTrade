@@ -978,17 +978,17 @@ const SYMBOL_BASE: Record<string, ServerSymbolMeta> = {
   GER40: { price: 25464.9, decimals: 1, point: 0.1, volPct: 0.001, spreadPts: 15, isCrypto: false },
   UK100: { price: 10684.8, decimals: 1, point: 0.1, volPct: 0.0008, spreadPts: 12, isCrypto: false },
   JP225: { price: 60482, decimals: 0, point: 1, volPct: 0.0011, spreadPts: 10, isCrypto: false },
-  // Crypto
-  BTCUSDT: { price: 98450.0, decimals: 2, point: 0.01, volPct: 0.0022, spreadPts: 1400, isCrypto: true },
-  ETHUSDT: { price: 3420.5, decimals: 2, point: 0.01, volPct: 0.0026, spreadPts: 180, isCrypto: true },
-  SOLUSDT: { price: 214.8, decimals: 2, point: 0.01, volPct: 0.0032, spreadPts: 18, isCrypto: true },
-  BNBUSDT: { price: 712.4, decimals: 2, point: 0.01, volPct: 0.0024, spreadPts: 40, isCrypto: true },
-  XRPUSDT: { price: 2.385, decimals: 4, point: 0.0001, volPct: 0.0035, spreadPts: 12, isCrypto: true },
-  DOGEUSDT: { price: 0.3945, decimals: 5, point: 0.00001, volPct: 0.004, spreadPts: 25, isCrypto: true },
-  ADAUSDT: { price: 1.064, decimals: 4, point: 0.0001, volPct: 0.0032, spreadPts: 10, isCrypto: true },
-  AVAXUSDT: { price: 44.2, decimals: 2, point: 0.01, volPct: 0.0034, spreadPts: 8, isCrypto: true },
-  LINKUSDT: { price: 23.45, decimals: 3, point: 0.001, volPct: 0.003, spreadPts: 15, isCrypto: true },
-  SUIUSDT: { price: 4.185, decimals: 4, point: 0.0001, volPct: 0.0038, spreadPts: 14, isCrypto: true },
+  // Crypto (synced to live Binance prices)
+  BTCUSDT: { price: 46981.12, decimals: 2, point: 0.01, volPct: 0.0022, spreadPts: 1400, isCrypto: true },
+  ETHUSDT: { price: 1557.5, decimals: 2, point: 0.01, volPct: 0.0026, spreadPts: 180, isCrypto: true },
+  SOLUSDT: { price: 59.84, decimals: 2, point: 0.01, volPct: 0.0032, spreadPts: 18, isCrypto: true },
+  BNBUSDT: { price: 452.75, decimals: 2, point: 0.01, volPct: 0.0024, spreadPts: 40, isCrypto: true },
+  XRPUSDT: { price: 0.7925, decimals: 4, point: 0.0001, volPct: 0.0035, spreadPts: 12, isCrypto: true },
+  DOGEUSDT: { price: 0.0495, decimals: 5, point: 0.00001, volPct: 0.004, spreadPts: 25, isCrypto: true },
+  ADAUSDT: { price: 0.1346, decimals: 4, point: 0.0001, volPct: 0.0032, spreadPts: 10, isCrypto: true },
+  AVAXUSDT: { price: 6.14, decimals: 2, point: 0.01, volPct: 0.0034, spreadPts: 8, isCrypto: true },
+  LINKUSDT: { price: 7.978, decimals: 3, point: 0.001, volPct: 0.003, spreadPts: 15, isCrypto: true },
+  SUIUSDT: { price: 0.6084, decimals: 4, point: 0.0001, volPct: 0.0038, spreadPts: 14, isCrypto: true },
   // US Stocks
   AAPL: { price: 337.76, decimals: 2, point: 0.01, volPct: 0.0012, spreadPts: 8, isCrypto: false },
   NVDA: { price: 141.22, decimals: 2, point: 0.01, volPct: 0.0022, spreadPts: 10, isCrypto: false },
@@ -1623,6 +1623,10 @@ app.get('/api/market/candles', async (req, res) => {
   });
 });
 
+// Persistent in-memory last-known real live quotes so transient API timeouts never snap back to stale base prices
+const lastKnownBinanceQuotes: Record<string, { bid: number; ask: number; ts: number }> = {};
+const lastKnownYahooQuotes: Record<string, YahooQuoteEntry & { ts: number }> = {};
+
 // Endpoint: Live Bid/Ask Quotes for all catalog + optional extra custom symbols
 app.get('/api/market/quotes', async (req, res) => {
   const now = Date.now();
@@ -1649,7 +1653,7 @@ app.get('/api/market/quotes', async (req, res) => {
     (async () => {
       try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 2200);
+        const timer = setTimeout(() => controller.abort(), 3500);
         const bRes = await fetch(
           `https://api.binance.com/api/v3/ticker/bookTicker?symbols=${encodeURIComponent(JSON.stringify(knownCryptoSymbols))}`,
           { signal: controller.signal }
@@ -1658,11 +1662,16 @@ app.get('/api/market/quotes', async (req, res) => {
         if (bRes.ok) {
           const arr = (await bRes.json()) as Array<{ symbol: string; bidPrice: string; askPrice: string }>;
           for (const item of arr) {
-            cryptoMap[item.symbol] = { bid: Number(item.bidPrice), ask: Number(item.askPrice) };
+            const bid = Number(item.bidPrice);
+            const ask = Number(item.askPrice);
+            if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask > 0) {
+              cryptoMap[item.symbol] = { bid, ask };
+              lastKnownBinanceQuotes[item.symbol] = { bid, ask, ts: now };
+            }
           }
         }
       } catch {
-        // fallback cleanly
+        // reuse lastKnownBinanceQuotes cleanly below
       }
     })(),
   ]);
@@ -1682,12 +1691,15 @@ app.get('/api/market/quotes', async (req, res) => {
           clearTimeout(timer);
           if (bRes.ok) {
             const item = (await bRes.json()) as { symbol?: string; bidPrice?: string; askPrice?: string };
-            if (item.bidPrice && item.askPrice) {
-              cryptoMap[sym] = { bid: Number(item.bidPrice), ask: Number(item.askPrice) };
+            const bid = Number(item.bidPrice);
+            const ask = Number(item.askPrice);
+            if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask > 0) {
+              cryptoMap[sym] = { bid, ask };
+              lastKnownBinanceQuotes[sym] = { bid, ask, ts: now };
             }
           }
         } catch {
-          // fallback silently
+          // reuse lastKnownBinanceQuotes cleanly below
         }
       })
     );
@@ -1699,9 +1711,10 @@ app.get('/api/market/quotes', async (req, res) => {
     const secTick = Math.floor(now / 1000);
     const seedChar = sym.charCodeAt(0) + (sym.charCodeAt(1) || 0);
 
-    if (meta.isCrypto && cryptoMap[sym]) {
-      const bid = cryptoMap[sym].bid;
-      const ask = cryptoMap[sym].ask;
+    const liveCrypto = cryptoMap[sym] || lastKnownBinanceQuotes[sym];
+    if (meta.isCrypto && liveCrypto && liveCrypto.bid > 0 && liveCrypto.ask > 0) {
+      const bid = liveCrypto.bid;
+      const ask = liveCrypto.ask;
       const mid = (bid + ask) / 2;
       const dynDecimals = mid < 0.01 ? 6 : mid < 1 ? 4 : mid < 50 ? 3 : meta.decimals;
       const dynPoint = Number((10 ** -dynDecimals).toFixed(dynDecimals));
@@ -1713,7 +1726,7 @@ app.get('/api/market/quotes', async (req, res) => {
         mid: Number(mid.toFixed(dynDecimals)),
         spreadPoints,
         change24hPct: Number(((seededRandom(seedChar) - 0.42) * 4.5).toFixed(2)),
-        timestamp: now,
+        timestamp: cryptoMap[sym] ? now : lastKnownBinanceQuotes[sym]?.ts || now,
         source: 'binance_live',
         marketOpen: true,
         marketStatus: 'OPEN_24_7',
@@ -1722,8 +1735,12 @@ app.get('/api/market/quotes', async (req, res) => {
     }
 
     // Real live Yahoo Finance price — zero fake sine-wave drift!
-    const yq = yahooMap[sym];
-    if (yq) {
+    const freshYq = yahooMap[sym];
+    if (freshYq && Number.isFinite(freshYq.price) && freshYq.price > 0) {
+      lastKnownYahooQuotes[sym] = { ...freshYq, ts: now };
+    }
+    const yq = freshYq || lastKnownYahooQuotes[sym];
+    if (yq && yq.price > 0) {
       const mid = yq.price;
       const halfSpread = (meta.spreadPts * meta.point) / 2;
       const bid = mid - halfSpread;
@@ -1735,7 +1752,7 @@ app.get('/api/market/quotes', async (req, res) => {
         mid: Number(mid.toFixed(meta.decimals)),
         spreadPoints: meta.spreadPts,
         change24hPct: yq.change24hPct,
-        timestamp: marketStatus.isOpen ? now : yq.marketTimeMs || marketStatus.lastCloseAtMs || now,
+        timestamp: marketStatus.isOpen ? (freshYq ? now : lastKnownYahooQuotes[sym]?.ts || now) : yq.marketTimeMs || marketStatus.lastCloseAtMs || now,
         source: 'yahoo_live',
         marketOpen: marketStatus.isOpen,
         marketStatus: marketStatus.reason,

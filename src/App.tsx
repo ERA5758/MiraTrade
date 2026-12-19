@@ -69,6 +69,7 @@ import {
   type ClosedTrade,
   type ExecutionMode,
   type ExnessConnectCredentials,
+  type GlobalDailyTargetConfig,
   type Language,
   type MarketQuote,
   type NewsEvent,
@@ -86,11 +87,14 @@ import {
 } from './types/trading';
 import {
   analyzeMarketForEntry,
+  buildDefaultBotName,
   calculatePositionPnl,
   computeProjectedGridLevels,
   evaluateSmartProtection,
   getDefaultPointsForSymbol,
+  isStaleOrAutoBotName,
   resolveDailyTargetUsd,
+  resolveDisplayBotName,
 } from './engine/gridEngine';
 import {
   computeTechnicalSnapshot,
@@ -181,6 +185,15 @@ export default function App() {
   const [demoBalance, setDemoBalance] = useState<number>(() => {
     const raw = Number(localStorage.getItem('miratrade_demo_balance'));
     return Number.isFinite(raw) && raw >= 0 ? raw : 10000;
+  });
+  const [globalDailyTargets, setGlobalDailyTargets] = useState<Record<string, GlobalDailyTargetConfig>>(() => {
+    try {
+      const raw = localStorage.getItem('miratrade_global_daily_targets');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
   });
   const [config, setConfig] = useState<BotConfig>(DEFAULT_BOT_CONFIG);
   const [timeframe, setTimeframe] = useState<Timeframe>('M15');
@@ -994,9 +1007,28 @@ export default function App() {
         ]);
         if (cancelled) return;
         if (qList.length > 0) {
-          const map: Record<string, MarketQuote> = {};
-          for (const q of qList) map[q.symbol] = q;
-          setQuotes(map);
+          setQuotes((prev) => {
+            const next: Record<string, MarketQuote> = { ...prev };
+            for (const q of qList) {
+              const old = prev[q.symbol];
+              const isIncomingLive = q.source === 'binance_live' || q.source === 'yahoo_live';
+              const isOldLive = old && (old.source === 'binance_live' || old.source === 'yahoo_live');
+              // Never downgrade a known live quote to precision_sim on a transient hiccup
+              if (isOldLive && !isIncomingLive && q.source === 'precision_sim') {
+                continue;
+              }
+              // Reject impossible single-poll teleport jumps (>20% within 60s)
+              if (old && old.mid > 0 && q.mid > 0) {
+                const jumpRatio = Math.abs(q.mid - old.mid) / old.mid;
+                const elapsedMs = Math.max(0, q.timestamp - old.timestamp);
+                if (jumpRatio > 0.2 && elapsedMs < 60_000) {
+                  continue;
+                }
+              }
+              next[q.symbol] = q;
+            }
+            return next;
+          });
         }
         if (nList.length > 0) {
           setNewsEvents(nList);
@@ -1098,14 +1130,37 @@ export default function App() {
     [activeMode, closedTrades]
   );
 
+  const getQuoteToUsdRate = useCallback(
+    (symbol: string): number | undefined => {
+      const clean = symbol.trim().toUpperCase().replace(/^.*:/, '').replace(/[^A-Z0-9]/g, '');
+      if (clean.endsWith('JPY') || clean === 'JP225') {
+        const usdJpy = quotes['USDJPY']?.mid;
+        if (usdJpy && usdJpy > 0) return 1 / usdJpy;
+      }
+      if (clean === 'EURGBP') {
+        const gbpUsd = quotes['GBPUSD']?.mid;
+        if (gbpUsd && gbpUsd > 0) return gbpUsd;
+      }
+      if (clean === 'EURAUD') {
+        const audUsd = quotes['AUDUSD']?.mid;
+        if (audUsd && audUsd > 0) return audUsd;
+      }
+      return undefined;
+    },
+    [quotes]
+  );
+
   // Account Equity, Floating PnL & Daily Drawdown (strictly isolated by activeMode)
   const demoFloatingPnl = useMemo(() => {
     return demoOpenPositions.reduce((sum, pos) => {
       const q = quotes[pos.symbol];
       const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
-      return sum + calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
+      return (
+        sum +
+        calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark, getQuoteToUsdRate(pos.symbol))
+      );
     }, 0);
-  }, [demoOpenPositions, quotes]);
+  }, [demoOpenPositions, getQuoteToUsdRate, quotes]);
 
   const brokerConnected = Boolean(brokerProfile.connected);
   const brokerBalance = Number(brokerProfile.balance ?? 0);
@@ -1141,9 +1196,93 @@ export default function App() {
     return Number(sum.toFixed(2));
   }, [displayedClosedTrades]);
 
-  const effectiveDailyTargetUsd = useMemo(
-    () => resolveDailyTargetUsd(config, baseBalance),
-    [baseBalance, config]
+  const activeAccountScopeKey =
+    isExnessActiveView && brokerProfile.id ? brokerProfile.id : 'demo';
+  const activeAccountScopeLabel = isExnessActiveView
+    ? `${brokerProfile.accountType === 'TRIAL' ? 'TRIAL' : 'REAL'}${
+        brokerProfile.accountLogin ? ` #${brokerProfile.accountLogin.slice(-4)}` : ''
+      }`
+    : 'DEMO';
+
+  const getGlobalTargetForScope = (scopeKey: string): GlobalDailyTargetConfig => {
+    const saved = globalDailyTargets[scopeKey];
+    if (saved && typeof saved === 'object') {
+      return {
+        enabled: Boolean(saved.enabled),
+        unit: saved.unit === 'PCT' ? 'PCT' : 'USD',
+        usd: Math.max(1, Number(saved.usd) || 100),
+        pct: Math.max(0.1, Number(saved.pct) || 2),
+      };
+    }
+    return { enabled: false, unit: 'USD', usd: 100, pct: 2 };
+  };
+
+  const resolveGlobalTargetUsd = (gt: GlobalDailyTargetConfig, bal: number): number => {
+    if (gt.unit === 'PCT') {
+      return Number(((Math.max(1, bal) * Math.max(0.1, gt.pct)) / 100).toFixed(2));
+    }
+    return Number(Math.max(1, gt.usd).toFixed(2));
+  };
+
+  const activeGlobalTarget = getGlobalTargetForScope(activeAccountScopeKey);
+  const effectiveGlobalTargetUsd = resolveGlobalTargetUsd(activeGlobalTarget, baseBalance);
+
+  const handleUpdateGlobalTarget = (next: GlobalDailyTargetConfig) => {
+    const normalized: GlobalDailyTargetConfig = {
+      enabled: Boolean(next.enabled),
+      unit: next.unit === 'PCT' ? 'PCT' : 'USD',
+      usd: Math.max(1, Number(next.usd) || 100),
+      pct: Math.max(0.1, Number(next.pct) || 2),
+    };
+    setGlobalDailyTargets((prev) => {
+      const updated = { ...prev, [activeAccountScopeKey]: normalized };
+      try {
+        const storageKey = user
+          ? `miratrade_global_daily_targets_${user.uid}`
+          : 'miratrade_global_daily_targets';
+        localStorage.setItem(storageKey, JSON.stringify(updated));
+        localStorage.setItem('miratrade_global_daily_targets', JSON.stringify(updated));
+      } catch {
+        // ignore storage quota errors
+      }
+      return updated;
+    });
+  };
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    try {
+      const raw = localStorage.getItem(`miratrade_global_daily_targets_${user.uid}`);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        setGlobalDailyTargets(parsed);
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+  }, [user?.uid]);
+
+  const activeAccountBots = useMemo(
+    () =>
+      activeBots.filter((b) => {
+        const m: ExecutionMode = b.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
+        if (activeAccountScopeKey === 'demo') return m === 'demo';
+        const accId = b.brokerAccountId || brokerProfile.id;
+        return m === 'exness_bridge' && accId === activeAccountScopeKey;
+      }),
+    [activeAccountScopeKey, activeBots, brokerProfile.id]
+  );
+
+  const sumOfBotTargetsUsd = useMemo(
+    () =>
+      Number(
+        activeAccountBots
+          .filter((b) => Boolean(b.config.dailyTargetEnabled))
+          .reduce((sum, b) => sum + resolveDailyTargetUsd(b.config, baseBalance), 0)
+          .toFixed(2)
+      ),
+    [activeAccountBots, baseBalance]
   );
 
   // Refresh market-session evaluation every 15s even when closed-market quotes are frozen
@@ -1157,11 +1296,17 @@ export default function App() {
     return () => clearInterval(id);
   }, []);
 
-  // Smart Protection Evaluation
+  // Smart Protection Evaluation for Main Terminal Bar (uses per-account GLOBAL Daily Target, not single draft bot!)
   const protection = useMemo(
     () =>
       evaluateSmartProtection(
-        config,
+        {
+          ...config,
+          dailyTargetEnabled: activeGlobalTarget.enabled,
+          dailyTargetUnit: activeGlobalTarget.unit,
+          dailyTargetUsd: activeGlobalTarget.usd,
+          dailyTargetPct: activeGlobalTarget.pct,
+        },
         Date.now(),
         currentSpread,
         dailyDrawdownPct,
@@ -1170,7 +1315,19 @@ export default function App() {
         baseBalance
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [baseBalance, config, currentSpread, dailyDrawdownPct, dailyRealizedPnl, effectiveNewsEvents, marketClockMinute]
+    [
+      activeGlobalTarget.enabled,
+      activeGlobalTarget.pct,
+      activeGlobalTarget.unit,
+      activeGlobalTarget.usd,
+      baseBalance,
+      config,
+      currentSpread,
+      dailyDrawdownPct,
+      dailyRealizedPnl,
+      effectiveNewsEvents,
+      marketClockMinute,
+    ]
   );
 
   const runningBots = useMemo(() => activeBots.filter((b) => b.running), [activeBots]);
@@ -1442,7 +1599,24 @@ export default function App() {
         continue;
       }
       const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
-      const pnl = calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
+      // Guard against stale/fallback feed spikes triggering impossible TP/SL fills
+      const abnormalSpike =
+        pos.entryPrice > 0 &&
+        mark > 0 &&
+        Math.abs(mark - pos.entryPrice) / pos.entryPrice > 0.2 &&
+        markNow - pos.openedAt < 120_000;
+      if (abnormalSpike) {
+        nextDemoOpen.push(pos);
+        continue;
+      }
+      const pnl = calculatePositionPnl(
+        pos.symbol,
+        pos.side,
+        pos.lot,
+        pos.entryPrice,
+        mark,
+        getQuoteToUsdRate(pos.symbol)
+      );
       const hitSl =
         pos.stopLoss > 0 &&
         ((pos.side === 'BUY' && mark <= pos.stopLoss) ||
@@ -1515,10 +1689,6 @@ export default function App() {
     const todayStartMs = startOfDay.getTime();
     const demoDailyRealized = closedTrades.reduce(
       (acc, tr) => ((tr.mode || 'demo') === 'demo' && tr.closedAt >= todayStartMs ? acc + tr.pnl : acc),
-      0
-    );
-    const brokerDailyRealized = closedTrades.reduce(
-      (acc, tr) => (tr.mode === 'exness_bridge' && tr.closedAt >= todayStartMs ? acc + tr.pnl : acc),
       0
     );
     const demoDrawdownPct =
@@ -1679,13 +1849,54 @@ export default function App() {
           ? Number(((Math.abs(targetFloating) / targetBal) * 100).toFixed(2))
           : 0;
 
+      // 1) Check PER-ACCOUNT GLOBAL Daily Target strictly for THIS bot's trading account
+      const botScopeKey =
+        botMode === 'exness_bridge' && targetAccount ? targetAccount.id : 'demo';
+      const botAccountGlobalTarget = getGlobalTargetForScope(botScopeKey);
+      const accountDailyRealizedForBot =
+        botMode === 'exness_bridge' && targetAccount
+          ? closedTrades.reduce(
+              (acc, tr) =>
+                tr.mode === 'exness_bridge' &&
+                tr.closedAt >= todayStartMs &&
+                (!tr.brokerAccountId || tr.brokerAccountId === targetAccount.id)
+                  ? acc + tr.pnl
+                  : acc,
+              0
+            )
+          : demoDailyRealized;
+      const globalTargetUsdForBot = resolveGlobalTargetUsd(botAccountGlobalTarget, targetBal);
+      if (
+        botAccountGlobalTarget.enabled &&
+        globalTargetUsdForBot > 0 &&
+        accountDailyRealizedForBot >= globalTargetUsdForBot
+      ) {
+        continue;
+      }
+
+      // 2) Check PER-BOT Individual Daily Target strictly against THIS bot's own realized P&L today
+      const botDailyRealized = closedTrades.reduce((acc, tr) => {
+        if (tr.closedAt < todayStartMs) return acc;
+        if ((tr.mode || 'demo') !== botMode) return acc;
+        if (
+          botMode === 'exness_bridge' &&
+          targetAccount &&
+          tr.brokerAccountId &&
+          tr.brokerAccountId !== targetAccount.id
+        ) {
+          return acc;
+        }
+        const sameBot = tr.botId === bot.id || (!tr.botId && tr.symbol === botCfg.symbol);
+        return sameBot ? acc + tr.pnl : acc;
+      }, 0);
+
       const botProtection = evaluateSmartProtection(
         botCfg,
         now,
         symSpread,
         botMode === 'exness_bridge' ? Math.max(targetDdPct, brokerDrawdownPct) : demoDrawdownPct,
         effectiveNewsEvents,
-        botMode === 'exness_bridge' ? brokerDailyRealized : demoDailyRealized,
+        botDailyRealized,
         targetBal
       );
       if (botProtection.isLocked) continue;
@@ -2208,6 +2419,7 @@ export default function App() {
       id: `bot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       config: {
         ...config,
+        name: resolveDisplayBotName(config),
         id:
           config.id === 'default-xauusd-grid'
             ? `cfg-${config.symbol}-${Date.now()}`
@@ -2349,49 +2561,19 @@ export default function App() {
   };
 
   const handleUpdateActiveBotConfig = (botId: string, nextCfg: BotConfig) => {
+    const normalizedCfg: BotConfig = {
+      ...nextCfg,
+      name: resolveDisplayBotName(nextCfg),
+    };
     setActiveBots((prev) =>
       prev.map((b) => {
         if (b.id !== botId) return b;
-        const updated = { ...b, config: nextCfg };
+        const updated = { ...b, config: normalizedCfg };
         if (user) void saveActiveBotToCloud(updated);
         return updated;
       })
     );
-    setConfig(nextCfg);
-  };
-
-  const handleToggleDailyTarget = () => {
-    const nextEnabled = !Boolean(config.dailyTargetEnabled);
-    const targetUnit = config.dailyTargetUnit === 'PCT' ? 'PCT' : 'USD';
-    const targetAmt = Number(config.dailyTargetUsd ?? 50);
-    const targetPct = Number(config.dailyTargetPct ?? 5);
-    const resolvedUsd = resolveDailyTargetUsd(config, baseBalance);
-    setConfig((prev) => ({ ...prev, dailyTargetEnabled: nextEnabled }));
-    setActiveBots((prev) =>
-      prev.map((b) => {
-        const updated: ActiveBot = {
-          ...b,
-          config: {
-            ...b.config,
-            dailyTargetEnabled: nextEnabled,
-            dailyTargetUnit: b.config.dailyTargetUnit ?? targetUnit,
-            dailyTargetUsd: b.config.dailyTargetUsd ?? targetAmt,
-            dailyTargetPct: b.config.dailyTargetPct ?? targetPct,
-          },
-        };
-        if (user) void saveActiveBotToCloud(updated);
-        return updated;
-      })
-    );
-    showToast(
-      `${t(language, 'dailyTargetTitle')}: ${
-        nextEnabled
-          ? targetUnit === 'PCT'
-            ? `ON (${targetPct}% / $${resolvedUsd.toFixed(0)})`
-            : `ON ($${resolvedUsd.toFixed(0)})`
-          : 'OFF'
-      }`
-    );
+    setConfig(normalizedCfg);
   };
 
   const handleClosePosition = async (posId: string) => {
@@ -2414,7 +2596,8 @@ export default function App() {
         demoTarget.side,
         demoTarget.lot,
         demoTarget.entryPrice,
-        mark
+        mark,
+        getQuoteToUsdRate(demoTarget.symbol)
       );
 
       const closedItem: ClosedTrade = {
@@ -2526,7 +2709,14 @@ export default function App() {
       const closed: ClosedTrade[] = demoClosable.map((pos) => {
         const q = quotes[pos.symbol];
         const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
-        const pnl = calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, mark);
+        const pnl = calculatePositionPnl(
+          pos.symbol,
+          pos.side,
+          pos.lot,
+          pos.entryPrice,
+          mark,
+          getQuoteToUsdRate(pos.symbol)
+        );
         totalPnl += pnl;
         return {
           id: `${pos.id}-kill-${crypto.randomUUID().slice(0, 6)}`,
@@ -3122,11 +3312,7 @@ export default function App() {
           targetConfig.id === 'default-xauusd-grid'
             ? `cfg-${targetConfig.symbol}-${Date.now()}`
             : targetConfig.id,
-        name:
-          targetConfig.botType === 'CUSTOM'
-            ? targetConfig.name?.trim() ||
-              `${targetConfig.symbol} Custom (${formatCustomRuleSummary(targetConfig.customRule || DEFAULT_CUSTOM_RULE)})`
-            : `${targetConfig.symbol} ${targetConfig.direction} (${targetConfig.gridLevels}L)`,
+        name: resolveDisplayBotName(targetConfig),
       };
       await saveBotConfigToCloud(cfgToSave);
       const updated = await loadBotConfigsFromCloud(user.uid);
@@ -3860,14 +4046,14 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Clean Top Header Bar (Single Row) */}
-        <header className="h-14 px-3 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1521] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0 overflow-hidden">
+        <header className="h-14 px-2.5 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1521] flex items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-hidden">
             {/* Account Mode Indicator + Metrics Strip */}
-            <div className="flex items-center gap-2 text-xs font-mono-num min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 text-xs font-mono-num min-w-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('exness')}
-                className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold tracking-tight whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-1.5 py-0.5 rounded border text-[9px] sm:text-[10px] font-semibold tracking-tight whitespace-nowrap shrink-0 cursor-pointer ${
                   isExnessActiveView
                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                     : 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
@@ -3878,28 +4064,28 @@ export default function App() {
                   : 'DEMO'}
               </button>
               <div className="flex flex-col leading-tight whitespace-nowrap">
-                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                <span className="text-[9px] sm:text-[10px] text-slate-500 dark:text-slate-400">
                   {t(language, 'balance')}
                 </span>
-                <span className="font-semibold text-[11px] text-slate-900 dark:text-slate-100">
-                  ${baseBalance.toFixed(2)}
+                <span className="font-semibold text-[10px] sm:text-[11px] text-slate-900 dark:text-slate-100 tabular-nums">
+                  ${baseBalance.toFixed(0)}
                 </span>
               </div>
-              <span className="text-slate-300 dark:text-slate-700">·</span>
+              <span className="hidden sm:inline text-slate-300 dark:text-slate-700">·</span>
               <div className="flex flex-col leading-tight whitespace-nowrap">
-                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                <span className="text-[9px] sm:text-[10px] text-slate-500 dark:text-slate-400">
                   {t(language, 'equity')}
                 </span>
-                <span className="font-semibold text-[11px] text-slate-900 dark:text-slate-100">
-                  ${totalEquity.toFixed(2)}
+                <span className="font-semibold text-[10px] sm:text-[11px] text-slate-900 dark:text-slate-100 tabular-nums">
+                  ${totalEquity.toFixed(0)}
                 </span>
               </div>
-              <span className="text-slate-300 dark:text-slate-700">·</span>
+              <span className="hidden sm:inline text-slate-300 dark:text-slate-700">·</span>
               <div className="flex flex-col leading-tight whitespace-nowrap">
-                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                <span className="text-[9px] sm:text-[10px] text-slate-500 dark:text-slate-400">
                   P&L
                 </span>
-                <span className={`font-semibold text-[11px] ${floatingPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                <span className={`font-semibold text-[10px] sm:text-[11px] tabular-nums ${floatingPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
                   {floatingPnl >= 0 ? `+${floatingPnl.toFixed(2)}` : floatingPnl.toFixed(2)}
                 </span>
               </div>
@@ -3924,7 +4110,7 @@ export default function App() {
 
             <button
               onClick={handleToggleLanguage}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-mono-num font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+              className="px-2 sm:px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-mono-num font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
             >
               {language === 'id' ? 'ID' : 'EN'}
             </button>
@@ -3932,7 +4118,7 @@ export default function App() {
             <button
               onClick={handleToggleTheme}
               aria-label="Toggle theme"
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors"
+              className="p-1.5 sm:p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors"
             >
               {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             </button>
@@ -4047,13 +4233,15 @@ export default function App() {
                   newsEvents={effectiveNewsEvents}
                   simulatedNewsActive={simulatedNewsActive}
                   onToggleSimNews={() => setSimulatedNewsActive((v) => !v)}
-                  dailyTargetEnabled={Boolean(config.dailyTargetEnabled)}
-                  dailyTargetUnit={config.dailyTargetUnit === 'PCT' ? 'PCT' : 'USD'}
-                  dailyTargetUsd={Number(config.dailyTargetUsd ?? 50)}
-                  dailyTargetPct={Number(config.dailyTargetPct ?? 5)}
-                  effectiveDailyTargetUsd={effectiveDailyTargetUsd}
-                  dailyRealizedPnl={dailyRealizedPnl}
-                  onToggleDailyTarget={handleToggleDailyTarget}
+                  accountScopeLabel={activeAccountScopeLabel}
+                  accountIsReal={isExnessActiveView}
+                  accountBalance={baseBalance}
+                  activeAccountBotCount={activeAccountBots.length}
+                  sumOfBotTargetsUsd={sumOfBotTargetsUsd}
+                  globalTarget={activeGlobalTarget}
+                  effectiveGlobalTargetUsd={effectiveGlobalTargetUsd}
+                  accountDailyRealizedPnl={dailyRealizedPnl}
+                  onUpdateGlobalTarget={handleUpdateGlobalTarget}
                   language={language}
                 />
 
@@ -4079,14 +4267,20 @@ export default function App() {
                   currentSymbol={config.symbol}
                   onSelectSymbol={(sym) => {
                     const defaults = getDefaultPointsForSymbol(sym, quotes[sym]?.mid);
-                    setConfig((prev) => ({
-                      ...prev,
-                      symbol: sym,
-                      gridStepPoints: defaults.gridStepPoints,
-                      takeProfitPoints: defaults.takeProfitPoints,
-                      stopLossPoints: defaults.stopLossPoints,
-                      maxSpreadPoints: defaults.maxSpreadPoints,
-                    }));
+                    setConfig((prev) => {
+                      const nextCfg: BotConfig = {
+                        ...prev,
+                        symbol: sym,
+                        gridStepPoints: defaults.gridStepPoints,
+                        takeProfitPoints: defaults.takeProfitPoints,
+                        stopLossPoints: defaults.stopLossPoints,
+                        maxSpreadPoints: defaults.maxSpreadPoints,
+                      };
+                      if (isStaleOrAutoBotName(prev.name, prev)) {
+                        nextCfg.name = buildDefaultBotName(nextCfg);
+                      }
+                      return nextCfg;
+                    });
                     showToast(
                       language === 'id'
                         ? `Instrumen beralih ke ${sym} · TP +${defaults.takeProfitPoints} / SL -${defaults.stopLossPoints} poin`

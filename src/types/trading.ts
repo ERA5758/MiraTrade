@@ -2,6 +2,13 @@ export type Language = 'id' | 'en';
 export type ThemeMode = 'dark' | 'light';
 export type ExecutionMode = 'demo' | 'exness_bridge';
 export type DailyTargetUnit = 'USD' | 'PCT';
+
+export interface GlobalDailyTargetConfig {
+  enabled: boolean;
+  unit: DailyTargetUnit;
+  usd: number;
+  pct: number;
+}
 export type OrderSoundPreset =
   | 'chime'
   | 'cash_register'
@@ -701,7 +708,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 1,
     typicalSpreadPoints: 1400,
-    basePrice: 98450.0,
+    basePrice: 46981.12,
   },
   ETHUSDT: {
     symbol: 'ETHUSDT',
@@ -712,7 +719,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 1,
     typicalSpreadPoints: 180,
-    basePrice: 3420.5,
+    basePrice: 1557.5,
   },
   SOLUSDT: {
     symbol: 'SOLUSDT',
@@ -723,7 +730,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 1,
     typicalSpreadPoints: 18,
-    basePrice: 214.8,
+    basePrice: 59.84,
   },
   BNBUSDT: {
     symbol: 'BNBUSDT',
@@ -734,7 +741,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 1,
     typicalSpreadPoints: 40,
-    basePrice: 712.4,
+    basePrice: 452.75,
   },
   XRPUSDT: {
     symbol: 'XRPUSDT',
@@ -745,7 +752,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.0001,
     contractSize: 100,
     typicalSpreadPoints: 12,
-    basePrice: 2.385,
+    basePrice: 0.7925,
   },
   DOGEUSDT: {
     symbol: 'DOGEUSDT',
@@ -756,7 +763,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.00001,
     contractSize: 1000,
     typicalSpreadPoints: 25,
-    basePrice: 0.3945,
+    basePrice: 0.0495,
   },
   ADAUSDT: {
     symbol: 'ADAUSDT',
@@ -767,7 +774,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.0001,
     contractSize: 100,
     typicalSpreadPoints: 10,
-    basePrice: 1.064,
+    basePrice: 0.1346,
   },
   AVAXUSDT: {
     symbol: 'AVAXUSDT',
@@ -778,7 +785,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 1,
     typicalSpreadPoints: 8,
-    basePrice: 44.2,
+    basePrice: 6.14,
   },
   LINKUSDT: {
     symbol: 'LINKUSDT',
@@ -789,7 +796,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.001,
     contractSize: 1,
     typicalSpreadPoints: 15,
-    basePrice: 23.45,
+    basePrice: 7.978,
   },
   SUIUSDT: {
     symbol: 'SUIUSDT',
@@ -800,7 +807,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.0001,
     contractSize: 10,
     typicalSpreadPoints: 14,
-    basePrice: 4.185,
+    basePrice: 0.6084,
   },
 
   // US Stocks (TradingView NASDAQ)
