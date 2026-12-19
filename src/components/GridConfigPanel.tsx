@@ -41,6 +41,8 @@ import {
 } from '../types/trading';
 import {
   analyzeMarketForEntry,
+  formatPointsUnitDetail,
+  getDefaultPointsForSymbol,
   getPresetOverrides,
   resolveDailyTargetUsd,
 } from '../engine/gridEngine';
@@ -185,27 +187,39 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
       onChange({ ...config, strategyMode: 'CUSTOM' });
       return;
     }
-    const overrides = getPresetOverrides(mode, config.symbol);
+    const latestPrice = candles[candles.length - 1]?.close;
+    const overrides = getPresetOverrides(mode, config.symbol, latestPrice);
     onChange({ ...config, ...overrides, strategyMode: mode });
   };
 
   const handleSymbolChange = (sym: SymbolCode) => {
-    const meta = getSymbolMeta(sym);
-    const defaultStep = Math.max(20, Math.round((meta.basePrice * 0.00095) / meta.pointSize));
+    const defaults = getDefaultPointsForSymbol(sym);
     onChange({
       ...config,
       symbol: sym,
-      gridStepPoints: sym === 'XAUUSD' ? 250 : defaultStep,
-      takeProfitPoints: sym === 'XAUUSD' ? 320 : Math.round(defaultStep * 1.3),
-      stopLossPoints: sym === 'XAUUSD' ? 500 : Math.round(defaultStep * 2),
-      maxSpreadPoints: Math.max(25, Math.round(meta.typicalSpreadPoints * 2.5)),
+      gridStepPoints: defaults.gridStepPoints,
+      takeProfitPoints: defaults.takeProfitPoints,
+      stopLossPoints: defaults.stopLossPoints,
+      maxSpreadPoints: defaults.maxSpreadPoints,
+    });
+  };
+
+  const handleAutoFitPoints = () => {
+    const latestPrice = candles[candles.length - 1]?.close;
+    const defaults = getDefaultPointsForSymbol(config.symbol, latestPrice);
+    onChange({
+      ...config,
+      gridStepPoints: defaults.gridStepPoints,
+      takeProfitPoints: defaults.takeProfitPoints,
+      stopLossPoints: defaults.stopLossPoints,
+      maxSpreadPoints: defaults.maxSpreadPoints,
     });
   };
 
   const latestClose = candles[candles.length - 1]?.close;
   const activeMeta = getSymbolMeta(config.symbol, latestClose);
-  const tpOffsetPrice = (config.takeProfitPoints * activeMeta.pointSize).toFixed(activeMeta.decimals);
-  const slOffsetPrice = ((config.stopLossPoints || 0) * activeMeta.pointSize).toFixed(activeMeta.decimals);
+  const tpOffsetDetail = formatPointsUnitDetail(config.symbol, config.takeProfitPoints, latestClose);
+  const slOffsetDetail = formatPointsUnitDetail(config.symbol, config.stopLossPoints || 0, latestClose);
   const liveSignal =
     config.botType === 'CUSTOM'
       ? getLatestCustomIndicatorState(candles, customRule, activeMeta.decimals)
@@ -492,7 +506,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                 <input
                   type="number"
                   min="5"
-                  max="50000"
+                  max="500000"
                   value={config.gridStepPoints}
                   onChange={(e) =>
                     updateField('gridStepPoints', Math.max(5, Number(e.target.value) || 50))
@@ -798,8 +812,17 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
         )}
 
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50/70 dark:bg-[#0B0F17]/70 space-y-2">
-          <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-            {t(language, 'tpSlSettings')}
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+              {t(language, 'tpSlSettings')}
+            </div>
+            <button
+              type="button"
+              onClick={handleAutoFitPoints}
+              className="px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-[10px] font-medium text-emerald-700 dark:text-emerald-400 transition-colors whitespace-nowrap shrink-0"
+            >
+              {t(language, 'autoFitPointsBtn')}
+            </button>
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             <div>
@@ -809,7 +832,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               <input
                 type="number"
                 min="5"
-                max="100000"
+                max="500000"
                 value={config.takeProfitPoints}
                 onChange={(e) =>
                   updateField('takeProfitPoints', Math.max(5, Number(e.target.value) || 50))
@@ -817,7 +840,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                 className={inputBase}
               />
               <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-1">
-                +{tpOffsetPrice}
+                +{tpOffsetDetail}
               </div>
             </div>
             <div>
@@ -827,7 +850,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               <input
                 type="number"
                 min="0"
-                max="200000"
+                max="500000"
                 value={config.stopLossPoints}
                 onChange={(e) =>
                   updateField('stopLossPoints', Math.max(0, Number(e.target.value) || 0))
@@ -835,7 +858,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                 className={inputBase}
               />
               <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-1">
-                {config.stopLossPoints > 0 ? `-${slOffsetPrice}` : t(language, 'slDisabledHint')}
+                {config.stopLossPoints > 0 ? `-${slOffsetDetail}` : t(language, 'slDisabledHint')}
               </div>
             </div>
           </div>
@@ -1832,11 +1855,15 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     : `${bot.config.baseVolumeLot.toFixed(2)} lot (${bot.config.gridLevels} ${t(language, 'levelsUnit')})`}
                 </span>
               </div>
-              <div className="py-2 flex items-center justify-between">
+              <div className="py-2 flex items-center justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">TP / SL</span>
-                <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
+                <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100 text-right">
                   +{bot.config.takeProfitPoints} / {bot.config.stopLossPoints > 0 ? `-${bot.config.stopLossPoints}` : 'OFF'}{' '}
                   {t(language, 'points')}
+                  <span className="block text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                    +{formatPointsUnitDetail(bot.config.symbol, bot.config.takeProfitPoints)}
+                    {bot.config.stopLossPoints > 0 ? ` / -${formatPointsUnitDetail(bot.config.symbol, bot.config.stopLossPoints)}` : ''}
+                  </span>
                 </span>
               </div>
               <div className="py-2 flex items-center justify-between gap-2">

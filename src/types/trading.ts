@@ -104,7 +104,7 @@ export interface MarketQuote {
   spreadPoints: number;
   change24hPct: number;
   timestamp: number;
-  source: 'binance_live' | 'fx_live' | 'precision_sim';
+  source: 'binance_live' | 'yahoo_live' | 'fx_live' | 'precision_sim';
   marketOpen?: boolean;
   marketStatus?: 'OPEN' | 'OPEN_24_7' | 'WEEKEND' | 'DAILY_BREAK' | 'AFTER_HOURS';
   nextOpenAtMs?: number | null;
@@ -442,7 +442,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 100,
     typicalSpreadPoints: 18,
-    basePrice: 3691.4,
+    basePrice: 3675.1,
   },
   XAGUSD: {
     symbol: 'XAGUSD',
@@ -453,7 +453,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.001,
     contractSize: 5000,
     typicalSpreadPoints: 24,
-    basePrice: 31.45,
+    basePrice: 43.105,
   },
   USOIL: {
     symbol: 'USOIL',
@@ -464,7 +464,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 1000,
     typicalSpreadPoints: 3,
-    basePrice: 70.45,
+    basePrice: 81.05,
   },
   UKOIL: {
     symbol: 'UKOIL',
@@ -475,7 +475,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 1000,
     typicalSpreadPoints: 4,
-    basePrice: 74.12,
+    basePrice: 88.23,
   },
 
   // Forex Majors & Crosses
@@ -488,7 +488,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.00001,
     contractSize: 100000,
     typicalSpreadPoints: 8,
-    basePrice: 1.0524,
+    basePrice: 1.0671,
   },
   GBPUSD: {
     symbol: 'GBPUSD',
@@ -499,7 +499,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.00001,
     contractSize: 100000,
     typicalSpreadPoints: 11,
-    basePrice: 1.2648,
+    basePrice: 1.277,
   },
   USDJPY: {
     symbol: 'USDJPY',
@@ -510,7 +510,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.001,
     contractSize: 100000,
     typicalSpreadPoints: 12,
-    basePrice: 153.42,
+    basePrice: 161.779,
   },
   AUDUSD: {
     symbol: 'AUDUSD',
@@ -521,7 +521,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.00001,
     contractSize: 100000,
     typicalSpreadPoints: 10,
-    basePrice: 0.6485,
+    basePrice: 0.6462,
   },
   USDCAD: {
     symbol: 'USDCAD',
@@ -532,7 +532,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.00001,
     contractSize: 100000,
     typicalSpreadPoints: 12,
-    basePrice: 1.4025,
+    basePrice: 1.4422,
   },
   USDCHF: {
     symbol: 'USDCHF',
@@ -543,7 +543,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.00001,
     contractSize: 100000,
     typicalSpreadPoints: 12,
-    basePrice: 0.8842,
+    basePrice: 0.8693,
   },
   NZDUSD: {
     symbol: 'NZDUSD',
@@ -554,7 +554,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.00001,
     contractSize: 100000,
     typicalSpreadPoints: 14,
-    basePrice: 0.5892,
+    basePrice: 0.5349,
   },
   EURJPY: {
     symbol: 'EURJPY',
@@ -565,7 +565,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.001,
     contractSize: 100000,
     typicalSpreadPoints: 16,
-    basePrice: 161.45,
+    basePrice: 172.574,
   },
   GBPJPY: {
     symbol: 'GBPJPY',
@@ -576,7 +576,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.001,
     contractSize: 100000,
     typicalSpreadPoints: 22,
-    basePrice: 194.05,
+    basePrice: 206.629,
   },
   EURGBP: {
     symbol: 'EURGBP',
@@ -587,7 +587,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.00001,
     contractSize: 100000,
     typicalSpreadPoints: 11,
-    basePrice: 0.8321,
+    basePrice: 0.8352,
   },
   AUDJPY: {
     symbol: 'AUDJPY',
@@ -598,7 +598,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.001,
     contractSize: 100000,
     typicalSpreadPoints: 16,
-    basePrice: 99.48,
+    basePrice: 104.521,
   },
   EURAUD: {
     symbol: 'EURAUD',
@@ -609,7 +609,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.00001,
     contractSize: 100000,
     typicalSpreadPoints: 18,
-    basePrice: 1.6228,
+    basePrice: 1.6505,
   },
   USDIDR: {
     symbol: 'USDIDR',
@@ -620,7 +620,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 1,
     contractSize: 100,
     typicalSpreadPoints: 15,
-    basePrice: 15950,
+    basePrice: 18355,
   },
 
   // Global Indices
@@ -633,7 +633,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.1,
     contractSize: 1,
     typicalSpreadPoints: 25,
-    basePrice: 43850.0,
+    basePrice: 49574.6,
   },
   NAS100: {
     symbol: 'NAS100',
@@ -644,7 +644,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.1,
     contractSize: 1,
     typicalSpreadPoints: 18,
-    basePrice: 21140.0,
+    basePrice: 27826.8,
   },
   SPX500: {
     symbol: 'SPX500',
@@ -655,7 +655,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.1,
     contractSize: 1,
     typicalSpreadPoints: 6,
-    basePrice: 6045.0,
+    basePrice: 7301.3,
   },
   GER40: {
     symbol: 'GER40',
@@ -666,7 +666,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.1,
     contractSize: 1,
     typicalSpreadPoints: 15,
-    basePrice: 20320.0,
+    basePrice: 25464.9,
   },
   UK100: {
     symbol: 'UK100',
@@ -677,7 +677,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.1,
     contractSize: 1,
     typicalSpreadPoints: 12,
-    basePrice: 8290.0,
+    basePrice: 10684.8,
   },
   JP225: {
     symbol: 'JP225',
@@ -688,7 +688,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 1,
     contractSize: 1,
     typicalSpreadPoints: 10,
-    basePrice: 39420,
+    basePrice: 60482,
   },
 
   // Crypto (TradingView Binance Feed)
@@ -813,7 +813,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 10,
     typicalSpreadPoints: 8,
-    basePrice: 248.2,
+    basePrice: 337.76,
   },
   NVDA: {
     symbol: 'NVDA',
@@ -824,7 +824,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 10,
     typicalSpreadPoints: 10,
-    basePrice: 136.4,
+    basePrice: 141.22,
   },
   TSLA: {
     symbol: 'TSLA',
@@ -835,7 +835,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 10,
     typicalSpreadPoints: 15,
-    basePrice: 418.6,
+    basePrice: 393.33,
   },
   MSFT: {
     symbol: 'MSFT',
@@ -846,7 +846,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 10,
     typicalSpreadPoints: 10,
-    basePrice: 448.1,
+    basePrice: 452.15,
   },
   AMZN: {
     symbol: 'AMZN',
@@ -857,7 +857,7 @@ export const SYMBOL_CATALOG: Record<string, SymbolMeta> = {
     pointSize: 0.01,
     contractSize: 10,
     typicalSpreadPoints: 10,
-    basePrice: 227.5,
+    basePrice: 264.38,
   },
 };
 
@@ -987,8 +987,8 @@ export const DEFAULT_BOT_CONFIG: BotConfig = {
   gridLevels: 2,
   orderPerLevelLot: 0.01,
   gridStepPoints: 250, // $2.50 on XAUUSD
-  takeProfitPoints: 320, // $3.20 on XAUUSD
-  stopLossPoints: 500, // $5.00 on XAUUSD
+  takeProfitPoints: 350, // $3.50 on XAUUSD
+  stopLossPoints: 600, // $6.00 on XAUUSD
   stopLossPercent: 8.0,
   smartProtectionEnabled: true,
   highImpactEnabled: true,
@@ -1001,7 +1001,7 @@ export const DEFAULT_BOT_CONFIG: BotConfig = {
   noTradingBeforeMin: 30,
   noTradingAfterMin: 30,
   maxDailyDrawdownPct: 5.0,
-  maxSpreadPoints: 45,
+  maxSpreadPoints: 60,
   dailyTargetEnabled: false,
   dailyTargetUnit: 'USD',
   dailyTargetUsd: 50,

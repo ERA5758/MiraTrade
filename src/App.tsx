@@ -89,6 +89,7 @@ import {
   calculatePositionPnl,
   computeProjectedGridLevels,
   evaluateSmartProtection,
+  getDefaultPointsForSymbol,
   resolveDailyTargetUsd,
 } from './engine/gridEngine';
 import {
@@ -201,6 +202,8 @@ export default function App() {
   // Live Market Data
   const [quotes, setQuotes] = useState<Record<string, MarketQuote>>({});
   const [candles, setCandles] = useState<Candle[]>([]);
+  const [candlesSymbol, setCandlesSymbol] = useState<string>(DEFAULT_BOT_CONFIG.symbol);
+  const [candlesSource, setCandlesSource] = useState<string>('');
   const [newsEvents, setNewsEvents] = useState<NewsEvent[]>([]);
   const [simulatedNewsActive, setSimulatedNewsActive] = useState(false);
 
@@ -967,6 +970,8 @@ export default function App() {
         if (!cancelled && data.candles.length > 0) {
           candlesBySymbolRef.current[config.symbol] = data.candles;
           setCandles(data.candles);
+          setCandlesSymbol(config.symbol);
+          setCandlesSource(data.source || '');
         }
       } catch (err) {
         console.error('Failed to fetch candles:', err);
@@ -1018,7 +1023,7 @@ export default function App() {
   const currentSpread = activeQuote?.spreadPoints ?? meta.typicalSpreadPoints;
 
   useEffect(() => {
-    if (!activeQuote || candles.length === 0) return;
+    if (!activeQuote || candles.length === 0 || candlesSymbol !== config.symbol) return;
     // Never draw fake live candles when the symbol's market is closed
     if (
       activeQuote.marketOpen === false ||
@@ -4053,7 +4058,7 @@ export default function App() {
                 />
 
                 <TradingChart
-                  candles={candles}
+                  candles={candlesSymbol === config.symbol ? candles : []}
                   config={config}
                   timeframe={timeframe}
                   onTimeframeChange={setTimeframe}
@@ -4065,6 +4070,7 @@ export default function App() {
                   currentBid={currentBid}
                   currentAsk={currentAsk}
                   onOpenSymbolPicker={() => setShowSymbolPicker(true)}
+                  dataSource={activeQuote?.source || candlesSource}
                 />
 
                 <TradingViewSymbolPicker
@@ -4072,8 +4078,20 @@ export default function App() {
                   onClose={() => setShowSymbolPicker(false)}
                   currentSymbol={config.symbol}
                   onSelectSymbol={(sym) => {
-                    setConfig((prev) => ({ ...prev, symbol: sym }));
-                    showToast(`Instrument switched to ${sym}`);
+                    const defaults = getDefaultPointsForSymbol(sym, quotes[sym]?.mid);
+                    setConfig((prev) => ({
+                      ...prev,
+                      symbol: sym,
+                      gridStepPoints: defaults.gridStepPoints,
+                      takeProfitPoints: defaults.takeProfitPoints,
+                      stopLossPoints: defaults.stopLossPoints,
+                      maxSpreadPoints: defaults.maxSpreadPoints,
+                    }));
+                    showToast(
+                      language === 'id'
+                        ? `Instrumen beralih ke ${sym} · TP +${defaults.takeProfitPoints} / SL -${defaults.stopLossPoints} poin`
+                        : `Instrument switched to ${sym} · TP +${defaults.takeProfitPoints} / SL -${defaults.stopLossPoints} pts`
+                    );
                   }}
                   quotes={quotes}
                   language={language}
@@ -4355,7 +4373,20 @@ export default function App() {
             language={language}
             onClose={() => setProfileBotId(null)}
             onOpenChart={(sym) => {
-              setConfig((prev) => ({ ...prev, symbol: sym }));
+              const targetBot = activeBots.find((b) => b.id === profileBotId);
+              if (targetBot) {
+                setConfig(targetBot.config);
+              } else {
+                const defaults = getDefaultPointsForSymbol(sym, quotes[sym]?.mid);
+                setConfig((prev) => ({
+                  ...prev,
+                  symbol: sym,
+                  gridStepPoints: defaults.gridStepPoints,
+                  takeProfitPoints: defaults.takeProfitPoints,
+                  stopLossPoints: defaults.stopLossPoints,
+                  maxSpreadPoints: defaults.maxSpreadPoints,
+                }));
+              }
               setActiveTab('terminal');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}

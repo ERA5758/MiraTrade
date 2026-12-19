@@ -953,31 +953,31 @@ type ServerSymbolMeta = {
 
 const SYMBOL_BASE: Record<string, ServerSymbolMeta> = {
   // Metals & Commodities
-  XAUUSD: { price: 3691.4, decimals: 2, point: 0.01, volPct: 0.0011, spreadPts: 18, isCrypto: false },
-  XAGUSD: { price: 31.45, decimals: 3, point: 0.001, volPct: 0.0016, spreadPts: 24, isCrypto: false },
-  USOIL: { price: 70.45, decimals: 2, point: 0.01, volPct: 0.0018, spreadPts: 3, isCrypto: false },
-  UKOIL: { price: 74.12, decimals: 2, point: 0.01, volPct: 0.0018, spreadPts: 4, isCrypto: false },
+  XAUUSD: { price: 3675.1, decimals: 2, point: 0.01, volPct: 0.0011, spreadPts: 18, isCrypto: false },
+  XAGUSD: { price: 43.105, decimals: 3, point: 0.001, volPct: 0.0016, spreadPts: 24, isCrypto: false },
+  USOIL: { price: 81.05, decimals: 2, point: 0.01, volPct: 0.0018, spreadPts: 3, isCrypto: false },
+  UKOIL: { price: 88.23, decimals: 2, point: 0.01, volPct: 0.0018, spreadPts: 4, isCrypto: false },
   // Forex Majors & Crosses
-  EURUSD: { price: 1.0524, decimals: 5, point: 0.00001, volPct: 0.00045, spreadPts: 8, isCrypto: false },
-  GBPUSD: { price: 1.2648, decimals: 5, point: 0.00001, volPct: 0.00055, spreadPts: 11, isCrypto: false },
-  USDJPY: { price: 153.42, decimals: 3, point: 0.001, volPct: 0.0005, spreadPts: 12, isCrypto: false },
-  AUDUSD: { price: 0.6485, decimals: 5, point: 0.00001, volPct: 0.00055, spreadPts: 10, isCrypto: false },
-  USDCAD: { price: 1.4025, decimals: 5, point: 0.00001, volPct: 0.00048, spreadPts: 12, isCrypto: false },
-  USDCHF: { price: 0.8842, decimals: 5, point: 0.00001, volPct: 0.00048, spreadPts: 12, isCrypto: false },
-  NZDUSD: { price: 0.5892, decimals: 5, point: 0.00001, volPct: 0.0006, spreadPts: 14, isCrypto: false },
-  EURJPY: { price: 161.45, decimals: 3, point: 0.001, volPct: 0.00065, spreadPts: 16, isCrypto: false },
-  GBPJPY: { price: 194.05, decimals: 3, point: 0.001, volPct: 0.00075, spreadPts: 22, isCrypto: false },
-  EURGBP: { price: 0.8321, decimals: 5, point: 0.00001, volPct: 0.00038, spreadPts: 11, isCrypto: false },
-  AUDJPY: { price: 99.48, decimals: 3, point: 0.001, volPct: 0.0007, spreadPts: 16, isCrypto: false },
-  EURAUD: { price: 1.6228, decimals: 5, point: 0.00001, volPct: 0.00055, spreadPts: 18, isCrypto: false },
-  USDIDR: { price: 15950, decimals: 0, point: 1, volPct: 0.00035, spreadPts: 15, isCrypto: false },
+  EURUSD: { price: 1.0671, decimals: 5, point: 0.00001, volPct: 0.00045, spreadPts: 8, isCrypto: false },
+  GBPUSD: { price: 1.277, decimals: 5, point: 0.00001, volPct: 0.00055, spreadPts: 11, isCrypto: false },
+  USDJPY: { price: 161.779, decimals: 3, point: 0.001, volPct: 0.0005, spreadPts: 12, isCrypto: false },
+  AUDUSD: { price: 0.6462, decimals: 5, point: 0.00001, volPct: 0.00055, spreadPts: 10, isCrypto: false },
+  USDCAD: { price: 1.4422, decimals: 5, point: 0.00001, volPct: 0.00048, spreadPts: 12, isCrypto: false },
+  USDCHF: { price: 0.8693, decimals: 5, point: 0.00001, volPct: 0.00048, spreadPts: 12, isCrypto: false },
+  NZDUSD: { price: 0.5349, decimals: 5, point: 0.00001, volPct: 0.0006, spreadPts: 14, isCrypto: false },
+  EURJPY: { price: 172.574, decimals: 3, point: 0.001, volPct: 0.00065, spreadPts: 16, isCrypto: false },
+  GBPJPY: { price: 206.629, decimals: 3, point: 0.001, volPct: 0.00075, spreadPts: 22, isCrypto: false },
+  EURGBP: { price: 0.8352, decimals: 5, point: 0.00001, volPct: 0.00038, spreadPts: 11, isCrypto: false },
+  AUDJPY: { price: 104.521, decimals: 3, point: 0.001, volPct: 0.0007, spreadPts: 16, isCrypto: false },
+  EURAUD: { price: 1.6505, decimals: 5, point: 0.00001, volPct: 0.00055, spreadPts: 18, isCrypto: false },
+  USDIDR: { price: 18355, decimals: 0, point: 1, volPct: 0.00035, spreadPts: 15, isCrypto: false },
   // Indices
-  US30: { price: 43850.0, decimals: 1, point: 0.1, volPct: 0.0009, spreadPts: 25, isCrypto: false },
-  NAS100: { price: 21140.0, decimals: 1, point: 0.1, volPct: 0.0013, spreadPts: 18, isCrypto: false },
-  SPX500: { price: 6045.0, decimals: 1, point: 0.1, volPct: 0.0009, spreadPts: 6, isCrypto: false },
-  GER40: { price: 20320.0, decimals: 1, point: 0.1, volPct: 0.001, spreadPts: 15, isCrypto: false },
-  UK100: { price: 8290.0, decimals: 1, point: 0.1, volPct: 0.0008, spreadPts: 12, isCrypto: false },
-  JP225: { price: 39420, decimals: 0, point: 1, volPct: 0.0011, spreadPts: 10, isCrypto: false },
+  US30: { price: 49574.6, decimals: 1, point: 0.1, volPct: 0.0009, spreadPts: 25, isCrypto: false },
+  NAS100: { price: 27826.8, decimals: 1, point: 0.1, volPct: 0.0013, spreadPts: 18, isCrypto: false },
+  SPX500: { price: 7301.3, decimals: 1, point: 0.1, volPct: 0.0009, spreadPts: 6, isCrypto: false },
+  GER40: { price: 25464.9, decimals: 1, point: 0.1, volPct: 0.001, spreadPts: 15, isCrypto: false },
+  UK100: { price: 10684.8, decimals: 1, point: 0.1, volPct: 0.0008, spreadPts: 12, isCrypto: false },
+  JP225: { price: 60482, decimals: 0, point: 1, volPct: 0.0011, spreadPts: 10, isCrypto: false },
   // Crypto
   BTCUSDT: { price: 98450.0, decimals: 2, point: 0.01, volPct: 0.0022, spreadPts: 1400, isCrypto: true },
   ETHUSDT: { price: 3420.5, decimals: 2, point: 0.01, volPct: 0.0026, spreadPts: 180, isCrypto: true },
@@ -990,11 +990,11 @@ const SYMBOL_BASE: Record<string, ServerSymbolMeta> = {
   LINKUSDT: { price: 23.45, decimals: 3, point: 0.001, volPct: 0.003, spreadPts: 15, isCrypto: true },
   SUIUSDT: { price: 4.185, decimals: 4, point: 0.0001, volPct: 0.0038, spreadPts: 14, isCrypto: true },
   // US Stocks
-  AAPL: { price: 248.2, decimals: 2, point: 0.01, volPct: 0.0012, spreadPts: 8, isCrypto: false },
-  NVDA: { price: 136.4, decimals: 2, point: 0.01, volPct: 0.0022, spreadPts: 10, isCrypto: false },
-  TSLA: { price: 418.6, decimals: 2, point: 0.01, volPct: 0.0028, spreadPts: 15, isCrypto: false },
-  MSFT: { price: 448.1, decimals: 2, point: 0.01, volPct: 0.0011, spreadPts: 10, isCrypto: false },
-  AMZN: { price: 227.5, decimals: 2, point: 0.01, volPct: 0.0015, spreadPts: 10, isCrypto: false },
+  AAPL: { price: 337.76, decimals: 2, point: 0.01, volPct: 0.0012, spreadPts: 8, isCrypto: false },
+  NVDA: { price: 141.22, decimals: 2, point: 0.01, volPct: 0.0022, spreadPts: 10, isCrypto: false },
+  TSLA: { price: 393.33, decimals: 2, point: 0.01, volPct: 0.0028, spreadPts: 15, isCrypto: false },
+  MSFT: { price: 452.15, decimals: 2, point: 0.01, volPct: 0.0011, spreadPts: 10, isCrypto: false },
+  AMZN: { price: 264.38, decimals: 2, point: 0.01, volPct: 0.0015, spreadPts: 10, isCrypto: false },
 };
 
 function getServerSymbolMeta(rawSymbol: string): ServerSymbolMeta {
@@ -1301,6 +1301,293 @@ function generateDeterministicCandles(
   return candles;
 }
 
+type ServerCandle = {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+};
+
+const YAHOO_SYMBOL_MAP: Record<string, string> = {
+  XAUUSD: 'GC=F',
+  XAGUSD: 'SI=F',
+  USOIL: 'CL=F',
+  UKOIL: 'BZ=F',
+  EURUSD: 'EURUSD=X',
+  GBPUSD: 'GBPUSD=X',
+  USDJPY: 'JPY=X',
+  AUDUSD: 'AUDUSD=X',
+  USDCAD: 'CAD=X',
+  USDCHF: 'CHF=X',
+  NZDUSD: 'NZDUSD=X',
+  EURJPY: 'EURJPY=X',
+  GBPJPY: 'GBPJPY=X',
+  EURGBP: 'EURGBP=X',
+  AUDJPY: 'AUDJPY=X',
+  EURAUD: 'EURAUD=X',
+  USDIDR: 'IDR=X',
+  US30: '^DJI',
+  NAS100: '^NDX',
+  SPX500: '^GSPC',
+  GER40: '^GDAXI',
+  UK100: '^FTSE',
+  JP225: '^N225',
+  AAPL: 'AAPL',
+  NVDA: 'NVDA',
+  TSLA: 'TSLA',
+  MSFT: 'MSFT',
+  AMZN: 'AMZN',
+};
+
+function resolveYahooSymbol(rawSymbol: string): string | null {
+  const sym = rawSymbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!sym || getServerSymbolMeta(sym).isCrypto) return null;
+  if (YAHOO_SYMBOL_MAP[sym]) return YAHOO_SYMBOL_MAP[sym];
+  if (/^[A-Z]{6}$/.test(sym)) {
+    if (sym.startsWith('USD')) return `${sym.slice(3)}=X`;
+    return `${sym}=X`;
+  }
+  if (/^[A-Z]{1,6}$/.test(sym)) return sym;
+  return null;
+}
+
+type YahooQuoteEntry = {
+  price: number;
+  prevClose: number;
+  marketTimeMs: number;
+  fetchedAt: number;
+  change24hPct: number;
+};
+
+const yahooQuoteCache = new Map<string, YahooQuoteEntry>();
+const yahooCandlesCache = new Map<string, { candles: ServerCandle[]; fetchedAt: number }>();
+
+function aggregateCandlesByBucket(bars: ServerCandle[], bucketSec: number): ServerCandle[] {
+  const buckets = new Map<number, ServerCandle>();
+  for (const bar of bars) {
+    const key = Math.floor(bar.time / bucketSec) * bucketSec;
+    const existing = buckets.get(key);
+    if (!existing) {
+      buckets.set(key, {
+        time: key,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+      });
+    } else {
+      existing.high = Math.max(existing.high, bar.high);
+      existing.low = Math.min(existing.low, bar.low);
+      existing.close = bar.close;
+      existing.volume += bar.volume;
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
+}
+
+async function fetchYahooChartRaw(yahooSymbol: string, interval: string, range: string) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3800);
+  try {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+      yahooSymbol
+    )}?interval=${encodeURIComponent(interval)}&range=${encodeURIComponent(range)}&includePrePost=false`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; MiraTradeData/1.0)',
+        Accept: 'application/json',
+      },
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      chart?: {
+        result?: Array<{
+          meta?: {
+            regularMarketPrice?: number;
+            regularMarketTime?: number;
+            chartPreviousClose?: number;
+            previousClose?: number;
+          };
+          timestamp?: number[];
+          indicators?: {
+            quote?: Array<{
+              open?: Array<number | null>;
+              high?: Array<number | null>;
+              low?: Array<number | null>;
+              close?: Array<number | null>;
+              volume?: Array<number | null>;
+            }>;
+          };
+        }>;
+      };
+    };
+    return data?.chart?.result?.[0] || null;
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+async function fetchYahooCandles(symbol: string, timeframe: string, limit: number): Promise<ServerCandle[] | null> {
+  const yahooSym = resolveYahooSymbol(symbol);
+  if (!yahooSym) return null;
+
+  const marketStatus = getServerMarketSessionStatus(symbol, Date.now());
+  const ttlMs = marketStatus.isOpen ? 15_000 : 5 * 60_000;
+  const cacheKey = `${symbol}|${timeframe}`;
+  const cached = yahooCandlesCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < ttlMs && cached.candles.length > 0) {
+    return cached.candles.slice(-limit);
+  }
+
+  const tfCfg: Record<string, { interval: string; range: string; aggregateSec?: number }> = {
+    M5: { interval: '5m', range: '5d' },
+    M15: { interval: '15m', range: '10d' },
+    H1: { interval: '1h', range: '30d' },
+    H4: { interval: '1h', range: '60d', aggregateSec: 14400 },
+  };
+  const cfg = tfCfg[timeframe] || tfCfg.M15;
+  const result = await fetchYahooChartRaw(yahooSym, cfg.interval, cfg.range);
+  const timestamps = result?.timestamp;
+  const quote = result?.indicators?.quote?.[0];
+  if (!result || !Array.isArray(timestamps) || !quote) return null;
+
+  const meta = getServerSymbolMeta(symbol);
+  const round = (v: number) => Number(v.toFixed(meta.decimals));
+  const rawBars: ServerCandle[] = [];
+  const seenTimes = new Set<number>();
+
+  for (let i = 0; i < timestamps.length; i++) {
+    const t = timestamps[i];
+    const o = quote.open?.[i];
+    const h = quote.high?.[i];
+    const l = quote.low?.[i];
+    const c = quote.close?.[i];
+    const v = quote.volume?.[i];
+    if (
+      typeof t !== 'number' ||
+      !Number.isFinite(t) ||
+      typeof o !== 'number' ||
+      typeof h !== 'number' ||
+      typeof l !== 'number' ||
+      typeof c !== 'number' ||
+      !Number.isFinite(o) ||
+      !Number.isFinite(h) ||
+      !Number.isFinite(l) ||
+      !Number.isFinite(c) ||
+      o <= 0 ||
+      c <= 0
+    ) {
+      continue;
+    }
+    const barTime = Math.floor(t);
+    if (seenTimes.has(barTime)) continue;
+    seenTimes.add(barTime);
+    rawBars.push({
+      time: barTime,
+      open: round(o),
+      high: round(Math.max(h, o, c)),
+      low: round(Math.min(l, o, c)),
+      close: round(c),
+      volume: typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0,
+    });
+  }
+
+  rawBars.sort((a, b) => a.time - b.time);
+  const finalBars = cfg.aggregateSec
+    ? aggregateCandlesByBucket(rawBars, cfg.aggregateSec)
+    : rawBars;
+  if (finalBars.length === 0) return null;
+
+  // Also seed quote cache from the same response so chart & quote stay 100% locked
+  const qPrice = result.meta?.regularMarketPrice;
+  if (typeof qPrice === 'number' && Number.isFinite(qPrice) && qPrice > 0) {
+    const prev =
+      (typeof result.meta?.previousClose === 'number' && result.meta.previousClose > 0
+        ? result.meta.previousClose
+        : typeof result.meta?.chartPreviousClose === 'number' && result.meta.chartPreviousClose > 0
+          ? result.meta.chartPreviousClose
+          : finalBars[0].open) || qPrice;
+    const marketTimeMs =
+      typeof result.meta?.regularMarketTime === 'number' && result.meta.regularMarketTime > 0
+        ? result.meta.regularMarketTime * 1000
+        : finalBars[finalBars.length - 1].time * 1000;
+    const chg = prev > 0 ? ((qPrice - prev) / prev) * 100 : 0;
+    yahooQuoteCache.set(symbol, {
+      price: qPrice,
+      prevClose: prev,
+      marketTimeMs,
+      fetchedAt: Date.now(),
+      change24hPct: Number(chg.toFixed(2)),
+    });
+  }
+
+  yahooCandlesCache.set(cacheKey, { candles: finalBars, fetchedAt: Date.now() });
+  return finalBars.slice(-limit);
+}
+
+async function fetchYahooQuote(symbol: string): Promise<YahooQuoteEntry | null> {
+  const yahooSym = resolveYahooSymbol(symbol);
+  if (!yahooSym) return null;
+
+  const marketStatus = getServerMarketSessionStatus(symbol, Date.now());
+  const ttlMs = marketStatus.isOpen ? 15_000 : 5 * 60_000;
+  const cached = yahooQuoteCache.get(symbol);
+  if (cached && Date.now() - cached.fetchedAt < ttlMs) {
+    return cached;
+  }
+
+  const result = await fetchYahooChartRaw(yahooSym, '15m', '2d');
+  const qPrice = result?.meta?.regularMarketPrice;
+  if (!result || typeof qPrice !== 'number' || !Number.isFinite(qPrice) || qPrice <= 0) {
+    return cached ?? null;
+  }
+  const prev =
+    (typeof result.meta?.previousClose === 'number' && result.meta.previousClose > 0
+      ? result.meta.previousClose
+      : typeof result.meta?.chartPreviousClose === 'number' && result.meta.chartPreviousClose > 0
+        ? result.meta.chartPreviousClose
+        : qPrice) || qPrice;
+  const marketTimeMs =
+    typeof result.meta?.regularMarketTime === 'number' && result.meta.regularMarketTime > 0
+      ? result.meta.regularMarketTime * 1000
+      : Date.now();
+  const chg = prev > 0 ? ((qPrice - prev) / prev) * 100 : 0;
+  const entry: YahooQuoteEntry = {
+    price: qPrice,
+    prevClose: prev,
+    marketTimeMs,
+    fetchedAt: Date.now(),
+    change24hPct: Number(chg.toFixed(2)),
+  };
+  yahooQuoteCache.set(symbol, entry);
+  return entry;
+}
+
+async function fetchYahooQuotesBatch(symbols: string[]): Promise<Record<string, YahooQuoteEntry>> {
+  const out: Record<string, YahooQuoteEntry> = {};
+  const unique = Array.from(new Set(symbols));
+  const concurrency = 6;
+  for (let i = 0; i < unique.length; i += concurrency) {
+    const chunk = unique.slice(i, i + concurrency);
+    const results = await Promise.all(
+      chunk.map(async (sym) => {
+        const q = await fetchYahooQuote(sym);
+        return [sym, q] as const;
+      })
+    );
+    for (const [sym, q] of results) {
+      if (q) out[sym] = q;
+    }
+  }
+  return out;
+}
+
 // Endpoint: Historical / Live Candles
 app.get('/api/market/candles', async (req, res) => {
   const rawSym = String(req.query.symbol || 'XAUUSD').toUpperCase();
@@ -1313,6 +1600,11 @@ app.get('/api/market/candles', async (req, res) => {
     const live = await fetchBinanceKlines(symbol, timeframe, limit);
     if (live) {
       return res.json({ symbol, timeframe, source: 'binance_live', candles: live });
+    }
+  } else {
+    const live = await fetchYahooCandles(symbol, timeframe, limit);
+    if (live && live.length > 0) {
+      return res.json({ symbol, timeframe, source: 'yahoo_live', candles: live });
     }
   }
 
@@ -1334,7 +1626,6 @@ app.get('/api/market/candles', async (req, res) => {
 // Endpoint: Live Bid/Ask Quotes for all catalog + optional extra custom symbols
 app.get('/api/market/quotes', async (req, res) => {
   const now = Date.now();
-  const fx = await getFxAnchorRates();
   const extraRaw = String(req.query.symbols || '').trim();
   const extraSyms = extraRaw
     ? extraRaw
@@ -1344,29 +1635,37 @@ app.get('/api/market/quotes', async (req, res) => {
         .slice(0, 10)
     : [];
 
+  const allSymbols = [...Object.keys(SYMBOL_BASE), ...extraSyms];
   const knownCryptoSymbols = Object.entries(SYMBOL_BASE)
     .filter(([, m]) => m.isCrypto)
     .map(([sym]) => sym);
+  const nonCryptoSymbols = allSymbols.filter((s) => !getServerSymbolMeta(s).isCrypto);
 
-  // Try fetching Binance live bookTicker for catalog crypto
+  // Fetch Binance crypto tickers & Yahoo non-crypto live quotes in parallel
   const cryptoMap: Record<string, { bid: number; ask: number }> = {};
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2200);
-    const bRes = await fetch(
-      `https://api.binance.com/api/v3/ticker/bookTicker?symbols=${encodeURIComponent(JSON.stringify(knownCryptoSymbols))}`,
-      { signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (bRes.ok) {
-      const arr = (await bRes.json()) as Array<{ symbol: string; bidPrice: string; askPrice: string }>;
-      for (const item of arr) {
-        cryptoMap[item.symbol] = { bid: Number(item.bidPrice), ask: Number(item.askPrice) };
+  const [yahooMap, fx] = await Promise.all([
+    fetchYahooQuotesBatch(nonCryptoSymbols),
+    getFxAnchorRates(),
+    (async () => {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2200);
+        const bRes = await fetch(
+          `https://api.binance.com/api/v3/ticker/bookTicker?symbols=${encodeURIComponent(JSON.stringify(knownCryptoSymbols))}`,
+          { signal: controller.signal }
+        );
+        clearTimeout(timer);
+        if (bRes.ok) {
+          const arr = (await bRes.json()) as Array<{ symbol: string; bidPrice: string; askPrice: string }>;
+          for (const item of arr) {
+            cryptoMap[item.symbol] = { bid: Number(item.bidPrice), ask: Number(item.askPrice) };
+          }
+        }
+      } catch {
+        // fallback cleanly
       }
-    }
-  } catch {
-    // fallback cleanly
-  }
+    })(),
+  ]);
 
   // Fetch extra custom crypto tickers individually so an invalid symbol doesn't break the batch
   const extraCryptoSyms = extraSyms.filter((s) => getServerSymbolMeta(s).isCrypto);
@@ -1394,7 +1693,6 @@ app.get('/api/market/quotes', async (req, res) => {
     );
   }
 
-  const allSymbols = [...Object.keys(SYMBOL_BASE), ...extraSyms];
   const quotes = allSymbols.map((sym) => {
     const meta = getServerSymbolMeta(sym);
     const marketStatus = getServerMarketSessionStatus(sym, now);
@@ -1420,6 +1718,28 @@ app.get('/api/market/quotes', async (req, res) => {
         marketOpen: true,
         marketStatus: 'OPEN_24_7',
         nextOpenAtMs: null,
+      };
+    }
+
+    // Real live Yahoo Finance price — zero fake sine-wave drift!
+    const yq = yahooMap[sym];
+    if (yq) {
+      const mid = yq.price;
+      const halfSpread = (meta.spreadPts * meta.point) / 2;
+      const bid = mid - halfSpread;
+      const ask = mid + halfSpread;
+      return {
+        symbol: sym,
+        bid: Number(bid.toFixed(meta.decimals)),
+        ask: Number(ask.toFixed(meta.decimals)),
+        mid: Number(mid.toFixed(meta.decimals)),
+        spreadPoints: meta.spreadPts,
+        change24hPct: yq.change24hPct,
+        timestamp: marketStatus.isOpen ? now : yq.marketTimeMs || marketStatus.lastCloseAtMs || now,
+        source: 'yahoo_live',
+        marketOpen: marketStatus.isOpen,
+        marketStatus: marketStatus.reason,
+        nextOpenAtMs: marketStatus.nextOpenAtMs,
       };
     }
 

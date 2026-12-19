@@ -11,9 +11,150 @@ import {
 import { getMarketSessionStatus } from '../utils/marketHours';
 import { computeTechnicalSnapshot } from './indicators';
 
-export function getPresetOverrides(mode: StrategyMode, symbol: BotConfig['symbol']): Partial<BotConfig> {
-  const meta = getSymbolMeta(symbol);
-  const baseStep = Math.max(20, Math.round((meta.basePrice * 0.00095) / meta.pointSize));
+export interface InstrumentPointDefaults {
+  gridStepPoints: number;
+  takeProfitPoints: number;
+  stopLossPoints: number;
+  maxSpreadPoints: number;
+}
+
+/**
+ * Calibrated Exness-grade intraday defaults (points = price delta / pointSize) per instrument.
+ */
+const SYMBOL_POINT_DEFAULTS: Record<string, InstrumentPointDefaults> = {
+  // Metals & Commodities
+  XAUUSD: { gridStepPoints: 250, takeProfitPoints: 350, stopLossPoints: 600, maxSpreadPoints: 60 },
+  XAGUSD: { gridStepPoints: 100, takeProfitPoints: 150, stopLossPoints: 250, maxSpreadPoints: 80 },
+  USOIL: { gridStepPoints: 30, takeProfitPoints: 45, stopLossPoints: 75, maxSpreadPoints: 25 },
+  UKOIL: { gridStepPoints: 30, takeProfitPoints: 45, stopLossPoints: 75, maxSpreadPoints: 25 },
+  // Forex Majors & Crosses (10 points = 1 pip)
+  EURUSD: { gridStepPoints: 150, takeProfitPoints: 200, stopLossPoints: 350, maxSpreadPoints: 30 },
+  GBPUSD: { gridStepPoints: 180, takeProfitPoints: 250, stopLossPoints: 420, maxSpreadPoints: 35 },
+  USDJPY: { gridStepPoints: 180, takeProfitPoints: 250, stopLossPoints: 420, maxSpreadPoints: 35 },
+  AUDUSD: { gridStepPoints: 120, takeProfitPoints: 180, stopLossPoints: 300, maxSpreadPoints: 30 },
+  USDCAD: { gridStepPoints: 150, takeProfitPoints: 200, stopLossPoints: 350, maxSpreadPoints: 35 },
+  USDCHF: { gridStepPoints: 130, takeProfitPoints: 180, stopLossPoints: 320, maxSpreadPoints: 35 },
+  NZDUSD: { gridStepPoints: 120, takeProfitPoints: 170, stopLossPoints: 300, maxSpreadPoints: 40 },
+  EURJPY: { gridStepPoints: 200, takeProfitPoints: 280, stopLossPoints: 480, maxSpreadPoints: 45 },
+  GBPJPY: { gridStepPoints: 250, takeProfitPoints: 350, stopLossPoints: 600, maxSpreadPoints: 60 },
+  EURGBP: { gridStepPoints: 100, takeProfitPoints: 150, stopLossPoints: 260, maxSpreadPoints: 30 },
+  AUDJPY: { gridStepPoints: 180, takeProfitPoints: 250, stopLossPoints: 420, maxSpreadPoints: 45 },
+  EURAUD: { gridStepPoints: 200, takeProfitPoints: 280, stopLossPoints: 480, maxSpreadPoints: 50 },
+  USDIDR: { gridStepPoints: 50, takeProfitPoints: 75, stopLossPoints: 120, maxSpreadPoints: 45 },
+  // Global Indices
+  US30: { gridStepPoints: 500, takeProfitPoints: 700, stopLossPoints: 1200, maxSpreadPoints: 80 },
+  NAS100: { gridStepPoints: 300, takeProfitPoints: 450, stopLossPoints: 750, maxSpreadPoints: 60 },
+  SPX500: { gridStepPoints: 100, takeProfitPoints: 140, stopLossPoints: 240, maxSpreadPoints: 25 },
+  GER40: { gridStepPoints: 300, takeProfitPoints: 420, stopLossPoints: 700, maxSpreadPoints: 50 },
+  UK100: { gridStepPoints: 150, takeProfitPoints: 220, stopLossPoints: 380, maxSpreadPoints: 40 },
+  JP225: { gridStepPoints: 120, takeProfitPoints: 180, stopLossPoints: 300, maxSpreadPoints: 35 },
+  // Crypto (24/7 higher volatility & wider spreads)
+  BTCUSDT: { gridStepPoints: 15000, takeProfitPoints: 22000, stopLossPoints: 38000, maxSpreadPoints: 3500 },
+  ETHUSDT: { gridStepPoints: 1200, takeProfitPoints: 1800, stopLossPoints: 3000, maxSpreadPoints: 500 },
+  SOLUSDT: { gridStepPoints: 100, takeProfitPoints: 150, stopLossPoints: 260, maxSpreadPoints: 60 },
+  BNBUSDT: { gridStepPoints: 250, takeProfitPoints: 360, stopLossPoints: 620, maxSpreadPoints: 120 },
+  XRPUSDT: { gridStepPoints: 150, takeProfitPoints: 220, stopLossPoints: 380, maxSpreadPoints: 40 },
+  DOGEUSDT: { gridStepPoints: 200, takeProfitPoints: 300, stopLossPoints: 500, maxSpreadPoints: 80 },
+  ADAUSDT: { gridStepPoints: 80, takeProfitPoints: 120, stopLossPoints: 200, maxSpreadPoints: 35 },
+  AVAXUSDT: { gridStepPoints: 25, takeProfitPoints: 38, stopLossPoints: 65, maxSpreadPoints: 30 },
+  LINKUSDT: { gridStepPoints: 150, takeProfitPoints: 220, stopLossPoints: 380, maxSpreadPoints: 45 },
+  SUIUSDT: { gridStepPoints: 250, takeProfitPoints: 360, stopLossPoints: 600, maxSpreadPoints: 45 },
+  // US Stocks
+  AAPL: { gridStepPoints: 100, takeProfitPoints: 150, stopLossPoints: 250, maxSpreadPoints: 30 },
+  NVDA: { gridStepPoints: 80, takeProfitPoints: 120, stopLossPoints: 200, maxSpreadPoints: 35 },
+  TSLA: { gridStepPoints: 250, takeProfitPoints: 360, stopLossPoints: 620, maxSpreadPoints: 45 },
+  MSFT: { gridStepPoints: 150, takeProfitPoints: 220, stopLossPoints: 360, maxSpreadPoints: 35 },
+  AMZN: { gridStepPoints: 100, takeProfitPoints: 150, stopLossPoints: 250, maxSpreadPoints: 35 },
+};
+
+function roundCleanPoints(raw: number): number {
+  if (raw >= 5000) return Math.round(raw / 500) * 500;
+  if (raw >= 1000) return Math.round(raw / 50) * 50;
+  if (raw >= 200) return Math.round(raw / 10) * 10;
+  if (raw >= 50) return Math.round(raw / 5) * 5;
+  return Math.max(10, Math.round(raw));
+}
+
+export function getDefaultPointsForSymbol(
+  symbol: BotConfig['symbol'],
+  livePrice?: number
+): InstrumentPointDefaults {
+  const clean = String(symbol || 'XAUUSD')
+    .trim()
+    .toUpperCase()
+    .replace(/^.*:/, '')
+    .replace(/[^A-Z0-9]/g, '');
+  const meta = getSymbolMeta(clean, livePrice);
+
+  const explicit = SYMBOL_POINT_DEFAULTS[clean];
+  if (explicit) {
+    // Dynamically rescale crypto pairs if live market price drifted far from reference (e.g. BTC 98k -> 46k)
+    if (meta.assetClass === 'CRYPTO' && livePrice && livePrice > 0 && meta.basePrice > 0) {
+      const ratio = livePrice / getSymbolMeta(clean).basePrice;
+      if (ratio < 0.65 || ratio > 1.5) {
+        const minStep = Math.max(20, meta.typicalSpreadPoints * 4);
+        const gridStepPoints = roundCleanPoints(Math.max(minStep, explicit.gridStepPoints * ratio));
+        const takeProfitPoints = roundCleanPoints(Math.max(meta.typicalSpreadPoints * 6, explicit.takeProfitPoints * ratio));
+        const stopLossPoints = roundCleanPoints(Math.max(meta.typicalSpreadPoints * 10, explicit.stopLossPoints * ratio));
+        return {
+          gridStepPoints,
+          takeProfitPoints,
+          stopLossPoints,
+          maxSpreadPoints: explicit.maxSpreadPoints,
+        };
+      }
+    }
+    return { ...explicit };
+  }
+
+  // Fallback for custom TradingView symbols: percentage of live price by asset class + spread safety floor
+  const pctMap: Record<typeof meta.assetClass, number> = {
+    METAL: 0.0008,
+    COMMODITY: 0.0035,
+    FOREX: 0.0014,
+    INDEX: 0.0011,
+    CRYPTO: 0.0032,
+    STOCK: 0.0032,
+  };
+  const stepPct = pctMap[meta.assetClass] ?? 0.002;
+  const rawStep = (meta.basePrice * stepPct) / meta.pointSize;
+  const minStep = Math.max(20, meta.typicalSpreadPoints * 4);
+  const gridStepPoints = roundCleanPoints(Math.max(minStep, rawStep));
+  const takeProfitPoints = roundCleanPoints(Math.max(meta.typicalSpreadPoints * 6, gridStepPoints * 1.45));
+  const stopLossPoints = roundCleanPoints(Math.max(meta.typicalSpreadPoints * 10, gridStepPoints * 2.4));
+  const maxSpreadPoints = Math.max(25, Math.round(meta.typicalSpreadPoints * 2.5));
+
+  return {
+    gridStepPoints,
+    takeProfitPoints,
+    stopLossPoints,
+    maxSpreadPoints,
+  };
+}
+
+export function formatPointsUnitDetail(
+  symbol: BotConfig['symbol'],
+  points: number,
+  livePrice?: number
+): string {
+  const meta = getSymbolMeta(symbol, livePrice);
+  const priceDelta = points * meta.pointSize;
+  const pct = meta.basePrice > 0 ? (priceDelta / meta.basePrice) * 100 : 0;
+  const deltaStr = priceDelta.toFixed(meta.decimals);
+
+  if (meta.assetClass === 'FOREX' && symbol !== 'USDIDR') {
+    const pips = points / 10;
+    return `${deltaStr} (${Number.isInteger(pips) ? pips : pips.toFixed(1)} pip)`;
+  }
+  return `${deltaStr} (${pct.toFixed(2)}%)`;
+}
+
+export function getPresetOverrides(
+  mode: StrategyMode,
+  symbol: BotConfig['symbol'],
+  livePrice?: number
+): Partial<BotConfig> {
+  const base = getDefaultPointsForSymbol(symbol, livePrice);
 
   switch (mode) {
     case 'CONSERVATIVE':
@@ -24,9 +165,10 @@ export function getPresetOverrides(mode: StrategyMode, symbol: BotConfig['symbol
         orderPerLevelLot: 0.01,
         gridLevels: 2,
         dynamicGridEnabled: true,
-        gridStepPoints: Math.round(baseStep * 1.45),
-        takeProfitPoints: Math.round(baseStep * 1.7),
-        stopLossPoints: Math.round(baseStep * 2.2),
+        gridStepPoints: roundCleanPoints(base.gridStepPoints * 1.35),
+        takeProfitPoints: roundCleanPoints(base.takeProfitPoints * 1.25),
+        stopLossPoints: roundCleanPoints(base.stopLossPoints * 1.15),
+        maxSpreadPoints: base.maxSpreadPoints,
         stopLossPercent: 4.0,
         maxDailyDrawdownPct: 3.0,
         smartProtectionEnabled: true,
@@ -39,9 +181,10 @@ export function getPresetOverrides(mode: StrategyMode, symbol: BotConfig['symbol
         orderPerLevelLot: 0.01,
         gridLevels: 3,
         dynamicGridEnabled: true,
-        gridStepPoints: baseStep,
-        takeProfitPoints: Math.round(baseStep * 1.3),
-        stopLossPoints: Math.round(baseStep * 2.0),
+        gridStepPoints: base.gridStepPoints,
+        takeProfitPoints: base.takeProfitPoints,
+        stopLossPoints: base.stopLossPoints,
+        maxSpreadPoints: base.maxSpreadPoints,
         stopLossPercent: 7.5,
         maxDailyDrawdownPct: 5.0,
         smartProtectionEnabled: true,
@@ -54,9 +197,10 @@ export function getPresetOverrides(mode: StrategyMode, symbol: BotConfig['symbol
         orderPerLevelLot: 0.02,
         gridLevels: 5,
         dynamicGridEnabled: true,
-        gridStepPoints: Math.round(baseStep * 0.65),
-        takeProfitPoints: Math.round(baseStep * 0.9),
-        stopLossPoints: Math.round(baseStep * 1.6),
+        gridStepPoints: roundCleanPoints(base.gridStepPoints * 0.7),
+        takeProfitPoints: roundCleanPoints(base.takeProfitPoints * 0.75),
+        stopLossPoints: roundCleanPoints(base.stopLossPoints * 0.85),
+        maxSpreadPoints: base.maxSpreadPoints,
         stopLossPercent: 12.0,
         maxDailyDrawdownPct: 8.0,
         smartProtectionEnabled: true,
