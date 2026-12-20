@@ -732,7 +732,7 @@ app.post(
 
 app.use(express.json({ limit: '1mb' }));
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 // Initialize Gemini SDK on server side only
 const getGeminiClient = () => {

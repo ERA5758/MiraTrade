@@ -9,7 +9,7 @@ import {
   type StrategyMode,
 } from '../types/trading.ts';
 import { getMarketSessionStatus } from '../utils/marketHours.ts';
-import { formatMoney } from '../utils/money';
+import { formatMoney } from '../utils/money.ts';
 import { computeTechnicalSnapshot, formatCustomRuleSummary } from './indicators.ts';
 
 const AUTO_GRID_NAME_RE =
