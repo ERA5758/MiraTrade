@@ -296,7 +296,7 @@ service cloud.firestore {
         && data.gridLevel is int && data.gridLevel >= 1 && data.gridLevel <= 50
         && data.openedAtMs is int && data.openedAtMs >= 0
         && data.closedAtMs is int && data.closedAtMs >= 0
-        && data.reason in ['TP_HIT', 'GRID_CYCLE', 'STOP_LOSS', 'KILL_SWITCH', 'SMART_CLOSE']
+        && data.reason in ['TP_HIT', 'GRID_CYCLE', 'STOP_LOSS', 'KILL_SWITCH', 'SMART_CLOSE', 'MANUAL_CLOSE', 'UNKNOWN']
         && data.botId is string && data.botId.size() <= 128
         && (!('mode' in data) || data.mode in ['demo', 'exness_bridge'])
         && data.createdAt is timestamp

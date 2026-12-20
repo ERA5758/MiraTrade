@@ -235,13 +235,17 @@ function sanitizeClosedTrade(raw: unknown): ClosedTrade | null {
   const t = raw as Record<string, unknown>;
   const id = String(t.id || '').trim().slice(0, 160);
   if (!id) return null;
+  // Alasan yang tidak dikenal/tidak tercatat jadi UNKNOWN (tampil "—"
+  // di jurnal), jangan ditebak sebagai TP.
   const reason =
+    t.reason === 'TP_HIT' ||
     t.reason === 'STOP_LOSS' ||
     t.reason === 'GRID_CYCLE' ||
     t.reason === 'KILL_SWITCH' ||
-    t.reason === 'SMART_CLOSE'
+    t.reason === 'SMART_CLOSE' ||
+    t.reason === 'MANUAL_CLOSE'
       ? t.reason
-      : 'TP_HIT';
+      : 'UNKNOWN';
   return {
     id,
     symbol: normalizeSymbolCode(String(t.symbol || 'XAUUSD')),
@@ -694,7 +698,7 @@ export class DemoEngine {
     const q = quotes.get(normalizeSymbolCode(pos.symbol));
     const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
     state.openPositions = state.openPositions.filter((p) => p.id !== positionId);
-    const trade = this.closePositionAt(state, pos, mark, 'SMART_CLOSE', quotes, now);
+    const trade = this.closePositionAt(state, pos, mark, 'MANUAL_CLOSE', quotes, now);
     this.touch(state);
     this.persist();
     return { state, trade };

@@ -655,6 +655,9 @@ export async function saveClosedTradeToCloud(trade: ClosedTrade): Promise<void> 
   if (!uid) return;
   const tradeId = sanitizeId(trade.id);
   const path = `users/${uid}/tradeHistory/${tradeId}`;
+  // MANUAL_CLOSE/UNKNOWN belum tentu diterima firestore.rules yang
+  // sedang live, jadi salinan cloud memakai SMART_CLOSE. Alasan persis
+  // tetap tercatat di state demo server (sumber jurnal demo).
   const validReason =
     trade.reason === 'TP_HIT' ||
     trade.reason === 'GRID_CYCLE' ||
@@ -707,7 +710,15 @@ export async function loadClosedTradesFromCloud(uid: string): Promise<ClosedTrad
         gridLevel: Number(d.gridLevel),
         openedAt: Number(d.openedAtMs ?? Date.now()),
         closedAt: Number(d.closedAtMs ?? Date.now()),
-        reason: d.reason,
+        reason:
+          d.reason === 'TP_HIT' ||
+          d.reason === 'GRID_CYCLE' ||
+          d.reason === 'STOP_LOSS' ||
+          d.reason === 'KILL_SWITCH' ||
+          d.reason === 'SMART_CLOSE' ||
+          d.reason === 'MANUAL_CLOSE'
+            ? d.reason
+            : 'UNKNOWN',
         botId: d.botId ? String(d.botId) : undefined,
         mode: d.mode === 'exness_bridge' ? 'exness_bridge' : 'demo',
       };

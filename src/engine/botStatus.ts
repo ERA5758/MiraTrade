@@ -1,0 +1,190 @@
+import type {
+  BotType,
+  Language,
+  ProtectionStatus,
+  SymbolCode,
+} from '../types/trading';
+import type { MarketSessionReason } from '../utils/marketHours';
+
+/**
+ * Kalimat status bot bahasa manusia untuk pemula.
+ *
+ * Diturunkan hanya dari state yang benar-benar tersedia di client:
+ * bot jalan/tidak, posisi terbuka, sesi pasar, pengaman (protection),
+ * target harian, dan hasil analisa entry. Bila state tertentu tidak
+ * tersedia, kalimatnya dibuat aman dan tetap benar — tidak mengarang
+ * arah atau keadaan yang tidak diketahui.
+ */
+export interface BotHumanStatusInput {
+  language: Language;
+  /** 'active' = bot sedang jalan; 'draft' = panel pengaturan bot baru. */
+  context: 'active' | 'draft';
+  symbol: SymbolCode;
+  botType: BotType;
+  openPositions: Array<{ side: 'BUY' | 'SELL'; unrealizedPnl: number }>;
+  marketOpen: boolean;
+  marketReason?: MarketSessionReason;
+  /**
+   * Alasan pengaman yang sedang mengunci bot ini. Hanya isi bila
+   * protection memang berlaku untuk bot/simbol ini.
+   */
+  protectionReasonCode?: ProtectionStatus['reasonCode'] | null;
+  dailyTargetHit?: boolean;
+  analysis?: {
+    signal: 'BUY' | 'SELL' | null;
+    regime: 'UPTREND' | 'DOWNTREND' | 'RANGING' | 'HIGH_VOLATILITY';
+  } | null;
+}
+
+function money(value: number): string {
+  const sign = value >= 0 ? '+' : '-';
+  return `${sign}$${Math.abs(value).toFixed(2)}`;
+}
+
+function positionsSentence(input: BotHumanStatusInput): string {
+  const { language, openPositions } = input;
+  const count = openPositions.length;
+  if (count === 0) {
+    return language === 'id' ? 'Belum ada order terbuka.' : 'No open orders yet.';
+  }
+  const buys = openPositions.filter((p) => p.side === 'BUY').length;
+  const sells = count - buys;
+  const floating = openPositions.reduce((sum, p) => sum + p.unrealizedPnl, 0);
+  const floatingText =
+    language === 'id'
+      ? `Sementara hasilnya ${money(floating)} (belum final).`
+      : `Floating result so far ${money(floating)} (not final yet).`;
+
+  if (buys > 0 && sells === 0) {
+    return language === 'id'
+      ? `${count} order beli terbuka, bot menunggu harga naik ke target. ${floatingText}`
+      : `${count} buy order${count > 1 ? 's' : ''} open, the bot is waiting for price to rise to the target. ${floatingText}`;
+  }
+  if (sells > 0 && buys === 0) {
+    return language === 'id'
+      ? `${count} order jual terbuka, bot menunggu harga turun ke target. ${floatingText}`
+      : `${count} sell order${count > 1 ? 's' : ''} open, the bot is waiting for price to fall to the target. ${floatingText}`;
+  }
+  return language === 'id'
+    ? `${count} order terbuka (${buys} beli, ${sells} jual), bot memantau target dan batas rugi tiap order. ${floatingText}`
+    : `${count} orders open (${buys} buy, ${sells} sell), the bot is watching each order's target and loss limit. ${floatingText}`;
+}
+
+function protectionSentence(
+  code: ProtectionStatus['reasonCode'],
+  language: Language
+): string | null {
+  switch (code) {
+    case 'HIGH_IMPACT_NEWS':
+    case 'MEDIUM_IMPACT_NEWS':
+      return language === 'id'
+        ? 'Bot jeda membuka order baru karena ada berita penting yang bisa membuat harga melonjak.'
+        : 'The bot is pausing new orders because important news could make price jump.';
+    case 'NO_TRADING_WINDOW':
+      return language === 'id'
+        ? 'Bot jeda membuka order baru pada jam yang dianggap berisiko.'
+        : 'The bot is pausing new orders during a risky time window.';
+    case 'SPREAD_SPIKE':
+      return language === 'id'
+        ? 'Bot jeda membuka order baru karena biaya transaksi (spread) sedang melebar.'
+        : 'The bot is pausing new orders because the transaction cost (spread) is widening.';
+    case 'DAILY_DRAWDOWN_LIMIT':
+      return language === 'id'
+        ? 'Bot berhenti membuka order baru hari ini karena batas rugi harian tercapai.'
+        : 'The bot stopped opening new orders today because the daily loss limit was reached.';
+    case 'DAILY_PROFIT_TARGET':
+      return language === 'id'
+        ? 'Target hasil hari ini tercapai, bot berhenti membuka order baru.'
+        : "Today's profit target is reached, so the bot stopped opening new orders.";
+    case 'EQUITY_STOP':
+      return language === 'id'
+        ? 'Pengaman ekuitas aktif, bot berhenti membuka order baru.'
+        : 'The equity guard is active, so the bot stopped opening new orders.';
+    default:
+      return null;
+  }
+}
+
+export function buildBotHumanStatus(input: BotHumanStatusInput): string {
+  const { language, context, symbol, marketOpen, marketReason } = input;
+  const hasPositions = input.openPositions.length > 0;
+
+  // 1) Pasar tutup: keadaan paling menentukan, order lama tetap terbuka.
+  if (!marketOpen) {
+    const closed =
+      marketReason === 'WEEKEND'
+        ? language === 'id'
+          ? `Pasar ${symbol} tutup akhir pekan, bot lanjut otomatis saat pasar buka.`
+          : `The ${symbol} market is closed for the weekend; the bot resumes automatically when it opens.`
+        : marketReason === 'DAILY_BREAK'
+          ? language === 'id'
+            ? `Pasar ${symbol} sedang istirahat harian, bot lanjut otomatis saat pasar buka lagi.`
+            : `The ${symbol} market is on its daily break; the bot resumes automatically when it reopens.`
+          : language === 'id'
+            ? `Pasar ${symbol} sedang tutup, bot lanjut otomatis saat pasar buka.`
+            : `The ${symbol} market is closed; the bot resumes automatically when it opens.`;
+    return `${closed} ${positionsSentence(input)}`;
+  }
+
+  // 2) Pengaman / target harian mengunci order baru.
+  const guard = input.protectionReasonCode
+    ? protectionSentence(input.protectionReasonCode, language)
+    : null;
+  if (guard) {
+    return `${guard} ${positionsSentence(input)}`;
+  }
+  if (input.dailyTargetHit) {
+    const target =
+      language === 'id'
+        ? 'Target hasil hari ini tercapai, bot berhenti membuka order baru.'
+        : "Today's profit target is reached, so the bot stopped opening new orders.";
+    return `${target} ${positionsSentence(input)}`;
+  }
+
+  // 3) Ada order terbuka: itu yang sedang dikerjakan bot.
+  if (hasPositions) {
+    return positionsSentence(input);
+  }
+
+  // 4) Belum ada order: jelaskan apa yang ditunggu.
+  const analysis = input.analysis;
+  if (analysis?.regime === 'HIGH_VOLATILITY' && !analysis.signal) {
+    return language === 'id'
+      ? 'Harga sedang bergerak terlalu liar, jadi bot menunggu pasar lebih tenang. Belum ada order terbuka.'
+      : 'Price is moving too wildly, so the bot is waiting for a calmer market. No open orders yet.';
+  }
+  if (analysis?.signal === 'BUY') {
+    return context === 'draft'
+      ? language === 'id'
+        ? 'Kondisi beli sedang terpenuhi. Kalau bot dinyalakan, ia bersiap membuka order pertama.'
+        : 'Buy conditions are met. If you start the bot, it will prepare to open the first order.'
+      : language === 'id'
+        ? 'Sinyal beli muncul. Bot bersiap membuka order pertama. Belum ada order terbuka.'
+        : 'A buy signal appeared. The bot is preparing to open the first order. No open orders yet.';
+  }
+  if (analysis?.signal === 'SELL') {
+    return context === 'draft'
+      ? language === 'id'
+        ? 'Kondisi jual sedang terpenuhi. Kalau bot dinyalakan, ia bersiap membuka order pertama.'
+        : 'Sell conditions are met. If you start the bot, it will prepare to open the first order.'
+      : language === 'id'
+        ? 'Sinyal jual muncul. Bot bersiap membuka order pertama. Belum ada order terbuka.'
+        : 'A sell signal appeared. The bot is preparing to open the first order. No open orders yet.';
+  }
+  if (input.botType === 'CUSTOM') {
+    return context === 'draft'
+      ? language === 'id'
+        ? 'Bot akan memantau sinyal indikator Anda dan menunggu momen masuk sebelum membuka order.'
+        : 'The bot will watch your indicator signal and wait for an entry moment before opening an order.'
+      : language === 'id'
+        ? 'Bot aktif memantau sinyal indikator Anda dan menunggu momen masuk. Belum ada order terbuka.'
+        : 'The bot is watching your indicator signal and waiting for an entry moment. No open orders yet.';
+  }
+  return context === 'draft'
+    ? language === 'id'
+      ? 'Bot akan memantau harga dan menunggu momen yang lebih aman sebelum membuka order pertama.'
+      : 'The bot will watch the price and wait for a safer moment before opening the first order.'
+    : language === 'id'
+      ? 'Bot aktif memantau harga dan menunggu momen yang tepat untuk order pertama. Belum ada order terbuka.'
+      : 'The bot is watching the price and waiting for the right moment for the first order. No open orders yet.';
+}

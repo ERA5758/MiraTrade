@@ -223,7 +223,11 @@ function formatCloseReason(reason: ClosedTrade['reason'], language: Language): s
     case 'STOP_LOSS':
       return language === 'id' ? 'Stop Loss Tersentuh' : 'Stop Loss Hit';
     case 'KILL_SWITCH':
-      return 'Kill-Switch';
+      return language === 'id' ? 'Ditutup Tombol Darurat' : 'Closed by Emergency Button';
+    case 'MANUAL_CLOSE':
+      return language === 'id' ? 'Ditutup Manual' : 'Closed Manually';
+    case 'GRID_CYCLE':
+      return language === 'id' ? 'Siklus Grid Selesai' : 'Grid Cycle Completed';
     case 'SMART_CLOSE':
     default:
       return language === 'id' ? 'Order Ditutup' : 'Order Closed';

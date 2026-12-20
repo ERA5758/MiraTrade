@@ -9,6 +9,12 @@ import {
 } from '../types/trading';
 import { t } from '../i18n/translations';
 import { getMarketSessionStatus } from '../utils/marketHours';
+import {
+  formatCloseReasonHuman,
+  formatSignedMoney,
+  summarizeTradeJournal,
+  type JournalPeriodSummary,
+} from '../engine/tradeJournal';
 
 interface PositionsLedgerProps {
   symbol: SymbolCode;
@@ -17,6 +23,8 @@ interface PositionsLedgerProps {
   projectedLevels: GridLevelOrder[];
   onClosePosition: (id: string) => void;
   language: Language;
+  /** True bila riwayat yang ditampilkan adalah simulasi demo. */
+  isDemo?: boolean;
 }
 
 export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
@@ -26,9 +34,37 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
   projectedLevels,
   onClosePosition,
   language,
+  isDemo = true,
 }) => {
   const [tab, setTab] = useState<'open' | 'grid' | 'history'>('open');
   const decimals = getSymbolMeta(symbol).decimals;
+  const journal = summarizeTradeJournal(closedTrades);
+  const sortedClosed = [...closedTrades].sort((a, b) => b.closedAt - a.closedAt);
+
+  const periodLine = (label: string, s: JournalPeriodSummary) => (
+    <div className="rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 px-3 py-2">
+      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+        {label}
+      </div>
+      <div className="mt-0.5 text-xs text-slate-700 dark:text-slate-200 leading-snug">
+        {language === 'id'
+          ? `${s.total} order · ${s.wins} menang · ${s.losses} kalah`
+          : `${s.total} orders · ${s.wins} wins · ${s.losses} losses`}
+      </div>
+      <div
+        className={`font-mono-num text-sm font-bold ${
+          s.netPnl >= 0
+            ? 'text-emerald-600 dark:text-emerald-400'
+            : 'text-rose-600 dark:text-rose-400'
+        }`}
+      >
+        {formatSignedMoney(s.netPnl)}
+        <span className="ml-1 text-[10px] font-normal text-slate-500 dark:text-slate-400">
+          {language === 'id' ? 'hasil bersih' : 'net result'}
+        </span>
+      </div>
+    </div>
+  );
 
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
@@ -62,7 +98,7 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            {t(language, 'closedHistory')} ({closedTrades.length})
+            {language === 'id' ? 'Jurnal Hasil' : 'Results Journal'} ({closedTrades.length})
           </button>
         </div>
       </div>
@@ -180,40 +216,96 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
 
         {tab === 'history' && (
           closedTrades.length === 0 ? (
-            <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              {t(language, 'noTradeHistory')}
+            <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              {language === 'id'
+                ? 'Belum ada order yang tertutup. Begitu ada order selesai, hasilnya tercatat di jurnal ini.'
+                : 'No closed orders yet. Once an order finishes, its result is recorded in this journal.'}
             </div>
           ) : (
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                  <th className="text-left font-medium px-4 py-2">{t(language, 'symbolLabel')}</th>
-                  <th className="text-left font-medium px-3 py-2">{t(language, 'side')}</th>
-                  <th className="text-right font-medium px-3 py-2">{t(language, 'volume')}</th>
-                  <th className="text-right font-medium px-3 py-2">{t(language, 'entry')}</th>
-                  <th className="text-right font-medium px-3 py-2">Exit</th>
-                  <th className="text-right font-medium px-3 py-2">{t(language, 'pnl')}</th>
-                  <th className="text-right font-medium px-4 py-2">Reason</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 font-mono-num">
-                {closedTrades.slice(0, 30).map((tr) => (
-                  <tr key={tr.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="px-4 py-2 text-slate-900 dark:text-slate-100">{tr.symbol}</td>
-                    <td className={`px-3 py-2 font-semibold ${tr.side === 'BUY' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                      {tr.side}
-                    </td>
-                    <td className="px-3 py-2 text-right">{tr.lot.toFixed(2)}</td>
-                    <td className="px-3 py-2 text-right">{tr.entryPrice.toFixed(getSymbolMeta(tr.symbol).decimals)}</td>
-                    <td className="px-3 py-2 text-right">{tr.exitPrice.toFixed(getSymbolMeta(tr.symbol).decimals)}</td>
-                    <td className={`px-3 py-2 text-right font-semibold ${tr.pnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                      {tr.pnl >= 0 ? `+${tr.pnl.toFixed(2)}` : tr.pnl.toFixed(2)}
-                    </td>
-                    <td className="px-4 py-2 text-right text-slate-500 dark:text-slate-400">{tr.reason}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="px-3 py-3 space-y-3">
+              <div>
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {language === 'id' ? 'Jurnal Hasil' : 'Results Journal'}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                  {isDemo
+                    ? language === 'id'
+                      ? 'Catatan order demo yang sudah tertutup. Ini hasil simulasi uang virtual, bukan janji hasil berikutnya.'
+                      : 'Record of closed demo orders. These are virtual-money simulation results, not a promise of future results.'
+                    : language === 'id'
+                      ? 'Catatan order yang sudah tertutup di akun terhubung. Hasil lalu bukan janji hasil berikutnya.'
+                      : 'Record of closed orders on the connected account. Past results are not a promise of future results.'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {periodLine(
+                  language === 'id' ? '7 hari terakhir' : 'Last 7 days',
+                  journal.last7Days
+                )}
+                {periodLine(language === 'id' ? 'Total' : 'All time', journal.allTime)}
+              </div>
+
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {sortedClosed.slice(0, 30).map((tr) => {
+                  const when = new Date(tr.closedAt).toLocaleString(
+                    language === 'id' ? 'id-ID' : 'en-US',
+                    {
+                      day: 'numeric',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }
+                  );
+                  const dec = getSymbolMeta(tr.symbol).decimals;
+                  return (
+                    <li key={tr.id} className="py-2.5 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {tr.symbol}{' '}
+                          <span
+                            className={
+                              tr.side === 'BUY'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }
+                          >
+                            {language === 'id'
+                              ? tr.side === 'BUY'
+                                ? 'Beli'
+                                : 'Jual'
+                              : tr.side}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                          {when} · {formatCloseReasonHuman(tr.reason, language)}
+                        </div>
+                        <div className="text-[10px] font-mono-num text-slate-400 dark:text-slate-500">
+                          {tr.lot.toFixed(2)} lot · {tr.entryPrice.toFixed(dec)} →{' '}
+                          {tr.exitPrice.toFixed(dec)}
+                        </div>
+                      </div>
+                      <div
+                        className={`font-mono-num text-sm font-bold shrink-0 ${
+                          tr.pnl >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {formatSignedMoney(tr.pnl)}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              {sortedClosed.length > 30 && (
+                <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                  {language === 'id'
+                    ? `Menampilkan 30 order terakhir dari ${sortedClosed.length} order. Ringkasan di atas menghitung semuanya.`
+                    : `Showing the latest 30 of ${sortedClosed.length} orders. The summary above counts all of them.`}
+                </p>
+              )}
+            </div>
           )
         )}
       </div>

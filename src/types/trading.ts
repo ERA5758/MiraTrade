@@ -184,7 +184,14 @@ export interface ClosedTrade {
   gridLevel: number;
   openedAt: number;
   closedAt: number;
-  reason: 'TP_HIT' | 'GRID_CYCLE' | 'STOP_LOSS' | 'KILL_SWITCH' | 'SMART_CLOSE';
+  reason:
+    | 'TP_HIT'
+    | 'GRID_CYCLE'
+    | 'STOP_LOSS'
+    | 'KILL_SWITCH'
+    | 'SMART_CLOSE'
+    | 'MANUAL_CLOSE'
+    | 'UNKNOWN';
   botId?: string;
   mode?: ExecutionMode;
   brokerAccountId?: string;

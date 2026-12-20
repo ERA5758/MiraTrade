@@ -2856,7 +2856,7 @@ export default function App() {
         gridLevel: brokerTarget.gridLevel,
         openedAt: brokerTarget.openedAt,
         closedAt: Date.now(),
-        reason: 'SMART_CLOSE',
+        reason: 'MANUAL_CLOSE',
         botId: brokerTarget.botId,
         mode: 'exness_bridge',
         brokerAccountId: brokerTarget.brokerAccountId,
@@ -3945,7 +3945,9 @@ export default function App() {
                   gridLevel: prevPos.gridLevel,
                   openedAt: prevPos.openedAt,
                   closedAt: Date.now(),
-                  reason: Number(prevPos.unrealizedPnl ?? 0) >= 0 ? 'TP_HIT' : 'STOP_LOSS',
+                  // Posisi hilang dari broker: alasan tutupnya tidak
+                  // diketahui, jangan ditebak dari untung/ruginya.
+                  reason: 'UNKNOWN',
                   botId: prevPos.botId,
                   mode: 'exness_bridge',
                   brokerAccountId: acc.id,
@@ -4484,6 +4486,7 @@ export default function App() {
                   projectedLevels={gridProjection.levels}
                   onClosePosition={handleClosePosition}
                   language={language}
+                  isDemo={activeMode !== 'exness_bridge'}
                 />
                 </div>
               </div>

@@ -60,6 +60,7 @@ import {
 } from '../engine/indicators';
 import { t } from '../i18n/translations';
 import { buildBeginnerDemoPlan } from '../engine/beginnerMode';
+import { buildBotHumanStatus } from '../engine/botStatus';
 import { formatTimeUntilOpen, getMarketSessionStatus } from '../utils/marketHours';
 
 interface GridConfigPanelProps {
@@ -112,6 +113,9 @@ interface ConfigFieldsProps {
   candles: Candle[];
   dailyRealizedPnl: number;
   accountBalance?: number;
+  /** 'draft' = bot baru; 'active' = mengedit bot yang sedang jalan. */
+  statusContext?: 'active' | 'draft';
+  statusOpenPositions?: Array<{ side: 'BUY' | 'SELL'; unrealizedPnl: number }>;
 }
 
 const FAST_INDICATORS: Array<{ kind: IndicatorKind; label: string }> = [
@@ -265,6 +269,8 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   candles,
   dailyRealizedPnl,
   accountBalance = 10000,
+  statusContext = 'draft',
+  statusOpenPositions = [],
 }) => {
   const customRule: CustomIndicatorRule = config.customRule || DEFAULT_CUSTOM_RULE;
 
@@ -568,6 +574,18 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                       : t(language, 'botAnalysisScanning')}
                   </span>
                 </div>
+                <p className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-snug">
+                  {buildBotHumanStatus({
+                    language,
+                    context: statusContext,
+                    symbol: config.symbol,
+                    botType: config.botType,
+                    openPositions: statusOpenPositions,
+                    marketOpen: getMarketSessionStatus(config.symbol).isOpen,
+                    marketReason: getMarketSessionStatus(config.symbol).reason,
+                    analysis: gridAnalysis,
+                  })}
+                </p>
                 <div className="flex items-center justify-between text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
                   <span>
                     RSI {gridAnalysis.rsi.toFixed(1)} · {gridAnalysis.regime}
@@ -582,7 +600,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                     </TermHelp>
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
                   {language === 'id' ? gridAnalysis.reasonId : gridAnalysis.reasonEn}
                 </p>
               </div>
@@ -1955,6 +1973,40 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         );
         const totalBotProfit = Number((realizedBotPnl + floatingBotPnl).toFixed(2));
 
+        // Status bahasa manusia dari state nyata bot ini. Analisa candle
+        // dan protection global hanya dipakai bila simbolnya sama dengan
+        // simbol yang sedang ditampilkan, supaya kalimatnya tidak salah.
+        const botMarketStatus = getMarketSessionStatus(bot.config.symbol);
+        const botTargetUsd = resolveDailyTargetUsd(bot.config, botAccountBalance);
+        const botHumanStatus = buildBotHumanStatus({
+          language,
+          context: 'active',
+          symbol: bot.config.symbol,
+          botType: bot.config.botType,
+          openPositions: botOpenPositions,
+          marketOpen: botMarketStatus.isOpen,
+          marketReason: botMarketStatus.reason,
+          protectionReasonCode:
+            protection.isLocked && bot.config.symbol === draftConfig.symbol
+              ? protection.reasonCode
+              : null,
+          dailyTargetHit:
+            Boolean(bot.config.dailyTargetEnabled) &&
+            botTargetUsd > 0 &&
+            botDailyRealizedPnl >= botTargetUsd,
+          analysis:
+            bot.config.botType === 'GRID' &&
+            bot.config.symbol === draftConfig.symbol &&
+            candles.length >= 30
+              ? analyzeMarketForEntry(
+                  bot.config,
+                  candles,
+                  candles[candles.length - 1]?.close ??
+                    getSymbolMeta(bot.config.symbol).basePrice
+                )
+              : null,
+        });
+
         if (isExpanded) {
           return (
             <div
@@ -2040,6 +2092,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 candles={candles}
                 dailyRealizedPnl={botDailyRealizedPnl}
                 accountBalance={botAccountBalance}
+                statusContext="active"
+                statusOpenPositions={botOpenPositions}
               />
 
               <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F]">
@@ -2185,6 +2239,15 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 </svg>
               </div>
             </button>
+
+            <div className="mx-4 mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+                {language === 'id' ? 'Bot sedang apa?' : 'What is the bot doing?'}
+              </div>
+              <p className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-snug mt-0.5">
+                {botHumanStatus}
+              </p>
+            </div>
 
             <div className="p-4 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               <div className="py-2 flex items-center justify-between gap-2">
@@ -2332,6 +2395,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 </div>
               </div>
               {bot.config.botType === 'GRID' &&
+                bot.config.symbol === draftConfig.symbol &&
                 candles.length >= 30 &&
                 (() => {
                   const botMarket = getMarketSessionStatus(bot.config.symbol);
