@@ -35,7 +35,7 @@ import { evaluatePlanValidity } from '../utils/planValidity';
 import {
   isPushSupported,
   sendTestOrderPush,
-  subscribeToOrderPush,
+  subscribeToOrderPushDetailed,
 } from '../services/pushNotifications';
 
 interface SettingsViewProps {
@@ -158,7 +158,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const idToken = await user.getIdToken();
       // Re-register this device first so the test also proves fresh
       // registration, not only a stale subscription from an earlier open.
-      await subscribeToOrderPush(idToken);
+      const subResult = await subscribeToOrderPushDetailed(idToken);
+      if (!subResult.ok) {
+        setPushTestResult(
+          subResult.error ||
+            (isId
+              ? 'Gagal mendaftarkan perangkat ke layanan push.'
+              : 'Failed to register this device for push notifications.')
+        );
+        return;
+      }
       const result = await sendTestOrderPush(idToken);
       const detail =
         typeof result.registered === 'number'
@@ -166,8 +175,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             ? ` Terdaftar: ${result.registered}, terkirim: ${result.sent ?? 0}, gagal: ${result.failed ?? 0}, kedaluwarsa: ${result.expired ?? 0}.`
             : ` Registered: ${result.registered}, sent: ${result.sent ?? 0}, failed: ${result.failed ?? 0}, expired: ${result.expired ?? 0}.`
           : '';
+      const errDetail = result.lastError
+        ? ` (${result.lastStatusCode ? `${result.lastStatusCode}: ` : ''}${result.lastError})`
+        : '';
       setPushTestResult(
-        `${result.message || result.error || (isId ? 'Tidak ada balasan dari server.' : 'No response from server.')}${detail}`
+        `${result.message || result.error || (isId ? 'Tidak ada balasan dari server.' : 'No response from server.')}${detail}${errDetail}`
       );
     } catch {
       setPushTestResult(

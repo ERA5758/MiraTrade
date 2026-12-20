@@ -22,33 +22,93 @@ export function isPushSupported(): boolean {
   );
 }
 
+function keysEqual(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
+  if (!a) return false;
+  const viewA = new Uint8Array(a);
+  if (viewA.length !== b.length) return false;
+  for (let i = 0; i < viewA.length; i += 1) {
+    if (viewA[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+async function getReadyServiceWorker(timeoutMs = 8000): Promise<ServiceWorkerRegistration | null> {
+  if (!('serviceWorker' in navigator)) return null;
+  let existing = await navigator.serviceWorker.getRegistration();
+  if (!existing) {
+    existing = await navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
+  }
+  return Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<ServiceWorkerRegistration | null>((resolve) =>
+      setTimeout(() => resolve(existing ?? null), timeoutMs)
+    ),
+  ]);
+}
+
+export interface PushSubscribeResult {
+  ok: boolean;
+  error?: string;
+}
+
 /**
  * Subscribe this device to Web Push and register the subscription with the
- * server, bound to the signed-in user. Safe to call repeatedly: an existing
- * subscription is reused and simply re-registered (the server keeps
- * subscriptions in memory, so re-registering after a server restart or a
- * fresh app open is what keeps push alive).
- * Returns true when push is active for this device.
+ * server, bound to the signed-in user. Automatically re-subscribes if the
+ * existing browser subscription belongs to a different VAPID public key.
  */
-export async function subscribeToOrderPush(idToken: string): Promise<boolean> {
-  if (!isPushSupported() || Notification.permission !== 'granted' || !idToken) {
-    return false;
+export async function subscribeToOrderPushDetailed(
+  idToken: string
+): Promise<PushSubscribeResult> {
+  if (!isPushSupported()) {
+    return {
+      ok: false,
+      error: 'Browser/perangkat ini belum mendukung Web Push (di iOS harus dipasang ke Layar Utama dulu).',
+    };
+  }
+  if (Notification.permission !== 'granted') {
+    return {
+      ok: false,
+      error: 'Izin notifikasi belum aktif di browser/HP.',
+    };
+  }
+  if (!idToken) {
+    return {
+      ok: false,
+      error: 'Masuk dengan Google dulu sebelum mengaktifkan notifikasi.',
+    };
   }
   try {
     const keyRes = await fetch('/api/push/vapid-public-key');
-    if (!keyRes.ok) return false;
+    if (!keyRes.ok) {
+      return { ok: false, error: `Gagal mengambil kunci push server (${keyRes.status}).` };
+    }
     const { publicKey, configured } = (await keyRes.json()) as {
       publicKey?: string;
       configured?: boolean;
     };
-    if (!configured || !publicKey) return false;
+    if (!configured || !publicKey) {
+      return { ok: false, error: 'Push belum terkonfigurasi di server (VAPID kosong).' };
+    }
 
-    const registration = await navigator.serviceWorker.ready;
+    const registration = await getReadyServiceWorker();
+    if (!registration || !registration.pushManager) {
+      return {
+        ok: false,
+        error: 'Service Worker belum siap. Coba muat ulang halaman lalu ulangi.',
+      };
+    }
+
+    const expectedKeyBytes = urlBase64ToUint8Array(publicKey);
     let subscription = await registration.pushManager.getSubscription();
+    // If the server's VAPID public key rotated (e.g. after redeploy), replace the stale subscription
+    if (subscription && !keysEqual(subscription.options?.applicationServerKey, expectedKeyBytes)) {
+      await subscription.unsubscribe().catch(() => false);
+      subscription = null;
+    }
     if (!subscription) {
       subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(publicKey) as BufferSource,
+        applicationServerKey: expectedKeyBytes as BufferSource,
       });
     }
 
@@ -60,17 +120,36 @@ export async function subscribeToOrderPush(idToken: string): Promise<boolean> {
       },
       body: JSON.stringify({ subscription: subscription.toJSON() }),
     });
-    return res.ok;
-  } catch {
-    return false;
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+      return {
+        ok: false,
+        error: errBody.error || `Pendaftaran perangkat gagal (${res.status}).`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      error: msg
+        ? `Gagal mendaftarkan push: ${msg}`
+        : 'Gagal mendaftarkan perangkat ke layanan push.',
+    };
   }
+}
+
+export async function subscribeToOrderPush(idToken: string): Promise<boolean> {
+  const res = await subscribeToOrderPushDetailed(idToken);
+  return res.ok;
 }
 
 /** Remove this device's push subscription locally and on the server. */
 export async function unsubscribeFromOrderPush(idToken: string): Promise<void> {
   if (!isPushSupported()) return;
   try {
-    const registration = await navigator.serviceWorker.ready;
+    const registration = await getReadyServiceWorker();
+    if (!registration) return;
     const subscription = await registration.pushManager.getSubscription();
     if (!subscription) return;
     const endpoint = subscription.endpoint;
@@ -97,6 +176,8 @@ export interface PushTestResult {
   sent?: number;
   failed?: number;
   expired?: number;
+  lastStatusCode?: number;
+  lastError?: string;
   message?: string;
   error?: string;
 }

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'miratrade-v4';
+const CACHE_VERSION = 'miratrade-v5';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -130,6 +130,7 @@ self.addEventListener('push', (event) => {
     badge: '/pwa-192x192.png',
     tag: payload.tag || 'miratrade-order-close',
     renotify: true,
+    vibrate: [150, 80, 150],
     data: { url: payload.url || '/' },
   };
   event.waitUntil(self.registration.showNotification(title, options));
