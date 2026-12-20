@@ -81,10 +81,10 @@ const STEPS: TourStep[] = [
     tab: 'settings',
     titleId: 'Nyalakan notifikasi order',
     bodyId:
-      'Supaya tahu saat order tertutup walau aplikasi tertutup: ketuk "Aktifkan" pada Notifikasi Browser / HP, izinkan notifikasi saat diminta, lalu ketuk "Kirim notifikasi uji" untuk membuktikan push masuk ke HP Anda.',
+      'Supaya tahu saat order tertutup walau aplikasi tertutup: nyalakan toggle Notifikasi Browser / HP, izinkan notifikasi saat diminta, lalu ketuk "Kirim notifikasi uji" untuk membuktikan push masuk ke HP Anda.',
     titleEn: 'Turn on order notifications',
     bodyEn:
-      'To know when an order closes even while the app is closed: tap "Enable" on Device Push Notifications, allow notifications when asked, then tap "Send test notification" to prove push reaches your phone.',
+      'To know when an order closes even while the app is closed: turn on the Device Push Notifications toggle, allow notifications when asked, then tap "Send test notification" to prove push reaches your phone.',
   },
   {
     target: 'nav-exness',

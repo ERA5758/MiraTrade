@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { formatMoney } from '../utils/money';
 import {
   ArrowLeft,
   BarChart2,
@@ -437,7 +438,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                 </div>
                 <div className="font-mono-num text-sm font-semibold">
                   <span className="text-slate-900 dark:text-white">
-                    {totalBotPnl >= 0 ? `+${totalBotPnl.toFixed(2)}$` : `-${Math.abs(totalBotPnl).toFixed(2)}$`}
+                    {totalBotPnl >= 0 ? `${formatMoney(totalBotPnl, { signed: true })}` : `${formatMoney(totalBotPnl, { signed: true })}`}
                   </span>
                   <span className="text-slate-400 mx-1.5">•</span>
                   <span className={roiPct >= 0 ? 'text-emerald-500' : 'text-rose-500'}>
@@ -449,8 +450,8 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
               {showProfitHint && (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1 leading-relaxed">
                   {isId
-                    ? `Menggabungkan profit/rugi terealisasi ($${realizedBotPnl.toFixed(2)}) dan mengambang ($${floatingBotPnl.toFixed(2)}) dibandingkan margin estimasi bot ($${roiCapitalBase.toFixed(2)}).`
-                    : `Combines realized ($${realizedBotPnl.toFixed(2)}) and floating ($${floatingBotPnl.toFixed(2)}) P&L against estimated bot margin ($${roiCapitalBase.toFixed(2)}).`}
+                    ? `Menggabungkan profit/rugi terealisasi (${formatMoney(realizedBotPnl)}) dan mengambang (${formatMoney(floatingBotPnl)}) dibandingkan margin estimasi bot (${formatMoney(roiCapitalBase)}).`
+                    : `Combines realized (${formatMoney(realizedBotPnl)}) and floating (${formatMoney(floatingBotPnl)}) P&L against estimated bot margin (${formatMoney(roiCapitalBase)}).`}
                 </p>
               )}
 
@@ -469,8 +470,8 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                     {(() => {
                       const val = activePoint ? activePoint.value : windowPnl;
                       return val >= 0
-                        ? `+${val.toFixed(2)}$`
-                        : `-${Math.abs(val).toFixed(2)}$`;
+                        ? `${formatMoney(val, { signed: true })}`
+                        : `${formatMoney(val, { signed: true })}`;
                     })()}
                   </span>
                   <span
@@ -576,7 +577,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                           fontSize="10"
                           fontFamily="JetBrains Mono, monospace"
                         >
-                          {val.toFixed(2)}
+                          {formatMoney(val)}
                         </text>
                       </g>
                     );
@@ -720,7 +721,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                   {isId ? 'Margin yang digunakan' : 'Margin used'}
                 </span>
                 <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-                  {marginUsed.toFixed(2)}$
+                  {formatMoney(marginUsed)}
                 </span>
               </div>
 
@@ -765,8 +766,8 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                             }`}
                           >
                             {pos.unrealizedPnl >= 0
-                              ? `+${pos.unrealizedPnl.toFixed(2)}$`
-                              : `-${Math.abs(pos.unrealizedPnl).toFixed(2)}$`}
+                              ? `${formatMoney(pos.unrealizedPnl, { signed: true })}`
+                              : `${formatMoney(pos.unrealizedPnl, { signed: true })}`}
                           </span>
                           <button
                             type="button"
@@ -865,8 +866,8 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                               }`}
                             >
                               {tr.pnl >= 0
-                                ? `+${tr.pnl.toFixed(2)}$`
-                                : `-${Math.abs(tr.pnl).toFixed(2)}$`}
+                                ? `${formatMoney(tr.pnl, { signed: true })}`
+                                : `${formatMoney(tr.pnl, { signed: true })}`}
                             </div>
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">
                               {tr.reason}

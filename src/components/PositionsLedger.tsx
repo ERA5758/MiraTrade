@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { formatMoney } from '../utils/money';
 import {
   getSymbolMeta,
   type ClosedTrade,
@@ -161,7 +162,7 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                       {pos.stopLoss > 0 ? pos.stopLoss.toFixed(getSymbolMeta(pos.symbol).decimals) : '—'}
                     </td>
                     <td className={`px-3 py-2 text-right font-semibold ${pos.unrealizedPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                      {pos.unrealizedPnl >= 0 ? `+${pos.unrealizedPnl.toFixed(2)}` : pos.unrealizedPnl.toFixed(2)}
+                      {formatMoney(pos.unrealizedPnl, { signed: true })}
                     </td>
                     <td className="px-4 py-2 text-right">
                       <button

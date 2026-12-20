@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatMoney } from '../utils/money';
 import { CheckCircle2, TrendingDown, TrendingUp, X, ShieldAlert } from 'lucide-react';
 import {
   getSymbolMeta,
@@ -169,7 +170,7 @@ export async function dispatchSystemOrderNotification(
   const isMultiple = trades.length > 1;
   const totalPnl = trades.reduce((acc, item) => acc + item.pnl, 0);
   const first = trades[0];
-  const pnlText = `${totalPnl >= 0 ? '+' : '-'}$${Math.abs(totalPnl).toFixed(2)}`;
+  const pnlText = formatMoney(totalPnl, { signed: true });
 
   const title = isMultiple
     ? language === 'id'
@@ -183,7 +184,7 @@ export async function dispatchSystemOrderNotification(
   const body = isMultiple
     ? trades
         .slice(0, 3)
-        .map((tr) => `${tr.symbol} ${tr.side}: ${tr.pnl >= 0 ? '+' : '-'}$${Math.abs(tr.pnl).toFixed(2)}`)
+        .map((tr) => `${tr.symbol} ${tr.side}: ${formatMoney(tr.pnl, { signed: true })}`)
         .join(' • ')
     : `${first.lot.toFixed(2)} lot • ${first.entryPrice.toFixed(meta.decimals)} → ${first.exitPrice.toFixed(meta.decimals)} (${first.reason.replace('_', ' ')})`;
 
@@ -321,7 +322,7 @@ export const OrderNotifications: React.FC<OrderNotificationsProps> = ({
                     isWin ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
                   }`}
                 >
-                  {trade.pnl >= 0 ? `+$${trade.pnl.toFixed(2)}` : `-$${Math.abs(trade.pnl).toFixed(2)}`}
+                  {trade.pnl >= 0 ? `${formatMoney(trade.pnl, { signed: true })}` : `${formatMoney(trade.pnl, { signed: true })}`}
                 </span>
                 <button
                   type="button"

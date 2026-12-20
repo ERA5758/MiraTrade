@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { formatMoney, formatMoneyAmount } from '../utils/money';
 import { ShieldCheck, ShieldAlert, Clock, Zap, Target, SlidersHorizontal } from 'lucide-react';
 import type {
   DailyTargetUnit,
@@ -56,12 +57,8 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
   const reopenCountdown = isMarketClosed
     ? formatTimeUntilOpen(protection.unlockAt, now, language)
     : '';
-  const formattedTargetUsd = Number.isInteger(effectiveGlobalTargetUsd)
-    ? effectiveGlobalTargetUsd.toFixed(0)
-    : effectiveGlobalTargetUsd.toFixed(2);
-  const formattedSumBots = Number.isInteger(sumOfBotTargetsUsd)
-    ? sumOfBotTargetsUsd.toFixed(0)
-    : sumOfBotTargetsUsd.toFixed(2);
+  const formattedTargetUsd = formatMoneyAmount(effectiveGlobalTargetUsd);
+  const formattedSumBots = formatMoneyAmount(sumOfBotTargetsUsd);
   const pctProgress =
     effectiveGlobalTargetUsd > 0
       ? Math.max(0, Math.min(100, (accountDailyRealizedPnl / effectiveGlobalTargetUsd) * 100))
@@ -203,8 +200,8 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
               <span className="text-[11px] font-mono-num opacity-80 shrink-0">
                 (
                 {accountDailyRealizedPnl >= 0
-                  ? `+$${accountDailyRealizedPnl.toFixed(2)}`
-                  : `-$${Math.abs(accountDailyRealizedPnl).toFixed(2)}`}
+                  ? `${formatMoney(accountDailyRealizedPnl, { signed: true })}`
+                  : `${formatMoney(accountDailyRealizedPnl, { signed: true })}`}
                 )
               </span>
             </button>
@@ -336,13 +333,13 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
             <div className="flex-1 min-w-[140px] text-right font-mono-num text-[11px] text-slate-600 dark:text-slate-300">
               {globalTarget.unit === 'PCT' && (
                 <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                  {globalTarget.pct}% × ${accountBalance.toFixed(0)} = ${formattedTargetUsd}
+                  {globalTarget.pct}% × {formatMoney(accountBalance)} = ${formattedTargetUsd}
                 </div>
               )}
               <div>
                 {accountDailyRealizedPnl >= 0
-                  ? `+$${accountDailyRealizedPnl.toFixed(2)}`
-                  : `-$${Math.abs(accountDailyRealizedPnl).toFixed(2)}`}{' '}
+                  ? `${formatMoney(accountDailyRealizedPnl, { signed: true })}`
+                  : `${formatMoney(accountDailyRealizedPnl, { signed: true })}`}{' '}
                 / ${formattedTargetUsd}
               </div>
             </div>

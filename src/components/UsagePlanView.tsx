@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatRupiah } from '../utils/money';
 import {
   Check,
   X,
@@ -43,7 +44,7 @@ interface UsagePlanViewProps {
 }
 
 function formatIdr(amount: number): string {
-  return `Rp ${amount.toLocaleString('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+  return formatRupiah(amount);
 }
 
 function formatDate(ms: number, lang: Language): string {

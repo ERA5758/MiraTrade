@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatMoney } from './utils/money';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   Activity,
@@ -185,6 +186,12 @@ export default function App() {
     return localStorage.getItem('aurum_first_bot') === '1' ? 'terminal' : 'exness';
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  // Setiap ganti tab utama mulai dari atas; posisi gulir tab sebelumnya
+  // tidak terbawa (Pengaturan dulu bisa terbuka di bagian bawah).
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [activeTab]);
   const [tourOpen, setTourOpen] = useState(false);
   const tourCheckedUidRef = useRef<string | null>(null);
 
@@ -1882,7 +1889,7 @@ export default function App() {
                 : 'NEWS_PAUSE',
         protection.reasonCode === 'DAILY_PROFIT_TARGET' ? 'INFO' : 'WARNING',
         protection.reasonCode === 'DAILY_PROFIT_TARGET'
-          ? `${t(language, 'dailyTargetReachedStatus')} (+$${dailyRealizedPnl.toFixed(2)})`
+          ? `${t(language, 'dailyTargetReachedStatus')} (${formatMoney(dailyRealizedPnl, { signed: true })})`
           : protection.reasonCode === 'MARKET_CLOSED'
             ? `${config.symbol}: ${protection.activeEventTitle || t(language, 'marketClosedStatus')}`
             : `${t(language, 'protectionLocked')} (${protection.reasonCode}${protection.activeEventTitle ? `: ${protection.activeEventTitle}` : ''})`
@@ -3779,10 +3786,10 @@ export default function App() {
             partnerNote:
               partnerVerification?.partnerNote ||
               (isAdditionalConnect
-                ? `Pengajuan akun tambahan #${cleanLogin} (saldo $${nextBalance.toFixed(2)}). Wajib verifikasi & persetujuan manual Admin.`
+                ? `Pengajuan akun tambahan #${cleanLogin} (saldo ${formatMoney(nextBalance)}). Wajib verifikasi & persetujuan manual Admin.`
                 : nextBalance >= 100
-                  ? `Saldo akun terdeteksi $${nextBalance.toFixed(2)}. Menunggu verifikasi referral Admin.`
-                  : `Saldo terdeteksi $${nextBalance.toFixed(2)} (min. $100) — menunggu konfirmasi referral & deposit.`),
+                  ? `Saldo akun terdeteksi ${formatMoney(nextBalance)}. Menunggu verifikasi referral Admin.`
+                  : `Saldo terdeteksi ${formatMoney(nextBalance)} (min. $100) — menunggu konfirmasi referral & deposit.`),
           });
         }
         const gateMsg = isAdditionalConnect
@@ -4005,7 +4012,7 @@ export default function App() {
           const focusAcc = toPoll.find((a) => a.id === activeBrokerId) || toPoll[0];
           const upd = focusAcc ? updatesByAccId.get(focusAcc.id) : undefined;
           if (focusAcc && upd) {
-            showToast(`Exness #${focusAcc.accountLogin}: $${upd.equity.toFixed(2)}`);
+            showToast(`Exness #${focusAcc.accountLogin}: ${formatMoney(upd.equity)}`);
           }
         }
       } catch {
@@ -4249,7 +4256,7 @@ export default function App() {
                   {t(language, 'balance')}
                 </span>
                 <span className="font-semibold text-[10px] sm:text-[11px] text-slate-900 dark:text-slate-100 tabular-nums">
-                  ${baseBalance.toFixed(0)}
+                  {formatMoney(baseBalance)}
                 </span>
               </div>
               <span className="hidden sm:inline text-slate-300 dark:text-slate-700">·</span>
@@ -4258,7 +4265,7 @@ export default function App() {
                   {t(language, 'equity')}
                 </span>
                 <span className="font-semibold text-[10px] sm:text-[11px] text-slate-900 dark:text-slate-100 tabular-nums">
-                  ${totalEquity.toFixed(0)}
+                  {formatMoney(totalEquity)}
                 </span>
               </div>
               <span className="hidden sm:inline text-slate-300 dark:text-slate-700">·</span>
@@ -4267,7 +4274,7 @@ export default function App() {
                   P&L
                 </span>
                 <span className={`font-semibold text-[10px] sm:text-[11px] tabular-nums ${floatingPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
-                  {floatingPnl >= 0 ? `+${floatingPnl.toFixed(2)}` : floatingPnl.toFixed(2)}
+                  {formatMoney(floatingPnl, { signed: true })}
                 </span>
               </div>
             </div>

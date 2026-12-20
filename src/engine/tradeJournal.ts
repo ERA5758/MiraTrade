@@ -1,4 +1,5 @@
 import type { ClosedTrade, Language } from '../types/trading';
+import { formatMoney } from '../utils/money';
 
 /**
  * Jurnal hasil: ringkasan order tertutup + label alasan tutup
@@ -112,6 +113,5 @@ export function formatCloseReasonHuman(
 }
 
 export function formatSignedMoney(value: number): string {
-  const sign = value >= 0 ? '+' : '-';
-  return `${sign}$${Math.abs(value).toFixed(2)}`;
+  return formatMoney(value, { signed: true });
 }

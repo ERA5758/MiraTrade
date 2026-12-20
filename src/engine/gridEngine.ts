@@ -9,6 +9,7 @@ import {
   type StrategyMode,
 } from '../types/trading.ts';
 import { getMarketSessionStatus } from '../utils/marketHours.ts';
+import { formatMoney } from '../utils/money';
 import { computeTechnicalSnapshot, formatCustomRuleSummary } from './indicators.ts';
 
 const AUTO_GRID_NAME_RE =
@@ -364,8 +365,8 @@ export function evaluateSmartProtection(
       reasonCode: 'DAILY_PROFIT_TARGET',
       activeEventTitle:
         config.dailyTargetUnit === 'PCT'
-          ? `Target ${pctVal}% (+$${targetUsd.toFixed(2)})`
-          : `Target +$${targetUsd.toFixed(2)}`,
+          ? `Target ${pctVal}% (${formatMoney(targetUsd, { signed: true })})`
+          : `Target ${formatMoney(targetUsd, { signed: true })}`,
     };
   }
 

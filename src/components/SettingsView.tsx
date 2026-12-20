@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { formatMoney } from '../utils/money';
 import {
   Sun,
   Moon,
@@ -110,31 +111,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const isId = language === 'id';
   const [pushTestBusy, setPushTestBusy] = useState(false);
   const [pushTestResult, setPushTestResult] = useState<string | null>(null);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(
+    () =>
+      typeof window !== 'undefined' && 'Notification' in window
+        ? Notification.permission
+        : 'unsupported'
+  );
+
+  // Izin bisa berubah di pengaturan HP/browser atau setelah toggle dinyalakan;
+  // baca ulang supaya keadaan toggle dan kunci tombol uji selalu jujur.
+  useEffect(() => {
+    const refresh = () =>
+      setNotifPermission(
+        typeof window !== 'undefined' && 'Notification' in window
+          ? Notification.permission
+          : 'unsupported'
+      );
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [browserNotifEnabled]);
+
+  const pushTestLockedReason = !browserNotifEnabled
+    ? isId
+      ? 'Nyalakan toggle Notifikasi Browser / HP di atas dulu.'
+      : 'Turn on the Device Push Notifications toggle above first.'
+    : notifPermission !== 'granted' || !isPushSupported()
+      ? isId
+        ? 'Izin notifikasi belum aktif. Izinkan notifikasi MiraTrade di pengaturan HP/browser dulu.'
+        : 'Notification permission is not active yet. Allow MiraTrade notifications in device/browser settings first.'
+      : !user?.getIdToken
+        ? isId
+          ? 'Masuk dengan Google dulu supaya perangkat ini terdaftar ke akun Anda.'
+          : 'Sign in with Google first so this device is registered to your account.'
+        : null;
 
   const handleSendPushTest = async () => {
     if (pushTestBusy) return;
-    if (!browserNotifEnabled) {
-      setPushTestResult(
-        isId
-          ? 'Nyalakan toggle Notifikasi Browser / HP di atas dulu, lalu ketuk tombol ini lagi.'
-          : 'Turn on the Device Push Notifications toggle above first, then tap this button again.'
-      );
-      return;
-    }
-    if (!isPushSupported() || Notification.permission !== 'granted') {
-      setPushTestResult(
-        isId
-          ? 'Izin notifikasi belum diberikan. Aktifkan notifikasi MiraTrade di pengaturan HP/browser dulu.'
-          : 'Notification permission is not granted. Allow MiraTrade notifications in device/browser settings first.'
-      );
-      return;
-    }
-    if (!user?.getIdToken) {
-      setPushTestResult(
-        isId
-          ? 'Masuk dengan Google dulu supaya perangkat ini terdaftar ke akun Anda.'
-          : 'Sign in with Google first so this device is registered to your account.'
-      );
+    if (pushTestLockedReason) {
+      setPushTestResult(pushTestLockedReason);
       return;
     }
     setPushTestBusy(true);
@@ -392,14 +407,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <button
             type="button"
+            role="switch"
+            aria-checked={browserNotifEnabled}
+            aria-label={isId ? 'Notifikasi Browser / HP' : 'Device Push Notifications'}
             onClick={onToggleBrowserNotif}
-            className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-              browserNotifEnabled
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-            }`}
+            className="inline-flex items-center gap-2 cursor-pointer shrink-0"
           >
-            {browserNotifEnabled ? (isId ? 'Aktif' : 'On') : isId ? 'Aktifkan' : 'Enable'}
+            <span
+              className={`text-xs font-medium ${
+                browserNotifEnabled
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {browserNotifEnabled ? (isId ? 'Aktif' : 'On') : isId ? 'Mati' : 'Off'}
+            </span>
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                browserNotifEnabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                  browserNotifEnabled ? 'translate-x-[22px]' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
           </button>
         </div>
 
@@ -413,8 +447,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={handleSendPushTest}
-              disabled={pushTestBusy}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50 shrink-0"
+              disabled={pushTestBusy || Boolean(pushTestLockedReason)}
+              title={pushTestLockedReason ?? undefined}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
             >
               {pushTestBusy
                 ? isId
@@ -425,6 +460,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   : 'Send test notification'}
             </button>
           </div>
+          {pushTestLockedReason && (
+            <p className="text-[11px] text-amber-600 dark:text-amber-400">{pushTestLockedReason}</p>
+          )}
           {pushTestResult && (
             <p className="text-[11px] text-slate-600 dark:text-slate-300">{pushTestResult}</p>
           )}
@@ -675,8 +713,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }`}
             >
               {exportTotalPnl >= 0
-                ? `+$${exportTotalPnl.toFixed(2)}`
-                : `-$${Math.abs(exportTotalPnl).toFixed(2)}`}
+                ? `${formatMoney(exportTotalPnl, { signed: true })}`
+                : `${formatMoney(exportTotalPnl, { signed: true })}`}
             </div>
           </div>
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-2.5">

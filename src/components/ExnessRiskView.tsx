@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { formatMoney } from '../utils/money';
 import {
   Link2,
   Shield,
@@ -102,10 +103,7 @@ interface ExnessRiskViewProps {
 }
 
 function formatUsdAmount(val: number): string {
-  return `${val.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}$`;
+  return formatMoney(val);
 }
 
 export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
@@ -605,7 +603,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          if (window.confirm(language === 'id' ? 'Reset saldo demo ke $10.000? Riwayat demo yang sedang berjalan bisa berubah. Tindakan ini hanya untuk uang virtual.' : 'Reset demo balance to $10,000? Current demo history may change. Virtual money only.')) onResetDemoBalance();
+                          if (window.confirm(language === 'id' ? 'Reset saldo demo ke $10,000.00? Riwayat demo yang sedang berjalan bisa berubah. Tindakan ini hanya untuk uang virtual.' : 'Reset demo balance to $10,000.00? Current demo history may change. Virtual money only.')) onResetDemoBalance();
                         }}
                         title={t(language, 'resetDemoBalance')}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] text-slate-600 dark:text-slate-300"
@@ -884,7 +882,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                             )}
                         </div>
                         <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                          {acc.serverName} · ${Number(acc.balance ?? 0).toFixed(2)}
+                          {acc.serverName} · {formatMoney(Number(acc.balance ?? 0))}
                         </div>
                       </button>
 
@@ -1189,8 +1187,8 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                             }`}
                           >
                             {pos.unrealizedPnl >= 0
-                              ? `+${pos.unrealizedPnl.toFixed(2)}$`
-                              : `${pos.unrealizedPnl.toFixed(2)}$`}
+                              ? `${formatMoney(pos.unrealizedPnl, { signed: true })}`
+                              : `${formatMoney(pos.unrealizedPnl)}`}
                           </div>
                           <div className="text-[11px] text-slate-400">
                             {pct >= 0 ? `+${pct.toFixed(2)}%` : `${pct.toFixed(2)}%`}
@@ -1268,7 +1266,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                             tr.pnl >= 0 ? 'text-emerald-500' : 'text-rose-500'
                           }`}
                         >
-                          {tr.pnl >= 0 ? `+${tr.pnl.toFixed(2)}$` : `${tr.pnl.toFixed(2)}$`}
+                          {tr.pnl >= 0 ? `${formatMoney(tr.pnl, { signed: true })}` : `${formatMoney(tr.pnl)}`}
                         </div>
                       </div>
                     );
@@ -1630,11 +1628,11 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
           {/* Exact 7-row Account Ledger */}
           <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
             {[
-              [t(language, 'balance'), displayedBalance.toFixed(2)],
-              [t(language, 'equity'), displayedEquity.toFixed(2)],
-              [t(language, 'unrealizedPnlLabel'), displayedPnl.toFixed(2)],
-              [t(language, 'marginLabel'), displayedMargin.toFixed(2)],
-              [t(language, 'freeMarginLabel'), displayedFreeMargin.toFixed(2)],
+              [t(language, 'balance'), formatMoney(displayedBalance)],
+              [t(language, 'equity'), formatMoney(displayedEquity)],
+              [t(language, 'unrealizedPnlLabel'), formatMoney(displayedPnl, { signed: true })],
+              [t(language, 'marginLabel'), formatMoney(displayedMargin)],
+              [t(language, 'freeMarginLabel'), formatMoney(displayedFreeMargin)],
               [t(language, 'marginLevelLabel'), displayedMarginLevel],
               [t(language, 'leverageLabel'), displayedLeverage],
             ].map(([rowLabel, rowVal]) => (

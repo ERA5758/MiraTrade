@@ -5,6 +5,7 @@ import type {
   SymbolCode,
 } from '../types/trading';
 import type { MarketSessionReason } from '../utils/marketHours';
+import { formatMoney } from '../utils/money';
 
 /**
  * Kalimat status bot bahasa manusia untuk pemula.
@@ -37,8 +38,7 @@ export interface BotHumanStatusInput {
 }
 
 function money(value: number): string {
-  const sign = value >= 0 ? '+' : '-';
-  return `${sign}$${Math.abs(value).toFixed(2)}`;
+  return formatMoney(value, { signed: true });
 }
 
 function positionsSentence(input: BotHumanStatusInput): string {

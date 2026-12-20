@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatMoney, formatMoneyAmount } from '../utils/money';
 import {
   Play,
   Square,
@@ -138,8 +139,13 @@ const SLOW_INDICATORS: Array<{ kind: IndicatorKind; label: string }> = [
   { kind: 'BB_LOWER', label: 'Bollinger Lower' },
 ];
 
-/** Format nilai uang akun: 2 desimal, atau 4 desimal untuk nilai sangat kecil. */
+/** Format nilai uang akun untuk teks: $10,185.43; nilai sangat kecil 4 desimal. */
 export function formatAccountMoney(value: number): string {
+  return formatMoneyAmount(value);
+}
+
+/** Nilai polos untuk kolom isian angka (tanpa pemisah ribuan). */
+function formatMoneyInput(value: number): string {
   if (!Number.isFinite(value)) return '0.00';
   const abs = Math.abs(value);
   return abs > 0 && abs < 0.01 ? value.toFixed(4) : value.toFixed(2);
@@ -235,11 +241,11 @@ const MoneyPointsField: React.FC<MoneyPointsFieldProps> = ({
   inputClassName,
   onMoneyChange,
 }) => {
-  const [text, setText] = React.useState<string>(() => formatAccountMoney(moneyValue));
+  const [text, setText] = React.useState<string>(() => formatMoneyInput(moneyValue));
   const [focused, setFocused] = React.useState(false);
 
   React.useEffect(() => {
-    if (!focused) setText(formatAccountMoney(moneyValue));
+    if (!focused) setText(formatMoneyInput(moneyValue));
   }, [moneyValue, focused]);
 
   return (
@@ -256,7 +262,7 @@ const MoneyPointsField: React.FC<MoneyPointsFieldProps> = ({
         onFocus={() => setFocused(true)}
         onBlur={() => {
           setFocused(false);
-          setText(formatAccountMoney(moneyValue));
+          setText(formatMoneyInput(moneyValue));
         }}
         onChange={(e) => {
           setText(e.target.value);
@@ -1349,9 +1355,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             Boolean(config.dailyTargetEnabled) &&
             effectiveTargetUsd > 0 &&
             dailyRealizedPnl >= effectiveTargetUsd;
-          const formattedTargetUsd = Number.isInteger(effectiveTargetUsd)
-            ? effectiveTargetUsd.toFixed(0)
-            : effectiveTargetUsd.toFixed(2);
+          const formattedTargetUsd = formatMoneyAmount(effectiveTargetUsd);
 
           return (
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50/70 dark:bg-[#0B0F17]/70 space-y-2.5">
@@ -1444,8 +1448,8 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                     }`}
                   >
                     {dailyRealizedPnl >= 0
-                      ? `+$${dailyRealizedPnl.toFixed(2)}`
-                      : `-$${Math.abs(dailyRealizedPnl).toFixed(2)}`}
+                      ? `${formatMoney(dailyRealizedPnl, { signed: true })}`
+                      : `${formatMoney(dailyRealizedPnl, { signed: true })}`}
                     {config.dailyTargetEnabled && (
                       <span className="text-slate-400 font-normal">
                         {' '}
@@ -1458,8 +1462,8 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
 
               {targetUnit === 'PCT' && (
                 <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
-                  {Number(config.dailyTargetPct ?? 5)}% {language === 'id' ? 'dari saldo' : 'of balance'} ($
-                  {accountBalance.toFixed(2)}) = <strong className="text-slate-700 dark:text-slate-200">${effectiveTargetUsd.toFixed(2)}</strong>
+                  {Number(config.dailyTargetPct ?? 5)}% {language === 'id' ? 'dari saldo' : 'of balance'} (
+                  {formatMoney(accountBalance)}) = <strong className="text-slate-700 dark:text-slate-200">{formatMoney(effectiveTargetUsd)}</strong>
                 </div>
               )}
 
@@ -1562,7 +1566,7 @@ export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            ${demoBalance.toFixed(2)}
+            {formatMoney(demoBalance)}
           </div>
         </button>
 
@@ -1624,7 +1628,7 @@ export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
                   }`}
                 >
                   {acc.connected
-                    ? `#${acc.accountLogin} · $${accBal.toFixed(2)}`
+                    ? `#${acc.accountLogin} · ${formatMoney(accBal)}`
                     : `#${acc.accountLogin} · Offline`}
                 </div>
               </button>
@@ -1635,8 +1639,8 @@ export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
       {value === 'exness_bridge' && activeExnessAcc?.connected && exnessBalance < 1 && (
         <p className="text-[10px] text-amber-600 dark:text-amber-400 leading-snug">
           {language === 'id'
-            ? `Saldo akun Exness #${activeExnessAcc.accountLogin} saat ini $${exnessBalance.toFixed(2)}. Deposit dana ke Exness agar order real tidak ditolak broker.`
-            : `Exness #${activeExnessAcc.accountLogin} balance is $${exnessBalance.toFixed(2)}. Deposit funds to Exness so real orders can execute.`}
+            ? `Saldo akun Exness #${activeExnessAcc.accountLogin} saat ini ${formatMoney(exnessBalance)}. Deposit dana ke Exness agar order real tidak ditolak broker.`
+            : `Exness #${activeExnessAcc.accountLogin} balance is ${formatMoney(exnessBalance)}. Deposit funds to Exness so real orders can execute.`}
         </p>
       )}
     </div>
@@ -1684,6 +1688,20 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   const quota = PLAN_QUOTAS[planId];
   const canAddMoreAccounts = 1 + brokerAccounts.length < quota.maxTraderAccounts;
   const [showBeginnerSummary, setShowBeginnerSummary] = React.useState(false);
+  const beginnerCardRef = React.useRef<HTMLDivElement | null>(null);
+  // Batal ringkasan: jaga posisi kartu di layar agar halaman tidak melompat
+  // jauh saat ringkasan yang tinggi menyusut kembali jadi satu tombol.
+  const handleCancelBeginnerSummary = () => {
+    const card = beginnerCardRef.current;
+    const topBefore = card?.getBoundingClientRect().top;
+    setShowBeginnerSummary(false);
+    if (card && topBefore !== undefined) {
+      requestAnimationFrame(() => {
+        const delta = card.getBoundingClientRect().top - topBefore;
+        if (delta !== 0) window.scrollBy({ top: delta, behavior: 'auto' });
+      });
+    }
+  };
   const beginnerPlan = React.useMemo(
     () => buildBeginnerDemoPlan(demoBalance),
     [demoBalance, showBeginnerSummary]
@@ -1834,6 +1852,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
 
         {/* Mode Pemula 1 ketuk */}
         <div
+          ref={beginnerCardRef}
           className={`rounded-lg border p-3 space-y-2 ${
             hasRunningDemoBot
               ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17]'
@@ -1897,7 +1916,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowBeginnerSummary(false)}
+                  onClick={handleCancelBeginnerSummary}
                   className="py-2 px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   {language === 'id' ? 'Batal' : 'Cancel'}
@@ -2241,8 +2260,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     }`}
                   >
                     {totalBotProfit >= 0
-                      ? `+$${totalBotProfit.toFixed(2)}`
-                      : `-$${Math.abs(totalBotProfit).toFixed(2)}`}
+                      ? `${formatMoney(totalBotProfit, { signed: true })}`
+                      : `${formatMoney(totalBotProfit, { signed: true })}`}
                   </div>
                   <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
                     {botClosedTrades.length + botOpenCount}{' '}
@@ -2392,7 +2411,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                       : 'text-rose-500'
                   }`}
                 >
-                  {totalBotProfit >= 0 ? `+$${totalBotProfit.toFixed(2)}` : `-$${Math.abs(totalBotProfit).toFixed(2)}`}
+                  {totalBotProfit >= 0 ? `${formatMoney(totalBotProfit, { signed: true })}` : `${formatMoney(totalBotProfit, { signed: true })}`}
                 </span>
               </div>
               <div className="py-2 flex items-center justify-between gap-2">
@@ -2403,9 +2422,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 <div className="flex items-center gap-2">
                   {(() => {
                     const botEffectiveUsd = resolveDailyTargetUsd(bot.config, botAccountBalance);
-                    const formattedUsd = Number.isInteger(botEffectiveUsd)
-                      ? botEffectiveUsd.toFixed(0)
-                      : botEffectiveUsd.toFixed(2);
+                    const formattedUsd = formatMoneyAmount(botEffectiveUsd);
                     const targetLabel =
                       bot.config.dailyTargetUnit === 'PCT'
                         ? `${Number(bot.config.dailyTargetPct ?? 5)}% ($${formattedUsd})`
@@ -2413,7 +2430,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     return (
                       <span className="font-mono-num text-[11px] text-slate-700 dark:text-slate-200">
                         {bot.config.dailyTargetEnabled
-                          ? `${botDailyRealizedPnl >= 0 ? `+$${botDailyRealizedPnl.toFixed(2)}` : `-$${Math.abs(botDailyRealizedPnl).toFixed(2)}`} / ${targetLabel}`
+                          ? `${botDailyRealizedPnl >= 0 ? `${formatMoney(botDailyRealizedPnl, { signed: true })}` : `${formatMoney(botDailyRealizedPnl, { signed: true })}`} / ${targetLabel}`
                           : targetLabel}
                       </span>
                     );
