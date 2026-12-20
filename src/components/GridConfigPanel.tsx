@@ -14,6 +14,8 @@ import {
   ChevronRight,
   Wallet,
   Lock,
+  HelpCircle,
+  Sparkles,
 } from 'lucide-react';
 import {
   DEFAULT_CUSTOM_RULE,
@@ -57,6 +59,7 @@ import {
   getLatestCustomIndicatorState,
 } from '../engine/indicators';
 import { t } from '../i18n/translations';
+import { buildBeginnerDemoPlan } from '../engine/beginnerMode';
 import { formatTimeUntilOpen, getMarketSessionStatus } from '../utils/marketHours';
 
 interface GridConfigPanelProps {
@@ -85,6 +88,7 @@ interface GridConfigPanelProps {
   onExpandBot: (botId: string | null) => void;
   onOpenBotProfile: (botId: string, tab?: 'overview' | 'details') => void;
   onLaunchDraftBot: () => void;
+  onLaunchBeginnerDemo: (config: BotConfig) => void;
   onUpdateActiveBotConfig: (botId: string, next: BotConfig) => void;
   onStopBot: (botId: string) => void;
   onSaveToCloud: (cfg: BotConfig) => void;
@@ -136,6 +140,71 @@ export function formatAccountMoney(value: number): string {
   const abs = Math.abs(value);
   return abs > 0 && abs < 0.01 ? value.toFixed(4) : value.toFixed(2);
 }
+
+interface TermHelpProps {
+  title: string;
+  children: React.ReactNode;
+}
+
+/**
+ * Ikon "?" kecil di samping label istilah. Diketuk membuka penjelasan
+ * singkat di bawah label (tidak menutupi seluruh layar); ketuk di luar
+ * atau tombol tutup untuk menutup.
+ */
+export const TermHelp: React.FC<TermHelpProps> = ({ title, children }) => {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <span className="relative inline-flex align-middle">
+      <button
+        type="button"
+        aria-label={title}
+        aria-expanded={open}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+        className="ml-1 inline-flex items-center justify-center w-4 h-4 rounded-full text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer"
+      >
+        <HelpCircle className="w-3.5 h-3.5" />
+      </button>
+      {open && (
+        <>
+          <span
+            className="fixed inset-0 z-40"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(false);
+            }}
+          />
+          <span className="absolute left-0 top-5 z-50 w-56 max-w-[70vw] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2.5 text-left">
+            <span className="flex items-start justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                {title}
+              </span>
+              <button
+                type="button"
+                aria-label="Tutup"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setOpen(false);
+                }}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </span>
+            <span className="block mt-1 text-[11px] leading-snug text-slate-600 dark:text-slate-300 font-normal normal-case">
+              {children}
+            </span>
+          </span>
+        </>
+      )}
+    </span>
+  );
+};
 
 interface MoneyPointsFieldProps {
   /** Nilai uang akun ($) yang setara dengan poin internal saat ini. */
@@ -403,6 +472,11 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             <div>
               <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                 {t(language, 'directionLabel')}
+                <TermHelp title={language === 'id' ? 'Pembalikan, Searah, Dua Arah' : 'Reversal, Trend, Two-Way'}>
+                  {language === 'id'
+                    ? 'Pembalikan: bot membuka order melawan gerakan harga, berharap harga berbalik. Searah: mengikuti arah tren. Dua Arah: bisa beli dan jual. Pemula biasanya mulai dari Pembalikan.'
+                    : 'Reversal: the bot trades against the move, expecting price to turn back. Trend: follows the trend. Two-Way: can buy and sell. Beginners usually start with Reversal.'}
+                </TermHelp>
               </label>
               <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
                 {(
@@ -432,6 +506,11 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               <div>
                 <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                   {t(language, 'tradeVolumeLabel')} (lot)
+                  <TermHelp title="Lot">
+                    {language === 'id'
+                      ? `Lot adalah ukuran order. Makin besar lot, makin besar untung/rugi per gerakan harga. Contoh: lot ${config.baseVolumeLot} di ${config.symbol}, TP saat ini bernilai sekitar $${formatAccountMoney(tpMoney)} per order. Pemula cukup 0,01.`
+                      : `Lot is the order size. Bigger lot means bigger profit/loss per price move. Example: lot ${config.baseVolumeLot} on ${config.symbol}, current TP is about $${formatAccountMoney(tpMoney)} per order. 0.01 is enough for beginners.`}
+                  </TermHelp>
                 </label>
                 <input
                   type="number"
@@ -449,6 +528,11 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               <div>
                 <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                   {t(language, 'strategyLabel')}
+                  <TermHelp title={language === 'id' ? 'Strategi (preset)' : 'Strategy (preset)'}>
+                    {language === 'id'
+                      ? 'Preset mengisi semua pengaturan sekaligus: Konservatif paling pelan dan kecil risikonya, Optimal di tengah, Agresif paling cepat dan besar risikonya. Kustom berarti Anda mengatur sendiri.'
+                      : 'A preset fills all settings at once: Conservative is slowest with smallest risk, Optimal is in between, Aggressive is fastest with biggest risk. Custom means you set everything yourself.'}
+                  </TermHelp>
                 </label>
                 <select
                   value={config.strategyMode}
@@ -488,9 +572,14 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                   <span>
                     RSI {gridAnalysis.rsi.toFixed(1)} · {gridAnalysis.regime}
                   </span>
-                  <span>
+                  <span className="inline-flex items-center">
                     {t(language, 'botAnalysisScoreLabel')}: {gridAnalysis.score}/
                     {gridAnalysis.minRequiredScore}
+                    <TermHelp title={language === 'id' ? 'Skor Konfluensi' : 'Confluence Score'}>
+                      {language === 'id'
+                        ? `Skor seberapa banyak sinyal indikator yang searah. Bot baru membuka order bila skor mencapai ${gridAnalysis.minRequiredScore}. Skor sekarang ${gridAnalysis.score}, jadi bot masih menunggu.`
+                        : `How many indicator signals agree. The bot only opens an order when the score reaches ${gridAnalysis.minRequiredScore}. It is ${gridAnalysis.score} now, so the bot is still waiting.`}
+                    </TermHelp>
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
@@ -505,6 +594,11 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               <div>
                 <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                   {t(language, 'tradeVolumeLabel')} (lot)
+                  <TermHelp title="Lot">
+                    {language === 'id'
+                      ? `Lot adalah ukuran order. Makin besar lot, makin besar untung/rugi per gerakan harga. Contoh: lot ${config.baseVolumeLot} di ${config.symbol}, TP saat ini bernilai sekitar $${formatAccountMoney(tpMoney)} per order. Pemula cukup 0,01.`
+                      : `Lot is the order size. Bigger lot means bigger profit/loss per price move. Example: lot ${config.baseVolumeLot} on ${config.symbol}, current TP is about $${formatAccountMoney(tpMoney)} per order. 0.01 is enough for beginners.`}
+                  </TermHelp>
                 </label>
                 <input
                   type="number"
@@ -551,6 +645,11 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="font-display font-semibold text-xs text-slate-900 dark:text-slate-100">
                 {t(language, 'gridSettings')}
+                <TermHelp title={language === 'id' ? 'Grid Dinamis' : 'Dynamic Grid'}>
+                  {language === 'id'
+                    ? 'Bila aktif, jarak antar tingkat grid menyesuaikan volatilitas pasar: pasar bergerak liar, jarak dilebarkan; pasar tenang, jarak dipersempit.'
+                    : 'When on, the spacing between grid levels adapts to market volatility: wild market, wider spacing; calm market, tighter spacing.'}
+                </TermHelp>
               </h3>
               <button
                 type="button"
@@ -576,6 +675,11 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               <div>
                 <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                   {t(language, 'gridLevelsLabel')} ({t(language, 'levelsUnit')})
+                  <TermHelp title={language === 'id' ? 'Tingkat Grid' : 'Grid Levels'}>
+                    {language === 'id'
+                      ? `Berapa lapis order yang disiapkan bot. Contoh: ${config.gridLevels} tingkat berarti bot bisa membuka sampai ${config.gridLevels} order bertahap saat harga bergerak. Makin banyak tingkat, makin besar modal yang terpakai dan risikonya.`
+                      : `How many layers of orders the bot prepares. Example: ${config.gridLevels} levels means up to ${config.gridLevels} staged orders as price moves. More levels use more capital and carry more risk.`}
+                  </TermHelp>
                 </label>
                 <input
                   type="number"
@@ -592,6 +696,11 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               <div>
                 <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                   {t(language, 'orderPerLevelLabel')} (lot)
+                  <TermHelp title={language === 'id' ? 'Order per Tingkat (lot)' : 'Order per Level (lot)'}>
+                    {language === 'id'
+                      ? `Ukuran lot tiap lapis order grid. Contoh: ${config.gridLevels} tingkat x lot ${config.orderPerLevelLot} berarti total lot terbesar ${Number((config.gridLevels * config.orderPerLevelLot).toFixed(2))} bila semua tingkat terbuka.`
+                      : `Lot size of each grid layer. Example: ${config.gridLevels} levels x lot ${config.orderPerLevelLot} means a maximum total of ${Number((config.gridLevels * config.orderPerLevelLot).toFixed(2))} lots if every level opens.`}
+                  </TermHelp>
                 </label>
                 <input
                   type="number"
@@ -609,8 +718,13 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
 
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1 truncate">
+                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                   {t(language, 'gridStepLabel')} ({t(language, 'points')})
+                  <TermHelp title={language === 'id' ? 'Jarak Grid' : 'Grid Step'}>
+                    {language === 'id'
+                      ? `Jarak harga antar tingkat order. Contoh: ${config.gridStepPoints.toLocaleString('id-ID')} poin di ${config.symbol} berarti order berikutnya dibuka setelah harga bergerak sejauh itu (sekitar $${formatAccountMoney(gridStepMoney)} per order).`
+                      : `Price distance between order levels. Example: ${config.gridStepPoints.toLocaleString('en-US')} points on ${config.symbol} means the next order opens after price moves that far (about $${formatAccountMoney(gridStepMoney)} per order).`}
+                  </TermHelp>
                 </label>
                 <input
                   type="number"
@@ -628,8 +742,13 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                 </div>
               </div>
               <div>
-                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1 truncate">
+                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                   {t(language, 'slEquityLabel')}
+                  <TermHelp title={language === 'id' ? 'SL Ekuitas (%)' : 'Equity Stop Loss (%)'}>
+                    {language === 'id'
+                      ? `Pengaman terakhir: bila kerugian mengambang mencapai ${config.stopLossPercent}% dari saldo (sekitar $${formatAccountMoney((accountBalance * config.stopLossPercent) / 100)}), bot menutup posisi untuk membatasi kerugian.`
+                      : `Last-resort guard: if floating loss reaches ${config.stopLossPercent}% of balance (about $${formatAccountMoney((accountBalance * config.stopLossPercent) / 100)}), the bot closes positions to limit the loss.`}
+                  </TermHelp>
                 </label>
                 <input
                   type="number"
@@ -905,8 +1024,13 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1 truncate">
+                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                   {t(language, 'slEquityLabel')}
+                  <TermHelp title={language === 'id' ? 'SL Ekuitas (%)' : 'Equity Stop Loss (%)'}>
+                    {language === 'id'
+                      ? `Pengaman terakhir: bila kerugian mengambang mencapai ${config.stopLossPercent}% dari saldo (sekitar $${formatAccountMoney((accountBalance * config.stopLossPercent) / 100)}), bot menutup posisi untuk membatasi kerugian.`
+                      : `Last-resort guard: if floating loss reaches ${config.stopLossPercent}% of balance (about $${formatAccountMoney((accountBalance * config.stopLossPercent) / 100)}), the bot closes positions to limit the loss.`}
+                  </TermHelp>
                 </label>
                 <input
                   type="number"
@@ -942,8 +1066,13 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
           </p>
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mb-1 truncate">
+              <label className="block text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mb-1">
                 {t(language, 'tpPointsLabel')} ($)
+                <TermHelp title="Take Profit (TP)">
+                  {language === 'id'
+                    ? `Target untung per order. Contoh: TP $${formatAccountMoney(tpMoney)} berarti order ditutup otomatis saat untungnya mencapai sekitar $${formatAccountMoney(tpMoney)} (lot ${moneyLot}).`
+                    : `Profit target per order. Example: TP $${formatAccountMoney(tpMoney)} means the order closes automatically when profit reaches about $${formatAccountMoney(tpMoney)} (lot ${moneyLot}).`}
+                </TermHelp>
               </label>
               <MoneyPointsField
                 moneyValue={tpMoney}
@@ -961,8 +1090,17 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               </div>
             </div>
             <div>
-              <label className="block text-[11px] text-rose-600 dark:text-rose-400 font-medium mb-1 truncate">
+              <label className="block text-[11px] text-rose-600 dark:text-rose-400 font-medium mb-1">
                 {t(language, 'slPointsLabel')} ($)
+                <TermHelp title="Stop Loss (SL)">
+                  {language === 'id'
+                    ? config.stopLossPoints > 0
+                      ? `Batas rugi per order. Contoh: SL $${formatAccountMoney(slMoney)} berarti order ditutup otomatis saat ruginya mencapai sekitar $${formatAccountMoney(slMoney)} (lot ${moneyLot}), supaya rugi tidak membesar.`
+                      : 'Batas rugi per order. Saat ini SL nonaktif ($0), jadi order tidak ditutup otomatis saat rugi. Untuk pemula, SL sebaiknya selalu menyala.'
+                    : config.stopLossPoints > 0
+                      ? `Loss limit per order. Example: SL $${formatAccountMoney(slMoney)} means the order closes automatically when loss reaches about $${formatAccountMoney(slMoney)} (lot ${moneyLot}), so the loss does not grow.`
+                      : 'Loss limit per order. SL is currently off ($0), so orders are not closed automatically at a loss. Beginners should always keep SL on.'}
+                </TermHelp>
               </label>
               <MoneyPointsField
                 moneyValue={slMoney}
@@ -1482,6 +1620,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   onExpandBot,
   onOpenBotProfile,
   onLaunchDraftBot,
+  onLaunchBeginnerDemo,
   onUpdateActiveBotConfig,
   onStopBot,
   onSaveToCloud,
@@ -1499,7 +1638,13 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
 }) => {
   const quota = PLAN_QUOTAS[planId];
   const canAddMoreAccounts = 1 + brokerAccounts.length < quota.maxTraderAccounts;
+  const [showBeginnerSummary, setShowBeginnerSummary] = React.useState(false);
+  const beginnerPlan = React.useMemo(
+    () => buildBeginnerDemoPlan(demoBalance),
+    [demoBalance, showBeginnerSummary]
+  );
   const runningBots = activeBots.filter((b) => b.running);
+  const hasRunningDemoBot = runningBots.some((b) => b.executionMode !== 'exness_bridge');
   const activeBotsUsed = runningBots.length;
   const botLimitReached = activeBotsUsed >= quota.maxActiveBots;
 
@@ -1640,6 +1785,97 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
             <Plus className="w-3.5 h-3.5" />
             <span>{t(language, 'addBotBtn')}</span>
           </button>
+        </div>
+
+        {/* Mode Pemula 1 ketuk */}
+        <div
+          className={`rounded-lg border p-3 space-y-2 ${
+            hasRunningDemoBot
+              ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17]'
+              : 'border-emerald-500/40 bg-emerald-500/10'
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                {language === 'id' ? 'Baru pertama kali? Mulai Demo Aman' : 'First time? Start Safe Demo'}
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug mt-0.5">
+                {language === 'id'
+                  ? 'Satu ketuk: pair, lot, dan pengaman diisi otomatis dengan setting paling pelan. Uang virtual, tanpa risiko uang asli.'
+                  : 'One tap: pair, lot, and safety guards are filled automatically with the slowest settings. Virtual money, no real-money risk.'}
+              </p>
+            </div>
+          </div>
+          {!showBeginnerSummary ? (
+            <button
+              type="button"
+              onClick={() => setShowBeginnerSummary(true)}
+              className={`w-full py-2 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                hasRunningDemoBot
+                  ? 'border border-emerald-500/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+              }`}
+            >
+              {language === 'id' ? 'Mulai Demo Aman' : 'Start Safe Demo'}
+            </button>
+          ) : (
+            <div className="space-y-2">
+              <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-2.5 text-[11px] leading-relaxed text-slate-700 dark:text-slate-200 space-y-1">
+                <div>
+                  <strong>{beginnerPlan.symbol}</strong>
+                  {' · '}
+                  {language === 'id' ? beginnerPlan.reasonId : beginnerPlan.reasonEn}
+                </div>
+                <div>
+                  {language === 'id'
+                    ? `Lot ${beginnerPlan.config.orderPerLevelLot} per tingkat, ${beginnerPlan.config.gridLevels} tingkat, jarak grid ${beginnerPlan.config.gridStepPoints.toLocaleString('id-ID')} poin.`
+                    : `Lot ${beginnerPlan.config.orderPerLevelLot} per level, ${beginnerPlan.config.gridLevels} levels, grid step ${beginnerPlan.config.gridStepPoints.toLocaleString('en-US')} points.`}
+                </div>
+                <div>
+                  {language === 'id'
+                    ? `Target untung sekitar $${formatAccountMoney(beginnerPlan.tpMoneyPerOrder)} per order, batas rugi sekitar $${formatAccountMoney(beginnerPlan.slMoneyPerOrder)} per order.`
+                    : `Profit target about $${formatAccountMoney(beginnerPlan.tpMoneyPerOrder)} per order, loss limit about $${formatAccountMoney(beginnerPlan.slMoneyPerOrder)} per order.`}
+                </div>
+                <div>
+                  {language === 'id'
+                    ? `Perkiraan kerugian maksimum bila semua tingkat kena batas rugi: sekitar $${formatAccountMoney(beginnerPlan.estimatedMaxLoss)} uang virtual. Pengaman tambahan SL ekuitas ${beginnerPlan.config.stopLossPercent}% (sekitar $${formatAccountMoney(beginnerPlan.equityStopMoney)}).`
+                    : `Estimated maximum loss if every level hits its loss limit: about $${formatAccountMoney(beginnerPlan.estimatedMaxLoss)} virtual money. Extra guard: ${beginnerPlan.config.stopLossPercent}% equity stop (about $${formatAccountMoney(beginnerPlan.equityStopMoney)}).`}
+                </div>
+                <div className="text-slate-500 dark:text-slate-400">
+                  {language === 'id'
+                    ? 'Ini simulasi uang virtual untuk belajar, bukan janji hasil. Bot berjalan di server walau aplikasi ditutup, dan bisa dimatikan kapan saja.'
+                    : 'This is a virtual-money simulation for learning, not a promise of results. The bot runs on the server even if the app is closed, and can be stopped anytime.'}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBeginnerSummary(false)}
+                  className="py-2 px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  {language === 'id' ? 'Batal' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBeginnerSummary(false);
+                    onLaunchBeginnerDemo(beginnerPlan.config);
+                  }}
+                  className="py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  {language === 'id' ? 'Aktifkan Bot Demo' : 'Activate Demo Bot'}
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                {language === 'id'
+                  ? 'Mau mengatur sendiri? Tombol Tambah Bot membuka pengaturan lengkap.'
+                  : 'Prefer to set it up yourself? The Add Bot button opens the full settings.'}
+              </p>
+            </div>
+          )}
         </div>
 
         <ExecutionAccountPicker

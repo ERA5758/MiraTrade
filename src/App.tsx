@@ -2557,13 +2557,13 @@ export default function App() {
     setShowBotCreator(true);
   };
 
-  const handleLaunchDraftBot = () => {
+  const launchBot = (cfg: BotConfig, mode: ExecutionMode) => {
     const targetAcc =
-      draftExecutionMode === 'exness_bridge'
+      mode === 'exness_bridge'
         ? resolveBrokerAccount(draftBrokerAccountId)
         : undefined;
     if (
-      draftExecutionMode === 'exness_bridge' &&
+      mode === 'exness_bridge' &&
       (!targetAcc || !targetAcc.connected || !isAccountUnlockedForReal(targetAcc))
     ) {
       showToast(t(language, 'mustVerifyReferralError'));
@@ -2583,32 +2583,32 @@ export default function App() {
     const newBot: ActiveBot = {
       id: `bot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       config: {
-        ...config,
-        name: resolveDisplayBotName(config),
+        ...cfg,
+        name: resolveDisplayBotName(cfg),
         id:
-          config.id === 'default-xauusd-grid'
-            ? `cfg-${config.symbol}-${Date.now()}`
-            : config.id,
+          cfg.id === 'default-xauusd-grid'
+            ? `cfg-${cfg.symbol}-${Date.now()}`
+            : cfg.id,
       },
       running: true,
       startedAt: Date.now(),
-      executionMode: draftExecutionMode,
-      ...(draftExecutionMode === 'exness_bridge' && targetAcc
+      executionMode: mode,
+      ...(mode === 'exness_bridge' && targetAcc
         ? { brokerAccountId: targetAcc.id }
         : {}),
     };
     setActiveBots((prev) => [...prev, newBot]);
-    setActiveMode(draftExecutionMode);
-    if (draftExecutionMode === 'exness_bridge' && targetAcc) {
+    setActiveMode(mode);
+    if (mode === 'exness_bridge' && targetAcc) {
       setActiveBrokerId(targetAcc.id);
     }
     if (user) {
-      localStorage.setItem(`miratrade_active_mode_${user.uid}`, draftExecutionMode);
-      if (draftExecutionMode === 'exness_bridge' && targetAcc) {
+      localStorage.setItem(`miratrade_active_mode_${user.uid}`, mode);
+      if (mode === 'exness_bridge' && targetAcc) {
         localStorage.setItem(`miratrade_active_broker_${user.uid}`, targetAcc.id);
       }
-      syncUserProfile({ activeMode: draftExecutionMode });
-      if (draftExecutionMode === 'demo') {
+      syncUserProfile({ activeMode: mode });
+      if (mode === 'demo') {
         void demoCommand((token) => upsertDemoBot(token, newBot, timeframe)).catch((err) =>
           showToast(err instanceof Error ? err.message : 'Gagal memulai bot demo di server.')
         );
@@ -2621,7 +2621,7 @@ export default function App() {
     setShowBotCreator(false);
     setExpandedBotId(null);
     if (
-      draftExecutionMode === 'exness_bridge' &&
+      mode === 'exness_bridge' &&
       targetAcc?.connected &&
       targetAcc.connectionMethod !== 'exness_api'
     ) {
@@ -2635,25 +2635,35 @@ export default function App() {
       });
     }
     const accLabel =
-      draftExecutionMode === 'exness_bridge' && targetAcc
+      mode === 'exness_bridge' && targetAcc
         ? `Exness #${targetAcc.accountLogin}`
         : 'Demo';
-    const mktStatus = getMarketSessionStatus(config.symbol, Date.now());
+    const mktStatus = getMarketSessionStatus(cfg.symbol, Date.now());
     if (!mktStatus.isOpen) {
       const reopen = formatTimeUntilOpen(mktStatus.nextOpenAtMs, Date.now(), language);
       showToast(
         language === 'id'
-          ? `Bot ${config.symbol} standby: ${mktStatus.labelId}${reopen ? ` (${reopen})` : ''}. Bot otomatis berjalan saat pasar buka.`
-          : `${config.symbol} bot on standby: ${mktStatus.labelEn}${reopen ? ` (${reopen})` : ''}. Auto-resumes when market opens.`
+          ? `Bot ${cfg.symbol} standby: ${mktStatus.labelId}${reopen ? ` (${reopen})` : ''}. Bot otomatis berjalan saat pasar buka.`
+          : `${cfg.symbol} bot on standby: ${mktStatus.labelEn}${reopen ? ` (${reopen})` : ''}. Auto-resumes when market opens.`
       );
     }
     void appendRiskLog(
       'BOT_START',
       'INFO',
-      config.botType === 'CUSTOM'
-        ? `Custom Bot [${accLabel}] started on ${config.symbol} (${formatCustomRuleSummary(config.customRule || DEFAULT_CUSTOM_RULE)}, ${config.baseVolumeLot} lot)${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
-        : `Grid Bot [${accLabel}] started on ${config.symbol} (${config.direction}, ${config.baseVolumeLot} lot / ${config.gridLevels} levels)${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
+      cfg.botType === 'CUSTOM'
+        ? `Custom Bot [${accLabel}] started on ${cfg.symbol} (${formatCustomRuleSummary(cfg.customRule || DEFAULT_CUSTOM_RULE)}, ${cfg.baseVolumeLot} lot)${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
+        : `Grid Bot [${accLabel}] started on ${cfg.symbol} (${cfg.direction}, ${cfg.baseVolumeLot} lot / ${cfg.gridLevels} levels)${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
     );
+  };
+
+  const handleLaunchDraftBot = () => launchBot(config, draftExecutionMode);
+
+  // Mode Pemula 1 ketuk: konfigurasi aman dari panel, selalu demo,
+  // jalur aktivasi sama persis dengan bot draft biasa.
+  const handleLaunchBeginnerDemo = (cfg: BotConfig) => {
+    setConfig(cfg);
+    setDraftExecutionMode('demo');
+    launchBot(cfg, 'demo');
   };
 
   const handleChangeBotExecutionMode = (
@@ -4513,6 +4523,7 @@ export default function App() {
                     setProfileInitialTab(tab);
                   }}
                   onLaunchDraftBot={handleLaunchDraftBot}
+                  onLaunchBeginnerDemo={handleLaunchBeginnerDemo}
                   onUpdateActiveBotConfig={handleUpdateActiveBotConfig}
                   onStopBot={handleStopBot}
                   onSaveToCloud={handleSaveConfigToCloud}
