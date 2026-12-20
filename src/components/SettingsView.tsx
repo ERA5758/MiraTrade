@@ -16,6 +16,7 @@ import {
   Check,
   Download,
   FileSpreadsheet,
+  Compass,
 } from 'lucide-react';
 import {
   getSymbolMeta,
@@ -64,6 +65,7 @@ interface SettingsViewProps {
   subscriptionExpiresAtMs?: number | null;
   firstLiveConnectedAtMs?: number | null;
   onNotify?: (msg: string) => void;
+  onReplayTour?: () => void;
 }
 
 function escapeCsvCell(val: string | number | undefined): string {
@@ -100,6 +102,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   subscriptionExpiresAtMs,
   firstLiveConnectedAtMs,
   onNotify,
+  onReplayTour,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -372,6 +375,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
+        <div data-tour="notif-settings" className="space-y-1">
         <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <Bell className="w-4 h-4 text-amber-500" />
@@ -425,6 +429,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <p className="text-[11px] text-slate-600 dark:text-slate-300">{pushTestResult}</p>
           )}
         </div>
+        </div>
+
+        {onReplayTour && (
+          <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2.5">
+              <Compass className="w-4 h-4 text-emerald-500" />
+              <div>
+                <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
+                  {isId ? 'Tur Panduan' : 'Guided Tour'}
+                </div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {isId
+                    ? 'Pengenalan aplikasi langkah demi langkah untuk pemula'
+                    : 'Step-by-step introduction to the app for beginners'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onReplayTour}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer shrink-0"
+            >
+              {isId ? 'Lihat tur panduan lagi' : 'Replay guided tour'}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Custom Take Profit Notification Sound Settings Panel */}

@@ -138,6 +138,7 @@ import { AdminReferralView } from './components/AdminReferralView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SplashScreen } from './components/SplashScreen';
+import { GuidedTour, type TourTab } from './components/GuidedTour';
 import { GoogleAuthGate } from './components/GoogleAuthGate';
 import {
   dispatchSystemOrderNotification,
@@ -182,6 +183,8 @@ export default function App() {
     return localStorage.getItem('aurum_first_bot') === '1' ? 'terminal' : 'exness';
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const tourCheckedUidRef = useRef<string | null>(null);
 
   // Auth & Cloud State
   const [authReady, setAuthReady] = useState(false);
@@ -735,6 +738,46 @@ export default function App() {
       return { accounts: [], activeId: '' };
     }
   };
+
+  // Tur panduan: tampil sekali saat pertama kali masuk (per akun).
+  // Tanda selesai/dilewati disimpan di localStorage per uid; bisa diulang
+  // kapan saja dari Pengaturan.
+  useEffect(() => {
+    if (!authReady || !user) return;
+    if (tourCheckedUidRef.current === user.uid) return;
+    tourCheckedUidRef.current = user.uid;
+    let seen = false;
+    try {
+      seen = Boolean(localStorage.getItem(`miratrade_tour_done_${user.uid}`));
+    } catch {
+      seen = false;
+    }
+    if (seen) return;
+    // Tunggu splash selesai dan UI utama ter-render
+    const timer = window.setTimeout(() => setTourOpen(true), 1900);
+    return () => window.clearTimeout(timer);
+  }, [authReady, user]);
+
+  const handleTourClose = useCallback(
+    (result: 'completed' | 'skipped') => {
+      setTourOpen(false);
+      if (user) {
+        try {
+          localStorage.setItem(
+            `miratrade_tour_done_${user.uid}`,
+            JSON.stringify({ result, at: new Date().toISOString() })
+          );
+        } catch {
+          // abaikan error penyimpanan
+        }
+      }
+    },
+    [user]
+  );
+
+  const handleTourNavigate = useCallback((tab: TourTab) => {
+    setActiveTab(tab);
+  }, []);
 
   // Firebase Auth Listener & Cloud Hydration
   useEffect(() => {
@@ -4138,6 +4181,7 @@ export default function App() {
           return (
             <button
               key={item.id}
+              data-tour={`nav-${item.id}`}
               onClick={() => setActiveTab(item.id)}
               className={`relative flex flex-col items-center justify-center gap-1 py-1 px-4 rounded-xl transition-colors ${
                 active
@@ -4165,7 +4209,7 @@ export default function App() {
         <header className="h-14 px-2.5 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1521] flex items-center justify-between gap-1.5 sm:gap-2">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-hidden">
             {/* Account Mode Indicator + Metrics Strip */}
-            <div className="flex items-center gap-1.5 sm:gap-2 text-xs font-mono-num min-w-0">
+            <div data-tour="account-metrics" className="flex items-center gap-1.5 sm:gap-2 text-xs font-mono-num min-w-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('exness')}
@@ -4361,6 +4405,7 @@ export default function App() {
                   language={language}
                 />
 
+                <div data-tour="chart">
                 <TradingChart
                   candles={candlesSymbol === config.symbol ? candles : []}
                   config={config}
@@ -4376,6 +4421,7 @@ export default function App() {
                   onOpenSymbolPicker={() => setShowSymbolPicker(true)}
                   dataSource={activeQuote?.source || candlesSource}
                 />
+                </div>
 
                 <TradingViewSymbolPicker
                   isOpen={showSymbolPicker}
@@ -4407,6 +4453,7 @@ export default function App() {
                   language={language}
                 />
 
+                <div data-tour="positions-ledger">
                 <PositionsLedger
                   symbol={config.symbol}
                   openPositions={displayedOpenPositions}
@@ -4415,10 +4462,11 @@ export default function App() {
                   onClosePosition={handleClosePosition}
                   language={language}
                 />
+                </div>
               </div>
 
               {/* Right 4/3 Columns: Multi-Bot Add / Active Bot Summary / Rincian Bot Panel */}
-              <div className="xl:col-span-4 2xl:col-span-3">
+              <div data-tour="bot-panel" className="xl:col-span-4 2xl:col-span-3">
                 <GridConfigPanel
                   draftConfig={config}
                   onChangeDraft={setConfig}
@@ -4645,6 +4693,7 @@ export default function App() {
               subscriptionExpiresAtMs={subscriptionExpiresAtMs}
               firstLiveConnectedAtMs={firstLiveConnectedAtMs}
               onNotify={showToast}
+              onReplayTour={() => setTourOpen(true)}
             />
           )}
         </main>
@@ -4721,6 +4770,16 @@ export default function App() {
         language={language}
       />
         </div>
+      )}
+
+      {/* Tur panduan pertama kali masuk / diulang dari Pengaturan */}
+      {user && (
+        <GuidedTour
+          open={tourOpen}
+          language={language}
+          onNavigate={handleTourNavigate}
+          onClose={handleTourClose}
+        />
       )}
 
       {/* Branded PWA Splash Screen on Session Launch */}
