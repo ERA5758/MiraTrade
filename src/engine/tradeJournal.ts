@@ -21,6 +21,41 @@ export interface TradeJournalSummary {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Sidik jari satu order tertutup. Salinan lokal + cloud + migrasi server
+ * dari order yang sama bisa membawa id berbeda, jadi deduplikasi tidak
+ * cukup memakai id. Entri yang identik persis (simbol, arah, lot, harga
+ * masuk/keluar, laba, waktu tutup) adalah salinan ganda, bukan dua order.
+ * Data asli tidak dihapus dari penyimpanan; hanya tampilan/statistik dan
+ * penggabungan baru yang memakai hasil dedupe ini.
+ */
+export function closedTradeFingerprint(tr: ClosedTrade): string {
+  return [
+    tr.symbol,
+    tr.side,
+    Number(tr.lot).toFixed(4),
+    Number(tr.entryPrice).toFixed(6),
+    Number(tr.exitPrice).toFixed(6),
+    Number(tr.pnl).toFixed(2),
+    Math.round(Number(tr.closedAt) || 0),
+    tr.mode || 'demo',
+  ].join('|');
+}
+
+export function dedupeClosedTrades(trades: ClosedTrade[]): ClosedTrade[] {
+  const seenIds = new Set<string>();
+  const seenPrints = new Set<string>();
+  const out: ClosedTrade[] = [];
+  for (const tr of trades) {
+    const print = closedTradeFingerprint(tr);
+    if (seenIds.has(tr.id) || seenPrints.has(print)) continue;
+    seenIds.add(tr.id);
+    seenPrints.add(print);
+    out.push(tr);
+  }
+  return out;
+}
+
 function summarizePeriod(trades: ClosedTrade[]): JournalPeriodSummary {
   let wins = 0;
   let losses = 0;
@@ -46,9 +81,10 @@ export function summarizeTradeJournal(
   now: number = Date.now()
 ): TradeJournalSummary {
   const since = now - 7 * DAY_MS;
+  const unique = dedupeClosedTrades(trades);
   return {
-    last7Days: summarizePeriod(trades.filter((tr) => tr.closedAt >= since)),
-    allTime: summarizePeriod(trades),
+    last7Days: summarizePeriod(unique.filter((tr) => tr.closedAt >= since)),
+    allTime: summarizePeriod(unique),
   };
 }
 

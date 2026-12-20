@@ -331,7 +331,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     {
       id: 'first-bot',
       label: t(language, 'step2StartBot'),
-      done: hasStartedFirstBot,
+      done: hasStartedFirstBot || closedTrades.length > 0 || openPositions.length > 0,
       onClick: onStartFirstBot,
     },
     {
@@ -346,7 +346,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     {
       id: 'plan',
       label: t(language, 'step4ChoosePlan'),
-      done: hasSelectedPlan,
+      done: hasSelectedPlan || planId !== 'BASIC' || Boolean(subscriptionExpiresAtMs),
       onClick: onOpenPlans,
     },
   ];
@@ -503,30 +503,22 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     'w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 text-xs font-mono-num focus:outline-none focus:ring-2 focus:ring-emerald-500/40';
 
   const isExnessActive = brokerProfile.connected || brokerProfile.activated;
-  const displayedBalance =
-    activeMode === 'exness_bridge' && brokerProfile.connected
-      ? brokerProfile.balance ?? 0
-      : brokerProfile.activated
-        ? demoBalance
-        : 0;
-  const displayedEquity =
-    activeMode === 'exness_bridge' && brokerProfile.connected
-      ? brokerProfile.equity ?? 0
-      : brokerProfile.activated
-        ? demoEquity
-        : 0;
-  const displayedPnl = brokerProfile.activated || brokerProfile.connected ? floatingPnl : 0;
-  const displayedMargin = brokerProfile.connected ? brokerProfile.margin ?? 0 : estimatedDemoUsedMargin;
+  // "Rincian Akun Exness" is the REAL account ledger: it must never fall
+  // back to the demo balance. Offline/unconnected real account = $0 and
+  // "not connected", however large the demo balance is.
+  const displayedBalance = brokerProfile.connected ? brokerProfile.balance ?? 0 : 0;
+  const displayedEquity = brokerProfile.connected ? brokerProfile.equity ?? 0 : 0;
+  const displayedPnl = brokerProfile.connected ? floatingPnl : 0;
+  const displayedMargin = brokerProfile.connected ? brokerProfile.margin ?? 0 : 0;
   const displayedFreeMargin = brokerProfile.connected
     ? brokerProfile.freeMargin ?? displayedEquity
-    : Math.max(0, displayedEquity - displayedMargin);
+    : 0;
   const displayedMarginLevel = brokerProfile.connected
     ? `${(brokerProfile.marginLevel ?? 1000).toFixed(0)}%`
-    : brokerProfile.activated
-      ? '1000%'
-      : '0%';
-  const displayedLeverage =
-    brokerProfile.connected || brokerProfile.activated ? brokerProfile.leverage || '1:200' : '1:1';
+    : '0%';
+  const displayedLeverage = brokerProfile.connected
+    ? brokerProfile.leverage || '1:200'
+    : '—';
 
   return (
     <div className="space-y-5">
@@ -2046,7 +2038,19 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             </p>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto">
-              {riskLogs.map((log) => (
+              {riskLogs
+                .filter(
+                  (log, idx, arr) =>
+                    idx ===
+                    arr.findIndex(
+                      (l) =>
+                        l.eventType === log.eventType &&
+                        l.symbol === log.symbol &&
+                        l.message === log.message &&
+                        Math.abs(l.createdAt - log.createdAt) < 60_000
+                    )
+                )
+                .map((log) => (
                 <div key={log.id} className="py-2.5 text-xs space-y-1">
                   <div className="flex items-center justify-between font-mono-num">
                     <span

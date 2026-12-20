@@ -123,6 +123,7 @@ import {
   safeParseJson,
   TF_SECONDS,
 } from './engine/marketDataFallback';
+import { dedupeClosedTrades } from './engine/tradeJournal';
 import { t } from './i18n/translations';
 import { TradingChart } from './components/TradingChart';
 import { TradingViewSymbolPicker } from './components/TradingViewSymbolPicker';
@@ -504,7 +505,7 @@ export default function App() {
       setOpenPositions(state.openPositions);
       setClosedTrades((prev) => {
         const exness = prev.filter((tr) => tr.mode === 'exness_bridge');
-        return [...state.closedTrades, ...exness]
+        return dedupeClosedTrades([...state.closedTrades, ...exness])
           .sort((a, b) => b.closedAt - a.closedAt)
           .slice(0, 300);
       });
@@ -1245,12 +1246,19 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authReady, user?.uid]);
 
+  const lastRiskLogRef = useRef<Map<string, number>>(new Map());
   const appendRiskLog = useCallback(
     async (
       eventType: RiskLogEntry['eventType'],
       severity: RiskLogEntry['severity'],
       message: string
     ) => {
+      // Tick loops can emit the identical event every second; the audit
+      // trail records it once per minute instead of dozens of repeats.
+      const dedupeKey = `${eventType}|${severity}|${message}`;
+      const lastAt = lastRiskLogRef.current.get(dedupeKey) || 0;
+      if (Date.now() - lastAt < 60_000) return;
+      lastRiskLogRef.current.set(dedupeKey, Date.now());
       const entry: RiskLogEntry = {
         id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         symbol: config.symbol,
@@ -1429,7 +1437,7 @@ export default function App() {
   );
 
   const displayedClosedTrades = useMemo(
-    () => closedTrades.filter((tr) => (tr.mode || 'demo') === activeMode),
+    () => dedupeClosedTrades(closedTrades.filter((tr) => (tr.mode || 'demo') === activeMode)),
     [activeMode, closedTrades]
   );
 

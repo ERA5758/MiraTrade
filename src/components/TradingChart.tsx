@@ -229,8 +229,12 @@ export const TradingChart: React.FC<TradingChartProps> = ({
 
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-num text-slate-500 dark:text-slate-400">
           {chartMode === 'lightweight' && (
-            <span className="hidden md:inline text-emerald-600 dark:text-emerald-400 font-medium">
-              {t(language, 'botSyncedNote')}
+            <span className={`hidden md:inline font-medium ${dataSource?.includes('live') ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+              {dataSource?.includes('live')
+                ? t(language, 'botSyncedNote')
+                : language === 'id'
+                  ? 'Data simulasi — harga perkiraan'
+                  : 'Simulated data — estimated prices'}
             </span>
           )}
           <span>

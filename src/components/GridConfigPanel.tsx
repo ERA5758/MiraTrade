@@ -576,9 +576,13 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                           : 'text-amber-600 dark:text-amber-400'
                     }`}
                   >
-                    {gridAnalysis.signal
-                      ? `${t(language, 'botAnalysisReady')} (${gridAnalysis.signal})`
-                      : t(language, 'botAnalysisScanning')}
+                    {!getMarketSessionStatus(config.symbol).isOpen
+                      ? language === 'id'
+                        ? 'Pasar tutup — menunggu buka'
+                        : 'Market closed — waiting to open'
+                      : gridAnalysis.signal
+                        ? `${t(language, 'botAnalysisReady')} (${gridAnalysis.signal})`
+                        : t(language, 'botAnalysisScanning')}
                   </span>
                 </div>
                 <p className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-snug">
@@ -1920,6 +1924,10 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         {activeBotsUsed === 0 && (
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             {t(language, 'noActiveBotDesc')}
+            {openPositions.length > 0 &&
+              (language === 'id'
+                ? ` Masih ada ${openPositions.length} posisi terbuka dari bot sebelumnya; posisi itu tetap ditutup otomatis saat kena target/batas rugi, atau bisa ditutup manual. Tingkat grid di tab posisi adalah proyeksi rencana, bukan order yang sudah terkirim.`
+                : ` ${openPositions.length} position(s) from a previous bot are still open; they still close automatically at target/loss limit, or can be closed manually. Grid levels in the positions tab are a plan projection, not sent orders.`)}
           </p>
         )}
 

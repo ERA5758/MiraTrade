@@ -10,6 +10,7 @@ import {
 import { t } from '../i18n/translations';
 import { getMarketSessionStatus } from '../utils/marketHours';
 import {
+  dedupeClosedTrades,
   formatCloseReasonHuman,
   formatSignedMoney,
   summarizeTradeJournal,
@@ -38,8 +39,10 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
 }) => {
   const [tab, setTab] = useState<'open' | 'grid' | 'history'>('open');
   const decimals = getSymbolMeta(symbol).decimals;
-  const journal = summarizeTradeJournal(closedTrades);
-  const sortedClosed = [...closedTrades].sort((a, b) => b.closedAt - a.closedAt);
+  const uniqueClosed = dedupeClosedTrades(closedTrades);
+  const duplicateCount = closedTrades.length - uniqueClosed.length;
+  const journal = summarizeTradeJournal(uniqueClosed);
+  const sortedClosed = [...uniqueClosed].sort((a, b) => b.closedAt - a.closedAt);
 
   const periodLine = (label: string, s: JournalPeriodSummary) => (
     <div className="rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 px-3 py-2">
@@ -98,7 +101,7 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            {language === 'id' ? 'Jurnal Hasil' : 'Results Journal'} ({closedTrades.length})
+            {language === 'id' ? 'Jurnal Hasil' : 'Results Journal'} ({uniqueClosed.length})
           </button>
         </div>
       </div>
@@ -182,6 +185,12 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
         )}
 
         {tab === 'grid' && (
+          <>
+          <p className="px-4 pt-3 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+            {language === 'id'
+              ? 'Ini proyeksi rencana tingkat grid dari pengaturan bot, bukan order yang sudah terkirim ke pasar.'
+              : 'This is a projection of planned grid levels from the bot settings, not orders already sent to the market.'}
+          </p>
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
@@ -212,10 +221,11 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
               ))}
             </tbody>
           </table>
+          </>
         )}
 
         {tab === 'history' && (
-          closedTrades.length === 0 ? (
+          uniqueClosed.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
               {language === 'id'
                 ? 'Belum ada order yang tertutup. Begitu ada order selesai, hasilnya tercatat di jurnal ini.'
@@ -238,6 +248,13 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                 </p>
               </div>
 
+              {duplicateCount > 0 && (
+                <p className="text-[10px] text-amber-600 dark:text-amber-400 leading-snug">
+                  {language === 'id'
+                    ? `${duplicateCount} catatan ganda identik dari salinan lama digabung agar statistik tidak dobel.`
+                    : `${duplicateCount} identical duplicate records from old copies were merged so statistics are not doubled.`}
+                </p>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 {periodLine(
                   language === 'id' ? '7 hari terakhir' : 'Last 7 days',

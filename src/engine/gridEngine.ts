@@ -561,7 +561,7 @@ export function analyzeMarketForEntry(
       sellReasonsEn.push(`RSI overbought (${tech.rsi.toFixed(1)})`);
     } else if (tech.rsi >= 58) {
       sellScore += 20;
-      sellReasonsId.push(`RSI jenuh beli (${tech.rsi.toFixed(1)})`);
+      sellReasonsId.push(`RSI menguat (${tech.rsi.toFixed(1)})`);
       sellReasonsEn.push(`RSI elevated (${tech.rsi.toFixed(1)})`);
     }
     if (bbPosition >= 0.84) {

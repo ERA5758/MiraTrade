@@ -1907,8 +1907,18 @@ async function buildServerCandles(
 
   let anchor: number | undefined;
   if (!meta.isCrypto) {
-    const fx = await getFxAnchorRates();
-    anchor = deriveFxRate(symbol, fx);
+    // Anchor simulated candles to the same live quote the form/engine use,
+    // never to the stale catalog base price (that split XAUUSD form 4338
+    // vs chart 3675 when Yahoo candles failed but the quote succeeded).
+    const yq = await fetchYahooQuote(symbol).catch(() => null);
+    anchor = yq?.price || lastKnownYahooQuotes[symbol]?.price;
+    if (!anchor) {
+      const fx = await getFxAnchorRates();
+      anchor = deriveFxRate(symbol, fx);
+    }
+  } else {
+    const last = lastKnownBinanceQuotes[symbol];
+    if (last) anchor = (last.bid + last.ask) / 2;
   }
 
   const candles = generateDeterministicCandles(symbol, timeframe, limit, anchor);

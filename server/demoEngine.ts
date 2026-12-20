@@ -523,10 +523,17 @@ export class DemoEngine {
     }
     const closed = Array.isArray(payload.closedTrades) ? payload.closedTrades : [];
     const seen = new Set<string>();
+    const seenPrints = new Set<string>();
     for (const raw of closed) {
       const tr = sanitizeClosedTrade(raw);
-      if (tr && !seen.has(tr.id)) {
+      if (!tr) continue;
+      // Local + cloud copies of the same order may carry different ids;
+      // fingerprint identical entries so migration never doubles history.
+      const print = [tr.symbol, tr.side, tr.lot.toFixed(4), tr.entryPrice.toFixed(6),
+        tr.exitPrice.toFixed(6), tr.pnl.toFixed(2), Math.round(tr.closedAt)].join('|');
+      if (!seen.has(tr.id) && !seenPrints.has(print)) {
         seen.add(tr.id);
+        seenPrints.add(print);
         state.closedTrades.push(tr);
       }
     }
@@ -680,6 +687,10 @@ export class DemoEngine {
       botId: pos.botId,
       mode: 'demo',
     };
+    // Idempotent close: a position already recorded as closed (retry /
+    // double tick) must not credit balance or journal a second time.
+    const existing = state.closedTrades.find((tr) => tr.id.startsWith(`${pos.id}-close-`));
+    if (existing) return existing;
     state.balance = Number((state.balance + pnl).toFixed(2));
     state.closedTrades = [trade, ...state.closedTrades].slice(0, MAX_CLOSED_TRADES);
     return trade;
