@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "id.biz.miratrade.twa",
+      "sha256_cert_fingerprints": [
+        "7D:39:C7:6B:02:DD:35:64:F8:68:53:98:25:C0:22:2F:E8:00:DB:CC:B4:AE:E0:6F:2D:00:D7:99:6A:74:A7:F5"
+      ]
+    }
+  }
+]
