@@ -3,7 +3,19 @@ import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+// authDomain bawaan tetap domain Firebase lama. Setelah proxy /__/auth/*
+// ter-deploy DAN redirect URI https://miratrade.biz.id/__/auth/handler
+// ditambahkan di Google Cloud Console, set env build
+// VITE_FIREBASE_AUTH_DOMAIN=miratrade.biz.id lalu deploy ulang agar layar
+// login Google menampilkan domain MiraTrade. Rollback: hapus env itu.
+const authDomainOverride = (
+  import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || ''
+).trim();
+const app = initializeApp(
+  authDomainOverride
+    ? { ...firebaseConfig, authDomain: authDomainOverride }
+    : firebaseConfig
+);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();

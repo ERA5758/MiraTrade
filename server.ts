@@ -18,6 +18,7 @@ import { GoogleGenAI } from '@google/genai';
 import webpush from 'web-push';
 import { DemoEngine } from './server/demoEngine.ts';
 import { rateLimit } from './server/rateLimit.ts';
+import { authProxy } from './server/authProxy.ts';
 
 dotenv.config();
 
@@ -655,6 +656,13 @@ const app = express();
 // termasuk /.well-known/assetlinks.json bebas limit agar verifikasi TWA
 // tidak terblokir; webhook Fintar juga bebas (dilindungi HMAC).
 app.use(rateLimit);
+
+// Proxy helper login Firebase (lihat server/authProxy.ts): meneruskan
+// /__/auth/* ke <project>.firebaseapp.com secara transparan supaya
+// authDomain bisa memakai miratrade.biz.id. Harus sebelum express.json
+// agar body POST helper diteruskan apa adanya. Selama authDomain masih
+// domain lama, jalur ini tidak dipakai alur login berjalan.
+app.use(authProxy);
 
 // Raw-body route MUST precede express.json so Fintar-Signature(-V1) HMAC validates exact bytes
 app.post(
