@@ -83,6 +83,7 @@ interface GridConfigPanelProps {
   demoBalance: number;
   onOpenAccountSetup: (startAddingNew?: boolean) => void;
   activeBots: ActiveBot[];
+  totalActiveBotsUsed?: number;
   showCreator: boolean;
   onOpenCreator: () => void;
   onCloseCreator: () => void;
@@ -1486,6 +1487,9 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
 
 interface ExecutionAccountPickerProps {
   value: ExecutionMode;
+  /** Bila diisi, picker hanya menampilkan sisi mode ini (tidak campur angka demo/real). */
+  modeOnly?: ExecutionMode;
+  hideBalances?: boolean;
   selectedBrokerAccountId?: string;
   onChange: (mode: ExecutionMode, brokerAccountId?: string) => void;
   brokerProfile: BrokerProfile;
@@ -1500,6 +1504,8 @@ interface ExecutionAccountPickerProps {
 
 export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
   value,
+  modeOnly,
+  hideBalances = false,
   selectedBrokerAccountId,
   onChange,
   brokerProfile,
@@ -1546,7 +1552,8 @@ export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
           </button>
         )}
       </div>
-      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+      <div className={`grid ${modeOnly ? 'grid-cols-1' : 'grid-cols-2'} gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800`}>
+        {modeOnly !== 'exness_bridge' && (
         <button
           type="button"
           onClick={() => onChange('demo')}
@@ -1566,11 +1573,12 @@ export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            {formatMoney(demoBalance)}
+            {hideBalances ? (language === 'id' ? 'Uang virtual' : 'Virtual money') : formatMoney(demoBalance)}
           </div>
         </button>
+        )}
 
-        {accountsList.length === 0 ? (
+        {modeOnly === 'demo' ? null : accountsList.length === 0 ? (
           <button
             type="button"
             onClick={() => onOpenAccountSetup(false)}
@@ -1610,7 +1618,7 @@ export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
                 }}
                 className={`px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
                   isSelected
-                    ? 'bg-emerald-600 text-white shadow-sm'
+                    ? 'bg-rose-600 text-white shadow-sm'
                     : accCanUse
                       ? 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
                       : 'text-slate-500 dark:text-slate-500 border border-dashed border-slate-300 dark:border-slate-700/80'
@@ -1623,13 +1631,17 @@ export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
                 <div
                   className={`text-[10px] font-mono-num mt-0.5 truncate ${
                     isSelected
-                      ? 'text-emerald-50/90'
+                      ? 'text-rose-50/90'
                       : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
-                  {acc.connected
-                    ? `#${acc.accountLogin} · ${formatMoney(accBal)}`
-                    : `#${acc.accountLogin} · Offline`}
+                  {hideBalances
+                    ? acc.connected
+                      ? `#${acc.accountLogin} · ${language === 'id' ? 'Uang asli' : 'Real money'}`
+                      : `#${acc.accountLogin} · Offline`
+                    : acc.connected
+                      ? `#${acc.accountLogin} · ${formatMoney(accBal)}`
+                      : `#${acc.accountLogin} · Offline`}
                 </div>
               </button>
             );
@@ -1662,6 +1674,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   demoBalance,
   onOpenAccountSetup,
   activeBots,
+  totalActiveBotsUsed,
   showCreator,
   onOpenCreator,
   onCloseCreator,
@@ -1709,7 +1722,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   const runningBots = activeBots.filter((b) => b.running);
   const hasRunningDemoBot = runningBots.some((b) => b.executionMode !== 'exness_bridge');
   const activeBotsUsed = runningBots.length;
-  const botLimitReached = activeBotsUsed >= quota.maxActiveBots;
+  const quotaBotsUsed = totalActiveBotsUsed ?? activeBotsUsed;
+  const botLimitReached = quotaBotsUsed >= quota.maxActiveBots;
 
   const getDirectionLabel = (dir: TradeDirection) =>
     dir === 'REVERSAL'
@@ -1723,8 +1737,10 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
     const draftTargetAcc =
       brokerAccounts.find((a) => a.id === draftBrokerAccountId) || brokerProfile;
     const creatorBalance =
-      draftExecutionMode === 'exness_bridge' && draftTargetAcc.connected
-        ? Number(draftTargetAcc.balance ?? 0)
+      draftExecutionMode === 'exness_bridge'
+        ? draftTargetAcc.connected
+          ? Number(draftTargetAcc.balance ?? 0)
+          : 0
         : demoBalance;
     return (
       <aside className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
@@ -1761,6 +1777,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
 
         <div className="px-4 pt-3.5">
           <ExecutionAccountPicker
+            modeOnly={selectedExecutionMode}
             value={draftExecutionMode}
             selectedBrokerAccountId={draftBrokerAccountId}
             onChange={onChangeDraftExecutionMode}
@@ -1790,7 +1807,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               {quota.name} · {t(language, 'activeBotsLabel')}
             </span>
             <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
-              {activeBotsUsed} / {quota.maxActiveBots}
+              {quotaBotsUsed} / {quota.maxActiveBots}
             </span>
           </div>
 
@@ -1835,7 +1852,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
               {quota.name} ·{' '}
               <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
-                {activeBotsUsed} / {quota.maxActiveBots}
+                {quotaBotsUsed} / {quota.maxActiveBots}
               </span>
             </p>
           </div>
@@ -1850,7 +1867,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           </button>
         </div>
 
-        {/* Mode Pemula 1 ketuk */}
+        {/* Mode Pemula 1 ketuk: hanya mode Demo */}
+        {selectedExecutionMode === 'demo' && (
         <div
           ref={beginnerCardRef}
           className={`rounded-lg border p-3 space-y-2 ${
@@ -1941,8 +1959,18 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
             </div>
           )}
         </div>
+        )}
+
+        {selectedExecutionMode === 'exness_bridge' && (
+          <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-[11px] leading-relaxed font-medium text-rose-700 dark:text-rose-300">
+            {language === 'id'
+              ? 'Mode Real — UANG ASLI. Bot di bawah hanya bot real; bot demo tidak tampil di sini. Mulai Demo Aman hanya tersedia di mode Demo.'
+              : 'Real mode — REAL MONEY. Bots below are real only; demo bots are not shown here. Start Safe Demo is only available in Demo mode.'}
+          </p>
+        )}
 
         <ExecutionAccountPicker
+          modeOnly={selectedExecutionMode}
           value={selectedExecutionMode}
           selectedBrokerAccountId={brokerProfile.id}
           onChange={onChangeExecutionMode}
@@ -1987,8 +2015,10 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         const botTargetAccount =
           brokerAccounts.find((a) => a.id === bot.brokerAccountId) || brokerProfile;
         const botAccountBalance =
-          botMode === 'exness_bridge' && botTargetAccount.connected
-            ? Number(botTargetAccount.balance ?? 0)
+          botMode === 'exness_bridge'
+            ? botTargetAccount.connected
+              ? Number(botTargetAccount.balance ?? 0)
+              : 0
             : demoBalance;
         const botAccountLabel =
           botMode === 'exness_bridge'
@@ -2119,6 +2149,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
 
               <div className="px-4 pt-3.5">
                 <ExecutionAccountPicker
+                  hideBalances
                   value={botMode}
                   selectedBrokerAccountId={bot.brokerAccountId || brokerProfile.id}
                   onChange={(nextMode, nextAccId) =>

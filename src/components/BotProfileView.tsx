@@ -141,8 +141,10 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
   const botTargetAccount =
     brokerAccounts.find((a) => a.id === bot.brokerAccountId) || brokerProfile;
   const botAccountBalance =
-    botMode === 'exness_bridge' && botTargetAccount.connected
-      ? Number(botTargetAccount.balance ?? 0)
+    botMode === 'exness_bridge'
+      ? botTargetAccount.connected
+        ? Number(botTargetAccount.balance ?? 0)
+        : 0
       : demoBalance;
   const botAccountLabel =
     botMode === 'exness_bridge'
@@ -885,6 +887,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
           <div className="flex-1 overflow-y-auto pb-24">
             <div className="px-4 pt-4">
               <ExecutionAccountPicker
+                hideBalances
                 value={botMode}
                 selectedBrokerAccountId={bot.brokerAccountId || brokerProfile.id}
                 onChange={(nextMode, nextAccId) =>
@@ -908,7 +911,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
               language={language}
               candles={candles}
               dailyRealizedPnl={dailyRealizedPnl}
-              accountBalance={botAccountBalance || baseBalance}
+              accountBalance={botAccountBalance}
             />
             <div className="px-4 pb-4 space-y-2">
               <button

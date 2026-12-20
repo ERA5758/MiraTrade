@@ -52,6 +52,7 @@ interface ExnessRiskViewProps {
   demoBalance: number;
   demoEquity: number;
   floatingPnl: number;
+  modeBalance?: number;
   onResetDemoBalance: () => void;
   brokerProfile: BrokerProfile;
   brokerAccounts: BrokerProfile[];
@@ -112,6 +113,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   demoBalance,
   demoEquity,
   floatingPnl,
+  modeBalance,
   onResetDemoBalance,
   brokerProfile,
   brokerAccounts,
@@ -260,6 +262,17 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     setAccountLogin(acc.accountLogin || '');
     setRegWarning(null);
   };
+
+  const isRealMode = activeMode === 'exness_bridge';
+  useEffect(() => {
+    if (isRealMode) {
+      setRealSectionOpen(true);
+      setAccountSlide((prev) => (prev === 'DEMO' ? brokerProfile.id || 'NEW' : prev));
+    } else {
+      setAccountSlide((prev) => (prev === 'NEW' ? prev : 'DEMO'));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRealMode]);
 
   useEffect(() => {
     if (startAddNewAccountTrigger > 0) {
@@ -524,14 +537,24 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
 
   return (
     <div className="space-y-5">
-      <section aria-label={language === 'id' ? 'Demo dan Belajar' : 'Demo and Learning'} className="space-y-1">
-        <h2 className="font-display font-bold text-lg text-slate-900 dark:text-white">
-          {language === 'id' ? 'Demo & Belajar' : 'Demo & Learning'}
+      <section aria-label={isRealMode ? (language === 'id' ? 'Akun Real uang asli' : 'Real account, real money') : language === 'id' ? 'Demo dan Belajar' : 'Demo and Learning'} className="space-y-1">
+        <h2 className={`font-display font-bold text-lg ${isRealMode ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'}`}>
+          {isRealMode
+            ? language === 'id'
+              ? 'Akun Real — UANG ASLI'
+              : 'Real Account — REAL MONEY'
+            : language === 'id'
+              ? 'Demo & Belajar'
+              : 'Demo & Learning'}
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-          {language === 'id'
-            ? 'Mulai dari sini: saldo demo uang virtual, panduan langkah, dan paket edukasi. Akun real dan API ada di bagian lanjutan di bawah, terpisah agar tidak tercampur.'
-            : 'Start here: virtual demo balance, step guide, and education plan. Real accounts and API are in the advanced section below, kept separate.'}
+          {isRealMode
+            ? language === 'id'
+              ? 'Halaman ini mengikuti mode Real: saldo, posisi, dan riwayat di bawah hanya akun real. Angka demo tidak ditampilkan di sini; kembali ke switch Demo untuk belajar dengan uang virtual.'
+              : 'This page follows Real mode: balance, positions, and history below are the real account only. Demo figures are not shown here; use the Demo switch to learn with virtual money.'
+            : language === 'id'
+              ? 'Mulai dari sini: saldo demo uang virtual, panduan langkah, dan paket edukasi. Akun real dan API ada di bagian lanjutan di bawah, terpisah agar tidak tercampur.'
+              : 'Start here: virtual demo balance, step guide, and education plan. Real accounts and API are in the advanced section below, kept separate.'}
         </p>
       </section>
       {/* Top Account Hub (Matches Screenshot Sequence: Carousel + Checklist + Positions Tabs) */}
@@ -686,11 +709,11 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
 
                     <div>
                       <div className="font-mono-num font-bold text-3xl text-slate-900 dark:text-white tracking-tight">
-                        {formatUsdAmount(selectedSlideAcc.equity ?? selectedSlideAcc.balance ?? 0)}
+                        {formatUsdAmount(selectedSlideAcc.connected ? selectedSlideAcc.equity ?? selectedSlideAcc.balance ?? 0 : 0)}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-num">
                         {selectedSlideAcc.serverName} · {t(language, 'freeMarginShort')}:{' '}
-                        {formatUsdAmount(selectedSlideAcc.freeMargin ?? selectedSlideAcc.equity ?? 0)}
+                        {formatUsdAmount(selectedSlideAcc.connected ? selectedSlideAcc.freeMargin ?? selectedSlideAcc.equity ?? 0 : 0)}
                       </div>
                     </div>
 
@@ -775,6 +798,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
 
             {/* Carousel Dots: Demo • Each Exness Account • + Add New */}
             <div className="flex items-center justify-center gap-2 pt-0.5">
+              {!isRealMode && (
               <button
                 type="button"
                 onClick={() => setAccountSlide('DEMO')}
@@ -783,6 +807,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   accountSlide === 'DEMO' ? 'bg-slate-900 dark:bg-white' : 'bg-slate-300 dark:bg-slate-700'
                 }`}
               />
+              )}
               {brokerAccounts.map((acc) => (
                 <button
                   key={acc.id}
@@ -1031,14 +1056,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!realTradeUnlocked) {
-                      setRegWarning(t(language, 'mustDeposit100Error'));
-                      scrollToBrokerSetup();
-                      return;
-                    }
-                    onSelectMode('exness_bridge');
-                  }}
+                  onClick={() => onSelectMode('exness_bridge')}
                   className={`px-2.5 py-1 rounded text-[11px] font-medium border flex items-center gap-1 ${
                     activeMode === 'exness_bridge'
                       ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
@@ -1140,7 +1158,8 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                 ) : (
                   openPositions.map((pos) => {
                     const decimals = getSymbolMeta(pos.symbol).decimals;
-                    const pct = demoBalance > 0 ? (pos.unrealizedPnl / demoBalance) * 100 : 0;
+                    const pctBase = modeBalance ?? demoBalance;
+                    const pct = pctBase > 0 ? (pos.unrealizedPnl / pctBase) * 100 : 0;
                     return (
                       <div key={pos.id} className="p-4 flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">

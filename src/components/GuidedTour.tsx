@@ -27,14 +27,14 @@ const STEPS: TourStep[] = [
       'This short tour introduces the app in 8 steps. MiraTrade is for learning and demo simulation with virtual money — not real funds. Our principle: demo first, understand first, then real.',
   },
   {
-    target: 'account-metrics',
+    target: 'mode-switch',
     tab: 'terminal',
-    titleId: 'Saldo, Ekuitas, dan P&L demo',
+    titleId: 'Switch Demo | Real dan saldo demo',
     bodyId:
-      'Di bar atas ini Anda melihat Saldo demo, Ekuitas (saldo + posisi yang sedang berjalan), dan P&L (untung/rugi sementara). Semuanya uang virtual untuk latihan, jadi aman untuk belajar.',
-    titleEn: 'Demo Balance, Equity, and P&L',
+      'Switch Demo | Real ini selalu terlihat. Tur ini berjalan di mode Demo: saldo, ekuitas, dan P&L di bar atas adalah uang virtual untuk latihan. Pindah ke Real selalu meminta konfirmasi peringatan uang asli.',
+    titleEn: 'Demo | Real switch and demo balance',
     bodyEn:
-      'This top bar shows your demo Balance, Equity (balance + open positions), and P&L (floating profit/loss). It is all virtual money for practice, so it is safe to learn.',
+      'This Demo | Real switch is always visible. This tour runs in Demo mode: the balance, equity, and P&L above are virtual money for practice. Switching to Real always asks for a real-money risk confirmation.',
   },
   {
     target: 'nav-terminal',
