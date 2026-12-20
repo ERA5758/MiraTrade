@@ -26,6 +26,10 @@ import {
 import { formatTimeUntilOpen, getMarketSessionStatus } from './utils/marketHours';
 import { auth, googleProvider } from './firebase';
 import {
+  subscribeToOrderPush,
+  unsubscribeFromOrderPush,
+} from './services/pushNotifications';
+import {
   deleteActiveBotFromCloud,
   deleteBotConfigFromCloud,
   deleteBrokerProfileFromCloud,
@@ -397,6 +401,24 @@ export default function App() {
     }
     return false;
   });
+
+  // Keep Web Push registered while the toggle is on: subscriptions live in
+  // server memory, so re-registering on app open / sign-in self-heals after
+  // a server restart and is what lets order-close pushes arrive while the
+  // app is closed.
+  useEffect(() => {
+    if (!browserNotifEnabled || !user) return;
+    let cancelled = false;
+    void (async () => {
+      const idToken = await user.getIdToken().catch(() => '');
+      if (!cancelled && idToken) {
+        await subscribeToOrderPush(idToken);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [browserNotifEnabled, user]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -2958,6 +2980,10 @@ export default function App() {
     if (browserNotifEnabled) {
       setBrowserNotifEnabled(false);
       localStorage.setItem('miratrade_browser_notif', '0');
+      const idToken = auth.currentUser
+        ? await auth.currentUser.getIdToken().catch(() => '')
+        : '';
+      void unsubscribeFromOrderPush(idToken);
       return;
     }
     if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -2971,6 +2997,10 @@ export default function App() {
     if (Notification.permission === 'granted') {
       setBrowserNotifEnabled(true);
       localStorage.setItem('miratrade_browser_notif', '1');
+      if (auth.currentUser) {
+        const idToken = await auth.currentUser.getIdToken().catch(() => '');
+        void subscribeToOrderPush(idToken);
+      }
       showToast(
         language === 'id' ? 'Notifikasi tutup order diaktifkan.' : 'Order close notifications enabled.'
       );
@@ -2988,6 +3018,10 @@ export default function App() {
     const granted = perm === 'granted';
     setBrowserNotifEnabled(granted);
     localStorage.setItem('miratrade_browser_notif', granted ? '1' : '0');
+    if (granted && auth.currentUser) {
+      const idToken = await auth.currentUser.getIdToken().catch(() => '');
+      void subscribeToOrderPush(idToken);
+    }
     showToast(
       granted
         ? language === 'id'

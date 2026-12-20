@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'miratrade-v3';
+const CACHE_VERSION = 'miratrade-v4';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -111,5 +111,44 @@ self.addEventListener('fetch', (event) => {
 
       return cached || networkFetch;
     })
+  );
+});
+
+// Web Push: order-close notifications sent by the MiraTrade server.
+// These arrive even when the app is fully closed.
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch {
+    payload = { title: 'MiraTrade', body: event.data ? event.data.text() : '' };
+  }
+  const title = payload.title || 'MiraTrade';
+  const options = {
+    body: payload.body || 'Order tertutup.',
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag: payload.tag || 'miratrade-order-close',
+    renotify: true,
+    data: { url: payload.url || '/' },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then((clientList) => {
+        for (const client of clientList) {
+          if ('focus' in client) {
+            client.navigate(targetUrl).catch(() => undefined);
+            return client.focus();
+          }
+        }
+        return self.clients.openWindow(targetUrl);
+      })
   );
 });

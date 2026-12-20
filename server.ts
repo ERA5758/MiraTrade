@@ -15,6 +15,7 @@ import {
 } from 'node:crypto';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
+import webpush from 'web-push';
 
 dotenv.config();
 
@@ -777,6 +778,227 @@ type ExnessSession =
 const exnessSessions = new Map<string, ExnessSession>();
 const exnessSessionsByUid = new Map<string, string>();
 const exnessSessionKeysByUid = new Map<string, Set<string>>();
+
+// ---------------------------------------------------------------------------
+// Web Push: order-close notifications that arrive even when the app is closed.
+// Subscriptions live in server memory (same lifetime as the broker sessions
+// below); the client re-registers on every app open while the notification
+// toggle is on, so a server restart self-heals on next open.
+// Requires env: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT.
+// ---------------------------------------------------------------------------
+
+interface PushSubscriptionRecord {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+const pushSubscriptionsByUid = new Map<string, Map<string, PushSubscriptionRecord>>();
+
+function getVapidConfig(): { publicKey: string; privateKey: string; subject: string } | null {
+  const publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  const subject = (process.env.VAPID_SUBJECT || 'https://miratrade.biz.id').trim();
+  if (!publicKey || !privateKey) return null;
+  return { publicKey, privateKey, subject };
+}
+
+let vapidConfiguredFor = '';
+function ensureVapidConfigured(): boolean {
+  const cfg = getVapidConfig();
+  if (!cfg) return false;
+  const fingerprint = `${cfg.subject}|${cfg.publicKey}`;
+  if (vapidConfiguredFor !== fingerprint) {
+    webpush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+    vapidConfiguredFor = fingerprint;
+  }
+  return true;
+}
+
+async function sendPushToUser(
+  uid: string,
+  payload: { title: string; body: string; tag?: string; url?: string }
+): Promise<void> {
+  const subs = pushSubscriptionsByUid.get(uid);
+  if (!subs || subs.size === 0) return;
+  if (!ensureVapidConfigured()) return;
+  const body = JSON.stringify(payload);
+  await Promise.allSettled(
+    Array.from(subs.values()).map(async (sub) => {
+      try {
+        await webpush.sendNotification(sub, body, { TTL: 3600 });
+      } catch (err) {
+        const statusCode = (err as { statusCode?: number })?.statusCode;
+        if (statusCode === 404 || statusCode === 410) {
+          subs.delete(sub.endpoint);
+        }
+      }
+    })
+  );
+  if (subs.size === 0) pushSubscriptionsByUid.delete(uid);
+}
+
+interface WatchedPosition {
+  positionId: string;
+  symbol: string;
+  side: 'BUY' | 'SELL';
+  lot: number;
+  unrealizedPnl: number;
+}
+
+// Positions only (no account info), for the close watcher. Returns null when
+// the broker read fails so a transient error never looks like "all closed".
+async function fetchSessionPositions(session: ExnessSession): Promise<WatchedPosition[] | null> {
+  try {
+    if (session.method === 'metaapi') {
+      const posRes = await metaApiFetchJson(
+        `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/positions`,
+        session.apiToken,
+        { method: 'GET' },
+        7000
+      ).catch(() => null);
+      if (!posRes || !posRes.ok || !Array.isArray(posRes.data)) return null;
+      return (posRes.data as Array<Record<string, unknown>>)
+        .map((p) => {
+          const rawSym = String(p.symbol || 'XAUUSD');
+          return {
+            positionId: String(p.id || p.positionId || ''),
+            symbol: canonicalizeBrokerSymbol(rawSym) || rawSym,
+            side: String(p.type || '').toUpperCase().includes('SELL') ? ('SELL' as const) : ('BUY' as const),
+            lot: Number(p.volume ?? 0.01),
+            unrealizedPnl: Number(p.unrealizedProfit ?? p.profit ?? 0),
+          };
+        })
+        .filter((p) => p.positionId);
+    }
+
+    const snapRes = await exnessSignedFetchJson<{
+      account_state?: { balance?: string; equity?: string };
+      positions?: Array<Record<string, unknown>>;
+    }>(
+      session.accessPoint,
+      `/v1/trading/accounts/${session.accountId}/snapshot`,
+      'GET',
+      session.apiKey,
+      session.privateKey
+    );
+    if (!snapRes.ok || !snapRes.data?.account_state) return null;
+    const rawPositions = Array.isArray(snapRes.data.positions) ? snapRes.data.positions : [];
+    return rawPositions
+      .map((p) => {
+        const rawSym = String(p.instrument || p.symbol || 'XAUUSD');
+        return {
+          positionId: String(p.position_id || p.id || ''),
+          symbol: canonicalizeBrokerSymbol(rawSym) || rawSym,
+          side: String(p.side || p.direction || '').toUpperCase() === 'SELL' ? ('SELL' as const) : ('BUY' as const),
+          lot: Number(p.volume ?? 0.01),
+          unrealizedPnl: Number(p.profit ?? p.unrealized_pnl ?? p.pnl ?? 0),
+        };
+      })
+      .filter((p) => p.positionId);
+  } catch {
+    return null;
+  }
+}
+
+// Last seen open positions per broker session key. First sighting is a
+// baseline only; a position that disappears afterwards was closed
+// (TP/SL/manual) and triggers a push to the session owner.
+const watchedPositionsBySession = new Map<string, Map<string, WatchedPosition>>();
+let pushWatcherRunning = false;
+
+async function runOrderClosePushWatcher(): Promise<void> {
+  if (pushWatcherRunning) return;
+  if (!getVapidConfig()) return;
+  pushWatcherRunning = true;
+  try {
+    for (const [sessionKey, session] of Array.from(exnessSessions.entries())) {
+      const uid = session.uid;
+      if (!uid) continue;
+      // Only poll broker sessions whose owner actually enabled push.
+      if (!pushSubscriptionsByUid.get(uid)?.size) {
+        watchedPositionsBySession.delete(sessionKey);
+        continue;
+      }
+      const positions = await fetchSessionPositions(session);
+      if (!positions) continue;
+      const current = new Map(positions.map((p) => [p.positionId, p]));
+      const previous = watchedPositionsBySession.get(sessionKey);
+      watchedPositionsBySession.set(sessionKey, current);
+      if (!previous) continue; // baseline
+      const closed = Array.from(previous.values()).filter((p) => !current.has(p.positionId));
+      if (closed.length === 0) continue;
+      const netPnl = closed.reduce((acc, p) => acc + p.unrealizedPnl, 0);
+      const lines = closed
+        .slice(0, 3)
+        .map(
+          (p) =>
+            `${p.symbol} ${p.side} ${p.lot} lot ${p.unrealizedPnl >= 0 ? '+' : '-'}$${Math.abs(p.unrealizedPnl).toFixed(2)}`
+        );
+      if (closed.length > 3) lines.push(`+${closed.length - 3} order lain`);
+      await sendPushToUser(uid, {
+        title:
+          closed.length === 1
+            ? 'Order tertutup'
+            : `${closed.length} order tertutup (${netPnl >= 0 ? '+' : '-'}$${Math.abs(netPnl).toFixed(2)})`,
+        body: lines.join('\n'),
+        tag: `miratrade-order-close-${sessionKey}-${Date.now()}`,
+        url: '/',
+      });
+    }
+    // Forget watchers for sessions that no longer exist.
+    for (const key of Array.from(watchedPositionsBySession.keys())) {
+      if (!exnessSessions.has(key)) watchedPositionsBySession.delete(key);
+    }
+  } finally {
+    pushWatcherRunning = false;
+  }
+}
+
+const pushWatcherTimer = setInterval(() => {
+  void runOrderClosePushWatcher();
+}, 30_000);
+pushWatcherTimer.unref?.();
+
+app.get('/api/push/vapid-public-key', (_req, res) => {
+  const cfg = getVapidConfig();
+  return res.json({ configured: Boolean(cfg), publicKey: cfg?.publicKey || '' });
+});
+
+app.post('/api/push/subscribe', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+  }
+  const sub = req.body?.subscription as PushSubscriptionRecord | undefined;
+  const endpoint = String(sub?.endpoint || '');
+  const p256dh = String(sub?.keys?.p256dh || '');
+  const auth = String(sub?.keys?.auth || '');
+  if (!endpoint.startsWith('https://') || endpoint.length > 2048 || !p256dh || !auth) {
+    return res.status(400).json({ ok: false, error: 'Subscription tidak valid.' });
+  }
+  let subs = pushSubscriptionsByUid.get(caller.uid);
+  if (!subs) {
+    subs = new Map();
+    pushSubscriptionsByUid.set(caller.uid, subs);
+  }
+  subs.set(endpoint, { endpoint, keys: { p256dh, auth } });
+  return res.json({ ok: true, configured: Boolean(getVapidConfig()) });
+});
+
+app.post('/api/push/unsubscribe', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+  }
+  const endpoint = String(req.body?.endpoint || '');
+  const subs = pushSubscriptionsByUid.get(caller.uid);
+  if (subs && endpoint) {
+    subs.delete(endpoint);
+    if (subs.size === 0) pushSubscriptionsByUid.delete(caller.uid);
+  }
+  return res.json({ ok: true });
+});
+
 
 function getExnessSessionAccountId(session: ExnessSession): string {
   return session.method === 'metaapi' ? session.accountLogin : session.accountId;
