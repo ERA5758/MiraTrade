@@ -68,8 +68,8 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
 
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-slate-100 max-w-full dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
           <button
             onClick={() => setTab('open')}
             className={`px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${

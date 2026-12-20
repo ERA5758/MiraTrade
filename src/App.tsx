@@ -4186,7 +4186,7 @@ export default function App() {
       ) : (
         <div className="min-h-screen flex bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
       {/* Mobile Bottom Dock Menu */}
-      <nav aria-label="Main Navigation" className="fixed bottom-0 inset-x-0 z-40 max-w-md mx-auto h-16 bg-white/95 dark:bg-[#0F1521]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 flex items-center justify-around px-4">
+      <nav aria-label="Main Navigation" className="fixed bottom-0 inset-x-0 z-40 max-w-md md:max-w-2xl mx-auto h-16 bg-white/95 dark:bg-[#0F1521]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 flex items-center justify-around px-4">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;

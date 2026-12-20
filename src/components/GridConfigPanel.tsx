@@ -157,6 +157,7 @@ interface TermHelpProps {
  */
 export const TermHelp: React.FC<TermHelpProps> = ({ title, children }) => {
   const [open, setOpen] = React.useState(false);
+  const [alignRight, setAlignRight] = React.useState(false);
   return (
     <span className="relative inline-flex align-middle">
       <button
@@ -166,6 +167,10 @@ export const TermHelp: React.FC<TermHelpProps> = ({ title, children }) => {
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          // Kotak penjelasan selebar 224px: bila ikon dekat tepi kanan
+          // layar, kotak diratakan ke kanan agar tidak meluber keluar.
+          const r = e.currentTarget.getBoundingClientRect();
+          setAlignRight(r.left + 224 > window.innerWidth - 8);
           setOpen((v) => !v);
         }}
         className="ml-1 inline-flex items-center justify-center w-4 h-4 rounded-full text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer"
@@ -182,7 +187,9 @@ export const TermHelp: React.FC<TermHelpProps> = ({ title, children }) => {
               setOpen(false);
             }}
           />
-          <span className="absolute left-0 top-5 z-50 w-56 max-w-[70vw] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2.5 text-left">
+          <span
+            className={`absolute ${alignRight ? 'right-0' : 'left-0'} top-5 z-50 w-56 max-w-[calc(100vw-2rem)] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2.5 text-left`}
+          >
             <span className="flex items-start justify-between gap-2">
               <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
                 {title}

@@ -26,9 +26,8 @@ import {
   type ProtectionStatus,
   type ThemeMode,
 } from '../types/trading';
-import { computeProjectedGridLevels, resolveDisplayBotName } from '../engine/gridEngine';
+import { computeProjectedGridLevels } from '../engine/gridEngine';
 import { t } from '../i18n/translations';
-import { getMarketSessionStatus } from '../utils/marketHours';
 import { ConfigFields, ExecutionAccountPicker } from './GridConfigPanel';
 
 type ProfileTab = 'overview' | 'details';
@@ -173,17 +172,6 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
         .sort((a, b) => a.closedAt - b.closedAt),
     [bot.config.symbol, bot.id, botMode, closedTrades]
   );
-
-  const botDailyRealizedPnl = useMemo(() => {
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-    const todayMs = startOfDay.getTime();
-    return Number(
-      botClosedTrades
-        .reduce((sum, c) => (c.closedAt >= todayMs ? sum + c.pnl : sum), 0)
-        .toFixed(2)
-    );
-  }, [botClosedTrades]);
 
   const projectedLevels: GridLevelOrder[] = useMemo(() => {
     const anchor = botOpenPositions[0]?.entryPrice;
@@ -349,10 +337,10 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={resolveDisplayBotName(bot.config)}
+      aria-label={bot.config.name}
       className="fixed inset-0 z-50 flex justify-center bg-black/60 backdrop-blur-xs"
     >
-      <div className="w-full max-w-md h-full bg-slate-50 dark:bg-[#0B0C10] text-slate-900 dark:text-slate-100 flex flex-col border-x border-slate-200 dark:border-slate-800/80 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-md md:max-w-2xl lg:max-w-4xl h-full bg-slate-50 dark:bg-[#0B0C10] text-slate-900 dark:text-slate-100 flex flex-col border-x border-slate-200 dark:border-slate-800/80 shadow-2xl overflow-hidden">
         {/* Top Bar matching screenshot */}
         <header className="px-3 pt-3 pb-2 flex items-center gap-2.5 bg-white dark:bg-[#0B0C10] shrink-0">
           <button
@@ -365,36 +353,21 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
           </button>
           <div className="min-w-0 flex-1">
             <h1 className="font-display font-bold text-base text-slate-900 dark:text-white truncate">
-              {resolveDisplayBotName(bot.config) || `My Bot #${botIndex + 1}`}
+              {bot.config.name || `My Bot #${botIndex + 1}`}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
               Bot {bot.config.botType} · {bot.config.symbol}
             </p>
           </div>
-          {(() => {
-            const botMarket = getMarketSessionStatus(bot.config.symbol);
-            const nonMarketLock =
-              protection.isLocked && protection.reasonCode !== 'MARKET_CLOSED';
-            return (
-              <span
-                className={`text-[11px] font-medium px-2 py-1 rounded-md shrink-0 ${
-                  !botMarket.isOpen
-                    ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                    : nonMarketLock
-                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                      : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                }`}
-              >
-                {!botMarket.isOpen
-                  ? t(language, 'botStandbyMarketClosed')
-                  : nonMarketLock
-                    ? t(language, 'botPaused')
-                    : botMarket.reason === 'OPEN_24_7'
-                      ? `${t(language, 'botRunning')} · 24/7`
-                      : t(language, 'botRunning')}
-              </span>
-            );
-          })()}
+          <span
+            className={`text-[11px] font-medium px-2 py-1 rounded-md shrink-0 ${
+              protection.isLocked
+                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+            }`}
+          >
+            {protection.isLocked ? t(language, 'botPaused') : t(language, 'botRunning')}
+          </span>
         </header>
 
         {/* Top Tabs: Ikhtisar | Rincian bot */}
@@ -933,7 +906,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
               onChange={(next) => onUpdateConfig(bot.id, next)}
               language={language}
               candles={candles}
-              dailyRealizedPnl={botDailyRealizedPnl}
+              dailyRealizedPnl={dailyRealizedPnl}
               accountBalance={botAccountBalance || baseBalance}
             />
             <div className="px-4 pb-4 space-y-2">
@@ -977,7 +950,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
             >
               <span className="flex items-center gap-2">
                 <Target className="w-4 h-4 text-emerald-500" />
-                <span>{t(language, 'botTargetTitle')}</span>
+                <span>{t(language, 'dailyTargetTitle')}</span>
               </span>
               <span className="font-mono-num font-bold text-emerald-500">
                 {bot.config.dailyTargetEnabled ? 'ON' : 'OFF'}

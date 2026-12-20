@@ -276,7 +276,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="space-y-4 pb-20">
+    <div className="space-y-4 pb-20 lg:max-w-3xl lg:mx-auto w-full">
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4">
         <h1 className="font-display font-bold text-base text-slate-900 dark:text-white">
           {isId ? 'Pengaturan' : 'Settings'}

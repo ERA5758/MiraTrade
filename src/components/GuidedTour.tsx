@@ -109,20 +109,39 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({ open, language, onNaviga
   const isId = language === 'id';
   const [stepIndex, setStepIndex] = useState(0);
   const [rect, setRect] = useState<DOMRect | null>(null);
+  const [cardAtTop, setCardAtTop] = useState(false);
   const directionRef = useRef<1 | -1>(1);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const step = STEPS[stepIndex];
 
+  const findTarget = useCallback((): HTMLElement | null => {
+    if (!step?.target) return null;
+    const el = document.querySelector<HTMLElement>(`[data-tour="${step.target}"]`);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return null;
+    if (window.getComputedStyle(el).display === 'none') return null;
+    return el;
+  }, [step]);
+
   const measure = useCallback(() => {
-    if (!step?.target) {
+    const el = findTarget();
+    if (!el) {
       setRect(null);
       return null;
     }
-    const el = document.querySelector(`[data-tour="${step.target}"]`);
-    if (!el) return null;
     const r = el.getBoundingClientRect();
-    setRect(r);
+    setRect((prev) =>
+      prev &&
+      Math.abs(prev.top - r.top) < 1 &&
+      Math.abs(prev.left - r.left) < 1 &&
+      Math.abs(prev.width - r.width) < 1 &&
+      Math.abs(prev.height - r.height) < 1
+        ? prev
+        : r
+    );
     return r;
-  }, [step]);
+  }, [findTarget]);
 
   // Reset ke langkah pertama setiap tur dibuka
   useEffect(() => {
@@ -133,62 +152,67 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({ open, language, onNaviga
     }
   }, [open]);
 
-  // Pindah tab, scroll target ke tampilan, ukur posisinya.
-  // Bila target tidak ditemukan (mis. elemen tidak ada untuk pengguna ini),
-  // langkah dilewati dengan aman ke arah navigasi terakhir.
+  // Pindah tab, gulir target ke area yang tidak tertutup kartu tur,
+  // lalu ikuti posisinya tiap frame sampai layout stabil. Rect langkah
+  // sebelumnya selalu dibersihkan dulu agar sorotan tidak meleset ke
+  // elemen langkah lalu. Bila target tidak ditemukan setelah menunggu
+  // render tab, kartu tampil tanpa sorotan (tidak menyesatkan).
   useEffect(() => {
     if (!open || !step) return;
+    setRect(null);
     if (step.tab) onNavigate(step.tab);
     if (!step.target) {
-      setRect(null);
+      setCardAtTop(false);
       return;
     }
     let cancelled = false;
-    let attempts = 0;
-    const timers: number[] = [];
+    let raf = 0;
+    let scrolled = false;
+    const startedAt = performance.now();
 
-    const tryFind = () => {
+    const tick = () => {
       if (cancelled) return;
-      const el = document.querySelector(`[data-tour="${step.target}"]`);
+      const el = findTarget();
       if (el) {
-        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        timers.push(window.setTimeout(() => { if (!cancelled) measure(); }, 380));
-        timers.push(window.setTimeout(() => { if (!cancelled) measure(); }, 750));
+        if (!scrolled) {
+          scrolled = true;
+          const r = el.getBoundingClientRect();
+          const isFixed = window.getComputedStyle(el).position === 'fixed';
+          const inBottomDock = r.top > window.innerHeight * 0.75;
+          // Target di dock bawah / separuh bawah layar: kartu di atas.
+          // Target lain: kartu di bawah, target digulir ke separuh atas.
+          const atTop = isFixed || inBottomDock;
+          setCardAtTop(atTop);
+          if (!isFixed) {
+            const cardH = cardRef.current?.getBoundingClientRect().height ?? 220;
+            const desiredCenter = atTop
+              ? Math.min(window.innerHeight - 96, cardH + 140)
+              : Math.max(90, (window.innerHeight - cardH - 96) / 2);
+            const delta = r.top + Math.min(r.height, 240) / 2 - desiredCenter;
+            if (Math.abs(delta) > 4) {
+              window.scrollTo({ top: window.scrollY + delta, behavior: 'smooth' });
+            }
+          }
+        }
+        measure();
+      } else if (performance.now() - startedAt > 2500) {
+        setRect(null);
         return;
       }
-      attempts += 1;
-      if (attempts < 12) {
-        timers.push(window.setTimeout(tryFind, 150));
-      } else {
-        // Elemen tidak ada: lewati langkah ini
-        const next = stepIndex + directionRef.current;
-        if (next < 0 || next >= STEPS.length) {
-          onClose('completed');
-        } else {
-          setStepIndex(next);
-        }
-      }
+      raf = window.requestAnimationFrame(tick);
     };
-    timers.push(window.setTimeout(tryFind, 60));
+    // Tunggu tab tujuan ter-render sebelum mencari target.
+    const timer = window.setTimeout(() => {
+      raf = window.requestAnimationFrame(tick);
+    }, 80);
     return () => {
       cancelled = true;
-      timers.forEach((t) => window.clearTimeout(t));
+      window.clearTimeout(timer);
+      window.cancelAnimationFrame(raf);
     };
-    // onNavigate/onClose stabil dari parent (useCallback / setState)
+    // onNavigate stabil dari parent (useCallback / setState)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, stepIndex]);
-
-  // Ukur ulang saat layar berubah ukuran / halaman di-scroll
-  useEffect(() => {
-    if (!open || !step?.target) return;
-    const onChange = () => measure();
-    window.addEventListener('resize', onChange);
-    window.addEventListener('scroll', onChange, true);
-    return () => {
-      window.removeEventListener('resize', onChange);
-      window.removeEventListener('scroll', onChange, true);
-    };
-  }, [open, step, measure]);
 
   if (!open || !step) return null;
 
@@ -206,13 +230,21 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({ open, language, onNaviga
   };
 
   const pad = 6;
+  // Sorotan dipotong ke area layar yang terlihat (target bisa lebih
+  // tinggi dari layar, mis. panel bot / ledger posisi).
   const highlightStyle: React.CSSProperties | undefined = rect
-    ? {
-        top: Math.max(rect.top - pad, 4),
-        left: Math.max(rect.left - pad, 4),
-        width: Math.min(rect.width + pad * 2, window.innerWidth - 8),
-        height: rect.height + pad * 2,
-      }
+    ? (() => {
+        const top = Math.max(rect.top - pad, 4);
+        const left = Math.max(rect.left - pad, 4);
+        const right = Math.min(rect.right + pad, window.innerWidth - 4);
+        const bottom = Math.min(rect.bottom + pad, window.innerHeight - 4);
+        return {
+          top,
+          left,
+          width: Math.max(right - left, 0),
+          height: Math.max(bottom - top, 0),
+        };
+      })()
     : undefined;
 
   return (
@@ -220,15 +252,19 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({ open, language, onNaviga
       {/* Lapisan gelap dengan lubang sorotan (box-shadow raksasa) */}
       {rect ? (
         <div
-          className="fixed rounded-xl border-2 border-emerald-400 pointer-events-none transition-all duration-300"
+          className="fixed rounded-xl border-2 border-emerald-400 pointer-events-none"
           style={{ ...highlightStyle, boxShadow: '0 0 0 9999px rgba(2, 6, 17, 0.62)' }}
         />
       ) : (
         <div className="fixed inset-0 bg-[#020611]/60" />
       )}
 
-      {/* Kartu penjelasan: di bawah, di atas dock navigasi, tidak menutupi seluruh layar */}
-      <div className="fixed inset-x-3 bottom-20 sm:inset-x-0 sm:max-w-md sm:mx-auto">
+      {/* Kartu penjelasan: di bawah (di atas dock) atau di atas bila
+          targetnya di dock bawah, supaya tidak menutupi yang disorot */}
+      <div
+        ref={cardRef}
+        className={`fixed inset-x-3 sm:inset-x-0 sm:max-w-md sm:mx-auto ${cardAtTop ? 'top-4' : 'bottom-20'}`}
+      >
         <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] shadow-2xl p-4 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">

@@ -227,7 +227,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           </div>
         )}
 
-        <div className="flex items-center gap-3 font-mono-num text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-num text-slate-500 dark:text-slate-400">
           {chartMode === 'lightweight' && (
             <span className="hidden md:inline text-emerald-600 dark:text-emerald-400 font-medium">
               {t(language, 'botSyncedNote')}
