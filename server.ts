@@ -821,28 +821,49 @@ function ensureVapidConfigured(): boolean {
   return true;
 }
 
+interface PushSendResult {
+  configured: boolean;
+  registered: number;
+  sent: number;
+  failed: number;
+  expired: number;
+}
+
 async function sendPushToUser(
   uid: string,
   payload: { title: string; body: string; tag?: string; url?: string }
-): Promise<void> {
+): Promise<PushSendResult> {
   const subs = pushSubscriptionsByUid.get(uid);
-  if (!subs || subs.size === 0) return;
-  if (!ensureVapidConfigured()) return;
+  const registered = subs?.size ?? 0;
+  if (!ensureVapidConfigured()) {
+    return { configured: false, registered, sent: 0, failed: 0, expired: 0 };
+  }
+  if (!subs || subs.size === 0) {
+    return { configured: true, registered: 0, sent: 0, failed: 0, expired: 0 };
+  }
   const body = JSON.stringify(payload);
+  let sent = 0;
+  let failed = 0;
+  let expired = 0;
   await Promise.allSettled(
     Array.from(subs.values()).map(async (sub) => {
       try {
         await webpush.sendNotification(sub, body, { TTL: 3600 });
+        sent += 1;
       } catch (err) {
         const statusCode = (err as { statusCode?: number })?.statusCode;
         if (statusCode === 404 || statusCode === 410) {
           subs.delete(sub.endpoint);
+          expired += 1;
+        } else {
+          failed += 1;
         }
       }
     })
   );
   if (subs.size === 0) pushSubscriptionsByUid.delete(uid);
   demoEngine.savePushSubscriptions(pushSubscriptionsByUid);
+  return { configured: true, registered, sent, failed, expired };
 }
 
 interface WatchedPosition {
@@ -992,6 +1013,42 @@ app.post('/api/push/subscribe', async (req, res) => {
   subs.set(endpoint, { endpoint, keys: { p256dh, auth } });
   demoEngine.savePushSubscriptions(pushSubscriptionsByUid);
   return res.json({ ok: true, configured: Boolean(getVapidConfig()) });
+});
+
+app.post('/api/push/test', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+  }
+  const result = await sendPushToUser(caller.uid, {
+    title: 'MiraTrade',
+    body: 'Notifikasi uji berhasil — push order akan masuk seperti ini.',
+    tag: 'miratrade-push-test',
+    url: '/',
+  });
+  if (!result.configured) {
+    return res.json({
+      ok: false,
+      ...result,
+      message: 'Push belum terkonfigurasi di server (VAPID belum terpasang).',
+    });
+  }
+  if (result.registered === 0) {
+    return res.json({
+      ok: false,
+      ...result,
+      message:
+        'Belum ada perangkat terdaftar. Nyalakan toggle notifikasi order di aplikasi ini dulu, lalu coba lagi.',
+    });
+  }
+  return res.json({
+    ok: result.sent > 0,
+    ...result,
+    message:
+      result.sent > 0
+        ? `Notifikasi uji terkirim ke ${result.sent} perangkat.`
+        : 'Notifikasi uji gagal terkirim ke perangkat terdaftar.',
+  });
 });
 
 app.post('/api/push/unsubscribe', async (req, res) => {
@@ -2329,7 +2386,9 @@ const demoEngine = new DemoEngine({
   getCandles: async (symbol, timeframe, limit) =>
     (await buildServerCandles(symbol, timeframe, limit)).candles,
   getNewsEvents: async () => buildServerNewsEvents(Date.now()),
-  sendPush: (uid, payload) => sendPushToUser(uid, payload),
+  sendPush: async (uid, payload) => {
+    await sendPushToUser(uid, payload);
+  },
 });
 demoEngine.start();
 

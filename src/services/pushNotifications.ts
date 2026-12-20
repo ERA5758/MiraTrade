@@ -89,3 +89,31 @@ export async function unsubscribeFromOrderPush(idToken: string): Promise<void> {
     // best effort only
   }
 }
+
+export interface PushTestResult {
+  ok: boolean;
+  configured?: boolean;
+  registered?: number;
+  sent?: number;
+  failed?: number;
+  expired?: number;
+  message?: string;
+  error?: string;
+}
+
+/** Ask the server to send a test Web Push to this user's registered devices. */
+export async function sendTestOrderPush(idToken: string): Promise<PushTestResult> {
+  const res = await fetch('/api/push/test', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({}),
+  });
+  const data = (await res.json().catch(() => ({}))) as PushTestResult;
+  if (!res.ok && !data.message && !data.error) {
+    return { ok: false, error: `Server membalas ${res.status}.` };
+  }
+  return data;
+}

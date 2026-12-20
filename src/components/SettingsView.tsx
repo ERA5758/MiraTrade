@@ -30,6 +30,11 @@ import { t } from '../i18n/translations';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SOUND_PRESET_OPTIONS } from './OrderNotifications';
 import { evaluatePlanValidity } from '../utils/planValidity';
+import {
+  isPushSupported,
+  sendTestOrderPush,
+  subscribeToOrderPush,
+} from '../services/pushNotifications';
 
 interface SettingsViewProps {
   theme: ThemeMode;
@@ -100,6 +105,62 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [exportSymbolFilter, setExportSymbolFilter] = useState<string>('ALL');
   const isId = language === 'id';
+  const [pushTestBusy, setPushTestBusy] = useState(false);
+  const [pushTestResult, setPushTestResult] = useState<string | null>(null);
+
+  const handleSendPushTest = async () => {
+    if (pushTestBusy) return;
+    if (!browserNotifEnabled) {
+      setPushTestResult(
+        isId
+          ? 'Nyalakan toggle Notifikasi Browser / HP di atas dulu, lalu ketuk tombol ini lagi.'
+          : 'Turn on the Device Push Notifications toggle above first, then tap this button again.'
+      );
+      return;
+    }
+    if (!isPushSupported() || Notification.permission !== 'granted') {
+      setPushTestResult(
+        isId
+          ? 'Izin notifikasi belum diberikan. Aktifkan notifikasi MiraTrade di pengaturan HP/browser dulu.'
+          : 'Notification permission is not granted. Allow MiraTrade notifications in device/browser settings first.'
+      );
+      return;
+    }
+    if (!user?.getIdToken) {
+      setPushTestResult(
+        isId
+          ? 'Masuk dengan Google dulu supaya perangkat ini terdaftar ke akun Anda.'
+          : 'Sign in with Google first so this device is registered to your account.'
+      );
+      return;
+    }
+    setPushTestBusy(true);
+    setPushTestResult(null);
+    try {
+      const idToken = await user.getIdToken();
+      // Re-register this device first so the test also proves fresh
+      // registration, not only a stale subscription from an earlier open.
+      await subscribeToOrderPush(idToken);
+      const result = await sendTestOrderPush(idToken);
+      const detail =
+        typeof result.registered === 'number'
+          ? isId
+            ? ` Terdaftar: ${result.registered}, terkirim: ${result.sent ?? 0}, gagal: ${result.failed ?? 0}, kedaluwarsa: ${result.expired ?? 0}.`
+            : ` Registered: ${result.registered}, sent: ${result.sent ?? 0}, failed: ${result.failed ?? 0}, expired: ${result.expired ?? 0}.`
+          : '';
+      setPushTestResult(
+        `${result.message || result.error || (isId ? 'Tidak ada balasan dari server.' : 'No response from server.')}${detail}`
+      );
+    } catch {
+      setPushTestResult(
+        isId
+          ? 'Gagal menghubungi server. Periksa koneksi lalu coba lagi.'
+          : 'Could not reach the server. Check your connection and try again.'
+      );
+    } finally {
+      setPushTestBusy(false);
+    }
+  };
   const planValidity = evaluatePlanValidity({
     planId,
     billingCycle,
@@ -336,6 +397,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             {browserNotifEnabled ? (isId ? 'Aktif' : 'On') : isId ? 'Aktifkan' : 'Enable'}
           </button>
+        </div>
+
+        <div className="py-1 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              {isId
+                ? 'Buktikan push masuk di luar aplikasi tanpa menunggu order tertutup.'
+                : 'Prove push arrives outside the app without waiting for an order to close.'}
+            </div>
+            <button
+              type="button"
+              onClick={handleSendPushTest}
+              disabled={pushTestBusy}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              {pushTestBusy
+                ? isId
+                  ? 'Mengirim…'
+                  : 'Sending…'
+                : isId
+                  ? 'Kirim notifikasi uji'
+                  : 'Send test notification'}
+            </button>
+          </div>
+          {pushTestResult && (
+            <p className="text-[11px] text-slate-600 dark:text-slate-300">{pushTestResult}</p>
+          )}
         </div>
       </div>
 

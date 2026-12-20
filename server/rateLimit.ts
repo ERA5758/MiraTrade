@@ -18,7 +18,7 @@ import type { NextFunction, Request, Response } from 'express';
  * - API baca (GET /api/*): 1.800/menit.
  * - API ubah data (POST/PUT/DELETE /api/*): 180/menit.
  * - Endpoint sensitif (login broker, verifikasi, admin, checkout, analisis
- *   AI berbayar): 30/menit.
+ *   AI berbayar, notifikasi uji push): 30/menit.
  *
  * IP klien: Railway edge meneruskan X-Forwarded-For dan menambahkan IP asli
  * klien sebagai entri TERAKHIR. Entri awal bisa dipalsukan klien, jadi yang
@@ -44,6 +44,7 @@ const SENSITIVE_PATHS = [
   '/api/admin/',
   '/api/billing/fintar/checkout',
   '/api/ai/analyze',
+  '/api/push/test',
 ];
 
 const EXEMPT_API_PATHS = ['/api/billing/fintar/webhook'];
