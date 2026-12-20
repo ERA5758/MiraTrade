@@ -17,6 +17,7 @@ import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import webpush from 'web-push';
 import { DemoEngine } from './server/demoEngine.ts';
+import { rateLimit } from './server/rateLimit.ts';
 
 dotenv.config();
 
@@ -649,6 +650,11 @@ async function verifyExnessPartnerReferral(params: {
 }
 
 const app = express();
+
+// Rate limit longgar per IP (lihat server/rateLimit.ts). Jalur non-/api
+// termasuk /.well-known/assetlinks.json bebas limit agar verifikasi TWA
+// tidak terblokir; webhook Fintar juga bebas (dilindungi HMAC).
+app.use(rateLimit);
 
 // Raw-body route MUST precede express.json so Fintar-Signature(-V1) HMAC validates exact bytes
 app.post(
