@@ -46,6 +46,9 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     slPointsLabel: 'Stop Loss (SL)',
     slEquityLabel: 'SL Ekuitas (%)',
     slDisabledHint: '0 = nonaktif (hanya SL Ekuitas)',
+    tpSlMoneyNote:
+      'Isi TP/SL dalam mata uang akun ($) per order. Poin di bawahnya mengikuti otomatis; mengubah lot mengubah nilai uangnya, jarak harga tetap.',
+    perOrderLabel: 'per order',
     stopLossEquityLabel: 'Batas rugi ekuitas',
     tradeFilters: 'Filter perdagangan',
     smartProtectionLabel: 'Sistem Perlindungan Cerdas',
@@ -382,6 +385,9 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     slPointsLabel: 'Stop Loss (SL)',
     slEquityLabel: 'Equity SL (%)',
     slDisabledHint: '0 = off (Equity SL only)',
+    tpSlMoneyNote:
+      'Enter TP/SL in account currency ($) per order. The points below follow automatically; changing the lot changes the money value, the price distance stays.',
+    perOrderLabel: 'per order',
     stopLossEquityLabel: 'Equity stop loss',
     tradeFilters: 'Trade filters',
     smartProtectionLabel: 'Smart Protection System',

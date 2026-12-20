@@ -217,6 +217,42 @@ export function formatPointsUnitDetail(
   return `${deltaStr} (${pct.toFixed(2)}%)`;
 }
 
+/**
+ * Nilai uang (mata uang akun, USD) dari jarak harga sebesar `points` poin
+ * untuk satu order sebesar `lot`, memakai rumus P&L yang sama persis dengan
+ * calculatePositionPnl (pointSize × contractSize × lot, plus konversi mata
+ * uang quote untuk pasangan USD-base / JPY). Tidak dibulatkan ke 2 desimal
+ * supaya nilai kecil (mis. SOLUSDT lot 0,01) tetap akurat untuk konversi balik.
+ */
+export function pointsToAccountMoney(
+  symbol: BotConfig['symbol'],
+  points: number,
+  lot: number,
+  livePrice?: number
+): number {
+  const meta = getSymbolMeta(symbol, livePrice);
+  const price = meta.basePrice > 0 ? meta.basePrice : 1;
+  return rawPositionPnlUsd(symbol, 'BUY', lot, price, price + points * meta.pointSize);
+}
+
+/**
+ * Kebalikan pointsToAccountMoney: pengguna mengisi TP/SL dalam mata uang
+ * akun, sistem menyimpan poin internal. Hasil dibulatkan ke poin terdekat
+ * dan tidak pernah di bawah `minPoints` (0 untuk SL nonaktif).
+ */
+export function accountMoneyToPoints(
+  symbol: BotConfig['symbol'],
+  money: number,
+  lot: number,
+  minPoints = 5,
+  livePrice?: number
+): number {
+  if (!Number.isFinite(money) || money <= 0) return minPoints;
+  const perPoint = pointsToAccountMoney(symbol, 1, lot, livePrice);
+  if (!(perPoint > 0)) return minPoints;
+  return Math.max(minPoints, Math.round(money / perPoint));
+}
+
 export function getPresetOverrides(
   mode: StrategyMode,
   symbol: BotConfig['symbol'],
@@ -739,7 +775,7 @@ export function computeProjectedGridLevels(
   };
 }
 
-export function calculatePositionPnl(
+function rawPositionPnlUsd(
   symbol: BotConfig['symbol'],
   side: 'BUY' | 'SELL',
   lot: number,
@@ -758,7 +794,7 @@ export function calculatePositionPnl(
 
   // Explicit conversion factor wins if caller provides live FX cross rate
   if (quoteToUsdRate && Number.isFinite(quoteToUsdRate) && quoteToUsdRate > 0) {
-    return Number((rawQuotePnl * quoteToUsdRate).toFixed(2));
+    return rawQuotePnl * quoteToUsdRate;
   }
 
   // Exact USD conversion for USD-base forex pairs (USDJPY, USDCHF, USDCAD, USDIDR)
@@ -769,14 +805,27 @@ export function calculatePositionPnl(
       clean.endsWith('CAD') ||
       clean.endsWith('IDR'))
   ) {
-    return Number((rawQuotePnl / Math.max(0.0001, exitPrice)).toFixed(2));
+    return rawQuotePnl / Math.max(0.0001, exitPrice);
   }
 
   // Approximate fallback conversion for JPY cross pairs & Nikkei 225 when no USDJPY rate is passed
   if (clean.endsWith('JPY') || clean === 'JP225') {
-    return Number((rawQuotePnl / Math.max(1, exitPrice)).toFixed(2));
+    return rawQuotePnl / Math.max(1, exitPrice);
   }
 
   // Quote currency is USD / USDT (metals, oil, US indices, major FX XXXUSD, crypto *USDT, US stocks)
-  return Number(rawQuotePnl.toFixed(2));
+  return rawQuotePnl;
+}
+
+export function calculatePositionPnl(
+  symbol: BotConfig['symbol'],
+  side: 'BUY' | 'SELL',
+  lot: number,
+  entryPrice: number,
+  exitPrice: number,
+  quoteToUsdRate?: number
+): number {
+  return Number(
+    rawPositionPnlUsd(symbol, side, lot, entryPrice, exitPrice, quoteToUsdRate).toFixed(2)
+  );
 }

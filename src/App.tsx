@@ -106,6 +106,7 @@ import {
   computeProjectedGridLevels,
   evaluateSmartProtection,
   getDefaultPointsForSymbol,
+  pointsToAccountMoney,
   isStaleOrAutoBotName,
   resolveDailyTargetUsd,
   resolveDisplayBotName,
@@ -4443,10 +4444,22 @@ export default function App() {
                       }
                       return nextCfg;
                     });
+                    const toastLot =
+                      config.botType === 'GRID' ? config.orderPerLevelLot : config.baseVolumeLot;
+                    const tpMoney = pointsToAccountMoney(
+                      sym,
+                      defaults.takeProfitPoints,
+                      toastLot
+                    ).toFixed(2);
+                    const slMoney = pointsToAccountMoney(
+                      sym,
+                      defaults.stopLossPoints,
+                      toastLot
+                    ).toFixed(2);
                     showToast(
                       language === 'id'
-                        ? `Instrumen beralih ke ${sym} · TP +${defaults.takeProfitPoints} / SL -${defaults.stopLossPoints} poin`
-                        : `Instrument switched to ${sym} · TP +${defaults.takeProfitPoints} / SL -${defaults.stopLossPoints} pts`
+                        ? `Instrumen beralih ke ${sym} · TP +$${tpMoney} (${defaults.takeProfitPoints} poin) / SL -$${slMoney} (${defaults.stopLossPoints} poin)`
+                        : `Instrument switched to ${sym} · TP +$${tpMoney} (${defaults.takeProfitPoints} pts) / SL -$${slMoney} (${defaults.stopLossPoints} pts)`
                     );
                   }}
                   quotes={quotes}

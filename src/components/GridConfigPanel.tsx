@@ -40,12 +40,14 @@ import {
   type TradeDirection,
 } from '../types/trading';
 import {
+  accountMoneyToPoints,
   analyzeMarketForEntry,
   buildDefaultBotName,
   formatPointsUnitDetail,
   getDefaultPointsForSymbol,
   getPresetOverrides,
   isStaleOrAutoBotName,
+  pointsToAccountMoney,
   resolveDailyTargetUsd,
   resolveDisplayBotName,
 } from '../engine/gridEngine';
@@ -127,6 +129,65 @@ const SLOW_INDICATORS: Array<{ kind: IndicatorKind; label: string }> = [
   { kind: 'BB_UPPER', label: 'Bollinger Upper' },
   { kind: 'BB_LOWER', label: 'Bollinger Lower' },
 ];
+
+/** Format nilai uang akun: 2 desimal, atau 4 desimal untuk nilai sangat kecil. */
+export function formatAccountMoney(value: number): string {
+  if (!Number.isFinite(value)) return '0.00';
+  const abs = Math.abs(value);
+  return abs > 0 && abs < 0.01 ? value.toFixed(4) : value.toFixed(2);
+}
+
+interface MoneyPointsFieldProps {
+  /** Nilai uang akun ($) yang setara dengan poin internal saat ini. */
+  moneyValue: number;
+  inputClassName: string;
+  /** Dipanggil dengan nilai uang yang diketik pengguna (sudah terparse). */
+  onMoneyChange: (money: number) => void;
+}
+
+/**
+ * Kolom isian TP/SL dalam mata uang akun. Teks lokal dipertahankan selama
+ * mengetik (supaya "1." atau koma desimal tidak hilang), lalu diselaraskan
+ * kembali ke nilai hasil konversi poin saat blur / nilai eksternal berubah.
+ */
+const MoneyPointsField: React.FC<MoneyPointsFieldProps> = ({
+  moneyValue,
+  inputClassName,
+  onMoneyChange,
+}) => {
+  const [text, setText] = React.useState<string>(() => formatAccountMoney(moneyValue));
+  const [focused, setFocused] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!focused) setText(formatAccountMoney(moneyValue));
+  }, [moneyValue, focused]);
+
+  return (
+    <div className="relative">
+      <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 pointer-events-none">
+        $
+      </span>
+      <input
+        type="number"
+        inputMode="decimal"
+        min="0"
+        step="0.01"
+        value={text}
+        onFocus={() => setFocused(true)}
+        onBlur={() => {
+          setFocused(false);
+          setText(formatAccountMoney(moneyValue));
+        }}
+        onChange={(e) => {
+          setText(e.target.value);
+          const parsed = Number(String(e.target.value).replace(',', '.'));
+          if (Number.isFinite(parsed) && parsed >= 0) onMoneyChange(parsed);
+        }}
+        className={`${inputClassName} pl-6`}
+      />
+    </div>
+  );
+};
 
 export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   config,
@@ -245,6 +306,20 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   const activeMeta = getSymbolMeta(config.symbol, latestClose);
   const tpOffsetDetail = formatPointsUnitDetail(config.symbol, config.takeProfitPoints, latestClose);
   const slOffsetDetail = formatPointsUnitDetail(config.symbol, config.stopLossPoints || 0, latestClose);
+  const gridStepOffsetDetail = formatPointsUnitDetail(
+    config.symbol,
+    config.gridStepPoints,
+    latestClose
+  );
+  // Nilai uang TP/SL per order: lot per tingkat untuk GRID, lot dasar untuk CUSTOM.
+  // Mengubah lot mengubah nilai uang tampilannya; jarak harga (poin) tetap.
+  // Harga referensi simbol dipakai untuk konversi mata uang quote (USDJPY dll),
+  // bukan candle panel yang bisa milik pair lain saat mengedit bot aktif.
+  const moneyLot =
+    config.botType === 'GRID' ? config.orderPerLevelLot : config.baseVolumeLot;
+  const tpMoney = pointsToAccountMoney(config.symbol, config.takeProfitPoints, moneyLot);
+  const slMoney = pointsToAccountMoney(config.symbol, config.stopLossPoints || 0, moneyLot);
+  const gridStepMoney = pointsToAccountMoney(config.symbol, config.gridStepPoints, moneyLot);
   const liveSignal =
     config.botType === 'CUSTOM'
       ? getLatestCustomIndicatorState(candles, customRule, activeMeta.decimals)
@@ -547,6 +622,10 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                   }
                   className={inputBase}
                 />
+                <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-1">
+                  ≈ ${formatAccountMoney(gridStepMoney)} {t(language, 'perOrderLabel')} ·{' '}
+                  {gridStepOffsetDetail}
+                </div>
               </div>
               <div>
                 <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1 truncate">
@@ -858,41 +937,52 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               {t(language, 'autoFitPointsBtn')}
             </button>
           </div>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+            {t(language, 'tpSlMoneyNote')} (lot {moneyLot})
+          </p>
           <div className="grid grid-cols-2 gap-2.5">
             <div>
               <label className="block text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mb-1 truncate">
-                {t(language, 'tpPointsLabel')} ({t(language, 'points')})
+                {t(language, 'tpPointsLabel')} ($)
               </label>
-              <input
-                type="number"
-                min="5"
-                max="500000"
-                value={config.takeProfitPoints}
-                onChange={(e) =>
-                  updateField('takeProfitPoints', Math.max(5, Number(e.target.value) || 50))
+              <MoneyPointsField
+                moneyValue={tpMoney}
+                inputClassName={inputBase}
+                onMoneyChange={(money) =>
+                  updateField(
+                    'takeProfitPoints',
+                    Math.min(500000, accountMoneyToPoints(config.symbol, money, moneyLot, 5))
+                  )
                 }
-                className={inputBase}
               />
               <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-1">
-                +{tpOffsetDetail}
+                = {config.takeProfitPoints.toLocaleString('id-ID')} {t(language, 'points')} · +
+                {tpOffsetDetail}
               </div>
             </div>
             <div>
               <label className="block text-[11px] text-rose-600 dark:text-rose-400 font-medium mb-1 truncate">
-                {t(language, 'slPointsLabel')} ({t(language, 'points')})
+                {t(language, 'slPointsLabel')} ($)
               </label>
-              <input
-                type="number"
-                min="0"
-                max="500000"
-                value={config.stopLossPoints}
-                onChange={(e) =>
-                  updateField('stopLossPoints', Math.max(0, Number(e.target.value) || 0))
+              <MoneyPointsField
+                moneyValue={slMoney}
+                inputClassName={inputBase}
+                onMoneyChange={(money) =>
+                  updateField(
+                    'stopLossPoints',
+                    money <= 0
+                      ? 0
+                      : Math.min(
+                          500000,
+                          accountMoneyToPoints(config.symbol, money, moneyLot, 5)
+                        )
+                  )
                 }
-                className={inputBase}
               />
               <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-1">
-                {config.stopLossPoints > 0 ? `-${slOffsetDetail}` : t(language, 'slDisabledHint')}
+                {config.stopLossPoints > 0
+                  ? `= ${config.stopLossPoints.toLocaleString('id-ID')} ${t(language, 'points')} · -${slOffsetDetail}`
+                  : t(language, 'slDisabledHint')}
               </div>
             </div>
           </div>
@@ -1898,10 +1988,35 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               <div className="py-2 flex items-center justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">TP / SL</span>
                 <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100 text-right">
-                  +{bot.config.takeProfitPoints} / {bot.config.stopLossPoints > 0 ? `-${bot.config.stopLossPoints}` : 'OFF'}{' '}
-                  {t(language, 'points')}
+                  +$
+                  {formatAccountMoney(
+                    pointsToAccountMoney(
+                      bot.config.symbol,
+                      bot.config.takeProfitPoints,
+                      bot.config.botType === 'GRID'
+                        ? bot.config.orderPerLevelLot
+                        : bot.config.baseVolumeLot
+                    )
+                  )}{' '}
+                  /{' '}
+                  {bot.config.stopLossPoints > 0
+                    ? `-$${formatAccountMoney(
+                        pointsToAccountMoney(
+                          bot.config.symbol,
+                          bot.config.stopLossPoints,
+                          bot.config.botType === 'GRID'
+                            ? bot.config.orderPerLevelLot
+                            : bot.config.baseVolumeLot
+                        )
+                      )}`
+                    : 'OFF'}
                   <span className="block text-[10px] font-normal text-slate-500 dark:text-slate-400">
-                    +{formatPointsUnitDetail(bot.config.symbol, bot.config.takeProfitPoints)}
+                    +{bot.config.takeProfitPoints.toLocaleString('id-ID')} /{' '}
+                    {bot.config.stopLossPoints > 0
+                      ? `-${bot.config.stopLossPoints.toLocaleString('id-ID')}`
+                      : 'OFF'}{' '}
+                    {t(language, 'points')} · +
+                    {formatPointsUnitDetail(bot.config.symbol, bot.config.takeProfitPoints)}
                     {bot.config.stopLossPoints > 0 ? ` / -${formatPointsUnitDetail(bot.config.symbol, bot.config.stopLossPoints)}` : ''}
                   </span>
                 </span>
