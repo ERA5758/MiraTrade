@@ -4306,24 +4306,13 @@ export default function App() {
           </div>
         </header>
 
-        {/* Scrolling Trading Risk Disclaimer Ticker */}
-        <div
-          role="note"
-          aria-label={language === 'id' ? 'Disclaimer risiko trading' : 'Trading risk disclaimer'}
-          className="h-7 bg-amber-500/10 dark:bg-amber-500/[0.08] border-b border-amber-500/20 overflow-hidden flex items-center"
-        >
-          <div className="animate-marquee text-[11px] font-medium text-amber-800 dark:text-amber-300/90 whitespace-nowrap">
-            <span className="pr-12">
-              {language === 'id'
-                ? 'PERINGATAN RISIKO: Trading forex, komoditas (XAUUSD), indeks, dan kripto dengan leverage memiliki risiko tinggi dan tidak menjamin profit. Hasil backtest maupun simulasi demo bukan jaminan kinerja akun real. Demo dulu, pahami strategi & manajemen risiko Anda sebelum menggunakan dana real.'
-                : 'RISK DISCLAIMER: Trading leveraged forex, commodities (XAUUSD), indices, and crypto carries high risk and does not guarantee profits. Backtest and demo results do not guarantee real account performance. Practice on demo first and manage your risk carefully before trading real funds.'}
-            </span>
-            <span aria-hidden="true" className="pr-12">
-              {language === 'id'
-                ? 'PERINGATAN RISIKO: Trading forex, komoditas (XAUUSD), indeks, dan kripto dengan leverage memiliki risiko tinggi dan tidak menjamin profit. Hasil backtest maupun simulasi demo bukan jaminan kinerja akun real. Demo dulu, pahami strategi & manajemen risiko Anda sebelum menggunakan dana real.'
-                : 'RISK DISCLAIMER: Trading leveraged forex, commodities (XAUUSD), indices, and crypto carries high risk and does not guarantee profits. Backtest and demo results do not guarantee real account performance. Practice on demo first and manage your risk carefully before trading real funds.'}
-            </span>
-          </div>
+        {/* Peringatan risiko statis, terbaca penuh */}
+        <div role="note" aria-label={language === 'id' ? 'Peringatan risiko trading' : 'Trading risk warning'} className="bg-amber-500/10 dark:bg-amber-500/[0.08] border-b border-amber-500/20 px-3 sm:px-4 py-2">
+          <p className="text-[11px] leading-relaxed font-medium text-amber-800 dark:text-amber-300/90">
+            {language === 'id'
+              ? 'PERINGATAN RISIKO: Trading dengan leverage berisiko tinggi dan tidak menjamin profit. Hasil demo bukan jaminan hasil real. Demo dulu, paham dulu, baru real.'
+              : 'RISK WARNING: Leveraged trading is high risk and does not guarantee profits. Demo results do not guarantee real results. Demo first, understand first, then real.'}
+          </p>
         </div>
 
         {/* Main Viewport */}
@@ -4406,9 +4395,9 @@ export default function App() {
                 </div>
               )}
 
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+              <div className="flex flex-col xl:grid xl:grid-cols-12 gap-4 items-stretch xl:items-start">
               {/* Left 8/9 Columns: Protection Bar + Live Candlestick Chart + Ledger */}
-              <div className="xl:col-span-8 2xl:col-span-9 space-y-4 min-w-0">
+              <div className="order-2 xl:order-1 xl:col-span-8 2xl:col-span-9 space-y-4 min-w-0">
                 <NewsProtectionBar
                   protection={protection}
                   newsEvents={effectiveNewsEvents}
@@ -4487,6 +4476,10 @@ export default function App() {
                 />
 
                 <div data-tour="positions-ledger">
+                <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+                  <summary className="px-4 py-3 cursor-pointer text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {language === 'id' ? `Posisi & Jurnal Hasil (Lanjutan) · ${displayedOpenPositions.length} terbuka` : `Positions & Results Journal (Advanced) · ${displayedOpenPositions.length} open`}
+                  </summary>
                 <PositionsLedger
                   symbol={config.symbol}
                   openPositions={displayedOpenPositions}
@@ -4496,11 +4489,12 @@ export default function App() {
                   language={language}
                   isDemo={activeMode !== 'exness_bridge'}
                 />
+                </details>
                 </div>
               </div>
 
               {/* Right 4/3 Columns: Multi-Bot Add / Active Bot Summary / Rincian Bot Panel */}
-              <div data-tour="bot-panel" className="xl:col-span-4 2xl:col-span-3">
+              <div data-tour="bot-panel" className="order-1 xl:order-2 xl:col-span-4 2xl:col-span-3">
                 <GridConfigPanel
                   draftConfig={config}
                   onChangeDraft={setConfig}

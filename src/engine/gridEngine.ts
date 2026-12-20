@@ -14,6 +14,7 @@ import { computeTechnicalSnapshot, formatCustomRuleSummary } from './indicators.
 const AUTO_GRID_NAME_RE =
   /^[A-Z0-9]+ (?:Precision|Conservative|Optimal|Aggressive) (?:Reversal|Trend|Neutral) Grid$/i;
 const SHORT_GRID_NAME_RE = /^[A-Z0-9]+ Grid$/i;
+const FRIENDLY_BOT_NAME_RE = /^Bot [A-Z0-9]+ (?:Pelan|Seimbang|Cepat|Belajar) (?:Ikut Tren|Dua Arah|Pembalikan)$/i;
 
 export function buildDefaultBotName(
   cfg: Pick<BotConfig, 'symbol' | 'botType' | 'direction' | 'strategyMode' | 'customRule'>
@@ -31,20 +32,20 @@ export function buildDefaultBotName(
 
   const modeWord =
     cfg.strategyMode === 'CONSERVATIVE'
-      ? 'Conservative'
+      ? 'Pelan'
       : cfg.strategyMode === 'OPTIMAL'
-        ? 'Optimal'
+        ? 'Seimbang'
         : cfg.strategyMode === 'AGGRESSIVE'
-          ? 'Aggressive'
-          : 'Precision';
+          ? 'Cepat'
+          : 'Belajar';
   const dirWord =
     cfg.direction === 'TREND'
-      ? 'Trend'
+      ? 'Ikut Tren'
       : cfg.direction === 'NEUTRAL'
-        ? 'Neutral'
-        : 'Reversal';
+        ? 'Dua Arah'
+        : 'Pembalikan';
 
-  return `${sym} ${modeWord} ${dirWord} Grid`;
+  return `Bot ${sym} ${modeWord} ${dirWord}`;
 }
 
 export function isStaleOrAutoBotName(
@@ -61,7 +62,7 @@ export function isStaleOrAutoBotName(
 
   // Legacy bug: bots created on non-XAUUSD pairs inherited "XAUUSD Precision Reversal Grid"
   if (sym !== 'XAUUSD' && /^XAUUSD\b/i.test(name)) return true;
-  if (AUTO_GRID_NAME_RE.test(name) || SHORT_GRID_NAME_RE.test(name)) return true;
+  if (AUTO_GRID_NAME_RE.test(name) || SHORT_GRID_NAME_RE.test(name) || FRIENDLY_BOT_NAME_RE.test(name)) return true;
   if (name === buildDefaultBotName(cfg)) return true;
   return false;
 }

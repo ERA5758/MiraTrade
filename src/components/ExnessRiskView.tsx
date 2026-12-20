@@ -162,6 +162,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     brokerAccounts.length === 0
   );
   const [checklistOpen, setChecklistOpen] = useState(true);
+  const [realSectionOpen, setRealSectionOpen] = useState(false);
   const [ordersTab, setOrdersTab] = useState<'OPEN' | 'PENDING' | 'CLOSED'>('OPEN');
 
   const [connectionMethod, setConnectionMethod] = useState<'metaapi' | 'exness_api'>(
@@ -202,11 +203,13 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   const mt5FormRef = useRef<HTMLFormElement | null>(null);
 
   const scrollToBrokerSetup = () => {
-    brokerSetupRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setRealSectionOpen(true);
+    setTimeout(() => brokerSetupRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   };
 
   const scrollToMt5Form = () => {
-    mt5FormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setRealSectionOpen(true);
+    setTimeout(() => mt5FormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   };
 
   const quota = PLAN_QUOTAS[planId];
@@ -239,6 +242,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     setApiKey('');
     setPrivateKey('');
     setRegWarning(null);
+    setRealSectionOpen(true);
     setTimeout(() => {
       mt5FormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 60);
@@ -522,6 +526,16 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
 
   return (
     <div className="space-y-5">
+      <section aria-label={language === 'id' ? 'Demo dan Belajar' : 'Demo and Learning'} className="space-y-1">
+        <h2 className="font-display font-bold text-lg text-slate-900 dark:text-white">
+          {language === 'id' ? 'Demo & Belajar' : 'Demo & Learning'}
+        </h2>
+        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          {language === 'id'
+            ? 'Mulai dari sini: saldo demo uang virtual, panduan langkah, dan paket edukasi. Akun real dan API ada di bagian lanjutan di bawah, terpisah agar tidak tercampur.'
+            : 'Start here: virtual demo balance, step guide, and education plan. Real accounts and API are in the advanced section below, kept separate.'}
+        </p>
+      </section>
       {/* Top Account Hub (Matches Screenshot Sequence: Carousel + Checklist + Positions Tabs) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Column: Account Title, Multi-Account Carousel & 4-Step Checklist */}
@@ -590,7 +604,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={onResetDemoBalance}
+                        onClick={() => {
+                          if (window.confirm(language === 'id' ? 'Reset saldo demo ke $10.000? Riwayat demo yang sedang berjalan bisa berubah. Tindakan ini hanya untuk uang virtual.' : 'Reset demo balance to $10,000? Current demo history may change. Virtual money only.')) onResetDemoBalance();
+                        }}
                         title={t(language, 'resetDemoBalance')}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] text-slate-600 dark:text-slate-300"
                       >
@@ -887,7 +903,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={() => void onRemoveBrokerAccount(acc.id)}
+                          onClick={() => {
+                            if (window.confirm(language === 'id' ? `Hapus akun Exness #${acc.accountLogin} dari MiraTrade? Bot pada akun ini akan berhenti terhubung.` : `Remove Exness account #${acc.accountLogin} from MiraTrade? Bots on this account will disconnect.`)) void onRemoveBrokerAccount(acc.id);
+                          }}
                           title={t(language, 'removeAccountBtn')}
                           className="px-2 py-1 rounded border border-rose-500/30 text-rose-500 text-[11px] font-medium hover:bg-rose-500/10 cursor-pointer"
                         >
@@ -1261,6 +1279,26 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         </div>
       </div>
 
+      {/* Akun Real & API: bagian lanjutan terlipat untuk pemula */}
+      <section className="rounded-xl border border-amber-500/30 bg-amber-500/[0.04] dark:bg-amber-500/[0.06] p-4 space-y-3">
+        <button type="button" onClick={() => setRealSectionOpen((v) => !v)} aria-expanded={realSectionOpen} className="w-full flex items-center justify-between gap-3 text-left cursor-pointer">
+          <span>
+            <span className="block font-display font-bold text-base text-slate-900 dark:text-white">
+              {language === 'id' ? 'Akun Real & API (Lanjutan)' : 'Real Account & API (Advanced)'}
+            </span>
+            <span className="block text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              {language === 'id' ? 'Deposit, verifikasi Exness, kredensial API, rincian akun real, dan log audit. Buka hanya bila sudah paham demo.' : 'Deposit, Exness verification, API credentials, real account details, and audit log. Open only after you understand demo.'}
+            </span>
+          </span>
+          {realSectionOpen ? <ChevronUp className="w-5 h-5 shrink-0" /> : <ChevronDown className="w-5 h-5 shrink-0" />}
+        </button>
+        <div role="note" className="rounded-lg border border-amber-500/40 bg-white/70 dark:bg-[#0B0F17]/70 p-3 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+          {language === 'id'
+            ? 'PERINGATAN RISIKO: Akun real memakai uang asli. Trading forex, komoditas, indeks, dan kripto dengan leverage berisiko tinggi, bisa rugi sebagian atau seluruh deposit, dan hasil demo bukan jaminan hasil real. Jangan deposit atau menghubungkan API sebelum paham cara bot bekerja di demo.'
+            : 'RISK WARNING: Real accounts use real money. Leveraged forex, commodity, index, and crypto trading is high risk, can lose part or all of your deposit, and demo results do not guarantee real results. Do not deposit or connect an API before you understand the bot on demo.'}
+        </div>
+        {realSectionOpen && (
+        <div className="space-y-5">
       {/* Row 2: Exness Mandatory Referral Registration & $100 Deposit + Account Details */}
       <div ref={brokerSetupRef} className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Choose Broker Panel */}
@@ -2075,6 +2113,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
           )}
         </div>
       </div>
+        </div>
+        )}
+      </section>
     </div>
   );
 };

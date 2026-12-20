@@ -402,6 +402,13 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   const tpMoney = pointsToAccountMoney(config.symbol, config.takeProfitPoints, moneyLot);
   const slMoney = pointsToAccountMoney(config.symbol, config.stopLossPoints || 0, moneyLot);
   const gridStepMoney = pointsToAccountMoney(config.symbol, config.gridStepPoints, moneyLot);
+  const maxTotalLot =
+    config.botType === 'GRID'
+      ? config.gridLevels * config.orderPerLevelLot
+      : config.baseVolumeLot * (customRule.maxPositions ?? 1);
+  const maxOrders =
+    config.botType === 'GRID' ? config.gridLevels : customRule.maxPositions ?? 1;
+  const estimatedMaxLoss = config.stopLossPoints > 0 ? slMoney * maxOrders : null;
   const liveSignal =
     config.botType === 'CUSTOM'
       ? getLatestCustomIndicatorState(candles, customRule, activeMeta.decimals)
@@ -416,6 +423,12 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
 
   return (
     <div className="p-4 space-y-5 overflow-y-auto max-h-[calc(100vh-240px)]">
+      <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+        <strong>{language === 'id' ? 'Total risiko bot ini: ' : 'Total risk of this bot: '}</strong>
+        {language === 'id'
+          ? `lot terbesar yang bisa terbuka ${Number(maxTotalLot.toFixed(2))} lot (${maxOrders} order x ${moneyLot} lot). ${estimatedMaxLoss !== null ? `Perkiraan kerugian maksimum bila semua kena batas rugi: sekitar $${formatAccountMoney(estimatedMaxLoss)}.` : 'Batas rugi per order nonaktif, jadi kerugian maksimum tidak terbatas oleh SL order; hanya pengaman SL ekuitas yang membatasi.'} Lot dasar ${config.baseVolumeLot} adalah ukuran awal, yang dipertaruhkan per tingkat adalah ${moneyLot} lot.`
+          : `maximum open lot ${Number(maxTotalLot.toFixed(2))} (${maxOrders} orders x ${moneyLot} lot). ${estimatedMaxLoss !== null ? `Estimated maximum loss if all hit the loss limit: about $${formatAccountMoney(estimatedMaxLoss)}.` : 'Per-order loss limit is off, so maximum loss is not capped by order SL; only the equity stop guard limits it.'} Base lot ${config.baseVolumeLot} is the starting size; per-level stake is ${moneyLot} lot.`}
+      </div>
       {/* SECTION 1: PENGATURAN UTAMA */}
       <section className="space-y-3">
         <div className="grid grid-cols-2 gap-2.5">
@@ -597,7 +610,9 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                     analysis: gridAnalysis,
                   })}
                 </p>
-                <div className="flex items-center justify-between text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
+                <details>
+                  <summary className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">{language === 'id' ? 'Analisa rinci (Lanjutan)' : 'Detailed analysis (Advanced)'}</summary>
+                <div className="flex items-center justify-between text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-1.5">
                   <span>
                     RSI {gridAnalysis.rsi.toFixed(1)} · {gridAnalysis.regime}
                   </span>
@@ -606,14 +621,15 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                     {gridAnalysis.minRequiredScore}
                     <TermHelp title={language === 'id' ? 'Skor Konfluensi' : 'Confluence Score'}>
                       {language === 'id'
-                        ? `Skor seberapa banyak sinyal indikator yang searah. Bot baru membuka order bila skor mencapai ${gridAnalysis.minRequiredScore}. Skor sekarang ${gridAnalysis.score}, jadi bot masih menunggu.`
-                        : `How many indicator signals agree. The bot only opens an order when the score reaches ${gridAnalysis.minRequiredScore}. It is ${gridAnalysis.score} now, so the bot is still waiting.`}
+                        ? `Skor Konfluensi (kadang disebut Skor AI) adalah nilai 0-100 seberapa banyak indikator yang searah. Persen pada sinyal, misalnya SELL (58%), adalah skor yang sama, bukan peluang menang 58%. Bot baru membuka order bila skor mencapai ${gridAnalysis.minRequiredScore}; sekarang ${gridAnalysis.score}.`
+                        : `Confluence Score (sometimes called AI Score) is a 0-100 value of how many indicators agree. The percent on a signal, e.g. SELL (58%), is that same score, not a 58% win chance. The bot opens only at ${gridAnalysis.minRequiredScore}+; now ${gridAnalysis.score}.`}
                     </TermHelp>
                   </span>
                 </div>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
                   {language === 'id' ? gridAnalysis.reasonId : gridAnalysis.reasonEn}
                 </p>
+                </details>
               </div>
             )}
           </>
@@ -2262,6 +2278,17 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               <p className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-snug mt-0.5">
                 {botHumanStatus}
               </p>
+              <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 leading-snug mt-1.5">
+                {(() => {
+                  const perOrderLot = bot.config.botType === 'GRID' ? bot.config.orderPerLevelLot : bot.config.baseVolumeLot;
+                  const orders = bot.config.botType === 'GRID' ? bot.config.gridLevels : bot.config.customRule?.maxPositions ?? 1;
+                  const maxLot = perOrderLot * orders;
+                  const slPerOrder = pointsToAccountMoney(bot.config.symbol, bot.config.stopLossPoints || 0, perOrderLot);
+                  return language === 'id'
+                    ? `Total risiko: lot terbesar ${Number(maxLot.toFixed(2))} lot (${orders} order x ${perOrderLot} lot)${bot.config.stopLossPoints > 0 ? `, perkiraan kerugian maksimum sekitar $${formatAccountMoney(slPerOrder * orders)}` : ', batas rugi per order nonaktif'}.`
+                    : `Total risk: max ${Number(maxLot.toFixed(2))} lots (${orders} orders x ${perOrderLot} lot)${bot.config.stopLossPoints > 0 ? `, estimated max loss about $${formatAccountMoney(slPerOrder * orders)}` : ', per-order loss limit off'}.`;
+                })()}
+              </p>
             </div>
 
             <div className="p-4 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
@@ -2457,7 +2484,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                                 : 'text-amber-600 dark:text-amber-400'
                           }`}
                         >
-                          {a.signal ? `${a.signal} (${a.score}%)` : `RSI ${a.rsi.toFixed(1)} · ${a.score}/${a.minRequiredScore}`}
+                          {a.signal ? `${a.signal} · skor ${a.score}/100` : `RSI ${a.rsi.toFixed(1)} · skor ${a.score}/${a.minRequiredScore}`}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">

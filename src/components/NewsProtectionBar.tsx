@@ -44,6 +44,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
   language,
 }) => {
   const [showAllEvents, setShowAllEvents] = useState(false);
+  const [showCalendar, setShowCalendar] = useState(false);
   const [showTargetEditor, setShowTargetEditor] = useState(false);
   const now = Date.now();
   const targetHit =
@@ -358,7 +359,10 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
         </div>
       )}
 
-      {/* Horizontal Upcoming Economic Events Strip (Live feed + NY 17:00 Rollover windows) */}
+      <button type="button" onClick={() => setShowCalendar((v) => !v)} aria-expanded={showCalendar} className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer">
+        {language === 'id' ? `Kalender ekonomi (Lanjutan) ${showCalendar ? '▲' : '▼'}` : `Economic calendar (Advanced) ${showCalendar ? '▲' : '▼'}`}
+      </button>
+      {showCalendar && (
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px]">
         <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 font-medium">
           <Clock className="w-3 h-3 shrink-0" />
@@ -418,6 +422,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
           </button>
         )}
       </div>
+      )}
     </div>
   );
 };
