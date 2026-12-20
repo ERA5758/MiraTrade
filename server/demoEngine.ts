@@ -1,0 +1,1116 @@
+// ---------------------------------------------------------------------------
+// Server-side DEMO trading engine.
+//
+// The demo bot used to run entirely in the browser (App.tsx tick effects):
+// closing the app stopped the bot and TP/SL only filled on the next open,
+// after the price had already jumped. This module runs the exact same demo
+// rules on the server, 24/7, so demo orders open/close while the app is
+// closed and a Web Push is sent when a demo order closes.
+//
+// Strategy parity: entry analysis, grid projection, smart protection and
+// PnL math are imported from the same pure modules the client uses
+// (src/engine/gridEngine.ts, src/engine/indicators.ts,
+// src/utils/marketHours.ts). Cooldowns and trigger rules below are a 1:1
+// port of the former client tick effects in App.tsx. Do not "improve"
+// parameters here without changing the client rules too.
+//
+// Persistence: one JSON file in `dataDir` (atomic tmp+rename writes).
+// On Railway, attach a Volume and the server resolves dataDir from
+// RAILWAY_VOLUME_MOUNT_PATH (or DEMO_ENGINE_DATA_DIR). Without a volume the
+// state lives on the ephemeral container filesystem and is lost on redeploy.
+//
+// Single instance: a heartbeat lock file in dataDir elects one leader; only
+// the leader ticks the engine and accepts mutations. Railway must still run
+// exactly 1 replica (volumes are not shared across replicas).
+// ---------------------------------------------------------------------------
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  analyzeMarketForEntry,
+  calculatePositionPnl,
+  computeProjectedGridLevels,
+  evaluateSmartProtection,
+} from '../src/engine/gridEngine.ts';
+import { getLatestCustomIndicatorState } from '../src/engine/indicators.ts';
+import { getMarketSessionStatus } from '../src/utils/marketHours.ts';
+import {
+  DEFAULT_CUSTOM_RULE,
+  getSymbolMeta,
+  normalizeSymbolCode,
+  type ActiveBot,
+  type BotConfig,
+  type Candle,
+  type ClosedTrade,
+  type GlobalDailyTargetConfig,
+  type MarketQuote,
+  type NewsEvent,
+  type OpenPosition,
+  type Timeframe,
+} from '../src/types/trading.ts';
+
+export interface DemoBotRuntime {
+  cycleAnchor?: number;
+  lastOrderAt?: number;
+  lastCycleCloseAt?: number;
+  hadOpenPos?: boolean;
+  lastCustomSignalBar?: number;
+  timeframe?: Timeframe;
+}
+
+export interface DemoUserState {
+  uid: string;
+  balance: number;
+  bots: ActiveBot[];
+  botRuntime: Record<string, DemoBotRuntime>;
+  openPositions: OpenPosition[];
+  closedTrades: ClosedTrade[];
+  globalDailyTarget: GlobalDailyTargetConfig;
+  migratedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+  version: number;
+}
+
+export interface PushSubscriptionRecord {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+interface DemoStoreFile {
+  schema: 1;
+  users: Record<string, DemoUserState>;
+  pushSubscriptions: Record<string, PushSubscriptionRecord[]>;
+}
+
+export interface DemoEngineDeps {
+  dataDir: string;
+  /** True when dataDir is on a persistent volume (for status reporting). */
+  persistent: boolean;
+  getQuotes: (symbols: string[]) => Promise<MarketQuote[]>;
+  getCandles: (symbol: string, timeframe: Timeframe, limit: number) => Promise<Candle[]>;
+  getNewsEvents: () => Promise<NewsEvent[]>;
+  sendPush: (
+    uid: string,
+    payload: { title: string; body: string; tag?: string; url?: string }
+  ) => Promise<void>;
+  tickMs?: number;
+  now?: () => number;
+  log?: (msg: string) => void;
+}
+
+// Same cooldowns as the former client engine (App.tsx).
+const CYCLE_COOLDOWN_MS = 60_000;
+const GRID_LEVEL_COOLDOWN_MS = 45_000;
+const CUSTOM_COOLDOWN_MS = 30_000;
+const MAX_BOTS_PER_USER = 20;
+const MAX_OPEN_POSITIONS = 100;
+const MAX_CLOSED_TRADES = 500;
+const LOCK_STALE_MS = 20_000;
+const LOCK_HEARTBEAT_MS = 5_000;
+const CANDLE_CACHE_MS = 30_000;
+const MARK_PERSIST_MS = 30_000;
+
+const jakartaDayFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Jakarta',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/** Start of the current Asia/Jakarta day (client used device-local midnight). */
+export function startOfJakartaDayMs(nowMs: number): number {
+  const parts = jakartaDayFormatter.formatToParts(new Date(nowMs));
+  const y = Number(parts.find((p) => p.type === 'year')?.value || '1970');
+  const m = Number(parts.find((p) => p.type === 'month')?.value || '1');
+  const d = Number(parts.find((p) => p.type === 'day')?.value || '1');
+  // Asia/Jakarta is UTC+7 year-round (no DST).
+  return Date.UTC(y, m - 1, d) - 7 * 3_600_000;
+}
+
+function clampNum(v: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function sanitizeBotConfig(raw: unknown): BotConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Record<string, unknown>;
+  const symbol = normalizeSymbolCode(String(c.symbol || 'XAUUSD'));
+  const direction =
+    c.direction === 'TREND' || c.direction === 'NEUTRAL' ? c.direction : 'REVERSAL';
+  const strategyMode =
+    c.strategyMode === 'CONSERVATIVE' ||
+    c.strategyMode === 'OPTIMAL' ||
+    c.strategyMode === 'AGGRESSIVE'
+      ? c.strategyMode
+      : 'CUSTOM';
+  const ruleRaw = (c.customRule || {}) as Record<string, unknown>;
+  return {
+    id: String(c.id || `cfg-${symbol}-${Date.now()}`).slice(0, 80),
+    name: String(c.name || `${symbol} Grid`).slice(0, 120),
+    botType: c.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
+    symbol,
+    direction,
+    customRule: {
+      ...DEFAULT_CUSTOM_RULE,
+      ...(typeof ruleRaw === 'object' ? ruleRaw : {}),
+      fastPeriod: clampNum(ruleRaw.fastPeriod, 1, 500, DEFAULT_CUSTOM_RULE.fastPeriod),
+      slowPeriod: clampNum(ruleRaw.slowPeriod, 1, 500, DEFAULT_CUSTOM_RULE.slowPeriod),
+      rsiOversold: clampNum(ruleRaw.rsiOversold, 0, 100, DEFAULT_CUSTOM_RULE.rsiOversold),
+      rsiOverbought: clampNum(ruleRaw.rsiOverbought, 0, 100, DEFAULT_CUSTOM_RULE.rsiOverbought),
+      maxPositions: clampNum(ruleRaw.maxPositions, 1, 5, DEFAULT_CUSTOM_RULE.maxPositions),
+    } as BotConfig['customRule'],
+    baseVolumeLot: clampNum(c.baseVolumeLot, 0.01, 10, 0.02),
+    strategyMode,
+    dynamicGridEnabled: c.dynamicGridEnabled !== false,
+    gridLevels: Math.round(clampNum(c.gridLevels, 1, 10, 2)),
+    orderPerLevelLot: clampNum(c.orderPerLevelLot, 0.01, 10, 0.01),
+    gridStepPoints: clampNum(c.gridStepPoints, 1, 1_000_000, 250),
+    takeProfitPoints: clampNum(c.takeProfitPoints, 1, 1_000_000, 350),
+    stopLossPoints: clampNum(c.stopLossPoints, 0, 1_000_000, 600),
+    stopLossPercent: clampNum(c.stopLossPercent, 0, 100, 8),
+    smartProtectionEnabled: c.smartProtectionEnabled !== false,
+    highImpactEnabled: c.highImpactEnabled !== false,
+    highImpactBeforeMin: clampNum(c.highImpactBeforeMin, 0, 1440, 10),
+    highImpactAfterMin: clampNum(c.highImpactAfterMin, 0, 1440, 40),
+    medImpactEnabled: c.medImpactEnabled !== false,
+    medImpactBeforeMin: clampNum(c.medImpactBeforeMin, 0, 1440, 5),
+    medImpactAfterMin: clampNum(c.medImpactAfterMin, 0, 1440, 20),
+    noTradingWindowEnabled: c.noTradingWindowEnabled !== false,
+    noTradingBeforeMin: clampNum(c.noTradingBeforeMin, 0, 1440, 30),
+    noTradingAfterMin: clampNum(c.noTradingAfterMin, 0, 1440, 30),
+    maxDailyDrawdownPct: clampNum(c.maxDailyDrawdownPct, 0.1, 100, 5),
+    maxSpreadPoints: clampNum(c.maxSpreadPoints, 1, 1_000_000, 60),
+    dailyTargetEnabled: Boolean(c.dailyTargetEnabled),
+    dailyTargetUnit: c.dailyTargetUnit === 'PCT' ? 'PCT' : 'USD',
+    dailyTargetUsd: clampNum(c.dailyTargetUsd, 1, 1_000_000, 50),
+    dailyTargetPct: clampNum(c.dailyTargetPct, 0.1, 1000, 5),
+  };
+}
+
+function sanitizeBot(raw: unknown): ActiveBot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const b = raw as Record<string, unknown>;
+  const config = sanitizeBotConfig(b.config);
+  if (!config) return null;
+  const id = String(b.id || '').trim().slice(0, 80);
+  if (!id) return null;
+  return {
+    id,
+    config,
+    running: b.running !== false,
+    startedAt: clampNum(b.startedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+    executionMode: 'demo',
+  };
+}
+
+function sanitizePosition(raw: unknown): OpenPosition | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Record<string, unknown>;
+  const id = String(p.id || '').trim().slice(0, 120);
+  const entryPrice = Number(p.entryPrice);
+  if (!id || !Number.isFinite(entryPrice) || entryPrice <= 0) return null;
+  return {
+    id,
+    symbol: normalizeSymbolCode(String(p.symbol || 'XAUUSD')),
+    side: p.side === 'SELL' ? 'SELL' : 'BUY',
+    lot: clampNum(p.lot, 0.01, 100, 0.01),
+    entryPrice,
+    currentPrice: clampNum(p.currentPrice, 0, Number.MAX_SAFE_INTEGER, entryPrice),
+    takeProfit: clampNum(p.takeProfit, 0, Number.MAX_SAFE_INTEGER, 0),
+    stopLoss: clampNum(p.stopLoss, 0, Number.MAX_SAFE_INTEGER, 0),
+    gridLevel: Math.round(clampNum(p.gridLevel, 1, 100, 1)),
+    unrealizedPnl: clampNum(p.unrealizedPnl, -1e9, 1e9, 0),
+    openedAt: clampNum(p.openedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+    mode: 'demo',
+    ...(p.botId ? { botId: String(p.botId).slice(0, 80) } : {}),
+  };
+}
+
+function sanitizeClosedTrade(raw: unknown): ClosedTrade | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const t = raw as Record<string, unknown>;
+  const id = String(t.id || '').trim().slice(0, 160);
+  if (!id) return null;
+  const reason =
+    t.reason === 'STOP_LOSS' ||
+    t.reason === 'GRID_CYCLE' ||
+    t.reason === 'KILL_SWITCH' ||
+    t.reason === 'SMART_CLOSE'
+      ? t.reason
+      : 'TP_HIT';
+  return {
+    id,
+    symbol: normalizeSymbolCode(String(t.symbol || 'XAUUSD')),
+    side: t.side === 'SELL' ? 'SELL' : 'BUY',
+    lot: clampNum(t.lot, 0.01, 100, 0.01),
+    entryPrice: clampNum(t.entryPrice, 0, Number.MAX_SAFE_INTEGER, 0),
+    exitPrice: clampNum(t.exitPrice, 0, Number.MAX_SAFE_INTEGER, 0),
+    pnl: clampNum(t.pnl, -1e9, 1e9, 0),
+    gridLevel: Math.round(clampNum(t.gridLevel, 1, 100, 1)),
+    openedAt: clampNum(t.openedAt, 0, Number.MAX_SAFE_INTEGER, 0),
+    closedAt: clampNum(t.closedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+    reason,
+    ...(t.botId ? { botId: String(t.botId).slice(0, 80) } : {}),
+    mode: 'demo',
+  };
+}
+
+export function sanitizeGlobalDailyTarget(raw: unknown): GlobalDailyTargetConfig {
+  const g = (raw || {}) as Record<string, unknown>;
+  return {
+    enabled: Boolean(g.enabled),
+    unit: g.unit === 'PCT' ? 'PCT' : 'USD',
+    usd: clampNum(g.usd, 1, 1_000_000, 100),
+    pct: clampNum(g.pct, 0.1, 1000, 2),
+  };
+}
+
+function sanitizeTimeframe(raw: unknown): Timeframe {
+  return raw === 'M5' || raw === 'H1' || raw === 'H4' ? raw : 'M15';
+}
+
+export class DemoEngine {
+  private deps: DemoEngineDeps;
+  private store: DemoStoreFile = { schema: 1, users: {}, pushSubscriptions: {} };
+  private storePath: string;
+  private lockPath: string;
+  private instanceId = randomUUID();
+  private leader = false;
+  private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private ticking = false;
+  private lastPersistAt = 0;
+  private lastLoadedMtimeMs = 0;
+  private candleCache = new Map<string, { candles: Candle[]; fetchedAt: number }>();
+
+  constructor(deps: DemoEngineDeps) {
+    this.deps = deps;
+    this.storePath = path.join(deps.dataDir, 'demo-engine-state.json');
+    this.lockPath = path.join(deps.dataDir, 'demo-engine.lock.json');
+  }
+
+  private now(): number {
+    return this.deps.now ? this.deps.now() : Date.now();
+  }
+
+  private log(msg: string): void {
+    (this.deps.log || console.log)(`[demo-engine] ${msg}`);
+  }
+
+  get persistent(): boolean {
+    return this.deps.persistent;
+  }
+
+  isLeader(): boolean {
+    return this.leader;
+  }
+
+  start(): void {
+    fs.mkdirSync(this.deps.dataDir, { recursive: true });
+    this.loadStore(true);
+    this.tryAcquireLock();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.leader) {
+        this.writeLock();
+      } else {
+        this.tryAcquireLock();
+        if (!this.leader) this.loadStore(false);
+      }
+    }, LOCK_HEARTBEAT_MS);
+    this.heartbeatTimer.unref?.();
+    const tickMs = Math.min(30_000, Math.max(250, this.deps.tickMs || 3000));
+    this.tickTimer = setInterval(() => {
+      void this.tickOnce().catch((err) => {
+        this.log(`tick error: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }, tickMs);
+    this.tickTimer.unref?.();
+    this.log(
+      `started (leader=${this.leader}, persistent=${this.deps.persistent}, dir=${this.deps.dataDir}, users=${Object.keys(this.store.users).length})`
+    );
+    if (!this.deps.persistent) {
+      this.log(
+        'WARNING: no Railway Volume detected (RAILWAY_VOLUME_MOUNT_PATH / DEMO_ENGINE_DATA_DIR unset). Demo state is on ephemeral disk and will be LOST on redeploy. Attach a Volume to this service.'
+      );
+    }
+  }
+
+  stop(): void {
+    if (this.tickTimer) clearInterval(this.tickTimer);
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.tickTimer = null;
+    this.heartbeatTimer = null;
+    if (this.leader) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as { instanceId?: string };
+        if (raw.instanceId === this.instanceId) fs.unlinkSync(this.lockPath);
+      } catch {
+        // lock already gone
+      }
+      this.leader = false;
+    }
+  }
+
+  // --- leader lock ---------------------------------------------------------
+
+  private writeLock(): void {
+    try {
+      fs.writeFileSync(
+        this.lockPath,
+        JSON.stringify({ instanceId: this.instanceId, pid: process.pid, heartbeatAt: this.now() })
+      );
+    } catch {
+      // best effort; stale check on the other side still protects us
+    }
+  }
+
+  private tryAcquireLock(): void {
+    try {
+      fs.mkdirSync(this.deps.dataDir, { recursive: true });
+      if (fs.existsSync(this.lockPath)) {
+        const raw = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as {
+          instanceId?: string;
+          heartbeatAt?: number;
+        };
+        if (raw.instanceId === this.instanceId) {
+          this.leader = true;
+          this.writeLock();
+          return;
+        }
+        if (this.now() - Number(raw.heartbeatAt || 0) < LOCK_STALE_MS) {
+          this.leader = false;
+          return;
+        }
+        this.log('taking over stale demo-engine lock (previous instance gone)');
+      }
+      this.leader = true;
+      this.writeLock();
+      this.loadStore(true);
+    } catch (err) {
+      this.log(`lock error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // --- persistence ---------------------------------------------------------
+
+  private loadStore(force: boolean): void {
+    try {
+      if (!fs.existsSync(this.storePath)) return;
+      const stat = fs.statSync(this.storePath);
+      if (!force && stat.mtimeMs <= this.lastLoadedMtimeMs) return;
+      const parsed = JSON.parse(fs.readFileSync(this.storePath, 'utf8')) as DemoStoreFile;
+      if (parsed && parsed.schema === 1 && parsed.users && typeof parsed.users === 'object') {
+        this.store = {
+          schema: 1,
+          users: parsed.users,
+          pushSubscriptions: parsed.pushSubscriptions || {},
+        };
+        this.lastLoadedMtimeMs = stat.mtimeMs;
+      }
+    } catch (err) {
+      this.log(`state load error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private persist(): void {
+    const tmp = `${this.storePath}.tmp-${this.instanceId}`;
+    fs.writeFileSync(tmp, JSON.stringify(this.store));
+    fs.renameSync(tmp, this.storePath);
+    this.lastPersistAt = this.now();
+    try {
+      this.lastLoadedMtimeMs = fs.statSync(this.storePath).mtimeMs;
+    } catch {
+      // ignore
+    }
+  }
+
+  // --- push subscription persistence (shared store file) -------------------
+
+  loadPushSubscriptions(): Record<string, PushSubscriptionRecord[]> {
+    this.loadStore(false);
+    return this.store.pushSubscriptions;
+  }
+
+  savePushSubscriptions(map: Map<string, Map<string, PushSubscriptionRecord>>): void {
+    if (!this.leader) return;
+    const out: Record<string, PushSubscriptionRecord[]> = {};
+    for (const [uid, subs] of map.entries()) {
+      if (subs.size > 0) out[uid] = Array.from(subs.values());
+    }
+    this.store.pushSubscriptions = out;
+    try {
+      this.persist();
+    } catch (err) {
+      this.log(`push subscription persist error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // --- user state access ---------------------------------------------------
+
+  getState(uid: string): DemoUserState | null {
+    if (!this.leader) this.loadStore(false);
+    return this.store.users[uid] || null;
+  }
+
+  private ensureState(uid: string): DemoUserState {
+    let state = this.store.users[uid];
+    if (!state) {
+      const now = this.now();
+      state = {
+        uid,
+        balance: 10000,
+        bots: [],
+        botRuntime: {},
+        openPositions: [],
+        closedTrades: [],
+        globalDailyTarget: { enabled: false, unit: 'USD', usd: 100, pct: 2 },
+        createdAt: now,
+        updatedAt: now,
+        version: 1,
+      };
+      this.store.users[uid] = state;
+    }
+    return state;
+  }
+
+  private touch(state: DemoUserState): void {
+    state.updatedAt = this.now();
+    state.version += 1;
+  }
+
+  /**
+   * One-time migration of the legacy client-side demo state (localStorage +
+   * Firestore copies merged by the client). No-op when server state already
+   * exists, so a second device can never overwrite the server truth.
+   */
+  migrate(uid: string, payload: Record<string, unknown>): { state: DemoUserState; migrated: boolean } {
+    const existing = this.store.users[uid];
+    if (existing) return { state: existing, migrated: false };
+    const state = this.ensureState(uid);
+    const balance = Number(payload.balance);
+    if (Number.isFinite(balance) && balance >= 0) state.balance = Number(balance.toFixed(2));
+    const timeframe = sanitizeTimeframe(payload.timeframe);
+    const bots = Array.isArray(payload.bots) ? payload.bots : [];
+    for (const raw of bots.slice(0, MAX_BOTS_PER_USER)) {
+      const bot = sanitizeBot(raw);
+      if (bot && !state.bots.some((b) => b.id === bot.id)) {
+        state.bots.push(bot);
+        state.botRuntime[bot.id] = { timeframe, hadOpenPos: false };
+      }
+    }
+    const positions = Array.isArray(payload.openPositions) ? payload.openPositions : [];
+    for (const raw of positions.slice(0, MAX_OPEN_POSITIONS)) {
+      const pos = sanitizePosition(raw);
+      if (pos && !state.openPositions.some((p) => p.id === pos.id)) {
+        state.openPositions.push(pos);
+      }
+    }
+    // Rebuild cycle anchors from migrated positions so grid levels continue
+    // from the same anchor the client was using.
+    for (const pos of state.openPositions) {
+      if (pos.botId && state.botRuntime[pos.botId] && !state.botRuntime[pos.botId].cycleAnchor) {
+        state.botRuntime[pos.botId].cycleAnchor = pos.entryPrice;
+        state.botRuntime[pos.botId].hadOpenPos = true;
+      }
+    }
+    const closed = Array.isArray(payload.closedTrades) ? payload.closedTrades : [];
+    const seen = new Set<string>();
+    for (const raw of closed) {
+      const tr = sanitizeClosedTrade(raw);
+      if (tr && !seen.has(tr.id)) {
+        seen.add(tr.id);
+        state.closedTrades.push(tr);
+      }
+    }
+    state.closedTrades.sort((a, b) => b.closedAt - a.closedAt);
+    state.closedTrades = state.closedTrades.slice(0, MAX_CLOSED_TRADES);
+    state.globalDailyTarget = sanitizeGlobalDailyTarget(payload.globalDailyTarget);
+    state.migratedAt = this.now();
+    this.touch(state);
+    this.persist();
+    this.log(
+      `migrated demo state for uid=${uid}: balance=${state.balance} bots=${state.bots.length} open=${state.openPositions.length} history=${state.closedTrades.length}`
+    );
+    return { state, migrated: true };
+  }
+
+  upsertBot(uid: string, rawBot: unknown, rawTimeframe: unknown): DemoUserState {
+    const bot = sanitizeBot(rawBot);
+    if (!bot) throw new Error('Bot tidak valid.');
+    const state = this.ensureState(uid);
+    const idx = state.bots.findIndex((b) => b.id === bot.id);
+    if (idx >= 0) {
+      state.bots[idx] = bot;
+    } else {
+      if (state.bots.length >= MAX_BOTS_PER_USER) {
+        throw new Error(`Maksimal ${MAX_BOTS_PER_USER} bot demo.`);
+      }
+      state.bots.push(bot);
+    }
+    const runtime = state.botRuntime[bot.id] || {};
+    runtime.timeframe = sanitizeTimeframe(rawTimeframe ?? runtime.timeframe);
+    state.botRuntime[bot.id] = runtime;
+    this.touch(state);
+    this.persist();
+    return state;
+  }
+
+  updateBotConfig(
+    uid: string,
+    botId: string,
+    rawConfig: unknown,
+    rawTimeframe?: unknown
+  ): DemoUserState {
+    const config = sanitizeBotConfig(rawConfig);
+    if (!config) throw new Error('Konfigurasi bot tidak valid.');
+    const state = this.ensureState(uid);
+    const bot = state.bots.find((b) => b.id === botId);
+    if (!bot) throw new Error('Bot demo tidak ditemukan di server.');
+    bot.config = config;
+    if (rawTimeframe !== undefined) {
+      const runtime = state.botRuntime[botId] || {};
+      runtime.timeframe = sanitizeTimeframe(rawTimeframe);
+      state.botRuntime[botId] = runtime;
+    }
+    this.touch(state);
+    this.persist();
+    return state;
+  }
+
+  removeBot(uid: string, botId: string): DemoUserState {
+    const state = this.ensureState(uid);
+    state.bots = state.bots.filter((b) => b.id !== botId);
+    delete state.botRuntime[botId];
+    // Open demo positions of a stopped bot stay open and still close on
+    // TP/SL (same as the client, where stopping a bot never closed them).
+    this.touch(state);
+    this.persist();
+    return state;
+  }
+
+  setGlobalDailyTarget(uid: string, rawTarget: unknown): DemoUserState {
+    const state = this.ensureState(uid);
+    state.globalDailyTarget = sanitizeGlobalDailyTarget(rawTarget);
+    this.touch(state);
+    this.persist();
+    return state;
+  }
+
+  resetBalance(uid: string, rawBalance: unknown): DemoUserState {
+    const state = this.ensureState(uid);
+    state.balance = Number(clampNum(rawBalance, 0, 10_000_000, 10000).toFixed(2));
+    // Match the legacy client reset: open demo positions are cleared too
+    // (no history entries), bots keep running from a fresh cycle.
+    state.openPositions = [];
+    for (const runtime of Object.values(state.botRuntime)) {
+      delete runtime.cycleAnchor;
+      runtime.hadOpenPos = false;
+      delete runtime.lastCycleCloseAt;
+    }
+    this.touch(state);
+    this.persist();
+    return state;
+  }
+
+  private quoteToUsdRate(symbol: string, quotes: Map<string, MarketQuote>): number | undefined {
+    const clean = normalizeSymbolCode(symbol);
+    if (clean.endsWith('JPY') || clean === 'JP225') {
+      const usdJpy = quotes.get('USDJPY')?.mid;
+      if (usdJpy && usdJpy > 0) return 1 / usdJpy;
+    }
+    if (clean === 'EURGBP') {
+      const gbpUsd = quotes.get('GBPUSD')?.mid;
+      if (gbpUsd && gbpUsd > 0) return gbpUsd;
+    }
+    if (clean === 'EURAUD') {
+      const audUsd = quotes.get('AUDUSD')?.mid;
+      if (audUsd && audUsd > 0) return audUsd;
+    }
+    return undefined;
+  }
+
+  private async fetchQuotesMap(symbols: string[]): Promise<Map<string, MarketQuote>> {
+    const wanted = new Set(symbols.map((s) => normalizeSymbolCode(s)));
+    // Conversion crosses used by calculatePositionPnl callers in the client.
+    wanted.add('USDJPY');
+    wanted.add('GBPUSD');
+    wanted.add('AUDUSD');
+    const list = await this.deps.getQuotes(Array.from(wanted));
+    const map = new Map<string, MarketQuote>();
+    for (const q of list) map.set(normalizeSymbolCode(q.symbol), q);
+    return map;
+  }
+
+  private closePositionAt(
+    state: DemoUserState,
+    pos: OpenPosition,
+    exitPrice: number,
+    reason: ClosedTrade['reason'],
+    quotes: Map<string, MarketQuote>,
+    now: number
+  ): ClosedTrade {
+    const pnl = calculatePositionPnl(
+      pos.symbol,
+      pos.side,
+      pos.lot,
+      pos.entryPrice,
+      exitPrice,
+      this.quoteToUsdRate(pos.symbol, quotes)
+    );
+    const trade: ClosedTrade = {
+      id: `${pos.id}-close-${randomUUID().slice(0, 6)}`,
+      symbol: pos.symbol,
+      side: pos.side,
+      lot: pos.lot,
+      entryPrice: pos.entryPrice,
+      exitPrice,
+      pnl,
+      gridLevel: pos.gridLevel,
+      openedAt: pos.openedAt,
+      closedAt: now,
+      reason,
+      botId: pos.botId,
+      mode: 'demo',
+    };
+    state.balance = Number((state.balance + pnl).toFixed(2));
+    state.closedTrades = [trade, ...state.closedTrades].slice(0, MAX_CLOSED_TRADES);
+    return trade;
+  }
+
+  /** Manual close from the UI. Returns the closed trade or throws with a user-facing message. */
+  async closePosition(uid: string, positionId: string): Promise<{ state: DemoUserState; trade: ClosedTrade }> {
+    const state = this.ensureState(uid);
+    const pos = state.openPositions.find((p) => p.id === positionId);
+    if (!pos) throw new Error('Posisi demo tidak ditemukan di server (mungkin sudah tertutup).');
+    const now = this.now();
+    if (!getMarketSessionStatus(pos.symbol, now).isOpen) {
+      throw new Error(`Pasar ${pos.symbol} sedang tutup. Posisi tidak dapat ditutup hingga pasar buka.`);
+    }
+    const quotes = await this.fetchQuotesMap([pos.symbol]);
+    const q = quotes.get(normalizeSymbolCode(pos.symbol));
+    const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
+    state.openPositions = state.openPositions.filter((p) => p.id !== positionId);
+    const trade = this.closePositionAt(state, pos, mark, 'SMART_CLOSE', quotes, now);
+    this.touch(state);
+    this.persist();
+    return { state, trade };
+  }
+
+  /** Kill switch demo part: stop all demo bots, close closable demo positions. */
+  async killSwitch(uid: string): Promise<{ state: DemoUserState; closed: ClosedTrade[]; heldClosedMarket: number }> {
+    const state = this.ensureState(uid);
+    const now = this.now();
+    state.bots = [];
+    state.botRuntime = {};
+    const closable = state.openPositions.filter(
+      (pos) => getMarketSessionStatus(pos.symbol, now).isOpen
+    );
+    const held = state.openPositions.filter(
+      (pos) => !getMarketSessionStatus(pos.symbol, now).isOpen
+    );
+    const quotes = await this.fetchQuotesMap(closable.map((p) => p.symbol));
+    const closed: ClosedTrade[] = [];
+    for (const pos of closable) {
+      const q = quotes.get(normalizeSymbolCode(pos.symbol));
+      const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
+      closed.push(this.closePositionAt(state, pos, mark, 'KILL_SWITCH', quotes, now));
+    }
+    state.openPositions = held;
+    this.touch(state);
+    this.persist();
+    return { state, closed, heldClosedMarket: held.length };
+  }
+
+  // --- engine tick ---------------------------------------------------------
+
+  private async getCandlesCached(symbol: string, timeframe: Timeframe): Promise<Candle[]> {
+    const key = `${symbol}|${timeframe}`;
+    const cached = this.candleCache.get(key);
+    if (cached && this.now() - cached.fetchedAt < CANDLE_CACHE_MS) return cached.candles;
+    try {
+      const candles = await this.deps.getCandles(symbol, timeframe, 200);
+      if (candles.length > 0) {
+        this.candleCache.set(key, { candles, fetchedAt: this.now() });
+        return candles;
+      }
+    } catch {
+      // fall through to stale cache
+    }
+    return cached?.candles || [];
+  }
+
+  async tickOnce(): Promise<void> {
+    if (!this.leader || this.ticking) return;
+    const activeUsers = Object.values(this.store.users).filter(
+      (u) => u.openPositions.length > 0 || u.bots.some((b) => b.running)
+    );
+    if (activeUsers.length === 0) return;
+    this.ticking = true;
+    try {
+      const now = this.now();
+      const symbols = new Set<string>();
+      for (const u of activeUsers) {
+        for (const p of u.openPositions) symbols.add(p.symbol);
+        for (const b of u.bots) if (b.running) symbols.add(b.config.symbol);
+      }
+      const [quotes, newsEvents] = await Promise.all([
+        this.fetchQuotesMap(Array.from(symbols)),
+        this.deps.getNewsEvents().catch(() => [] as NewsEvent[]),
+      ]);
+
+      let anyMutation = false;
+      let anyMarkChange = false;
+      const pushes: Array<{ uid: string; trades: ClosedTrade[] }> = [];
+
+      for (const state of activeUsers) {
+        const result = await this.tickUser(state, quotes, newsEvents, now);
+        if (result.mutated) anyMutation = true;
+        if (result.markChanged) anyMarkChange = true;
+        if (result.closed.length > 0) pushes.push({ uid: state.uid, trades: result.closed });
+      }
+
+      if (anyMutation || (anyMarkChange && now - this.lastPersistAt >= MARK_PERSIST_MS)) {
+        this.persist();
+      }
+
+      for (const { uid, trades } of pushes) {
+        const netPnl = trades.reduce((acc, t) => acc + t.pnl, 0);
+        const lines = trades
+          .slice(0, 3)
+          .map(
+            (t) =>
+              `${t.symbol} ${t.side} ${t.lot} lot ${t.pnl >= 0 ? '+' : '-'}$${Math.abs(t.pnl).toFixed(2)} (${t.reason === 'STOP_LOSS' ? 'SL' : 'TP'})`
+          );
+        if (trades.length > 3) lines.push(`+${trades.length - 3} order demo lain`);
+        this.log(
+          `demo order closed uid=${uid} count=${trades.length} net=${netPnl.toFixed(2)} — sending push`
+        );
+        await this.deps
+          .sendPush(uid, {
+            title:
+              trades.length === 1
+                ? 'Order demo tertutup'
+                : `${trades.length} order demo tertutup (${netPnl >= 0 ? '+' : '-'}$${Math.abs(netPnl).toFixed(2)})`,
+            body: lines.join('\n'),
+            tag: `miratrade-demo-close-${uid}-${now}`,
+            url: '/',
+          })
+          .catch(() => undefined);
+      }
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private async tickUser(
+    state: DemoUserState,
+    quotes: Map<string, MarketQuote>,
+    newsEvents: NewsEvent[],
+    now: number
+  ): Promise<{ mutated: boolean; markChanged: boolean; closed: ClosedTrade[] }> {
+    let mutated = false;
+    let markChanged = false;
+    const closed: ClosedTrade[] = [];
+
+    // 1) Mark-to-market & TP/SL for demo positions (port of the client effect).
+    if (state.openPositions.length > 0) {
+      const nextOpen: OpenPosition[] = [];
+      for (const pos of state.openPositions) {
+        if (!getMarketSessionStatus(pos.symbol, now).isOpen) {
+          nextOpen.push(pos);
+          continue;
+        }
+        const q = quotes.get(normalizeSymbolCode(pos.symbol));
+        if (q?.marketOpen === false) {
+          nextOpen.push(pos);
+          continue;
+        }
+        const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
+        const abnormalSpike =
+          pos.entryPrice > 0 &&
+          mark > 0 &&
+          Math.abs(mark - pos.entryPrice) / pos.entryPrice > 0.2 &&
+          now - pos.openedAt < 120_000;
+        if (abnormalSpike) {
+          nextOpen.push(pos);
+          continue;
+        }
+        const pnl = calculatePositionPnl(
+          pos.symbol,
+          pos.side,
+          pos.lot,
+          pos.entryPrice,
+          mark,
+          this.quoteToUsdRate(pos.symbol, quotes)
+        );
+        const hitSl =
+          pos.stopLoss > 0 &&
+          ((pos.side === 'BUY' && mark <= pos.stopLoss) ||
+            (pos.side === 'SELL' && mark >= pos.stopLoss));
+        const hitTp =
+          pos.takeProfit > 0 &&
+          ((pos.side === 'BUY' && mark >= pos.takeProfit) ||
+            (pos.side === 'SELL' && mark <= pos.takeProfit));
+        if (hitSl || hitTp) {
+          closed.push(
+            this.closePositionAt(state, pos, mark, hitSl ? 'STOP_LOSS' : 'TP_HIT', quotes, now)
+          );
+          mutated = true;
+        } else {
+          if (mark !== pos.currentPrice || pnl !== pos.unrealizedPnl) markChanged = true;
+          nextOpen.push({ ...pos, currentPrice: mark, unrealizedPnl: pnl });
+        }
+      }
+      state.openPositions = nextOpen;
+    }
+
+    // 2) Bot entries (port of the client multi-bot effect, demo branch only).
+    const runningBots = state.bots.filter((b) => b.running);
+    if (runningBots.length > 0) {
+      const todayStartMs = startOfJakartaDayMs(now);
+      const demoDailyRealized = state.closedTrades.reduce(
+        (acc, tr) => (tr.closedAt >= todayStartMs ? acc + tr.pnl : acc),
+        0
+      );
+      const demoFloatingPnl = state.openPositions.reduce((sum, pos) => {
+        const q = quotes.get(normalizeSymbolCode(pos.symbol));
+        const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
+        return (
+          sum +
+          calculatePositionPnl(
+            pos.symbol,
+            pos.side,
+            pos.lot,
+            pos.entryPrice,
+            mark,
+            this.quoteToUsdRate(pos.symbol, quotes)
+          )
+        );
+      }, 0);
+      const demoDrawdownPct =
+        demoFloatingPnl < 0 && state.balance > 0
+          ? Number(((Math.abs(demoFloatingPnl) / state.balance) * 100).toFixed(2))
+          : 0;
+
+      for (const bot of runningBots) {
+        const opened = await this.tickBot(state, bot, {
+          quotes,
+          newsEvents,
+          now,
+          todayStartMs,
+          demoDailyRealized,
+          demoDrawdownPct,
+        });
+        if (opened) mutated = true;
+      }
+    }
+
+    if (mutated) this.touch(state);
+    return { mutated, markChanged, closed };
+  }
+
+  private async tickBot(
+    state: DemoUserState,
+    bot: ActiveBot,
+    ctx: {
+      quotes: Map<string, MarketQuote>;
+      newsEvents: NewsEvent[];
+      now: number;
+      todayStartMs: number;
+      demoDailyRealized: number;
+      demoDrawdownPct: number;
+    }
+  ): Promise<boolean> {
+    const { quotes, newsEvents, now } = ctx;
+    const botCfg = bot.config;
+    const runtime: DemoBotRuntime = state.botRuntime[bot.id] || {};
+    state.botRuntime[bot.id] = runtime;
+
+    if (!getMarketSessionStatus(botCfg.symbol, now).isOpen) return false;
+    const q = quotes.get(normalizeSymbolCode(botCfg.symbol));
+    if (q?.marketOpen === false) return false;
+    const botMeta = getSymbolMeta(botCfg.symbol, q?.mid);
+    const symMid = q?.mid ?? botMeta.basePrice;
+    const symSpread = q?.spreadPoints ?? botMeta.typicalSpreadPoints;
+    const symBid =
+      q?.bid ?? Number((symMid - (symSpread * botMeta.pointSize) / 2).toFixed(botMeta.decimals));
+    const symAsk =
+      q?.ask ?? Number((symMid + (symSpread * botMeta.pointSize) / 2).toFixed(botMeta.decimals));
+
+    const botPositions = state.openPositions.filter(
+      (p) => p.botId === bot.id || (!p.botId && p.symbol === botCfg.symbol)
+    );
+
+    // Track cycle completion -> reset anchor and start post-close cooldown.
+    if (botPositions.length === 0) {
+      if (runtime.hadOpenPos) {
+        runtime.hadOpenPos = false;
+        delete runtime.cycleAnchor;
+        runtime.lastCycleCloseAt = now;
+      }
+    } else {
+      runtime.hadOpenPos = true;
+      if (!runtime.cycleAnchor) runtime.cycleAnchor = botPositions[0].entryPrice;
+    }
+
+    // Per-account GLOBAL daily target (demo scope).
+    const gt = state.globalDailyTarget;
+    const globalTargetUsd =
+      gt.unit === 'PCT'
+        ? Number(((Math.max(1, state.balance) * Math.max(0.1, gt.pct)) / 100).toFixed(2))
+        : Number(Math.max(1, gt.usd).toFixed(2));
+    if (gt.enabled && globalTargetUsd > 0 && ctx.demoDailyRealized >= globalTargetUsd) {
+      return false;
+    }
+
+    // Per-bot daily target via smart protection (bot's own realized PnL today).
+    const botDailyRealized = state.closedTrades.reduce((acc, tr) => {
+      if (tr.closedAt < ctx.todayStartMs) return acc;
+      const sameBot = tr.botId === bot.id || (!tr.botId && tr.symbol === botCfg.symbol);
+      return sameBot ? acc + tr.pnl : acc;
+    }, 0);
+    const botProtection = evaluateSmartProtection(
+      botCfg,
+      now,
+      symSpread,
+      ctx.demoDrawdownPct,
+      newsEvents,
+      botDailyRealized,
+      state.balance
+    );
+    if (botProtection.isLocked) return false;
+
+    const timeframe = runtime.timeframe || 'M15';
+    const baseCandles = await this.getCandlesCached(botCfg.symbol, timeframe);
+    if (baseCandles.length < 30) return false;
+    const lastC = baseCandles[baseCandles.length - 1];
+    const liveCandles: Candle[] = [
+      ...baseCandles.slice(0, -1),
+      {
+        ...lastC,
+        close: symMid,
+        high: Math.max(lastC.high, symMid),
+        low: Math.min(lastC.low, symMid),
+      },
+    ];
+
+    const tpDist = botCfg.takeProfitPoints * botMeta.pointSize;
+    const slDist = (botCfg.stopLossPoints || 0) * botMeta.pointSize;
+
+    const openDemoPosition = (
+      side: 'BUY' | 'SELL',
+      lot: number,
+      entry: number,
+      gridLevel: number
+    ): boolean => {
+      const duplicate = state.openPositions.some(
+        (p) =>
+          p.botId === bot.id &&
+          p.symbol === botCfg.symbol &&
+          p.side === side &&
+          p.gridLevel === gridLevel
+      );
+      if (duplicate || state.openPositions.length >= MAX_OPEN_POSITIONS) return false;
+      const takeProfit = Number(
+        (side === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
+      );
+      const stopLoss =
+        slDist > 0
+          ? Number((side === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals))
+          : 0;
+      state.openPositions.push({
+        id: `pos-${now}-${side}${gridLevel}-${randomUUID().slice(0, 8)}`,
+        botId: bot.id,
+        symbol: botCfg.symbol,
+        side,
+        lot,
+        entryPrice: entry,
+        currentPrice: entry,
+        takeProfit,
+        stopLoss,
+        gridLevel,
+        unrealizedPnl: 0,
+        openedAt: now,
+        mode: 'demo',
+      });
+      runtime.lastOrderAt = now;
+      this.log(
+        `demo order opened uid=${state.uid} bot=${bot.id} ${botCfg.symbol} ${side} L${gridLevel} ${lot} lot @ ${entry} TP=${takeProfit} SL=${stopLoss}`
+      );
+      return true;
+    };
+
+    if (botCfg.botType === 'CUSTOM') {
+      const rule = botCfg.customRule || DEFAULT_CUSTOM_RULE;
+      const customState = getLatestCustomIndicatorState(liveCandles, rule, botMeta.decimals);
+      const maxPos = Math.max(1, Math.min(5, rule.maxPositions || 1));
+      const lastOrderAt = runtime.lastOrderAt || 0;
+      if (
+        customState.signal &&
+        customState.confirmedBarTime > 0 &&
+        botPositions.length < maxPos &&
+        runtime.lastCustomSignalBar !== customState.confirmedBarTime &&
+        now - lastOrderAt >= CUSTOM_COOLDOWN_MS
+      ) {
+        runtime.lastCustomSignalBar = customState.confirmedBarTime;
+        const entry = customState.signal === 'BUY' ? symAsk : symBid;
+        return openDemoPosition(
+          customState.signal,
+          botCfg.baseVolumeLot,
+          entry,
+          botPositions.length + 1
+        );
+      }
+      return false;
+    }
+
+    // GRID BOT: wait for a genuine multi-factor setup before a new cycle.
+    if (botPositions.length === 0) {
+      const lastCloseAt = runtime.lastCycleCloseAt || 0;
+      if (now - lastCloseAt < CYCLE_COOLDOWN_MS) return false;
+      const analysis = analyzeMarketForEntry(botCfg, liveCandles, symMid);
+      if (!analysis.signal) return false;
+      const entry = analysis.signal === 'BUY' ? symAsk : symBid;
+      const opened = openDemoPosition(analysis.signal, botCfg.baseVolumeLot, entry, 1);
+      if (opened) {
+        runtime.cycleAnchor = entry;
+        runtime.hadOpenPos = true;
+      }
+      return opened;
+    }
+
+    // Subsequent grid levels: cooldown, volatility check, locked anchor, spacing.
+    const lastOrderAt = runtime.lastOrderAt || 0;
+    if (now - lastOrderAt < GRID_LEVEL_COOLDOWN_MS) return false;
+    const cycleAnalysis = analyzeMarketForEntry(botCfg, liveCandles, symMid);
+    if (cycleAnalysis.regime === 'HIGH_VOLATILITY') return false;
+
+    const botProjection = computeProjectedGridLevels(
+      botCfg,
+      symMid,
+      liveCandles,
+      botPositions,
+      runtime.cycleAnchor
+    );
+    for (const lvl of botProjection.levels) {
+      if (lvl.status === 'FILLED') continue;
+      const triggered =
+        (lvl.side === 'BUY' && symAsk <= lvl.price) ||
+        (lvl.side === 'SELL' && symBid >= lvl.price);
+      if (!triggered) continue;
+      const entry = lvl.side === 'BUY' ? symAsk : symBid;
+      const tooCloseToExisting = botPositions.some(
+        (p) =>
+          p.side === lvl.side &&
+          Math.abs(p.entryPrice - entry) < botProjection.effectiveStepPrice * 0.8
+      );
+      if (tooCloseToExisting) continue;
+      return openDemoPosition(lvl.side, lvl.lot, entry, lvl.level);
+    }
+    return false;
+  }
+}

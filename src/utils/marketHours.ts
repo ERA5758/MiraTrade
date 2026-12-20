@@ -1,4 +1,4 @@
-import { getSymbolMeta, type AssetClass, type Language } from '../types/trading';
+import { getSymbolMeta, type AssetClass, type Language } from '../types/trading.ts';
 
 export type MarketSessionReason =
   | 'OPEN'

@@ -30,10 +30,21 @@ import {
   unsubscribeFromOrderPush,
 } from './services/pushNotifications';
 import {
+  closeDemoPosition,
+  deleteDemoBot,
+  demoKillSwitch,
+  fetchDemoState,
+  migrateDemoState,
+  resetDemoBalance,
+  setDemoGlobalTarget,
+  updateDemoBotConfig,
+  upsertDemoBot,
+  type DemoServerState,
+} from './services/demoEngineClient';
+import {
   deleteActiveBotFromCloud,
   deleteBotConfigFromCloud,
   deleteBrokerProfileFromCloud,
-  deleteOpenPositionFromCloud,
   fetchUserProfile,
   loadActiveBotsFromCloud,
   loadBacktestRunsFromCloud,
@@ -48,7 +59,6 @@ import {
   saveBotConfigToCloud,
   saveBrokerProfileToCloud,
   saveClosedTradeToCloud,
-  saveOpenPositionToCloud,
   saveRiskLogToCloud,
   saveSubscriptionInvoiceToCloud,
   submitReferralVerificationRequest,
@@ -365,6 +375,18 @@ export default function App() {
   const lastCycleCloseTimeByBotRef = useRef<Record<string, number>>({});
   const hadOpenPosByBotRef = useRef<Record<string, boolean>>({});
   const inFlightBrokerOrderRef = useRef<Record<string, boolean>>({});
+  // Server-side demo engine sync (demo bots run on the server 24/7 now)
+  const demoServerSyncedRef = useRef<boolean>(false);
+  const demoHydrationDoneRef = useRef<boolean>(false);
+  const demoSeenClosedIdsRef = useRef<Set<string> | null>(null);
+  const demoLocalRef = useRef<{
+    activeBots: ActiveBot[];
+    openPositions: OpenPosition[];
+    closedTrades: ClosedTrade[];
+    demoBalance: number;
+    globalDailyTargets: Record<string, GlobalDailyTargetConfig>;
+    timeframe: Timeframe;
+  } | null>(null);
   const brokerOrderErrorCooldownRef = useRef<Record<string, number>>({});
   const brokerPosBotMapRef = useRef<Record<string, string>>({});
   const prevBrokerPosMapRef = useRef<Record<string, OpenPosition>>({});
@@ -459,6 +481,131 @@ export default function App() {
       }
     },
     [browserNotifEnabled, customTpAudioData, language, orderSoundEnabled, orderSoundPreset]
+  );
+
+  // --- Server-side demo engine sync -------------------------------------
+  // Demo bots/positions/balance/history are owned by the server now; this
+  // only mirrors server state into the UI and notifies on newly closed
+  // demo orders detected between polls.
+  const applyDemoServerState = useCallback(
+    (state: DemoServerState, notifyNewCloses: boolean) => {
+      demoServerSyncedRef.current = true;
+      setDemoBalance(state.balance);
+      setActiveBots((prev) =>
+        [
+          ...prev.filter((b) => b.executionMode === 'exness_bridge'),
+          ...state.bots.map((b) => ({ ...b, executionMode: 'demo' as const })),
+        ].slice(0, 20)
+      );
+      setOpenPositions(state.openPositions);
+      setClosedTrades((prev) => {
+        const exness = prev.filter((tr) => tr.mode === 'exness_bridge');
+        return [...state.closedTrades, ...exness]
+          .sort((a, b) => b.closedAt - a.closedAt)
+          .slice(0, 300);
+      });
+      setGlobalDailyTargets((prev) => ({ ...prev, demo: state.globalDailyTarget }));
+      for (const [botId, runtime] of Object.entries(state.botRuntime || {})) {
+        if (runtime?.cycleAnchor) cycleAnchorByBotRef.current[botId] = runtime.cycleAnchor;
+      }
+      if (demoSeenClosedIdsRef.current === null) {
+        demoSeenClosedIdsRef.current = new Set(state.closedTrades.map((tr) => tr.id));
+      } else {
+        const fresh = state.closedTrades.filter(
+          (tr) => !demoSeenClosedIdsRef.current?.has(tr.id)
+        );
+        for (const tr of state.closedTrades) demoSeenClosedIdsRef.current.add(tr.id);
+        if (notifyNewCloses && fresh.length > 0) {
+          notifyClosedOrders(fresh.slice(0, 3));
+        }
+      }
+    },
+    [notifyClosedOrders]
+  );
+
+  useEffect(() => {
+    demoLocalRef.current = {
+      activeBots,
+      openPositions,
+      closedTrades,
+      demoBalance,
+      globalDailyTargets,
+      timeframe,
+    };
+  });
+
+  const syncDemoFromServer = useCallback(
+    async (idToken: string): Promise<boolean> => {
+      const res = await fetchDemoState(idToken);
+      if (res.exists && res.state) {
+        applyDemoServerState(res.state, true);
+        return true;
+      }
+      // No server state yet: one-time migration of the legacy local demo
+      // state (only after cloud hydration, so cloud copies are included).
+      if (!demoHydrationDoneRef.current) return false;
+      const local = demoLocalRef.current;
+      if (!local) return false;
+      const migrated = await migrateDemoState(idToken, {
+        balance: local.demoBalance,
+        bots: local.activeBots.filter((b) => b.executionMode !== 'exness_bridge'),
+        openPositions: local.openPositions.filter((pos) => pos.mode !== 'exness_bridge'),
+        closedTrades: local.closedTrades.filter((tr) => (tr.mode || 'demo') === 'demo'),
+        globalDailyTarget: local.globalDailyTargets['demo'] || {
+          enabled: false,
+          unit: 'USD',
+          usd: 100,
+          pct: 2,
+        },
+        timeframe: local.timeframe,
+      });
+      if (migrated.state) applyDemoServerState(migrated.state, false);
+      return Boolean(migrated.state);
+    },
+    [applyDemoServerState]
+  );
+
+  // Poll server demo state so positions/balance/history stay live while the
+  // app is open (the bot itself runs on the server even when it is closed).
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (!demoHydrationDoneRef.current) return;
+      try {
+        const token = await user.getIdToken().catch(() => '');
+        if (!token || cancelled) return;
+        firebaseTokenRef.current = token;
+        if (demoServerSyncedRef.current) {
+          const res = await fetchDemoState(token);
+          if (!cancelled && res.exists && res.state) {
+            applyDemoServerState(res.state, true);
+          }
+        } else {
+          await syncDemoFromServer(token);
+        }
+      } catch {
+        // transient failure: retry on next poll, keep last known state
+      }
+    };
+    const id = setInterval(() => void poll(), 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [user, applyDemoServerState, syncDemoFromServer]);
+
+  const demoCommand = useCallback(
+    async (fn: (idToken: string) => Promise<{ state: DemoServerState | null }>) => {
+      const token =
+        firebaseTokenRef.current ||
+        (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
+      if (!token) throw new Error('Masuk dengan Google terlebih dahulu.');
+      const res = await fn(token);
+      if (res.state) applyDemoServerState(res.state, true);
+      return res;
+    },
+    [applyDemoServerState]
   );
 
   // Apply Dark/Light, Language & Usage State to <html> / localStorage
@@ -613,6 +760,18 @@ export default function App() {
           );
         }
 
+        let demoServerState: DemoServerState | null = null;
+        let demoServerReachable = false;
+        if (idToken) {
+          try {
+            const demoRes = await fetchDemoState(idToken);
+            demoServerReachable = true;
+            if (demoRes.exists && demoRes.state) demoServerState = demoRes.state;
+          } catch {
+            // server unreachable: poll effect retries sync/migration later
+          }
+        }
+
         try {
           const profile = await fetchUserProfile(fbUser.uid);
           if (profile) {
@@ -684,50 +843,124 @@ export default function App() {
               window.history.replaceState({}, '', `${window.location.pathname}${cleanQs ? `?${cleanQs}` : ''}`);
             }
           }
-          if (cloudBots.length > 0) {
-            setActiveBots((prev) => {
-              const map = new Map<string, ActiveBot>();
-              for (const b of cloudBots) map.set(b.id, b);
-              for (const b of prev) {
-                if (!map.has(b.id)) map.set(b.id, b);
+          const isDemoBot = (b: ActiveBot) => b.executionMode !== 'exness_bridge';
+          if (demoServerState) {
+            // Server owns demo state: cloud/local demo copies are stale.
+            const exnessCloudBots = cloudBots.filter((b) => !isDemoBot(b));
+            if (exnessCloudBots.length > 0) {
+              setActiveBots((prev) => {
+                const map = new Map<string, ActiveBot>();
+                for (const b of exnessCloudBots) map.set(b.id, b);
+                for (const b of prev) {
+                  if (b.executionMode === 'exness_bridge' && !map.has(b.id)) map.set(b.id, b);
+                }
+                return Array.from(map.values()).slice(0, 20);
+              });
+            }
+            const exnessHistory = cloudHistory.filter((tr) => tr.mode === 'exness_bridge');
+            if (exnessHistory.length > 0) {
+              setClosedTrades((prev) => {
+                const map = new Map<string, ClosedTrade>();
+                for (const tr of exnessHistory) map.set(tr.id, tr);
+                for (const tr of prev) {
+                  if (tr.mode === 'exness_bridge' && !map.has(tr.id)) map.set(tr.id, tr);
+                }
+                return Array.from(map.values())
+                  .sort((a, b) => b.closedAt - a.closedAt)
+                  .slice(0, 150);
+              });
+            }
+            applyDemoServerState(demoServerState, false);
+          } else {
+            if (cloudBots.length > 0) {
+              setActiveBots((prev) => {
+                const map = new Map<string, ActiveBot>();
+                for (const b of cloudBots) map.set(b.id, b);
+                for (const b of prev) {
+                  if (!map.has(b.id)) map.set(b.id, b);
+                }
+                return Array.from(map.values()).slice(0, 20);
+              });
+            } else if (activeBots.length > 0) {
+              for (const b of activeBots) {
+                if (b.executionMode === 'exness_bridge') void saveActiveBotToCloud(b);
               }
-              return Array.from(map.values()).slice(0, 20);
-            });
-          } else if (activeBots.length > 0) {
-            for (const b of activeBots) {
-              void saveActiveBotToCloud(b);
+            }
+            if (cloudOpenPos.length > 0) {
+              setOpenPositions((prev) => {
+                const map = new Map<string, OpenPosition>();
+                for (const p of cloudOpenPos) map.set(p.id, p);
+                for (const p of prev) {
+                  if (!map.has(p.id)) map.set(p.id, p);
+                }
+                return Array.from(map.values()).slice(0, 100);
+              });
+            }
+            if (cloudHistory.length > 0) {
+              setClosedTrades((prev) => {
+                const map = new Map<string, ClosedTrade>();
+                for (const tr of cloudHistory) map.set(tr.id, tr);
+                for (const tr of prev) {
+                  if (!map.has(tr.id)) map.set(tr.id, tr);
+                }
+                return Array.from(map.values())
+                  .sort((a, b) => b.closedAt - a.closedAt)
+                  .slice(0, 150);
+              });
+            } else if (closedTrades.length > 0) {
+              for (const tr of closedTrades.slice(0, 30)) {
+                if (tr.mode === 'exness_bridge') void saveClosedTradeToCloud(tr);
+              }
+            }
+
+            // One-time migration of legacy demo state (local + cloud merged)
+            // to the server engine, preserving balance/bots/positions/history.
+            if (demoServerReachable && idToken) {
+              const mergeById = <T extends { id: string }>(cloud: T[], local: T[]): T[] => {
+                const map = new Map<string, T>();
+                for (const item of cloud) map.set(item.id, item);
+                for (const item of local) {
+                  if (!map.has(item.id)) map.set(item.id, item);
+                }
+                return Array.from(map.values());
+              };
+              const localGlobalTarget = (() => {
+                try {
+                  const raw = localStorage.getItem(
+                    `miratrade_global_daily_targets_${fbUser.uid}`
+                  );
+                  const parsed = raw ? JSON.parse(raw) : null;
+                  return parsed?.demo || globalDailyTargets['demo'];
+                } catch {
+                  return globalDailyTargets['demo'];
+                }
+              })();
+              try {
+                const migrated = await migrateDemoState(idToken, {
+                  balance: profile ? profile.demoBalance : demoBalance,
+                  bots: mergeById(cloudBots, activeBots).filter(isDemoBot).slice(0, 20),
+                  openPositions: mergeById(cloudOpenPos, openPositions)
+                    .filter((pos) => pos.mode !== 'exness_bridge')
+                    .slice(0, 100),
+                  closedTrades: mergeById(cloudHistory, closedTrades)
+                    .filter((tr) => (tr.mode || 'demo') === 'demo')
+                    .sort((a, b) => b.closedAt - a.closedAt)
+                    .slice(0, 500),
+                  globalDailyTarget: localGlobalTarget || {
+                    enabled: false,
+                    unit: 'USD',
+                    usd: 100,
+                    pct: 2,
+                  },
+                  timeframe,
+                });
+                if (migrated.state) applyDemoServerState(migrated.state, false);
+              } catch {
+                // migration retried by the poll effect
+              }
             }
           }
-          if (cloudOpenPos.length > 0) {
-            setOpenPositions((prev) => {
-              const map = new Map<string, OpenPosition>();
-              for (const p of cloudOpenPos) map.set(p.id, p);
-              for (const p of prev) {
-                if (!map.has(p.id)) map.set(p.id, p);
-              }
-              return Array.from(map.values()).slice(0, 100);
-            });
-          } else if (openPositions.length > 0) {
-            for (const p of openPositions) {
-              void saveOpenPositionToCloud(p);
-            }
-          }
-          if (cloudHistory.length > 0) {
-            setClosedTrades((prev) => {
-              const map = new Map<string, ClosedTrade>();
-              for (const tr of cloudHistory) map.set(tr.id, tr);
-              for (const tr of prev) {
-                if (!map.has(tr.id)) map.set(tr.id, tr);
-              }
-              return Array.from(map.values())
-                .sort((a, b) => b.closedAt - a.closedAt)
-                .slice(0, 150);
-            });
-          } else if (closedTrades.length > 0) {
-            for (const tr of closedTrades.slice(0, 30)) {
-              void saveClosedTradeToCloud(tr);
-            }
-          }
+          demoHydrationDoneRef.current = true;
 
           // Merge cloud brokers & local cached accounts deduplicated by accountLogin
           const mergedMap = new Map<string, BrokerProfile>();
@@ -897,9 +1130,13 @@ export default function App() {
           }
         } catch (err) {
           console.error('Cloud hydration error:', err);
+          demoHydrationDoneRef.current = true;
         }
       } else {
         firebaseTokenRef.current = '';
+        demoServerSyncedRef.current = false;
+        demoHydrationDoneRef.current = false;
+        demoSeenClosedIdsRef.current = null;
         setReferralRecords([]);
         setServerReferralCheck(null);
         setReferralHydrated(false);
@@ -1256,6 +1493,11 @@ export default function App() {
       usd: Math.max(1, Number(next.usd) || 100),
       pct: Math.max(0.1, Number(next.pct) || 2),
     };
+    if (activeAccountScopeKey === 'demo' && user) {
+      void demoCommand((token) => setDemoGlobalTarget(token, normalized)).catch((err) =>
+        showToast(err instanceof Error ? err.message : 'Gagal menyimpan target harian demo.')
+      );
+    }
     setGlobalDailyTargets((prev) => {
       const updated = { ...prev, [activeAccountScopeKey]: normalized };
       try {
@@ -1597,40 +1839,18 @@ export default function App() {
     prevLockRef.current = protection.isLocked;
   }, [anyBotRunning, appendRiskLog, config.symbol, dailyRealizedPnl, language, protection, showToast]);
 
-  // Mark-to-market update & TP hit evaluation strictly for DEMO simulated positions only
-  // (Exness Real/Trial positions are reconciled directly from Exness server snapshots)
+  // Visual mark-to-market for DEMO positions only. TP/SL execution moved to
+  // the server demo engine (24/7); the client must never close demo orders
+  // itself or they would double-execute. Server state polls in every 5s.
   useEffect(() => {
     if (demoOpenPositions.length === 0) return;
-
-    const nextDemoOpen: OpenPosition[] = [];
-    const newlyClosed: ClosedTrade[] = [];
-    const closedPosIds: string[] = [];
-    let balanceDelta = 0;
     let changed = false;
-
     const markNow = Date.now();
-    for (const pos of demoOpenPositions) {
-      // Freeze floating PnL & prevent impossible TP/SL fills when that instrument's market is closed
-      if (!getMarketSessionStatus(pos.symbol, markNow).isOpen) {
-        nextDemoOpen.push(pos);
-        continue;
-      }
+    const nextDemoOpen = demoOpenPositions.map((pos) => {
+      if (!getMarketSessionStatus(pos.symbol, markNow).isOpen) return pos;
       const q = quotes[pos.symbol];
-      if (q?.marketOpen === false) {
-        nextDemoOpen.push(pos);
-        continue;
-      }
+      if (q?.marketOpen === false) return pos;
       const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
-      // Guard against stale/fallback feed spikes triggering impossible TP/SL fills
-      const abnormalSpike =
-        pos.entryPrice > 0 &&
-        mark > 0 &&
-        Math.abs(mark - pos.entryPrice) / pos.entryPrice > 0.2 &&
-        markNow - pos.openedAt < 120_000;
-      if (abnormalSpike) {
-        nextDemoOpen.push(pos);
-        continue;
-      }
       const pnl = calculatePositionPnl(
         pos.symbol,
         pos.side,
@@ -1639,63 +1859,15 @@ export default function App() {
         mark,
         getQuoteToUsdRate(pos.symbol)
       );
-      const hitSl =
-        pos.stopLoss > 0 &&
-        ((pos.side === 'BUY' && mark <= pos.stopLoss) ||
-          (pos.side === 'SELL' && mark >= pos.stopLoss));
-      const hitTp =
-        (pos.side === 'BUY' && mark >= pos.takeProfit) ||
-        (pos.side === 'SELL' && mark <= pos.takeProfit);
-
-      if (hitSl || hitTp) {
-        changed = true;
-        balanceDelta += pnl;
-        closedPosIds.push(pos.id);
-        newlyClosed.push({
-          id: `${pos.id}-close-${crypto.randomUUID().slice(0, 6)}`,
-          symbol: pos.symbol,
-          side: pos.side,
-          lot: pos.lot,
-          entryPrice: pos.entryPrice,
-          exitPrice: mark,
-          pnl,
-          gridLevel: pos.gridLevel,
-          openedAt: pos.openedAt,
-          closedAt: Date.now(),
-          reason: hitSl ? 'STOP_LOSS' : 'TP_HIT',
-          botId: pos.botId,
-          mode: 'demo',
-        });
-      } else {
-        if (mark !== pos.currentPrice || pnl !== pos.unrealizedPnl) {
-          changed = true;
-        }
-        nextDemoOpen.push({ ...pos, currentPrice: mark, unrealizedPnl: pnl });
-      }
-    }
-
-    if (changed) {
-      setOpenPositions(nextDemoOpen);
-    }
-    if (newlyClosed.length > 0) {
-      const nextBalance = Number((demoBalance + balanceDelta).toFixed(2));
-      setClosedTrades((c) => [...newlyClosed, ...c]);
-      setDemoBalance(nextBalance);
-      notifyClosedOrders(newlyClosed);
-      if (user) {
-        for (const posId of closedPosIds) {
-          void deleteOpenPositionFromCloud(posId);
-        }
-        for (const tr of newlyClosed) {
-          void saveClosedTradeToCloud(tr);
-        }
-        syncUserProfile({ demoBalance: nextBalance });
-      }
-    }
+      if (mark !== pos.currentPrice || pnl !== pos.unrealizedPnl) changed = true;
+      return { ...pos, currentPrice: mark, unrealizedPnl: pnl };
+    });
+    if (changed) setOpenPositions(nextDemoOpen);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuote?.timestamp]);
 
-  // Multi-Bot Intelligent Market Analysis & Strict Per-Bot Execution Engine (Demo vs Real Exness)
+  // Multi-Bot Intelligent Market Analysis & Strict Per-Bot Execution Engine
+  // (Exness Real only — demo bots execute on the server demo engine)
   useEffect(() => {
     if (runningBots.length === 0) return;
 
@@ -1704,7 +1876,6 @@ export default function App() {
     const GRID_LEVEL_COOLDOWN_MS = 45_000;
     const CUSTOM_COOLDOWN_MS = 30_000;
     const ERROR_COOLDOWN_MS = 60_000;
-    const newDemoEntries: OpenPosition[] = [];
 
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);
@@ -1809,6 +1980,8 @@ export default function App() {
 
     for (const bot of runningBots) {
       const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
+      // Demo bots run on the server engine 24/7 — never execute them here.
+      if (botMode === 'demo') continue;
       const targetAccount =
         botMode === 'exness_bridge' ? resolveBrokerAccount(bot.brokerAccountId) : undefined;
       if (botMode === 'exness_bridge') {
@@ -1979,23 +2152,6 @@ export default function App() {
               gridLevel: nextLevel,
               riskState: botProtection,
             });
-          } else {
-            const uid = crypto.randomUUID().slice(0, 8);
-            newDemoEntries.push({
-              id: `pos-${now}-${customState.signal}${nextLevel}-${uid}`,
-              botId: bot.id,
-              symbol: botCfg.symbol,
-              side: customState.signal,
-              lot: botCfg.baseVolumeLot,
-              entryPrice: entry,
-              currentPrice: entry,
-              takeProfit,
-              stopLoss,
-              gridLevel: nextLevel,
-              unrealizedPnl: 0,
-              openedAt: now,
-              mode: 'demo',
-            });
           }
         }
         continue;
@@ -2039,26 +2195,6 @@ export default function App() {
             gridLevel: 1,
             riskState: botProtection,
             logMessage: entryReason,
-          });
-        } else {
-          const uid = crypto.randomUUID().slice(0, 8);
-          cycleAnchorByBotRef.current[bot.id] = entry;
-          hadOpenPosByBotRef.current[bot.id] = true;
-          void appendRiskLog('BOT_START', 'INFO', entryReason);
-          newDemoEntries.push({
-            id: `pos-${now}-${analysis.signal}1-${uid}`,
-            botId: bot.id,
-            symbol: botCfg.symbol,
-            side: analysis.signal,
-            lot: botCfg.baseVolumeLot,
-            entryPrice: entry,
-            currentPrice: entry,
-            takeProfit,
-            stopLoss,
-            gridLevel: 1,
-            unrealizedPnl: 0,
-            openedAt: now,
-            mode: 'demo',
           });
         }
         continue;
@@ -2118,48 +2254,11 @@ export default function App() {
             gridLevel: lvl.level,
             riskState: botProtection,
           });
-        } else {
-          const uid = crypto.randomUUID().slice(0, 8);
-          newDemoEntries.push({
-            id: `pos-${now}-${lvl.side}${lvl.level}-${uid}`,
-            botId: bot.id,
-            symbol: botCfg.symbol,
-            side: lvl.side,
-            lot: lvl.lot,
-            entryPrice: entry,
-            currentPrice: entry,
-            takeProfit,
-            stopLoss,
-            gridLevel: lvl.level,
-            unrealizedPnl: 0,
-            openedAt: now,
-            mode: 'demo',
-          });
         }
         break;
       }
     }
 
-    if (newDemoEntries.length > 0) {
-      const uniqueEntries = newDemoEntries.filter(
-        (entry) =>
-          !demoOpenPositions.some(
-            (p) =>
-              p.botId === entry.botId &&
-              p.symbol === entry.symbol &&
-              p.side === entry.side &&
-              p.gridLevel === entry.gridLevel
-          )
-      );
-      if (uniqueEntries.length > 0) {
-        setOpenPositions((prev) => [...prev, ...uniqueEntries]);
-        if (user) {
-          for (const entry of uniqueEntries) {
-            void saveOpenPositionToCloud(entry);
-          }
-        }
-      }
-    }
   }, [
     brokerBalance,
     brokerFloatingPnl,
@@ -2465,7 +2564,13 @@ export default function App() {
         localStorage.setItem(`miratrade_active_broker_${user.uid}`, targetAcc.id);
       }
       syncUserProfile({ activeMode: draftExecutionMode });
-      void saveActiveBotToCloud(newBot);
+      if (draftExecutionMode === 'demo') {
+        void demoCommand((token) => upsertDemoBot(token, newBot, timeframe)).catch((err) =>
+          showToast(err instanceof Error ? err.message : 'Gagal memulai bot demo di server.')
+        );
+      } else {
+        void saveActiveBotToCloud(newBot);
+      }
     }
     setHasStartedFirstBot(true);
     localStorage.setItem('aurum_first_bot', '1');
@@ -2522,20 +2627,39 @@ export default function App() {
       setActiveTab('exness');
       return;
     }
+    const existingBot = activeBots.find((b) => b.id === botId);
     setActiveBots((prev) =>
       prev.map((b) => {
         if (b.id !== botId) return b;
-        const updated: ActiveBot = {
+        return {
           ...b,
           executionMode: nextMode,
           ...(nextMode === 'exness_bridge' && targetAcc
             ? { brokerAccountId: targetAcc.id }
             : { brokerAccountId: undefined }),
         };
-        if (user) void saveActiveBotToCloud(updated);
-        return updated;
       })
     );
+    if (user && existingBot) {
+      if (nextMode === 'demo') {
+        void demoCommand((token) =>
+          upsertDemoBot(
+            token,
+            { ...existingBot, executionMode: 'demo', brokerAccountId: undefined },
+            timeframe
+          )
+        ).catch((err) =>
+          showToast(err instanceof Error ? err.message : 'Gagal memindahkan bot ke demo server.')
+        );
+      } else {
+        void demoCommand((token) => deleteDemoBot(token, botId)).catch(() => undefined);
+        void saveActiveBotToCloud({
+          ...existingBot,
+          executionMode: nextMode,
+          ...(targetAcc ? { brokerAccountId: targetAcc.id } : {}),
+        });
+      }
+    }
     handleSelectExecutionMode(nextMode, targetAcc?.id);
     showToast(
       nextMode === 'exness_bridge' && targetAcc
@@ -2549,7 +2673,13 @@ export default function App() {
     const remaining = activeBots.filter((b) => b.id !== botId);
     setActiveBots(remaining);
     if (user) {
-      void deleteActiveBotFromCloud(botId);
+      if (target && target.executionMode !== 'exness_bridge') {
+        void demoCommand((token) => deleteDemoBot(token, botId)).catch((err) =>
+          showToast(err instanceof Error ? err.message : 'Gagal menghentikan bot demo di server.')
+        );
+      } else {
+        void deleteActiveBotFromCloud(botId);
+      }
     }
     if (expandedBotId === botId) setExpandedBotId(null);
     if (target?.executionMode === 'exness_bridge') {
@@ -2587,14 +2717,21 @@ export default function App() {
       ...nextCfg,
       name: resolveDisplayBotName(nextCfg),
     };
+    const targetBot = activeBots.find((b) => b.id === botId);
     setActiveBots((prev) =>
-      prev.map((b) => {
-        if (b.id !== botId) return b;
-        const updated = { ...b, config: normalizedCfg };
-        if (user) void saveActiveBotToCloud(updated);
-        return updated;
-      })
+      prev.map((b) => (b.id === botId ? { ...b, config: normalizedCfg } : b))
     );
+    if (user && targetBot) {
+      if (targetBot.executionMode !== 'exness_bridge') {
+        void demoCommand((token) =>
+          updateDemoBotConfig(token, botId, normalizedCfg, timeframe)
+        ).catch((err) =>
+          showToast(err instanceof Error ? err.message : 'Gagal mengubah bot demo di server.')
+        );
+      } else {
+        void saveActiveBotToCloud({ ...targetBot, config: normalizedCfg });
+      }
+    }
     setConfig(normalizedCfg);
   };
 
@@ -2611,41 +2748,18 @@ export default function App() {
         );
         return;
       }
-      const q = quotes[demoTarget.symbol];
-      const mark = q ? (demoTarget.side === 'BUY' ? q.bid : q.ask) : demoTarget.currentPrice;
-      const pnl = calculatePositionPnl(
-        demoTarget.symbol,
-        demoTarget.side,
-        demoTarget.lot,
-        demoTarget.entryPrice,
-        mark,
-        getQuoteToUsdRate(demoTarget.symbol)
-      );
-
-      const closedItem: ClosedTrade = {
-        id: `${demoTarget.id}-manual-${crypto.randomUUID().slice(0, 6)}`,
-        symbol: demoTarget.symbol,
-        side: demoTarget.side,
-        lot: demoTarget.lot,
-        entryPrice: demoTarget.entryPrice,
-        exitPrice: mark,
-        pnl,
-        gridLevel: demoTarget.gridLevel,
-        openedAt: demoTarget.openedAt,
-        closedAt: Date.now(),
-        reason: 'SMART_CLOSE',
-        botId: demoTarget.botId,
-        mode: 'demo',
-      };
-      const nextBalance = Number((demoBalance + pnl).toFixed(2));
-      setOpenPositions((prev) => prev.filter((p) => p.id !== posId));
-      setClosedTrades((c) => [closedItem, ...c]);
-      setDemoBalance(nextBalance);
-      notifyClosedOrders([closedItem]);
-      if (user) {
-        void deleteOpenPositionFromCloud(posId);
-        void saveClosedTradeToCloud(closedItem);
-        syncUserProfile({ demoBalance: nextBalance });
+      try {
+        // Server closes at its live quote and returns the new demo state;
+        // applyDemoServerState notifies the closed order.
+        await demoCommand((token) => closeDemoPosition(token, posId));
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : language === 'id'
+              ? 'Gagal menutup posisi demo di server.'
+              : 'Failed to close demo position on server.'
+        );
       }
       return;
     }
@@ -2720,57 +2834,19 @@ export default function App() {
     setShowBotCreator(false);
     if (user) {
       for (const b of botsToDelete) {
-        void deleteActiveBotFromCloud(b.id);
+        if (b.executionMode === 'exness_bridge') void deleteActiveBotFromCloud(b.id);
       }
     }
     const killNow = Date.now();
-    const demoClosable = demoToClose.filter((pos) => getMarketSessionStatus(pos.symbol, killNow).isOpen);
-    const demoHeldClosed = demoToClose.filter((pos) => !getMarketSessionStatus(pos.symbol, killNow).isOpen);
-    if (demoClosable.length > 0) {
-      let totalPnl = 0;
-      const closed: ClosedTrade[] = demoClosable.map((pos) => {
-        const q = quotes[pos.symbol];
-        const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
-        const pnl = calculatePositionPnl(
-          pos.symbol,
-          pos.side,
-          pos.lot,
-          pos.entryPrice,
-          mark,
-          getQuoteToUsdRate(pos.symbol)
-        );
-        totalPnl += pnl;
-        return {
-          id: `${pos.id}-kill-${crypto.randomUUID().slice(0, 6)}`,
-          symbol: pos.symbol,
-          side: pos.side,
-          lot: pos.lot,
-          entryPrice: pos.entryPrice,
-          exitPrice: mark,
-          pnl,
-          gridLevel: pos.gridLevel,
-          openedAt: pos.openedAt,
-          closedAt: killNow,
-          reason: 'KILL_SWITCH',
-          botId: pos.botId,
-          mode: 'demo',
-        };
-      });
-      const nextBalance = Number((demoBalance + totalPnl).toFixed(2));
-      setOpenPositions(demoHeldClosed);
-      setClosedTrades((c) => [...closed, ...c]);
-      setDemoBalance(nextBalance);
-      notifyClosedOrders(closed);
-      if (user) {
-        for (const pos of demoClosable) {
-          void deleteOpenPositionFromCloud(pos.id);
-        }
-        for (const tr of closed) {
-          void saveClosedTradeToCloud(tr);
-        }
-        syncUserProfile({ demoBalance: nextBalance });
-      }
-    }
+    const demoHeldClosed = demoToClose.filter(
+      (pos) => !getMarketSessionStatus(pos.symbol, killNow).isOpen
+    );
+    // Server stops all demo bots and closes closable demo positions.
+    void demoCommand((token) => demoKillSwitch(token)).catch((err) =>
+      showToast(
+        err instanceof Error ? err.message : 'Kill-switch demo gagal di server.'
+      )
+    );
     const brokerClosable = brokerToClose.filter((pos) => getMarketSessionStatus(pos.symbol, killNow).isOpen);
     const brokerHeldClosedCount = brokerToClose.length - brokerClosable.length;
     if (brokerClosable.length > 0) {
@@ -3988,14 +4064,20 @@ export default function App() {
 
     setBrokerAccounts(remainingAccounts);
     setActiveBrokerId(nextActive);
+    const convertedBots = activeBots
+      .filter((b) => b.brokerAccountId === accountId)
+      .map((b) => ({ ...b, executionMode: 'demo' as const, brokerAccountId: undefined }));
     setActiveBots((prev) =>
       prev.map((b) => {
         if (b.brokerAccountId !== accountId) return b;
-        const updated: ActiveBot = { ...b, executionMode: 'demo', brokerAccountId: undefined };
-        if (user) void saveActiveBotToCloud(updated);
-        return updated;
+        return { ...b, executionMode: 'demo' as const, brokerAccountId: undefined };
       })
     );
+    if (user) {
+      for (const bot of convertedBots) {
+        void demoCommand((token) => upsertDemoBot(token, bot, timeframe)).catch(() => undefined);
+      }
+    }
 
     if (user) {
       saveNonSecretBrokerAccountsCache(user.uid, remainingAccounts, nextActive);
@@ -4446,15 +4528,13 @@ export default function App() {
               demoEquity={Number((demoBalance + demoFloatingPnl).toFixed(2))}
               floatingPnl={demoFloatingPnl}
               onResetDemoBalance={() => {
-                if (user) {
-                  for (const pos of openPositions) {
-                    void deleteOpenPositionFromCloud(pos.id);
-                  }
-                  syncUserProfile({ demoBalance: 10000 });
-                }
-                setOpenPositions([]);
-                setDemoBalance(10000);
-                showToast('Demo balance reset to $10,000');
+                void demoCommand((token) => resetDemoBalance(token, 10000))
+                  .then(() => showToast('Demo balance reset to $10,000'))
+                  .catch((err) =>
+                    showToast(
+                      err instanceof Error ? err.message : 'Gagal reset saldo demo di server.'
+                    )
+                  );
               }}
               brokerProfile={brokerProfile}
               brokerAccounts={brokerAccounts}

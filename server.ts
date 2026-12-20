@@ -16,6 +16,7 @@ import {
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import webpush from 'web-push';
+import { DemoEngine } from './server/demoEngine.ts';
 
 dotenv.config();
 
@@ -835,6 +836,7 @@ async function sendPushToUser(
     })
   );
   if (subs.size === 0) pushSubscriptionsByUid.delete(uid);
+  demoEngine.savePushSubscriptions(pushSubscriptionsByUid);
 }
 
 interface WatchedPosition {
@@ -982,6 +984,7 @@ app.post('/api/push/subscribe', async (req, res) => {
     pushSubscriptionsByUid.set(caller.uid, subs);
   }
   subs.set(endpoint, { endpoint, keys: { p256dh, auth } });
+  demoEngine.savePushSubscriptions(pushSubscriptionsByUid);
   return res.json({ ok: true, configured: Boolean(getVapidConfig()) });
 });
 
@@ -995,6 +998,7 @@ app.post('/api/push/unsubscribe', async (req, res) => {
   if (subs && endpoint) {
     subs.delete(endpoint);
     if (subs.size === 0) pushSubscriptionsByUid.delete(caller.uid);
+    demoEngine.savePushSubscriptions(pushSubscriptionsByUid);
   }
   return res.json({ ok: true });
 });
@@ -1810,23 +1814,23 @@ async function fetchYahooQuotesBatch(symbols: string[]): Promise<Record<string, 
   return out;
 }
 
-// Endpoint: Historical / Live Candles
-app.get('/api/market/candles', async (req, res) => {
-  const rawSym = String(req.query.symbol || 'XAUUSD').toUpperCase();
-  const symbol = (rawSym.includes(':') ? rawSym.split(':').pop() || rawSym : rawSym).replace(/[^A-Z0-9]/g, '') || 'XAUUSD';
-  const timeframe = String(req.query.timeframe || 'M15').toUpperCase();
-  const limit = Math.min(Math.max(Number(req.query.limit || 220), 50), 500);
+// Shared candle builder: used by the HTTP endpoint and the server demo engine.
+async function buildServerCandles(
+  symbol: string,
+  timeframe: string,
+  limit: number
+): Promise<{ source: string; candles: ServerCandle[] }> {
   const meta = getServerSymbolMeta(symbol);
 
   if (meta.isCrypto) {
     const live = await fetchBinanceKlines(symbol, timeframe, limit);
     if (live) {
-      return res.json({ symbol, timeframe, source: 'binance_live', candles: live });
+      return { source: 'binance_live', candles: live };
     }
   } else {
     const live = await fetchYahooCandles(symbol, timeframe, limit);
     if (live && live.length > 0) {
-      return res.json({ symbol, timeframe, source: 'yahoo_live', candles: live });
+      return { source: 'yahoo_live', candles: live };
     }
   }
 
@@ -1837,33 +1841,64 @@ app.get('/api/market/candles', async (req, res) => {
   }
 
   const candles = generateDeterministicCandles(symbol, timeframe, limit, anchor);
-  res.json({
-    symbol,
-    timeframe,
-    source: anchor ? 'fx_live' : 'precision_sim',
-    candles,
-  });
+  return { source: anchor ? 'fx_live' : 'precision_sim', candles };
+}
+
+// Endpoint: Historical / Live Candles
+app.get('/api/market/candles', async (req, res) => {
+  const rawSym = String(req.query.symbol || 'XAUUSD').toUpperCase();
+  const symbol = (rawSym.includes(':') ? rawSym.split(':').pop() || rawSym : rawSym).replace(/[^A-Z0-9]/g, '') || 'XAUUSD';
+  const timeframe = String(req.query.timeframe || 'M15').toUpperCase();
+  const limit = Math.min(Math.max(Number(req.query.limit || 220), 50), 500);
+  const { source, candles } = await buildServerCandles(symbol, timeframe, limit);
+  res.json({ symbol, timeframe, source, candles });
 });
 
 // Persistent in-memory last-known real live quotes so transient API timeouts never snap back to stale base prices
 const lastKnownBinanceQuotes: Record<string, { bid: number; ask: number; ts: number }> = {};
 const lastKnownYahooQuotes: Record<string, YahooQuoteEntry & { ts: number }> = {};
 
-// Endpoint: Live Bid/Ask Quotes for all catalog + optional extra custom symbols
-app.get('/api/market/quotes', async (req, res) => {
-  const now = Date.now();
-  const extraRaw = String(req.query.symbols || '').trim();
-  const extraSyms = extraRaw
-    ? extraRaw
-        .split(',')
-        .map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
-        .filter((s) => s.length >= 3 && s.length <= 16 && !SYMBOL_BASE[s])
-        .slice(0, 10)
-    : [];
+type ServerQuote = {
+  symbol: string;
+  bid: number;
+  ask: number;
+  mid: number;
+  spreadPoints: number;
+  change24hPct: number;
+  timestamp: number;
+  source: 'binance_live' | 'yahoo_live' | 'fx_live' | 'precision_sim';
+  marketOpen: boolean;
+  marketStatus: ServerMarketReason;
+  nextOpenAtMs: number | null;
+};
 
-  const allSymbols = [...Object.keys(SYMBOL_BASE), ...extraSyms];
+// Shared quote builder: used by the HTTP endpoint (full catalog + extras) and
+// the server demo engine (only the symbols its bots/positions need, so the
+// 3s engine tick does not fan out to every Yahoo symbol).
+async function buildServerQuotes(
+  requestedSymbols?: string[]
+): Promise<{ quotes: ServerQuote[]; serverTime: number }> {
+  const now = Date.now();
+  const extraSyms = requestedSymbols
+    ? Array.from(
+        new Set(
+          requestedSymbols
+            .map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
+            .filter((s) => s.length >= 3 && s.length <= 16 && !SYMBOL_BASE[s])
+        )
+      ).slice(0, 20)
+    : [];
+  const allSymbols = requestedSymbols
+    ? Array.from(
+        new Set(
+          requestedSymbols
+            .map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
+            .filter((s) => s.length >= 3 && s.length <= 16)
+        )
+      )
+    : [...Object.keys(SYMBOL_BASE)];
   const knownCryptoSymbols = Object.entries(SYMBOL_BASE)
-    .filter(([, m]) => m.isCrypto)
+    .filter(([sym, m]) => m.isCrypto && allSymbols.includes(sym))
     .map(([sym]) => sym);
   const nonCryptoSymbols = allSymbols.filter((s) => !getServerSymbolMeta(s).isCrypto);
 
@@ -1927,7 +1962,7 @@ app.get('/api/market/quotes', async (req, res) => {
     );
   }
 
-  const quotes = allSymbols.map((sym) => {
+  const quotes: ServerQuote[] = allSymbols.map((sym) => {
     const meta = getServerSymbolMeta(sym);
     const marketStatus = getServerMarketSessionStatus(sym, now);
     const secTick = Math.floor(now / 1000);
@@ -2017,7 +2052,24 @@ app.get('/api/market/quotes', async (req, res) => {
     };
   });
 
-  res.json({ quotes, serverTime: now });
+  return { quotes, serverTime: now };
+}
+
+// Endpoint: Live Bid/Ask Quotes for all catalog + optional extra custom symbols
+app.get('/api/market/quotes', async (req, res) => {
+  const extraRaw = String(req.query.symbols || '').trim();
+  const extraSyms = extraRaw
+    ? extraRaw
+        .split(',')
+        .map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
+        .filter((s) => s.length >= 3 && s.length <= 16 && !SYMBOL_BASE[s])
+        .slice(0, 10)
+    : [];
+  const { quotes, serverTime } = await buildServerQuotes([
+    ...Object.keys(SYMBOL_BASE),
+    ...extraSyms,
+  ]);
+  res.json({ quotes, serverTime });
 });
 
 interface ServerCalendarEvent {
@@ -2211,9 +2263,8 @@ async function fetchLiveEconomicCalendar(): Promise<ServerCalendarEvent[]> {
   return calendarFetchInFlight;
 }
 
-// Endpoint: Live Upcoming Economic News Calendar & Real NY Rollover No-Trading Windows
-app.get('/api/news/calendar', async (_req, res) => {
-  const now = Date.now();
+// Shared news builder: used by the HTTP endpoint and the server demo engine.
+async function buildServerNewsEvents(now: number): Promise<ServerCalendarEvent[]> {
   const minWindow = now - 60 * 60_000;
   const maxWindow = now + 72 * 60 * 60_000;
 
@@ -2231,14 +2282,180 @@ app.get('/api/news/calendar', async (_req, res) => {
     }
   }
 
-  const events = Array.from(dedupedMap.values()).sort((a, b) => a.timestamp - b.timestamp);
+  return Array.from(dedupedMap.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
 
+// Endpoint: Live Upcoming Economic News Calendar & Real NY Rollover No-Trading Windows
+app.get('/api/news/calendar', async (_req, res) => {
+  const now = Date.now();
+  const events = await buildServerNewsEvents(now);
   res.json({
     events,
     serverTime: now,
     source: liveCalendarCache.events.length > 0 ? 'faireconomy_live' : 'market_schedule',
     lastSyncedAt: liveCalendarCache.fetchedAt || now,
   });
+});
+
+// ---------------------------------------------------------------------------
+// Server-side DEMO engine: demo bots run here 24/7 (see server/demoEngine.ts)
+// instead of in the browser, so orders open/close and Web Push fires while
+// the app is closed. State persists in a JSON file on the Railway Volume
+// (RAILWAY_VOLUME_MOUNT_PATH) or DEMO_ENGINE_DATA_DIR; without a volume it
+// falls back to ./data on ephemeral disk (lost on redeploy — attach a
+// Volume and keep exactly 1 replica).
+// ---------------------------------------------------------------------------
+
+const demoDataDir =
+  (process.env.DEMO_ENGINE_DATA_DIR || '').trim() ||
+  (process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim() ||
+  path.join(__dirname, 'data');
+const demoPersistent = Boolean(
+  (process.env.DEMO_ENGINE_DATA_DIR || '').trim() ||
+    (process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim()
+);
+
+const demoEngine = new DemoEngine({
+  dataDir: demoDataDir,
+  persistent: demoPersistent,
+  tickMs: 3000,
+  getQuotes: async (symbols) => (await buildServerQuotes(symbols)).quotes,
+  getCandles: async (symbol, timeframe, limit) =>
+    (await buildServerCandles(symbol, timeframe, limit)).candles,
+  getNewsEvents: async () => buildServerNewsEvents(Date.now()),
+  sendPush: (uid, payload) => sendPushToUser(uid, payload),
+});
+demoEngine.start();
+
+// Restore push subscriptions persisted with the demo state so order-close
+// pushes work after a server restart even before the app is reopened.
+for (const [uid, subs] of Object.entries(demoEngine.loadPushSubscriptions())) {
+  if (!Array.isArray(subs) || subs.length === 0) continue;
+  const map = new Map<string, PushSubscriptionRecord>();
+  for (const sub of subs) {
+    if (sub?.endpoint && sub?.keys?.p256dh && sub?.keys?.auth) map.set(sub.endpoint, sub);
+  }
+  if (map.size > 0) pushSubscriptionsByUid.set(uid, map);
+}
+
+function demoStateResponse(uid: string) {
+  const state = demoEngine.getState(uid);
+  return {
+    ok: true,
+    exists: Boolean(state),
+    state,
+    persistent: demoEngine.persistent,
+    leader: demoEngine.isLeader(),
+    serverTime: Date.now(),
+  };
+}
+
+async function requireDemoCaller(
+  req: express.Request,
+  res: express.Response,
+  mutation: boolean
+): Promise<VerifiedFirebaseUser | null> {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+    return null;
+  }
+  if (mutation && !demoEngine.isLeader()) {
+    res.status(503).json({
+      ok: false,
+      error: 'Engine demo sedang berjalan di instance server lain. Coba lagi sebentar.',
+    });
+    return null;
+  }
+  return caller;
+}
+
+app.get('/api/demo/state', async (req, res) => {
+  const caller = await requireDemoCaller(req, res, false);
+  if (!caller) return;
+  return res.json(demoStateResponse(caller.uid));
+});
+
+// One-time migration of legacy client-side demo state; no-op if the server
+// already has state for this user.
+app.post('/api/demo/migrate', async (req, res) => {
+  const caller = await requireDemoCaller(req, res, true);
+  if (!caller) return;
+  try {
+    const { migrated } = demoEngine.migrate(caller.uid, (req.body || {}) as Record<string, unknown>);
+    return res.json({ ...demoStateResponse(caller.uid), migrated });
+  } catch (err) {
+    return res
+      .status(400)
+      .json({ ok: false, error: err instanceof Error ? err.message : 'Migrasi demo gagal.' });
+  }
+});
+
+app.post('/api/demo/bots', async (req, res) => {
+  const caller = await requireDemoCaller(req, res, true);
+  if (!caller) return;
+  try {
+    demoEngine.upsertBot(caller.uid, req.body?.bot, req.body?.timeframe);
+    return res.json(demoStateResponse(caller.uid));
+  } catch (err) {
+    return res
+      .status(400)
+      .json({ ok: false, error: err instanceof Error ? err.message : 'Gagal menyimpan bot demo.' });
+  }
+});
+
+app.put('/api/demo/bots/:botId', async (req, res) => {
+  const caller = await requireDemoCaller(req, res, true);
+  if (!caller) return;
+  try {
+    demoEngine.updateBotConfig(caller.uid, String(req.params.botId), req.body?.config, req.body?.timeframe);
+    return res.json(demoStateResponse(caller.uid));
+  } catch (err) {
+    return res
+      .status(400)
+      .json({ ok: false, error: err instanceof Error ? err.message : 'Gagal mengubah bot demo.' });
+  }
+});
+
+app.delete('/api/demo/bots/:botId', async (req, res) => {
+  const caller = await requireDemoCaller(req, res, true);
+  if (!caller) return;
+  demoEngine.removeBot(caller.uid, String(req.params.botId));
+  return res.json(demoStateResponse(caller.uid));
+});
+
+app.put('/api/demo/global-target', async (req, res) => {
+  const caller = await requireDemoCaller(req, res, true);
+  if (!caller) return;
+  demoEngine.setGlobalDailyTarget(caller.uid, req.body?.target);
+  return res.json(demoStateResponse(caller.uid));
+});
+
+app.post('/api/demo/positions/:positionId/close', async (req, res) => {
+  const caller = await requireDemoCaller(req, res, true);
+  if (!caller) return;
+  try {
+    const { trade } = await demoEngine.closePosition(caller.uid, String(req.params.positionId));
+    return res.json({ ...demoStateResponse(caller.uid), trade });
+  } catch (err) {
+    return res
+      .status(400)
+      .json({ ok: false, error: err instanceof Error ? err.message : 'Gagal menutup posisi demo.' });
+  }
+});
+
+app.post('/api/demo/kill-switch', async (req, res) => {
+  const caller = await requireDemoCaller(req, res, true);
+  if (!caller) return;
+  const { closed, heldClosedMarket } = await demoEngine.killSwitch(caller.uid);
+  return res.json({ ...demoStateResponse(caller.uid), closed, heldClosedMarket });
+});
+
+app.post('/api/demo/reset-balance', async (req, res) => {
+  const caller = await requireDemoCaller(req, res, true);
+  if (!caller) return;
+  demoEngine.resetBalance(caller.uid, req.body?.balance ?? 10000);
+  return res.json(demoStateResponse(caller.uid));
 });
 
 // Endpoint: Gemini AI Real-Time Market & Grid Strategy Analysis

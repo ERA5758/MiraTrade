@@ -1,4 +1,4 @@
-import type { Candle, CustomIndicatorRule, IndicatorKind } from '../types/trading';
+import type { Candle, CustomIndicatorRule, IndicatorKind } from '../types/trading.ts';
 
 export interface TechnicalSnapshot {
   rsi: number;

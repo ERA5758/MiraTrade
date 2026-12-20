@@ -7,9 +7,9 @@ import {
   type OpenPosition,
   type ProtectionStatus,
   type StrategyMode,
-} from '../types/trading';
-import { getMarketSessionStatus } from '../utils/marketHours';
-import { computeTechnicalSnapshot, formatCustomRuleSummary } from './indicators';
+} from '../types/trading.ts';
+import { getMarketSessionStatus } from '../utils/marketHours.ts';
+import { computeTechnicalSnapshot, formatCustomRuleSummary } from './indicators.ts';
 
 const AUTO_GRID_NAME_RE =
   /^[A-Z0-9]+ (?:Precision|Conservative|Optimal|Aggressive) (?:Reversal|Trend|Neutral) Grid$/i;
