@@ -1249,7 +1249,7 @@ export class DemoEngine {
       const entrySignal = analysis.signal || touchedLevel?.side || null;
       if (!entrySignal) return false;
       const entry = entrySignal === 'BUY' ? symAsk : symBid;
-      const opened = openDemoPosition(entrySignal, botCfg.baseVolumeLot, entry, 1);
+      const opened = openDemoPosition(entrySignal, botCfg.orderPerLevelLot, entry, 1);
       if (opened) {
         if (!runtime.cycleAnchor) runtime.cycleAnchor = entry;
         runtime.hadOpenPos = true;

@@ -948,7 +948,10 @@ export function computeProjectedGridLevels(
   const levels: GridLevelOrder[] = [];
 
   for (let lvl = 1; lvl <= config.gridLevels; lvl++) {
-    const lot = lvl === 1 ? config.baseVolumeLot : config.orderPerLevelLot;
+    // Semua tingkat memakai lot per tingkat dari formulir, termasuk
+    // tingkat 1/order pertama. Lot dasar lama (preset 0.02) dulu
+    // membuka order awal L0 di luar konfigurasi bot uji lot 0.01.
+    const lot = config.orderPerLevelLot;
     // Jarak TP/SL per tingkat diskalakan lot tingkat itu supaya nilai $
     // per order sama dengan formulir (lot referensi = lot per tingkat).
     const { tpDistancePrice: tpDistance, slDistancePrice: slDistance } =

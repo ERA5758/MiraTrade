@@ -854,6 +854,11 @@ export default function App() {
         timeframe: resolveBotTimeframe(bot.config),
       };
       const prev = botRegistryRef.current[bot.id];
+      // Config tanpa timeframe (salinan cloud lama) terbaca default
+      // M15; jangan timpa TF asli registry (bot M1 tampil M15).
+      if (!bot.config.timeframe && prev?.timeframe) {
+        entry.timeframe = prev.timeframe;
+      }
       if (
         !prev ||
         prev.name !== entry.name ||
@@ -2967,7 +2972,7 @@ export default function App() {
           botCfg,
           entrySignal,
           entry,
-          botCfg.baseVolumeLot
+          botCfg.orderPerLevelLot
         );
         const entryReason = `${botCfg.symbol} ${entrySignal} (${analysis.score}%) — ${
           language === 'id' ? analysis.reasonId : analysis.reasonEn
@@ -2977,7 +2982,7 @@ export default function App() {
           void submitBrokerOrder(bot, targetAccount, {
             symbol: botCfg.symbol,
             side: entrySignal,
-            lot: botCfg.baseVolumeLot,
+            lot: botCfg.orderPerLevelLot,
             price: entry,
             takeProfit,
             stopLoss,
@@ -4789,6 +4794,7 @@ export default function App() {
                 openPrice: number;
                 takeProfit: number;
                 stopLoss: number;
+                comment?: string;
               }>;
               positions?: Array<{
                 positionId: string;
@@ -4801,6 +4807,7 @@ export default function App() {
                 stopLoss: number;
                 unrealizedPnl: number;
                 openedAt: number;
+                comment?: string;
               }>;
               error?: string;
             }>(res);
@@ -4808,6 +4815,21 @@ export default function App() {
           })
         );
 
+        // Atribusi dari komentar order broker "MiraTrade-BOT-673":
+        // seri di komentar menunjuk bot pemilik walau peta lokal hilang
+        // (muat ulang/perangkat lain), supaya label seri+nama tampil.
+        const botIdFromBrokerComment = (comment?: string): string | undefined => {
+          const m = String(comment || '').match(/BOT-\d{3,4}/i);
+          if (!m) return undefined;
+          const serial = m[0].toUpperCase();
+          for (const [botId, entry] of Object.entries(botRegistryRef.current)) {
+            if (entry.serial === serial) return botId;
+          }
+          const bot = runningBots.find(
+            (b) => botSerialLabel(b.id, b.serial) === serial
+          );
+          return bot?.id;
+        };
         const updatesByAccId = new Map<
           string,
           { balance: number; equity: number; margin: number; freeMargin: number; marginLevel: number }
@@ -4845,7 +4867,8 @@ export default function App() {
                   brokerPosBotMapRef.current[p.positionId] ||
                   '';
                 // Nilai peta "botId|gridLevel" (format lama: botId saja).
-                let matchedBotId = ownerRaw.split('|')[0] || undefined;
+                let matchedBotId =
+                  ownerRaw.split('|')[0] || botIdFromBrokerComment(p.comment);
                 let matchedGridLevel = Number(ownerRaw.split('|')[1]) || 0;
                 if (!matchedBotId) {
                   const nowMs = Date.now();
@@ -4915,13 +4938,17 @@ export default function App() {
                 mode: 'exness_bridge' as const,
                 brokerAccountId: acc.id,
                 accountLogin: acc.accountLogin,
-                botId: (
-                  brokerPosBotMapRef.current[`${acc.id}:${tr.brokerPositionId}`] ||
-                  (tr.brokerPositionId
-                    ? brokerPosBotMapRef.current[tr.brokerPositionId]
-                    : undefined) ||
-                  ''
-                ).split('|')[0] || undefined,
+                botId:
+                  (
+                    brokerPosBotMapRef.current[`${acc.id}:${tr.brokerPositionId}`] ||
+                    (tr.brokerPositionId
+                      ? brokerPosBotMapRef.current[tr.brokerPositionId]
+                      : undefined) ||
+                    ''
+                  ).split('|')[0] ||
+                  botIdFromBrokerComment(
+                    (tr as { comment?: string }).comment
+                  ),
               }))
             );
           }
@@ -4959,7 +4986,7 @@ export default function App() {
                         ] ||
                         brokerPosBotMapRef.current[o.orderId] ||
                         ''
-                      ).split('|')[0] || undefined,
+                      ).split('|')[0] || botIdFromBrokerComment(o.comment),
                   }))
               : []
           );
@@ -5889,12 +5916,22 @@ export default function App() {
           <div className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-2xl">
             <div className="space-y-1.5">
               <h2 id="real-switch-title" className="font-display font-bold text-base text-rose-600 dark:text-rose-400">
-                {language === 'id' ? 'Pindah ke Mode Real — UANG ASLI' : 'Switch to Real Mode — REAL MONEY'}
+                {brokerConnected && brokerProfile.accountType === 'TRIAL'
+                  ? language === 'id'
+                    ? 'Pindah ke Akun Trial — UANG VIRTUAL'
+                    : 'Switch to Trial Account — VIRTUAL MONEY'
+                  : language === 'id'
+                    ? 'Pindah ke Mode Real — UANG ASLI'
+                    : 'Switch to Real Mode — REAL MONEY'}
               </h2>
               <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                {language === 'id'
-                  ? 'Di mode Real, saldo, bot, posisi, dan jurnal yang tampil adalah akun Exness Anda dengan uang asli. Order yang dibuat bisa menghasilkan untung atau rugi sungguhan, termasuk kehilangan sebagian atau seluruh deposit. Hasil demo bukan jaminan hasil real.'
-                  : 'In Real mode, the balance, bots, positions, and journal shown are your Exness account with real money. Orders can make or lose real money, including part or all of your deposit. Demo results do not guarantee real results.'}
+                {brokerConnected && brokerProfile.accountType === 'TRIAL'
+                  ? language === 'id'
+                    ? 'Akun Exness yang terhubung adalah akun Trial dengan uang virtual, bukan uang asli. Saldo, bot, posisi, dan jurnal yang tampil adalah akun Trial itu. Hasil Trial bukan jaminan hasil real.'
+                    : 'The connected Exness account is a Trial account with virtual money, not real money. The balance, bots, positions, and journal shown are that Trial account. Trial results do not guarantee real results.'
+                  : language === 'id'
+                    ? 'Di mode Real, saldo, bot, posisi, dan jurnal yang tampil adalah akun Exness Anda dengan uang asli. Order yang dibuat bisa menghasilkan untung atau rugi sungguhan, termasuk kehilangan sebagian atau seluruh deposit. Hasil demo bukan jaminan hasil real.'
+                    : 'In Real mode, the balance, bots, positions, and journal shown are your Exness account with real money. Orders can make or lose real money, including part or all of your deposit. Demo results do not guarantee real results.'}
               </p>
               {!brokerConnected && (
                 <p className="text-xs leading-relaxed font-medium text-amber-700 dark:text-amber-300">
@@ -5925,7 +5962,13 @@ export default function App() {
                 }}
                 className="py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
               >
-                {language === 'id' ? 'Ya, Pindah ke Real' : 'Yes, Switch to Real'}
+                {brokerConnected && brokerProfile.accountType === 'TRIAL'
+                  ? language === 'id'
+                    ? 'Ya, Pindah ke Trial'
+                    : 'Yes, Switch to Trial'
+                  : language === 'id'
+                    ? 'Ya, Pindah ke Real'
+                    : 'Yes, Switch to Real'}
               </button>
             </div>
           </div>

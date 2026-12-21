@@ -22,6 +22,7 @@ export interface BrokerDeal {
   positionId?: string;
   orderId?: string;
   reason?: string;
+  comment?: string;
 }
 
 export interface BrokerClosedTrade {
@@ -38,6 +39,7 @@ export interface BrokerClosedTrade {
   closedAt: number;
   reason: 'TP_HIT' | 'STOP_LOSS' | 'MANUAL_CLOSE' | 'UNKNOWN';
   source: 'broker';
+  comment?: string;
 }
 
 function dealTime(deal: BrokerDeal): number {
@@ -124,6 +126,7 @@ export function buildBrokerJournal(
       openedAt: firstIn ? dealTime(firstIn) : dealTime(outDeals[0]),
       closedAt: Math.max(...outDeals.map(dealTime)),
       reason: mapReason(outDeals[outDeals.length - 1].reason),
+      comment: sorted.map((d) => d.comment || '').find((c) => /BOT-\d{3,4}/i.test(c)) || '',
       source: 'broker',
     });
   }

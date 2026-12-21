@@ -421,11 +421,12 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
       }
       if (!untouched) return;
       setTfNote(null);
+      // TP/SL adalah isian mata uang pengguna di formulir: hitung
+      // ulang ATR hanya mengubah jarak grid, tidak menimpa TP/SL
+      // manual (dulu TP $1 bisa berubah jadi jarak ATR ratusan poin).
       onChange({
         ...current,
         gridStepPoints: fitted.gridStepPoints,
-        takeProfitPoints: fitted.takeProfitPoints,
-        stopLossPoints: current.stopLossPoints > 0 ? fitted.stopLossPoints : 0,
         maxSpreadPoints: fitted.maxSpreadPoints,
       });
     } catch {
@@ -451,6 +452,13 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
       [key]: value,
       strategyMode: key === 'strategyMode' ? (value as StrategyMode) : 'CUSTOM',
     };
+    // GRID: satu lot untuk semua order termasuk order pertama.
+    // Field lot dasar dan lot per tingkat selalu sama supaya tidak
+    // ada lot preset lama yang membuka order di luar formulir.
+    if (nextCfg.botType === 'GRID' && (key === 'baseVolumeLot' || key === 'orderPerLevelLot')) {
+      nextCfg.baseVolumeLot = value as number;
+      nextCfg.orderPerLevelLot = value as number;
+    }
     if (
       (key === 'direction' || key === 'strategyMode' || key === 'symbol') &&
       isStaleOrAutoBotName(config.name, config)
@@ -550,8 +558,6 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
       onChange({
         ...config,
         gridStepPoints: botAtrPoints.gridStepPoints,
-        takeProfitPoints: botAtrPoints.takeProfitPoints,
-        stopLossPoints: config.stopLossPoints > 0 ? botAtrPoints.stopLossPoints : 0,
         maxSpreadPoints: botAtrPoints.maxSpreadPoints,
       });
       return;
@@ -588,9 +594,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   // menyatakan ~$6 padahal eksposur SL nyata ~$32,60).
   const gridLevelLots =
     config.botType === 'GRID'
-      ? Array.from({ length: config.gridLevels }, (_, i) =>
-          i === 0 ? config.baseVolumeLot : config.orderPerLevelLot
-        )
+      ? Array.from({ length: config.gridLevels }, () => config.orderPerLevelLot)
       : [];
   const maxTotalLot =
     config.botType === 'GRID'
@@ -2673,7 +2677,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                   // Grid dua sisi: order maksimum 2 x tingkat.
                   const orders = bot.config.botType === 'GRID' ? 2 * bot.config.gridLevels : bot.config.customRule?.maxPositions ?? 1;
                   const levelLots = bot.config.botType === 'GRID'
-                    ? Array.from({ length: bot.config.gridLevels }, (_, i) => (i === 0 ? bot.config.baseVolumeLot : bot.config.orderPerLevelLot))
+                    ? Array.from({ length: bot.config.gridLevels }, () => bot.config.orderPerLevelLot)
                     : [perOrderLot];
                   const maxLot = bot.config.botType === 'GRID'
                     ? 2 * levelLots.reduce((sum, lot) => sum + lot, 0)
@@ -2726,7 +2730,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
                   {bot.config.botType === 'CUSTOM'
                     ? `${bot.config.baseVolumeLot.toFixed(2)} lot (max ${bot.config.customRule?.maxPositions ?? 1})`
-                    : `${bot.config.baseVolumeLot.toFixed(2)} lot (${bot.config.gridLevels} ${t(language, 'levelsUnit')})`}
+                    : `${bot.config.orderPerLevelLot.toFixed(2)} lot (${bot.config.gridLevels} ${t(language, 'levelsUnit')})`}
                 </span>
               </div>
               <div className="py-2 flex items-center justify-between gap-2">
