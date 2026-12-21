@@ -227,6 +227,10 @@ export interface OpenPosition {
   brokerPositionId?: string;
   brokerAccountId?: string;
   accountLogin?: string;
+  /** Identitas posisi broker (positionId MT5) untuk jurnal real. */
+  brokerPositionId?: string;
+  /** 'broker' = dari history deals MT5; jurnal real hanya dari sumber ini. */
+  source?: 'broker' | 'client' | 'demo';
 }
 
 export interface ClosedTrade {

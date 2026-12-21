@@ -19,6 +19,7 @@ import webpush from 'web-push';
 import { DemoEngine } from './server/demoEngine.ts';
 import { rateLimit } from './server/rateLimit.ts';
 import { authProxy } from './server/authProxy.ts';
+import { buildBrokerJournal, type BrokerDeal } from './server/brokerJournal.ts';
 
 dotenv.config();
 
@@ -4317,6 +4318,46 @@ app.get('/api/exness/snapshot', async (req, res) => {
           7000
         ).catch(() => ({ ok: false, status: 500, data: null })),
       ]);
+      // Jurnal hasil real dari history deals broker (riwayat MT5), cache 30 dtk.
+      const journalCache = (session as { journalCache?: { at: number; trades: unknown[] } })
+        .journalCache;
+      let journalTrades: unknown[] | null =
+        journalCache && Date.now() - journalCache.at < 30_000 ? journalCache.trades : null;
+      let journalError: string | null = null;
+      if (!journalTrades) {
+        try {
+          const end = new Date(Date.now() + 24 * 3600_000).toISOString();
+          const start = new Date(Date.now() - 180 * 24 * 3600_000).toISOString();
+          const deals: BrokerDeal[] = [];
+          for (let page = 0; page < 5; page++) {
+            const dealsRes = await metaApiFetchJson(
+              `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/history-deals/time/${start}/${end}?offset=${page * 1000}&limit=1000`,
+              session.apiToken,
+              { method: 'GET' },
+              15000
+            );
+            if (!dealsRes.ok || !Array.isArray(dealsRes.data)) {
+              throw new Error(`history-deals HTTP ${dealsRes.status}`);
+            }
+            deals.push(...(dealsRes.data as BrokerDeal[]));
+            if (dealsRes.data.length < 1000) break;
+          }
+          const openIds = new Set(
+            (Array.isArray(posRes.data) ? posRes.data : []).map((p: Record<string, unknown>) =>
+              String(p.id || p.positionId || '')
+            )
+          );
+          journalTrades = buildBrokerJournal(deals, openIds, canonicalizeBrokerSymbol);
+          (session as { journalCache?: { at: number; trades: unknown[] } }).journalCache = {
+            at: Date.now(),
+            trades: journalTrades,
+          };
+        } catch {
+          journalError =
+            'Riwayat broker (history deals MT5) gagal diambil; jurnal real tidak ditampilkan dari tebakan client.';
+          journalTrades = journalCache?.trades ?? null;
+        }
+      }
       if (!infoRes.ok || !infoRes.data || Array.isArray(infoRes.data)) {
         return res.status(502).json({ connected: true, error: 'Gagal membaca snapshot MT5 Cloud.' });
       }
@@ -4385,6 +4426,9 @@ app.get('/api/exness/snapshot', async (req, res) => {
         positions,
         pendingOrdersCount: pendingOrders.length,
         pendingOrders,
+        journalSource: 'broker',
+        journalClosedTrades: journalTrades,
+        journalError,
       });
     }
 

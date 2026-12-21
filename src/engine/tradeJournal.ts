@@ -46,8 +46,17 @@ export function closedTradeFingerprint(tr: ClosedTrade): string {
 export function dedupeClosedTrades(trades: ClosedTrade[]): ClosedTrade[] {
   const seenIds = new Set<string>();
   const seenPrints = new Set<string>();
+  const seenBrokerPositions = new Set<string>();
   const out: ClosedTrade[] = [];
   for (const tr of trades) {
+    // Jurnal broker: identitasnya positionId MT5, satu posisi satu baris.
+    if (tr.brokerPositionId) {
+      const key = `${tr.brokerAccountId || tr.accountLogin || ''}:${tr.brokerPositionId}`;
+      if (seenBrokerPositions.has(key)) continue;
+      seenBrokerPositions.add(key);
+      out.push(tr);
+      continue;
+    }
     const print = closedTradeFingerprint(tr);
     if (seenIds.has(tr.id) || seenPrints.has(print)) continue;
     seenIds.add(tr.id);

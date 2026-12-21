@@ -37,6 +37,8 @@ interface PositionsLedgerProps {
   language: Language;
   /** True bila riwayat yang ditampilkan adalah simulasi demo. */
   isDemo?: boolean;
+  /** Riwayat broker gagal diambil: tampilkan apa adanya, bukan angka tebakan. */
+  journalError?: string | null;
 }
 
 export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
@@ -48,6 +50,7 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
   onClosePosition,
   language,
   isDemo = true,
+  journalError = null,
 }) => {
   const [tab, setTab] = useState<'open' | 'grid' | 'history'>('open');
   const decimals = getSymbolMeta(symbol).decimals;
@@ -257,6 +260,13 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
           </>
         )}
 
+        {tab === 'history' && journalError && (
+          <p className="px-4 pt-3 text-[11px] text-amber-600 dark:text-amber-400 leading-snug">
+            {language === 'id'
+              ? 'Riwayat broker (MT5) gagal diambil saat ini, jadi jurnal real belum bisa ditampilkan. Angka dari deteksi aplikasi tidak dipakai agar tidak berbeda dengan MT5.'
+              : 'Broker (MT5) history could not be loaded right now, so the real journal cannot be shown yet. App-detected figures are not used, to avoid differing from MT5.'}
+          </p>
+        )}
         {tab === 'history' && (
           uniqueClosed.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
@@ -276,8 +286,8 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                       ? 'Catatan order demo yang sudah tertutup. Ini hasil simulasi uang virtual, bukan janji hasil berikutnya.'
                       : 'Record of closed demo orders. These are virtual-money simulation results, not a promise of future results.'
                     : language === 'id'
-                      ? 'Catatan order yang sudah tertutup di akun terhubung. Hasil lalu bukan janji hasil berikutnya.'
-                      : 'Record of closed orders on the connected account. Past results are not a promise of future results.'}
+                      ? 'Dari riwayat broker (history deals MT5): satu posisi tertutup satu baris, hasil bersih termasuk swap/komisi. Hasil lalu bukan janji hasil berikutnya.'
+                      : 'From broker history (MT5 history deals): one closed position per row, net result including swap/commission. Past results are not a promise of future results.'}
                 </p>
               </div>
 

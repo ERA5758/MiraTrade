@@ -461,6 +461,8 @@ export default function App() {
   const brokerOrderErrorCooldownRef = useRef<Record<string, number>>({});
   const brokerPosBotMapRef = useRef<Record<string, string>>({});
   const prevBrokerPosMapRef = useRef<Record<string, OpenPosition>>({});
+  const seenBrokerJournalIdsRef = useRef<Set<string> | null>(null);
+  const [brokerJournalError, setBrokerJournalError] = useState<string | null>(null);
 
   const [orderNotifications, setOrderNotifications] = useState<OrderNotificationItem[]>([]);
   const [orderSoundEnabled, setOrderSoundEnabled] = useState<boolean>(() => {
@@ -1498,6 +1500,9 @@ export default function App() {
               candles?: Candle[];
               candleSource?: string;
               brokerSymbol?: string;
+              journalSource?: string;
+              journalClosedTrades?: Array<Omit<ClosedTrade, 'gridLevel' | 'mode'>>;
+              journalError?: string | null;
               error?: string;
             }>(res);
             if (cancelled) return;
@@ -1681,7 +1686,16 @@ export default function App() {
   );
 
   const displayedClosedTrades = useMemo(
-    () => dedupeClosedTrades(closedTrades.filter((tr) => (tr.mode || 'demo') === activeMode)),
+    () =>
+      dedupeClosedTrades(
+        closedTrades.filter(
+          (tr) =>
+            (tr.mode || 'demo') === activeMode &&
+            // Jurnal real hanya dari riwayat broker; baris deteksi
+            // client lama (sumber ganda) tidak ditampilkan/dihitung.
+            (activeMode !== 'exness_bridge' || tr.source === 'broker')
+        )
+      ),
     [activeMode, closedTrades]
   );
 
@@ -2445,6 +2459,7 @@ export default function App() {
           ? closedTrades.reduce(
               (acc, tr) =>
                 tr.mode === 'exness_bridge' &&
+                tr.source === 'broker' &&
                 tr.closedAt >= todayStartMs &&
                 (!tr.brokerAccountId || tr.brokerAccountId === targetAccount.id)
                   ? acc + tr.pnl
@@ -4397,7 +4412,8 @@ export default function App() {
         >();
         const polledIds = new Set<string>();
         const nextMappedForPolled: OpenPosition[] = [];
-        const newlyClosedBroker: ClosedTrade[] = [];
+        const brokerJournalByAcc = new Map<string, ClosedTrade[]>();
+        let nextJournalError: string | null = null;
 
         for (const resItem of results) {
           if (resItem.status !== 'fulfilled') continue;
@@ -4450,38 +4466,29 @@ export default function App() {
                 return mapped;
               });
 
-            for (const [prevKey, prevPos] of Object.entries(prevBrokerPosMapRef.current)) {
-              const belongsToAcc =
-                prevPos.brokerAccountId === acc.id ||
-                (!prevPos.brokerAccountId && prevKey.startsWith(`${acc.id}:`));
-              if (!belongsToAcc) continue;
-              if (!accNextMap[prevKey]) {
-                newlyClosedBroker.push({
-                  id: `broker-closed-${prevPos.brokerPositionId || prevKey}-${Date.now()}`,
-                  symbol: prevPos.symbol,
-                  side: prevPos.side,
-                  lot: prevPos.lot,
-                  entryPrice: prevPos.entryPrice,
-                  exitPrice: prevPos.currentPrice,
-                  pnl: Number(prevPos.unrealizedPnl ?? 0),
-                  gridLevel: prevPos.gridLevel,
-                  openedAt: prevPos.openedAt,
-                  closedAt: Date.now(),
-                  // Posisi hilang dari broker: alasan tutupnya tidak
-                  // diketahui, jangan ditebak dari untung/ruginya.
-                  reason: 'UNKNOWN',
-                  botId: prevPos.botId,
-                  mode: 'exness_bridge',
-                  brokerAccountId: acc.id,
-                  accountLogin: acc.accountLogin,
-                });
-                delete prevBrokerPosMapRef.current[prevKey];
-              }
-            }
             for (const [k, v] of Object.entries(accNextMap)) {
               prevBrokerPosMapRef.current[k] = v;
             }
             nextMappedForPolled.push(...accMapped);
+          }
+        }
+
+        for (const resItem of results) {
+          if (resItem.status !== 'fulfilled') continue;
+          const { acc, ok, data } = resItem.value;
+          if (!ok || !data?.connected || data.error) continue;
+          if (data.journalError) nextJournalError = data.journalError;
+          if (Array.isArray(data.journalClosedTrades)) {
+            brokerJournalByAcc.set(
+              acc.id,
+              data.journalClosedTrades.map((tr) => ({
+                ...tr,
+                gridLevel: 0,
+                mode: 'exness_bridge' as const,
+                brokerAccountId: acc.id,
+                accountLogin: acc.accountLogin,
+              }))
+            );
           }
         }
 
@@ -4516,14 +4523,28 @@ export default function App() {
           ]);
         }
 
-        if (newlyClosedBroker.length > 0) {
-          setClosedTrades((c) => [...newlyClosedBroker, ...c]);
-          notifyClosedOrders(newlyClosedBroker);
-          if (user) {
-            for (const tr of newlyClosedBroker) {
-              void saveClosedTradeToCloud(tr);
-            }
+        setBrokerJournalError(nextJournalError);
+        if (brokerJournalByAcc.size > 0) {
+          // Jurnal real diganti utuh dari riwayat broker per akun;
+          // baris deteksi client lama tidak lagi ditampilkan/dihitung.
+          const allBroker = [...brokerJournalByAcc.values()].flat();
+          if (seenBrokerJournalIdsRef.current === null) {
+            seenBrokerJournalIdsRef.current = new Set(allBroker.map((tr) => tr.id));
+          } else {
+            const fresh = allBroker.filter(
+              (tr) => !seenBrokerJournalIdsRef.current!.has(tr.id)
+            );
+            for (const tr of allBroker) seenBrokerJournalIdsRef.current.add(tr.id);
+            if (fresh.length > 0) notifyClosedOrders(fresh.slice(0, 3));
           }
+          setClosedTrades((c) => [
+            ...allBroker,
+            ...c.filter(
+              (tr) =>
+                (tr.mode || 'demo') !== 'exness_bridge' ||
+                !brokerJournalByAcc.has(tr.brokerAccountId || '')
+            ),
+          ]);
         }
 
         if (notifyOnSuccess) {
@@ -5076,6 +5097,7 @@ export default function App() {
                   onClosePosition={handleClosePosition}
                   language={language}
                   isDemo={activeMode !== 'exness_bridge'}
+                  journalError={activeMode === 'exness_bridge' ? brokerJournalError : null}
                 />
                 </details>
                 </div>
