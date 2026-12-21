@@ -98,6 +98,19 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     setOverlays((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const sourceLabel = dataSource?.startsWith('broker:')
+    ? dataSource.slice('broker:'.length)
+    : dataSource === 'binance_live'
+      ? language === 'id' ? 'Feed umum Binance — bukan harga broker' : 'Binance general feed — not broker price'
+      : dataSource === 'yahoo_live'
+        ? language === 'id' ? 'Feed umum — bukan harga broker' : 'General feed — not broker price'
+        : dataSource === 'fx_live'
+          ? language === 'id' ? 'Feed umum FX — bukan harga broker' : 'FX general feed — not broker price'
+          : language === 'id' ? 'Feed umum — bukan harga broker' : 'General feed — not broker price';
+  const feedTime = feedUpdatedAt
+    ? new Date(feedUpdatedAt).toLocaleTimeString(language === 'id' ? 'id-ID' : 'en-US')
+    : '';
+
   return (
     <div className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1521] overflow-hidden">
       {/* Chart Toolbar */}
@@ -183,6 +196,33 @@ export const TradingChart: React.FC<TradingChartProps> = ({
             ))}
           </div>
         </div>
+      </div>
+
+      {/* Baris ringkas HP: sumber harga + Bid/Ask + jam, tanpa gulir.
+          Di desktop keterangan ini sudah tampil di toolbar/sub-bar. */}
+      <div className="sm:hidden flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-1.5 text-[11px] font-mono-num border-b border-slate-100 dark:border-slate-800/60">
+        <span className={`inline-flex items-center gap-1 font-semibold ${feedStale ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+          <span className={`w-1.5 h-1.5 rounded-full ${feedStale ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+          {feedStale
+            ? language === 'id' ? 'Basi/Terputus' : 'Stale/Disconnected'
+            : 'Live'}
+        </span>
+        <span className="text-slate-700 dark:text-slate-200">{sourceLabel}</span>
+        <span className="text-slate-500 dark:text-slate-400">
+          Bid <strong className="text-emerald-600 dark:text-emerald-400">{currentBid.toFixed(meta.decimals)}</strong>
+          {' / Ask '}
+          <strong className="text-rose-600 dark:text-rose-400">{currentAsk.toFixed(meta.decimals)}</strong>
+        </span>
+        {feedTime && <span className="text-slate-500 dark:text-slate-400">· {feedTime}</span>}
+        {feedStale && (
+          <button
+            type="button"
+            onClick={() => onReloadChart?.()}
+            className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-400 font-semibold"
+          >
+            {language === 'id' ? 'Sambung ulang feed' : 'Reconnect feed'}
+          </button>
+        )}
       </div>
 
       {/* Sub-bar: Indicator Toggles + Live Grid Anchor/Range Summary */}

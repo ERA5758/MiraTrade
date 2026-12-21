@@ -5562,10 +5562,10 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Clean Top Header Bar (Single Row) */}
-        <header className="h-14 px-2.5 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1521] flex items-center justify-between gap-1.5 sm:gap-2">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-hidden">
+        <header className="min-h-14 px-2.5 sm:px-4 py-1.5 sm:py-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1521] flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 basis-56">
             {/* Account Mode Indicator + Metrics Strip */}
-            <div data-tour="account-metrics" className="flex items-center gap-1.5 sm:gap-2 text-xs font-mono-num min-w-0">
+            <div data-tour="account-metrics" className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:gap-2 text-xs font-mono-num min-w-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('exness')}
