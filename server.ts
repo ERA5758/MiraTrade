@@ -3284,7 +3284,22 @@ type BrokerOpenCache = {
   ordSymbols: string[];
   ordComments: string[];
 };
+// Cache dikunci per akun MetaApi, BUKAN per objek sesi: reconnect /
+// re-attach mengganti objek sesi di exnessSessions, dan snapshot UI
+// serta order bisa datang lewat sessionKey berbeda untuk akun yang
+// sama. Cache per objek sesi hilang tiap penggantian itu, sehingga
+// pemeriksaan batas menganggap pending "belum terbaca" padahal
+// snapshot UI baru saja menampilkan 12 pending terbaca (bukti 21 Des
+// 15.00-15.01). Satu akun = satu cache bersama snapshot + batas order.
+const brokerOpenCacheByAccount = new Map<string, BrokerOpenCache>();
+function brokerOpenCacheKey(session: object): string {
+  return String(
+    (session as { metaApiAccountId?: string }).metaApiAccountId || ''
+  );
+}
 function brokerOpenCache(session: object): BrokerOpenCache | undefined {
+  const key = brokerOpenCacheKey(session);
+  if (key) return brokerOpenCacheByAccount.get(key);
   return (session as { brokerOpenCache?: BrokerOpenCache }).brokerOpenCache;
 }
 function setBrokerOpenCache(session: object, positions: unknown, orders: unknown): void {
@@ -3314,15 +3329,28 @@ function setBrokerOpenCache(session: object, positions: unknown, orders: unknown
     next.ordSymbols = rows.map((x) => sym(x as Record<string, unknown>));
     next.ordComments = rows.map((x) => cmt(x as Record<string, unknown>));
   }
+  const key = brokerOpenCacheKey(session);
+  if (key) brokerOpenCacheByAccount.set(key, next);
   (session as { brokerOpenCache?: BrokerOpenCache }).brokerOpenCache = next;
 }
 function cachedBrokerOpenCount(
   session: object,
   resolvedSymbol: string,
   botSerial = ''
-): { count: number; ageMs: number } | null {
+): {
+  count: number;
+  ageMs: number;
+  posAgeMs: number;
+  ordAgeMs: number;
+  complete: boolean;
+} | null {
   const cached = brokerOpenCache(session);
-  if (!cached || !cached.posAt || !cached.ordAt) return null;
+  // Satu sisi terbaca tetap berguna: pending 12 terbaca di UI tidak
+  // boleh dianggap "belum terbaca" hanya karena sisi posisi gagal
+  // dibaca sesaat (atau sebaliknya). Hitungan parsial yang sudah
+  // mencapai batas per bot cukup untuk menahan dengan pesan batas;
+  // hitungan parsial di bawah batas tidak pernah meloloskan order.
+  if (!cached || (!cached.posAt && !cached.ordAt)) return null;
   const wanted = resolvedSymbol.toUpperCase();
   // Batas order per bot: hanya posisi/pending berkomentar seri bot ini
   // yang dihitung. Tanpa seri (klien lama) hitung semua simbol.
@@ -3331,11 +3359,17 @@ function cachedBrokerOpenCount(
     symbols.filter(
       (x, i) => x === wanted && (!wantedComment || (comments[i] || '') === wantedComment)
     ).length;
+  const nowMs = Date.now();
+  const posAgeMs = cached.posAt ? nowMs - cached.posAt : Number.POSITIVE_INFINITY;
+  const ordAgeMs = cached.ordAt ? nowMs - cached.ordAt : Number.POSITIVE_INFINITY;
   return {
     count:
       match(cached.posSymbols, cached.posComments || []) +
       match(cached.ordSymbols, cached.ordComments || []),
-    ageMs: Date.now() - Math.min(cached.posAt, cached.ordAt),
+    ageMs: Math.max(posAgeMs, ordAgeMs),
+    posAgeMs,
+    ordAgeMs,
+    complete: Boolean(cached.posAt && cached.ordAt),
   };
 }
 async function fetchBrokerOpenCount(
@@ -3350,15 +3384,26 @@ async function fetchBrokerOpenCount(
   botSerial = ''
 ): Promise<{ count: number; source: 'cache' | 'broker'; ageMs: number } | null> {
   const cached = cachedBrokerOpenCount(session, resolvedSymbol, botSerial);
-  if (cached && cached.ageMs < 15_000) {
+  if (cached && cached.complete && cached.ageMs < 15_000) {
     return { ...cached, source: 'cache' };
   }
   // Cache yang sudah mencapai batas aman dipakai untuk MENAHAN order
   // walau umurnya lewat 60 detik: pending 4 dari maksimum 4 harus
   // dilaporkan sebagai batas tercapai, bukan "belum terbaca". Cache
   // lama tidak pernah dipakai untuk MELOLOSKAN order di bawah batas.
-  if (cached && maxOpenOrders > 0 && cached.count >= maxOpenOrders && cached.ageMs < 600_000) {
-    return { ...cached, source: 'cache' };
+  // Sisi yang segar saja cukup: pending bot ini terbaca 4/4 di
+  // snapshot UI walau sisi posisi gagal dibaca sesaat.
+  const atLimitReadable = (
+    c: ReturnType<typeof cachedBrokerOpenCount>
+  ): boolean =>
+    Boolean(
+      c &&
+        maxOpenOrders > 0 &&
+        c.count >= maxOpenOrders &&
+        Math.min(c.posAgeMs, c.ordAgeMs) < 600_000
+    );
+  if (atLimitReadable(cached)) {
+    return { ...cached!, ageMs: Math.min(cached!.posAgeMs, cached!.ordAgeMs), source: 'cache' };
   }
   // Ambil ulang lintas region seperti account-information: terminal
   // bisa pindah region, dan endpoint region lama gagal membaca
@@ -3388,16 +3433,28 @@ async function fetchBrokerOpenCount(
       const fresh = cachedBrokerOpenCount(session, resolvedSymbol, botSerial)!;
       return { count: fresh.count, source: 'broker', ageMs: 0 };
     }
+    // Keberhasilan parsial di region ini digabung dengan cache sisi
+    // lain dari snapshot UI: pending terbaca 12 (4 per bot) berarti
+    // batas bot ini penuh, bukan "belum terbaca", walau endpoint
+    // posisi region ini gagal. Region berikutnya tetap dicoba untuk
+    // melengkapi sisi yang hilang sebelum menyerah.
+    const partial = cachedBrokerOpenCount(session, resolvedSymbol, botSerial);
+    if (partial && partial.complete && partial.ageMs < 60_000) {
+      return { ...partial, source: 'broker' };
+    }
+    if (atLimitReadable(partial)) {
+      return { ...partial!, ageMs: Math.min(partial!.posAgeMs, partial!.ordAgeMs), source: 'broker' };
+    }
     if (posRes?.status === 401 || posRes?.status === 403 || ordRes?.status === 401 || ordRes?.status === 403) {
       break;
     }
   }
   const after = cachedBrokerOpenCount(session, resolvedSymbol, botSerial);
-  if (after && after.ageMs < 60_000) {
+  if (after && after.complete && after.ageMs < 60_000) {
     return { ...after, source: 'cache' };
   }
-  if (after && maxOpenOrders > 0 && after.count >= maxOpenOrders && after.ageMs < 600_000) {
-    return { ...after, source: 'cache' };
+  if (atLimitReadable(after)) {
+    return { ...after!, ageMs: Math.min(after!.posAgeMs, after!.ordAgeMs), source: 'cache' };
   }
   return null;
 }
@@ -5386,6 +5443,35 @@ app.post('/api/exness/order', async (req, res) => {
         point: brokerSpec?.point ?? getServerSymbolMeta(cleanInstrument).point,
         digits: brokerSpec?.digits ?? getServerSymbolMeta(cleanInstrument).decimals,
       });
+      // Anti-dobel didahulukan sebelum batas order: percobaan pasang
+      // ulang pending yang SUDAH terpasang di broker adalah sukses
+      // duplikat, bukan order baru yang ditahan "belum terbaca" /
+      // batas penuh. Alasan basi sesudah pending terpasang (bukti
+      // 21 Des 15.00-15.01) tidak boleh menahan order yang sah.
+      if (cleanOrderKind !== 'market' && cleanBotSerial) {
+        // Anti-dobel antar tab: pending seri+sisi+harga yang sama sudah
+        // terpasang di broker = jangan pasang lagi.
+        const existing = await fetchBrokerPendingForSerial(session, resolvedSymbol, cleanBotSerial).catch(
+          () => []
+        );
+        const point = brokerSpec?.point ?? getServerSymbolMeta(cleanInstrument).point;
+        const dup = existing.some(
+          (o) =>
+            o.side === (side === 'SELL' ? 'SELL' : 'BUY') &&
+            Math.abs(o.openPrice - cleanLimitPrice) <= Math.max(point * 2, cleanLimitPrice * 0.0002)
+        );
+        if (dup) {
+          return res.json({
+            executed: true,
+            confirmed: true,
+            confirmedAs: 'pending',
+            duplicate: true,
+            resolvedSymbol,
+            brokerPrice: brokerQuote.mid,
+            executionSource,
+          });
+        }
+      }
       // Batas order bot ditegakkan SEBELUM order terkirim, dari keadaan
       // broker saat ini: posisi terbuka + pending BOT INI (komentar
       // MiraTrade-BOT-xxx). Banyak bot boleh aktif di akun+simbol sama,
@@ -5418,31 +5504,7 @@ app.post('/api/exness/order', async (req, res) => {
             confirmed: false,
             blockedBy: 'BOT_ORDER_LIMIT',
             resolvedSymbol,
-            error: `Order ditahan: batas order bot tercapai (${brokerOpenCount} terbuka+pending dari maksimum ${cleanMaxOpen}). Order baru jalan lagi setelah ada yang tertutup.`,
-          });
-        }
-      }
-      if (cleanOrderKind !== 'market' && cleanBotSerial) {
-        // Anti-dobel antar tab: pending seri+sisi+harga yang sama sudah
-        // terpasang di broker = jangan pasang lagi.
-        const existing = await fetchBrokerPendingForSerial(session, resolvedSymbol, cleanBotSerial).catch(
-          () => []
-        );
-        const point = brokerSpec?.point ?? getServerSymbolMeta(cleanInstrument).point;
-        const dup = existing.some(
-          (o) =>
-            o.side === (side === 'SELL' ? 'SELL' : 'BUY') &&
-            Math.abs(o.openPrice - cleanLimitPrice) <= Math.max(point * 2, cleanLimitPrice * 0.0002)
-        );
-        if (dup) {
-          return res.json({
-            executed: true,
-            confirmed: true,
-            confirmedAs: 'pending',
-            duplicate: true,
-            resolvedSymbol,
-            brokerPrice: brokerQuote.mid,
-            executionSource,
+            error: `Order ditahan: batas order bot ${cleanBotSerial || cleanBotId} tercapai (${brokerOpenCount} terbuka+pending dari maksimum ${cleanMaxOpen}). Order baru jalan lagi setelah ada yang tertutup.`,
           });
         }
       }

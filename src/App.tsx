@@ -321,6 +321,7 @@ export default function App() {
       openPrice: number;
       takeProfit: number;
       stopLoss: number;
+      comment?: string;
     }>
   >([]);
   const [closedTrades, setClosedTrades] = useState<ClosedTrade[]>(() => {
@@ -605,6 +606,10 @@ export default function App() {
   // terkirim lalu ditahan server "belum terbaca" padahal UI sesaat
   // kemudian menampilkan pending yang sama.
   const snapshotReadyAccountsRef = useRef<Set<string>>(new Set());
+  // Waktu snapshot broker terakhir terbaca per akun: recentering
+  // anchor hanya boleh dari snapshot segar, bukan daftar pending
+  // basi/kosong sesudah snapshot gagal.
+  const lastBrokerSnapshotAtRef = useRef<Record<string, number>>({});
   const [brokerJournalError, setBrokerJournalError] = useState<string | null>(null);
 
   const [orderNotifications, setOrderNotifications] = useState<OrderNotificationItem[]>([]);
@@ -2992,11 +2997,20 @@ export default function App() {
       // Anchor siklus: ditetapkan sekali, terkunci, persisten. Tidak
       // dihapus/digeser tiap tick saat belum ada posisi — level limit
       // harus diam supaya harga bisa menyentuhnya.
+      // Pending milik bot ini dikenali dari botId ATAU komentar seri
+      // broker MiraTrade-BOT-xxx. Atribusi botId saja bisa kosong
+      // sesudah muat ulang/registry belum sinkron; pending yang sudah
+      // terpasang lalu dianggap tidak ada, anchor siklus dipindah
+      // (recentering) dan order pemasangan ulang ditahan server
+      // "belum terbaca" padahal pending tampil terbaca (bukti 21 Des
+      // 15.00-15.01, pending 12 = 4 per bot).
+      const botSerialNow = botSerialLabel(bot.id, bot.serial);
       const botPendingOrders =
         botMode === 'exness_bridge' && targetAccount
           ? brokerPendingOrders.filter(
               (o) =>
-                o.botId === bot.id &&
+                (o.botId === bot.id ||
+                  String(o.comment || '').toUpperCase().includes(botSerialNow)) &&
                 o.symbol === botCfg.symbol &&
                 (!o.brokerAccountId || o.brokerAccountId === targetAccount.id)
             )
@@ -3008,9 +3022,14 @@ export default function App() {
       // yang sudah terpasang tidak diubah harganya diam-diam; siklus
       // berikutnya memakai anchor terkunci ini.
       const anchorNow = cycleAnchorByBotRef.current[bot.id];
+      const snapshotFreshForRecenter =
+        botMode !== 'exness_bridge' ||
+        (targetAccount != null &&
+          now - (lastBrokerSnapshotAtRef.current[targetAccount.id] || 0) < 30_000);
       if (
         botCfg.botType === 'GRID' &&
         anchorNow?.anchor &&
+        snapshotFreshForRecenter &&
         shouldRecenterGridAnchor({
           anchorPrice: anchorNow.anchor,
           midPrice: symMid,
@@ -3053,7 +3072,7 @@ export default function App() {
           void appendRiskLog(
             'BOT_START',
             'WARNING',
-            `${botCfg.symbol}: batas order bot tercapai (${scopePositions.length} terbuka + ${botPendingOrders.length} pending + ${inFlightCount} terkirim dari maksimum ${maxGridOpenOrders(botCfg)}); order baru ditahan sampai ada yang tertutup.`
+            `${botSerialLabel(bot.id, bot.serial)} ${botCfg.symbol}: batas order bot tercapai (${scopePositions.length} terbuka + ${botPendingOrders.length} pending + ${inFlightCount} terkirim dari maksimum ${maxGridOpenOrders(botCfg)}); order baru ditahan sampai ada yang tertutup.`
           );
         }
         continue;
@@ -5321,6 +5340,7 @@ export default function App() {
 
           polledIds.add(acc.id);
           snapshotReadyAccountsRef.current.add(acc.id);
+          lastBrokerSnapshotAtRef.current[acc.id] = Date.now();
           updatesByAccId.set(acc.id, {
             balance: Number(data.balance ?? acc.balance ?? 0),
             equity: Number(data.equity ?? acc.equity ?? data.balance ?? 0),
