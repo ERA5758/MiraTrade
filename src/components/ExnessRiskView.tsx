@@ -826,6 +826,18 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                       </button>
                       <button
                         type="button"
+                        onClick={() => void handleReconnectBroker(selectedSlideAcc)}
+                        disabled={exnessConnecting}
+                        className="px-3 py-2.5 rounded-lg border border-emerald-500/40 text-xs font-medium text-emerald-600 dark:text-emerald-400 disabled:opacity-50"
+                      >
+                        {exnessConnecting
+                          ? language === 'id'
+                            ? 'Menghubungkan…'
+                            : 'Reconnecting…'
+                          : 'Reconnect Broker'}
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => {
                           selectExistingAccountForForm(selectedSlideAcc);
                           scrollToMt5Form();

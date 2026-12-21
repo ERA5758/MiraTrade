@@ -2459,7 +2459,7 @@ export default function App() {
       }
     };
     void claim();
-    const id = setInterval(() => void claim(), 15_000);
+    const id = setInterval(() => void claim(), 10_000);
     return () => {
       cancelled = true;
       clearInterval(id);

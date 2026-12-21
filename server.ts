@@ -3266,6 +3266,70 @@ async function metaApiFetchJson(
 
 type MetaApiFetchResult = Awaited<ReturnType<typeof metaApiFetchJson>>;
 
+// Cache posisi+pending broker per sesi, dipakai BERSAMA oleh snapshot UI
+// dan pemeriksaan batas order. Bukti 21 Des 13.41: pending tampil terbaca
+// di UI tetapi order ditahan "belum terbaca" karena pemeriksaan batas
+// mengambil ulang ke MetaApi dan gagal sesaat. Satu sumber: snapshot yang
+// berhasil mengisi cache; pemeriksaan batas memakai cache segar (<15 dtk)
+// atau mengambil ulang dengan retry singkat ke endpoint region sesi yang
+// sama, lalu memperbarui cache.
+type BrokerOpenCache = { at: number; symbols: string[] };
+function brokerOpenCache(session: object): BrokerOpenCache | undefined {
+  return (session as { brokerOpenCache?: BrokerOpenCache }).brokerOpenCache;
+}
+function setBrokerOpenCache(session: object, positions: unknown, orders: unknown): void {
+  const sym = (x: Record<string, unknown>) => String(x?.symbol || '').toUpperCase();
+  const symbols = [
+    ...(Array.isArray(positions) ? positions.map(sym) : []),
+    ...(Array.isArray(orders) ? orders.map(sym) : []),
+  ].filter(Boolean);
+  (session as { brokerOpenCache?: BrokerOpenCache }).brokerOpenCache = {
+    at: Date.now(),
+    symbols,
+  };
+}
+async function fetchBrokerOpenCount(
+  session: { bridgeEndpoint: string; metaApiAccountId: string; apiToken: string },
+  resolvedSymbol: string
+): Promise<{ count: number; source: 'cache' | 'broker'; ageMs: number } | null> {
+  const cached = brokerOpenCache(session);
+  if (cached && Date.now() - cached.at < 15_000) {
+    return {
+      count: cached.symbols.filter((x) => x === resolvedSymbol.toUpperCase()).length,
+      source: 'cache',
+      ageMs: Date.now() - cached.at,
+    };
+  }
+  const base = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const [posRes, ordRes] = await Promise.all([
+      metaApiFetchJson(`${base}/positions`, session.apiToken, { method: 'GET' }, 7000).catch(() => null),
+      metaApiFetchJson(`${base}/orders`, session.apiToken, { method: 'GET' }, 7000).catch(() => null),
+    ]);
+    if (posRes?.ok && ordRes?.ok && Array.isArray(posRes.data) && Array.isArray(ordRes.data)) {
+      setBrokerOpenCache(session, posRes.data, ordRes.data);
+      const fresh = brokerOpenCache(session)!;
+      return {
+        count: fresh.symbols.filter((x) => x === resolvedSymbol.toUpperCase()).length,
+        source: 'broker',
+        ageMs: 0,
+      };
+    }
+    if (attempt === 0) await new Promise((r) => setTimeout(r, 600));
+  }
+  // Cache lama yang masih cukup segar (<60 dtk) lebih jujur daripada
+  // menganggap belum terbaca padahal UI baru saja menampilkannya.
+  if (cached && Date.now() - cached.at < 60_000) {
+    return {
+      count: cached.symbols.filter((x) => x === resolvedSymbol.toUpperCase()).length,
+      source: 'cache',
+      ageMs: Date.now() - cached.at,
+    };
+  }
+  return null;
+}
+
+
 // Read-only MetaApi calls (account list, profile list, account detail) are
 // safe to repeat, and MetaApi's provisioning API can be slow to answer them
 // (the account-list check alone timed out at 30s in production, aborting the
@@ -4452,6 +4516,7 @@ app.get('/api/exness/snapshot', async (req, res) => {
       session.lastBalance = balance;
       session.lastEquity = equity;
 
+      if (posRes.ok && ordRes.ok) setBrokerOpenCache(session, posRes.data, ordRes.data);
       const rawPositions = Array.isArray(posRes.data) ? posRes.data : [];
       const positions = rawPositions.map((p: Record<string, unknown>) => {
         const rawSym = String(p.symbol || 'XAUUSD');
@@ -4745,7 +4810,7 @@ interface BotExecGuardState {
 }
 
 const botExecGuardPath = path.join(demoDataDir, 'bot-execution-guard.json');
-const BOT_EXEC_LEASE_TTL_MS = 45_000;
+const BOT_EXEC_LEASE_TTL_MS = 90_000;
 
 function loadBotExecGuard(): BotExecGuardState {
   try {
@@ -4847,7 +4912,7 @@ app.post('/api/bots/executor-lease', async (req, res) => {
     leaseTtlMs: BOT_EXEC_LEASE_TTL_MS,
     error: claimed
       ? undefined
-      : 'Bot di akun+simbol ini sedang dieksekusi sesi/tab lain. Tutup sesi lain itu atau tunggu lease-nya kedaluwarsa (maks 45 detik setelah sesi itu berhenti).',
+      : 'Bot di akun+simbol ini sedang dieksekusi sesi/tab lain. Tutup sesi lain itu atau tunggu lease-nya kedaluwarsa (maks 90 detik setelah sesi itu berhenti).',
   });
 });
 
@@ -5158,23 +5223,8 @@ app.post('/api/exness/order', async (req, res) => {
           ? Math.max(1, Math.min(100, Math.round(maxOpenOrders)))
           : 0;
       if (cleanMaxOpen > 0) {
-        const base = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}`;
-        const [posRes, ordRes] = await Promise.all([
-          metaApiFetchJson(`${base}/positions`, session.apiToken, { method: 'GET' }, 7000).catch(
-            () => null
-          ),
-          metaApiFetchJson(`${base}/orders`, session.apiToken, { method: 'GET' }, 7000).catch(
-            () => null
-          ),
-        ]);
-        const countSymbol = (data: unknown): number =>
-          Array.isArray(data)
-            ? data.filter(
-                (x: Record<string, unknown>) =>
-                  String(x?.symbol || '').toUpperCase() === resolvedSymbol.toUpperCase()
-              ).length
-            : 0;
-        if (!posRes?.ok || !ordRes?.ok) {
+        const openState = await fetchBrokerOpenCount(session, resolvedSymbol);
+        if (!openState) {
           return res.status(503).json({
             executed: false,
             confirmed: false,
@@ -5184,10 +5234,10 @@ app.post('/api/exness/order', async (req, res) => {
               'Order ditahan: jumlah posisi/pending broker belum terbaca, jadi batas order bot tidak bisa dipastikan. Coba lagi sebentar.',
           });
         }
-        const brokerOpenCount = countSymbol(posRes.data) + countSymbol(ordRes.data);
+        const brokerOpenCount = openState.count;
         if (brokerOpenCount >= cleanMaxOpen) {
           console.log(
-            `[bot-exec-guard] order DITAHAN batas ${cleanBotSerial || cleanBotId}: ${brokerOpenCount} terbuka+pending dari maksimum ${cleanMaxOpen}`
+            `[bot-exec-guard] order DITAHAN batas ${cleanBotSerial || cleanBotId}: ${brokerOpenCount} terbuka+pending dari maksimum ${cleanMaxOpen} (sumber ${openState.source}, umur ${openState.ageMs}ms)`
           );
           return res.status(409).json({
             executed: false,
