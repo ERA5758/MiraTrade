@@ -276,6 +276,9 @@ export interface ClosedTrade {
   mode?: ExecutionMode;
   brokerAccountId?: string;
   accountLogin?: string;
+  brokerPositionId?: string;
+  source?: 'broker' | 'client' | 'demo';
+  comment?: string;
 }
 
 export interface ActiveBot {

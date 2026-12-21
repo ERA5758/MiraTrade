@@ -5304,6 +5304,8 @@ export default function App() {
                 comment?: string;
               }>;
               error?: string;
+              journalClosedTrades?: Array<Omit<ClosedTrade, 'gridLevel' | 'mode'>>;
+              journalError?: string | null;
             }>(res);
             return { acc, ok: res.ok, data };
           })

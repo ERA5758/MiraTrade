@@ -73,7 +73,7 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
-    function isValidBotConfig(data, userId) {
+    function isValidBotConfigKeys(data) {
       return data.keys().hasAll([
         'ownerId', 'name', 'botType', 'symbol', 'direction', 'baseVolumeLot',
         'strategyMode', 'dynamicGridEnabled', 'gridLevels', 'orderPerLevelLot',
@@ -90,8 +90,11 @@ service cloud.firestore {
         'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
         'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
         'dailyTargetUsd', 'dailyTargetPct', 'customRuleJson', 'timeframe', 'strategyId', 'strategyName', 'createdAt', 'updatedAt'
-      ])
-        && data.ownerId == userId
+      ]);
+    }
+
+    function isValidBotConfigCore(data, userId) {
+      return data.ownerId == userId
         && isValidId(data.ownerId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.botType in ['GRID', 'CUSTOM']
@@ -105,8 +108,11 @@ service cloud.firestore {
         && data.gridStepPoints is number && data.gridStepPoints >= 1 && data.gridStepPoints <= 100000
         && data.takeProfitPoints is number && data.takeProfitPoints >= 1 && data.takeProfitPoints <= 200000
         && data.stopLossPoints is number && data.stopLossPoints >= 0 && data.stopLossPoints <= 200000
-        && data.stopLossPercent is number && data.stopLossPercent >= 0.5 && data.stopLossPercent <= 100
-        && data.smartProtectionEnabled is bool
+        && data.stopLossPercent is number && data.stopLossPercent >= 0.5 && data.stopLossPercent <= 100;
+    }
+
+    function isValidBotConfigRisk(data) {
+      return data.smartProtectionEnabled is bool
         && data.highImpactBeforeMin is int && data.highImpactBeforeMin >= 0 && data.highImpactBeforeMin <= 240
         && data.highImpactAfterMin is int && data.highImpactAfterMin >= 0 && data.highImpactAfterMin <= 240
         && data.medImpactBeforeMin is int && data.medImpactBeforeMin >= 0 && data.medImpactBeforeMin <= 240
@@ -114,8 +120,11 @@ service cloud.firestore {
         && data.noTradingBeforeMin is int && data.noTradingBeforeMin >= 0 && data.noTradingBeforeMin <= 240
         && data.noTradingAfterMin is int && data.noTradingAfterMin >= 0 && data.noTradingAfterMin <= 240
         && data.maxDailyDrawdownPct is number && data.maxDailyDrawdownPct >= 0.5 && data.maxDailyDrawdownPct <= 100
-        && data.maxSpreadPoints is number && data.maxSpreadPoints >= 1 && data.maxSpreadPoints <= 5000
-        && (!('dailyTargetEnabled' in data) || data.dailyTargetEnabled is bool)
+        && data.maxSpreadPoints is number && data.maxSpreadPoints >= 1 && data.maxSpreadPoints <= 5000;
+    }
+
+    function isValidBotConfigOptional(data) {
+      return (!('dailyTargetEnabled' in data) || data.dailyTargetEnabled is bool)
         && (!('dailyTargetUnit' in data) || data.dailyTargetUnit in ['USD', 'PCT'])
         && (!('dailyTargetUsd' in data) || (data.dailyTargetUsd is number && data.dailyTargetUsd >= 1 && data.dailyTargetUsd <= 10000000))
         && (!('dailyTargetPct' in data) || (data.dailyTargetPct is number && data.dailyTargetPct >= 0.1 && data.dailyTargetPct <= 1000))
@@ -126,6 +135,13 @@ service cloud.firestore {
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
+    }
+
+    function isValidBotConfig(data, userId) {
+      return isValidBotConfigKeys(data)
+        && isValidBotConfigCore(data, userId)
+        && isValidBotConfigRisk(data)
+        && isValidBotConfigOptional(data);
     }
 
     function isValidBacktestRun(data, userId) {
@@ -186,7 +202,7 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
-    function isValidActiveBot(data, userId) {
+    function isValidActiveBotKeys(data) {
       return data.keys().hasAll([
         'ownerId', 'configId', 'running', 'startedAtMs', 'name', 'botType', 'symbol',
         'direction', 'strategyMode', 'baseVolumeLot', 'dynamicGridEnabled', 'gridLevels',
@@ -207,8 +223,11 @@ service cloud.firestore {
         'dailyTargetUsd', 'dailyTargetPct', 'customFastIndicator', 'customFastPeriod',
         'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
         'customRsiOverbought', 'customMaxPositions', 'customConfirmationsJson', 'strategyId', 'strategyName', 'executionMode', 'brokerAccountId', 'timeframe', 'botSerial', 'createdAt', 'updatedAt'
-      ])
-        && data.ownerId == userId
+      ]);
+    }
+
+    function isValidActiveBotCore(data, userId) {
+      return data.ownerId == userId
         && isValidId(data.ownerId)
         && isValidId(data.configId)
         && data.running is bool
@@ -225,8 +244,11 @@ service cloud.firestore {
         && data.gridStepPoints is number && data.gridStepPoints >= 1 && data.gridStepPoints <= 100000
         && data.takeProfitPoints is number && data.takeProfitPoints >= 1 && data.takeProfitPoints <= 200000
         && data.stopLossPoints is number && data.stopLossPoints >= 0 && data.stopLossPoints <= 200000
-        && data.stopLossPercent is number && data.stopLossPercent >= 0.5 && data.stopLossPercent <= 100
-        && data.smartProtectionEnabled is bool
+        && data.stopLossPercent is number && data.stopLossPercent >= 0.5 && data.stopLossPercent <= 100;
+    }
+
+    function isValidActiveBotRisk(data) {
+      return data.smartProtectionEnabled is bool
         && data.highImpactBeforeMin is int && data.highImpactBeforeMin >= 0 && data.highImpactBeforeMin <= 240
         && data.highImpactAfterMin is int && data.highImpactAfterMin >= 0 && data.highImpactAfterMin <= 240
         && data.medImpactBeforeMin is int && data.medImpactBeforeMin >= 0 && data.medImpactBeforeMin <= 240
@@ -238,8 +260,11 @@ service cloud.firestore {
         && (!('dailyTargetEnabled' in data) || data.dailyTargetEnabled is bool)
         && (!('dailyTargetUnit' in data) || data.dailyTargetUnit in ['USD', 'PCT'])
         && (!('dailyTargetUsd' in data) || (data.dailyTargetUsd is number && data.dailyTargetUsd >= 1 && data.dailyTargetUsd <= 10000000))
-        && (!('dailyTargetPct' in data) || (data.dailyTargetPct is number && data.dailyTargetPct >= 0.1 && data.dailyTargetPct <= 1000))
-        && data.customFastIndicator is string && data.customFastIndicator.size() >= 1 && data.customFastIndicator.size() <= 24
+        && (!('dailyTargetPct' in data) || (data.dailyTargetPct is number && data.dailyTargetPct >= 0.1 && data.dailyTargetPct <= 1000));
+    }
+
+    function isValidActiveBotCustom(data) {
+      return data.customFastIndicator is string && data.customFastIndicator.size() >= 1 && data.customFastIndicator.size() <= 24
         && data.customFastPeriod is int && data.customFastPeriod >= 1 && data.customFastPeriod <= 500
         && data.customSlowIndicator is string && data.customSlowIndicator.size() >= 1 && data.customSlowIndicator.size() <= 24
         && data.customSlowPeriod is int && data.customSlowPeriod >= 1 && data.customSlowPeriod <= 500
@@ -257,6 +282,13 @@ service cloud.firestore {
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
+    }
+
+    function isValidActiveBot(data, userId) {
+      return isValidActiveBotKeys(data)
+        && isValidActiveBotCore(data, userId)
+        && isValidActiveBotRisk(data)
+        && isValidActiveBotCustom(data);
     }
 
     function isValidOpenPosition(data, userId) {
@@ -399,10 +431,15 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isPerAccountReferralParts(parts, userId) {
+      return parts.size() == 2
+        && parts[0] == userId
+        && parts[1].matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isOwnReferralDocId(docId, userId) {
-      return docId == userId
-        || (docId.size() > userId.size() + 5
-          && docId[0:userId.size() + 5] == userId + '_acc_');
+      return isValidId(userId)
+        && (docId == userId || isPerAccountReferralParts(docId.split('_acc_'), userId));
     }
 
     match /referralVerifications/{docId} {
