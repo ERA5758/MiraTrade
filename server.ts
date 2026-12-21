@@ -2935,6 +2935,49 @@ async function metaApiFetchJson(
   }
 }
 
+// Endpoint: MetaApi production token status (authenticated, read-only).
+// Verifies METAAPI_MASTER_TOKEN is configured and accepted by MetaApi by
+// listing provisioned accounts. Returns counts only — never the token,
+// account logins, or balances — and never places or closes orders.
+app.get('/api/exness/metaapi-status', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ configured: false, error: 'Login diperlukan.' });
+  }
+  const masterToken = process.env.METAAPI_MASTER_TOKEN?.trim();
+  if (!masterToken || masterToken === 'MY_METAAPI_MASTER_TOKEN') {
+    return res.json({ configured: false, tokenAccepted: false, accounts: 0, deployed: 0, connected: 0 });
+  }
+  try {
+    const listRes = await metaApiFetchJson(
+      `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
+      masterToken
+    );
+    if (!listRes.ok || !Array.isArray(listRes.data)) {
+      return res.json({
+        configured: true,
+        tokenAccepted: false,
+        accounts: 0,
+        deployed: 0,
+        connected: 0,
+        upstreamStatus: listRes.status,
+      });
+    }
+    const accounts = listRes.data as Array<{ state?: string; connectionStatus?: string }>;
+    return res.json({
+      configured: true,
+      tokenAccepted: true,
+      accounts: accounts.length,
+      deployed: accounts.filter((a) => String(a.state || '').toUpperCase() === 'DEPLOYED').length,
+      connected: accounts.filter(
+        (a) => String(a.connectionStatus || '').toUpperCase() === 'CONNECTED'
+      ).length,
+    });
+  } catch {
+    return res.json({ configured: true, tokenAccepted: false, accounts: 0, deployed: 0, connected: 0 });
+  }
+});
+
 // Endpoint: Dual-Mode Exness Connect (Easy MT5 Cloud SaaS via MetaApi OR Official Exness Ed25519 API)
 app.post('/api/exness/connect', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
