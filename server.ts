@@ -2979,27 +2979,154 @@ async function metaApiFetchJson(
   }
 }
 
+function metaApiErrorCode(data: unknown): string {
+  const details = (data as { details?: unknown } | null)?.details;
+  if (typeof details === 'string') return details.trim().toUpperCase();
+  if (details && typeof details === 'object') {
+    return String((details as { code?: string }).code || '').trim().toUpperCase();
+  }
+  return '';
+}
+
+// Automatic broker-settings detection can fail for a broker server MetaApi
+// has no server file for yet (e.g. a newer Exness Trial/Real server), even
+// when login, password and server name are exactly right. MetaApi documents
+// the remedy: retry creating the account with a provisioning profile whose
+// servers.dat (from the MT5 terminal config folder) contains that server.
+// This is NOT a credentials problem, so it must not be reported as one.
+function isMetaApiServerProfileError(status: number, data: unknown): boolean {
+  const code = metaApiErrorCode(data);
+  if (code === 'E_SRV_NOT_FOUND' || code === 'E_SERVER_TIMEZONE') return true;
+  const message = String((data as { message?: string } | null)?.message || '');
+  return (
+    status === 400 &&
+    (/servers\.dat/i.test(message) ||
+      /provisioning profile/i.test(message) ||
+      /\.dat file for server/i.test(message) ||
+      /server file/i.test(message) ||
+      /retrieve server settings/i.test(message))
+  );
+}
+
 function describeMetaApiHttpError(
   status: number,
   data: unknown,
-  fallback: string
+  fallback: string,
+  serverName = ''
 ): string {
   const message = String(
     (data as { message?: string } | null)?.message || ''
   ).trim();
+  const code = metaApiErrorCode(data);
   if (status === 401 || status === 403) {
     return 'Token MetaApi production ditolak (401/403). Admin perlu memeriksa METAAPI_MASTER_TOKEN dan izin Trading account management read-write.';
   }
+  if (code === 'E_AUTH' || /failed to authenticate|invalid account|account disabled/i.test(message)) {
+    return 'Broker menolak kredensial MT5 (login/password/server tidak cocok). Periksa ID login, password trading (bukan password Personal Area), dan nama server persis seperti di aplikasi Exness, lalu coba lagi.';
+  }
+  if (isMetaApiServerProfileError(status, data)) {
+    const serverLabel = serverName ? ` ${serverName}` : '';
+    return `Server Exness${serverLabel} belum dikenal MetaApi (file server/provisioning profile belum memuat server ini) — ini bukan salah password Anda. Admin perlu mengunggah servers.dat terbaru dari folder config terminal MT5 ke provisioning profile MetaApi (app.metaapi.cloud/provisioning-profiles) atau memasang env METAAPI_SERVERS_DAT_BASE64 / METAAPI_PROVISIONING_PROFILE_ID di server, lalu Anda cukup klik Hubungkan lagi.`;
+  }
   if (status === 404) {
     return message || 'Akun/server tidak ditemukan di MetaApi. Periksa nama server Exness persis seperti di MT5.';
-  }
-  if (status === 400 && /server|broker/i.test(message)) {
-    return `Server broker tidak dikenali MetaApi: ${message}. Periksa nama server Exness persis seperti di MT5.`;
   }
   if (status >= 500) {
     return `Server MetaApi sedang bermasalah (HTTP ${status})${message ? `: ${message}` : ''}. Coba lagi sebentar lagi.`;
   }
   return message ? `${fallback}: ${message}` : `${fallback} (HTTP ${status}).`;
+}
+
+// Provisioning-profile fallback for Exness servers automatic detection does
+// not know yet. Resolution order:
+// 1. METAAPI_PROVISIONING_PROFILE_ID env (admin-configured profile).
+// 2. An existing active MT5 profile in the MetaApi account (prefer one named
+//    for Exness/MiraTrade; the profile that already hosts a connected Exness
+//    account is found this way, so one manual servers.dat upload in the
+//    MetaApi UI makes every later account automatic).
+// 3. METAAPI_SERVERS_DAT_BASE64 env: base64 of a genuine servers.dat taken
+//    from an MT5 terminal config folder. The server creates/reuses the
+//    "MiraTrade Exness MT5" profile and uploads the file itself.
+// Returns '' when no profile is available; the caller then reports the exact
+// one-time admin step instead of blaming the user's credentials.
+let cachedExnessProfileId = '';
+async function ensureExnessProvisioningProfile(masterToken: string): Promise<string> {
+  const envProfileId = process.env.METAAPI_PROVISIONING_PROFILE_ID?.trim();
+  if (envProfileId) return envProfileId;
+  if (cachedExnessProfileId) return cachedExnessProfileId;
+
+  type MetaApiProfile = {
+    _id?: string;
+    id?: string;
+    name?: string;
+    version?: number;
+    status?: string;
+  };
+  const listProfiles = async (): Promise<MetaApiProfile[]> => {
+    const res = await metaApiFetchJson(
+      `${METAAPI_PROVISIONING_BASE}/users/current/provisioning-profiles`,
+      masterToken,
+      {},
+      30000
+    ).catch(() => null);
+    return res && res.ok && Array.isArray(res.data) ? (res.data as MetaApiProfile[]) : [];
+  };
+
+  const profiles = await listProfiles();
+  const activeMt5 = profiles.filter(
+    (pr) => Number(pr.version) === 5 && String(pr.status || '').toLowerCase() === 'active'
+  );
+  const named = activeMt5.find((pr) => /exness|miratrade/i.test(String(pr.name || '')));
+  const existing = named || activeMt5[0];
+  if (existing) {
+    cachedExnessProfileId = String(existing._id || existing.id || '');
+    if (cachedExnessProfileId) return cachedExnessProfileId;
+  }
+
+  const serversDatB64 = process.env.METAAPI_SERVERS_DAT_BASE64?.trim();
+  if (!serversDatB64) return '';
+
+  let profileId = String(
+    profiles.find((pr) => /miratrade exness/i.test(String(pr.name || '')))?._id || ''
+  );
+  if (!profileId) {
+    const createProfileRes = await metaApiFetchJson(
+      `${METAAPI_PROVISIONING_BASE}/users/current/provisioning-profiles`,
+      masterToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'MiraTrade Exness MT5',
+          version: 5,
+          brokerTimezone: 'EET',
+          brokerDSTSwitchTimezone: 'EET',
+        }),
+      },
+      30000
+    ).catch(() => null);
+    if (createProfileRes && createProfileRes.ok && createProfileRes.data && !Array.isArray(createProfileRes.data)) {
+      profileId = String(
+        (createProfileRes.data as MetaApiProfile)._id ||
+          (createProfileRes.data as MetaApiProfile).id ||
+          ''
+      );
+    }
+  }
+  if (!profileId) return '';
+
+  const uploadRes = await metaApiFetchJson(
+    `${METAAPI_PROVISIONING_BASE}/users/current/provisioning-profiles/${encodeURIComponent(profileId)}/servers.dat`,
+    masterToken,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: Buffer.from(serversDatB64, 'base64'),
+    },
+    60000
+  ).catch(() => null);
+  if (!uploadRes || !uploadRes.ok) return '';
+  cachedExnessProfileId = profileId;
+  return profileId;
 }
 
 // Endpoint: MetaApi production token status (authenticated, read-only).
@@ -3031,9 +3158,27 @@ app.get('/api/exness/metaapi-status', async (req, res) => {
       });
     }
     const accounts = listRes.data as Array<{ state?: string; connectionStatus?: string }>;
+    const profilesRes = await metaApiFetchJson(
+      `${METAAPI_PROVISIONING_BASE}/users/current/provisioning-profiles`,
+      masterToken,
+      {},
+      15000
+    ).catch(() => null);
+    const profiles =
+      profilesRes && profilesRes.ok && Array.isArray(profilesRes.data)
+        ? (profilesRes.data as Array<{ version?: number; status?: string }>)
+        : [];
     return res.json({
       configured: true,
       tokenAccepted: true,
+      provisioningProfiles: profiles.length,
+      activeMt5Profiles: profiles.filter(
+        (pr) => Number(pr.version) === 5 && String(pr.status || '').toLowerCase() === 'active'
+      ).length,
+      profileFallbackConfigured: Boolean(
+        process.env.METAAPI_PROVISIONING_PROFILE_ID?.trim() ||
+          process.env.METAAPI_SERVERS_DAT_BASE64?.trim()
+      ),
       accounts: accounts.length,
       deployed: accounts.filter((a) => String(a.state || '').toUpperCase() === 'DEPLOYED').length,
       connected: accounts.filter(
@@ -3185,84 +3330,112 @@ app.post('/api/exness/connect', async (req, res) => {
           });
         }
 
-        const txId = randomUUID().replace(/-/g, '');
-        const createBody = JSON.stringify({
-          login: cleanAccountId,
-          password: cleanPassword,
-          server: cleanServer,
-          platform: 'mt5',
-          name: `MiraTrade-Exness-${cleanAccountId}`,
-          type: 'cloud-g2',
-          magic: 882026,
-        });
-        sendStage('registering');
-        let createRes: Awaited<ReturnType<typeof metaApiFetchJson>> | null = null;
-        try {
-          createRes = await metaApiFetchJson(
-            `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-            masterToken,
-            {
-              method: 'POST',
-              headers: { 'transaction-id': txId },
-              body: createBody,
-            },
-            90000
-          );
-        } catch (createErr) {
-          // A slow create may still have registered the account before our
-          // timeout. Re-list and adopt that account instead of failing or
-          // creating a duplicate on the next attempt.
-          if (createErr instanceof MetaApiNetworkError && createErr.code === 'TIMEOUT') {
-            const relist = await metaApiFetchJson(
+        // First attempt: automatic broker-settings detection (no
+        // provisioningProfileId, per MetaApi docs), with the exact broker
+        // company name as search keyword so newer Exness servers resolve.
+        // If MetaApi has no server file for this server yet, retry ONCE
+        // with a provisioning profile (existing profile, env profile id, or
+        // a profile the server builds from METAAPI_SERVERS_DAT_BASE64).
+        // Credentials errors (E_AUTH) are never retried.
+        const attemptCreate = async (provisioningProfileId: string) => {
+          const txId = randomUUID().replace(/-/g, '');
+          const createBody = JSON.stringify({
+            login: cleanAccountId,
+            password: cleanPassword,
+            server: cleanServer,
+            platform: 'mt5',
+            name: `MiraTrade-Exness-${cleanAccountId}`,
+            type: 'cloud-g2',
+            magic: 882026,
+            keywords: ['Exness Technologies Ltd', 'Exness'],
+            ...(provisioningProfileId ? { provisioningProfileId } : {}),
+          });
+          let res: Awaited<ReturnType<typeof metaApiFetchJson>> | null = null;
+          try {
+            res = await metaApiFetchJson(
               `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
               masterToken,
-              {},
-              30000
-            ).catch(() => null);
-            const adopted =
-              relist && relist.ok && Array.isArray(relist.data)
-                ? (relist.data as MetaApiAcc[]).find(
-                    (a) =>
-                      String(a.login || '').trim() === cleanAccountId &&
-                      String(a.server || '').trim().toLowerCase() === cleanServer.toLowerCase()
-                  )
-                : undefined;
-            if (adopted) {
-              metaApiAccountId = String(adopted._id || adopted.id || '');
-              region = adopted.region || region;
-              accState = adopted.state || 'DEPLOYING';
+              {
+                method: 'POST',
+                headers: { 'transaction-id': txId },
+                body: createBody,
+              },
+              90000
+            );
+          } catch (createErr) {
+            // A slow create may still have registered the account before our
+            // timeout. Re-list and adopt that account instead of failing or
+            // creating a duplicate on the next attempt.
+            if (createErr instanceof MetaApiNetworkError && createErr.code === 'TIMEOUT') {
+              const relist = await metaApiFetchJson(
+                `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
+                masterToken,
+                {},
+                30000
+              ).catch(() => null);
+              const adopted =
+                relist && relist.ok && Array.isArray(relist.data)
+                  ? (relist.data as MetaApiAcc[]).find(
+                      (a) =>
+                        String(a.login || '').trim() === cleanAccountId &&
+                        String(a.server || '').trim().toLowerCase() === cleanServer.toLowerCase()
+                    )
+                  : undefined;
+              if (adopted) {
+                metaApiAccountId = String(adopted._id || adopted.id || '');
+                region = adopted.region || region;
+                accState = adopted.state || 'DEPLOYING';
+                return null;
+              }
             }
+            throw createErr;
           }
-          if (!metaApiAccountId) throw createErr;
-        }
-        // MetaApi may answer 202 while provisioning; poll with the SAME
-        // transaction-id until the create settles (per MetaApi docs).
-        for (let poll = 0; createRes && createRes.status === 202 && poll < 40; poll++) {
-          await new Promise((r) => setTimeout(r, 3000));
-          createRes = await metaApiFetchJson(
-            `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-            masterToken,
-            {
-              method: 'POST',
-              headers: { 'transaction-id': txId },
-              body: createBody,
-            },
-            30000
-          );
+          // MetaApi may answer 202 while provisioning; poll with the SAME
+          // transaction-id until the create settles (per MetaApi docs).
+          for (let poll = 0; res && res.status === 202 && poll < 40; poll++) {
+            await new Promise((r) => setTimeout(r, 3000));
+            res = await metaApiFetchJson(
+              `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
+              masterToken,
+              {
+                method: 'POST',
+                headers: { 'transaction-id': txId },
+                body: createBody,
+              },
+              30000
+            );
+          }
+          return res;
+        };
+
+        sendStage('registering');
+        let createRes = await attemptCreate('');
+        if (
+          !metaApiAccountId &&
+          createRes &&
+          !createRes.ok &&
+          isMetaApiServerProfileError(createRes.status, createRes.data)
+        ) {
+          const profileId = await ensureExnessProvisioningProfile(masterToken);
+          if (profileId) {
+            sendStage('registering');
+            createRes = await attemptCreate(profileId);
+          }
         }
 
-        if (createRes && !createRes.ok) {
+        if (!metaApiAccountId && createRes && !createRes.ok) {
           return respond(createRes.status >= 400 ? createRes.status : 502, {
             connected: false,
             error: describeMetaApiHttpError(
               createRes.status,
               createRes.data,
-              `Gagal mendaftarkan akun MT5 #${cleanAccountId} ke cloud`
+              'Gagal mendaftarkan akun MT5 ke cloud',
+              cleanServer
             ),
           });
         }
 
-        if (createRes) {
+        if (!metaApiAccountId && createRes) {
           const created = (createRes.data || {}) as { id?: string; _id?: string; state?: string };
           metaApiAccountId = String(created.id || created._id || '');
           accState = String(created.state || 'DEPLOYING');
