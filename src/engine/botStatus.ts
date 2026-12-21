@@ -31,6 +31,8 @@ export interface BotHumanStatusInput {
    */
   protectionReasonCode?: ProtectionStatus['reasonCode'] | null;
   dailyTargetHit?: boolean;
+  /** Anchor grid digeser mendekati harga berjalan karena terlalu jauh. */
+  anchorAdjusted?: boolean;
   analysis?: {
     signal: 'BUY' | 'SELL' | null;
     regime: 'UPTREND' | 'DOWNTREND' | 'RANGING' | 'HIGH_VOLATILITY';
@@ -147,44 +149,49 @@ export function buildBotHumanStatus(input: BotHumanStatusInput): string {
   }
 
   // 4) Belum ada order: jelaskan apa yang ditunggu.
+  const anchorNote = input.anchorAdjusted
+    ? language === 'id'
+      ? ' Titik awal grid digeser mendekati harga sekarang karena harga sudah jauh dari titik awal sebelumnya.'
+      : ' The grid starting point was moved closer to the current price because price had moved far from the previous one.'
+    : '';
   const analysis = input.analysis;
   if (analysis?.regime === 'HIGH_VOLATILITY' && !analysis.signal) {
     return language === 'id'
-      ? 'Harga sedang bergerak terlalu liar, jadi bot menunggu pasar lebih tenang. Belum ada order terbuka.'
-      : 'Price is moving too wildly, so the bot is waiting for a calmer market. No open orders yet.';
+      ? 'Harga sedang bergerak terlalu liar, jadi bot menunggu pasar lebih tenang. Belum ada order terbuka.' + anchorNote
+      : 'Price is moving too wildly, so the bot is waiting for a calmer market. No open orders yet.' + anchorNote;
   }
   if (analysis?.signal === 'BUY') {
     return context === 'draft'
       ? language === 'id'
-        ? 'Kondisi beli sedang terpenuhi. Kalau bot dinyalakan, ia bersiap membuka order pertama.'
-        : 'Buy conditions are met. If you start the bot, it will prepare to open the first order.'
+        ? 'Kondisi beli sedang terpenuhi. Kalau bot dinyalakan, ia bersiap membuka order pertama.' + anchorNote
+        : 'Buy conditions are met. If you start the bot, it will prepare to open the first order.' + anchorNote
       : language === 'id'
-        ? 'Sinyal beli muncul. Bot bersiap membuka order pertama. Belum ada order terbuka.'
-        : 'A buy signal appeared. The bot is preparing to open the first order. No open orders yet.';
+        ? 'Sinyal beli muncul. Bot bersiap membuka order pertama. Belum ada order terbuka.' + anchorNote
+        : 'A buy signal appeared. The bot is preparing to open the first order. No open orders yet.' + anchorNote;
   }
   if (analysis?.signal === 'SELL') {
     return context === 'draft'
       ? language === 'id'
-        ? 'Kondisi jual sedang terpenuhi. Kalau bot dinyalakan, ia bersiap membuka order pertama.'
-        : 'Sell conditions are met. If you start the bot, it will prepare to open the first order.'
+        ? 'Kondisi jual sedang terpenuhi. Kalau bot dinyalakan, ia bersiap membuka order pertama.' + anchorNote
+        : 'Sell conditions are met. If you start the bot, it will prepare to open the first order.' + anchorNote
       : language === 'id'
-        ? 'Sinyal jual muncul. Bot bersiap membuka order pertama. Belum ada order terbuka.'
-        : 'A sell signal appeared. The bot is preparing to open the first order. No open orders yet.';
+        ? 'Sinyal jual muncul. Bot bersiap membuka order pertama. Belum ada order terbuka.' + anchorNote
+        : 'A sell signal appeared. The bot is preparing to open the first order. No open orders yet.' + anchorNote;
   }
   if (input.botType === 'CUSTOM') {
     return context === 'draft'
       ? language === 'id'
-        ? 'Bot akan memantau sinyal indikator Anda dan menunggu momen masuk sebelum membuka order.'
-        : 'The bot will watch your indicator signal and wait for an entry moment before opening an order.'
+        ? 'Bot akan memantau sinyal indikator Anda dan menunggu momen masuk sebelum membuka order.' + anchorNote
+        : 'The bot will watch your indicator signal and wait for an entry moment before opening an order.' + anchorNote
       : language === 'id'
-        ? 'Bot aktif memantau sinyal indikator Anda dan menunggu momen masuk. Belum ada order terbuka.'
-        : 'The bot is watching your indicator signal and waiting for an entry moment. No open orders yet.';
+        ? 'Bot aktif memantau sinyal indikator Anda dan menunggu momen masuk. Belum ada order terbuka.' + anchorNote
+        : 'The bot is watching your indicator signal and waiting for an entry moment. No open orders yet.' + anchorNote;
   }
   return context === 'draft'
     ? language === 'id'
-      ? 'Bot akan memantau harga dan menunggu momen yang lebih aman sebelum membuka order pertama.'
-      : 'The bot will watch the price and wait for a safer moment before opening the first order.'
+      ? 'Bot akan memantau harga dan menunggu momen yang lebih aman sebelum membuka order pertama.' + anchorNote
+      : 'The bot will watch the price and wait for a safer moment before opening the first order.' + anchorNote
     : language === 'id'
-      ? 'Bot aktif memantau harga dan menunggu momen yang tepat untuk order pertama. Belum ada order terbuka.'
-      : 'The bot is watching the price and waiting for the right moment for the first order. No open orders yet.';
+      ? 'Bot aktif memantau harga dan menunggu momen yang tepat untuk order pertama. Belum ada order terbuka.' + anchorNote
+      : 'The bot is watching the price and waiting for the right moment for the first order. No open orders yet.' + anchorNote;
 }

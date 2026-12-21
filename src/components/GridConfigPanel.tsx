@@ -52,6 +52,7 @@ import {
   formatPointsUnitDetail,
   getDefaultPointsForSymbol,
   getPresetOverrides,
+  computeProjectedGridLevels,
   getTimeframeGridPoints,
   isStaleOrAutoBotName,
   pointsToAccountMoney,
@@ -833,6 +834,15 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                     marketOpen: getMarketSessionStatus(config.symbol).isOpen,
                     marketReason: getMarketSessionStatus(config.symbol).reason,
                     analysis: gridAnalysis,
+                    anchorAdjusted:
+                      config.botType === 'GRID' && statusOpenPositions.length === 0 && botCandles.length >= 30
+                        ? computeProjectedGridLevels(
+                            config,
+                            botCandles[botCandles.length - 1].close,
+                            botCandles,
+                            []
+                          ).anchorAdjusted
+                        : false,
                   })}
                 </p>
                 <details>
@@ -2350,6 +2360,15 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     getSymbolMeta(bot.config.symbol).basePrice
                 )
               : null,
+          anchorAdjusted:
+            bot.config.botType === 'GRID' && botOpenPositions.length === 0 && candles.length >= 30
+              ? computeProjectedGridLevels(
+                  bot.config,
+                  candles[candles.length - 1].close,
+                  candles,
+                  []
+                ).anchorAdjusted
+              : false,
         });
 
         if (isExpanded) {

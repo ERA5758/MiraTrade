@@ -23,6 +23,16 @@ interface PositionsLedgerProps {
   openPositions: OpenPosition[];
   closedTrades: ClosedTrade[];
   projectedLevels: GridLevelOrder[];
+  pendingOrders?: Array<{
+    orderId: string;
+    symbol: string;
+    side: 'BUY' | 'SELL';
+    type: string;
+    lot: number;
+    openPrice: number;
+    takeProfit: number;
+    stopLoss: number;
+  }>;
   onClosePosition: (id: string) => void;
   language: Language;
   /** True bila riwayat yang ditampilkan adalah simulasi demo. */
@@ -34,6 +44,7 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
   openPositions,
   closedTrades,
   projectedLevels,
+  pendingOrders = [],
   onClosePosition,
   language,
   isDemo = true,
@@ -108,6 +119,27 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
       </div>
 
       <div className="overflow-x-auto">
+        {tab === 'open' && pendingOrders.length > 0 && (
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+              {language === 'id'
+                ? `Order pending di broker (${pendingOrders.length}) — menunggu harga menyentuh levelnya`
+                : `Pending orders at broker (${pendingOrders.length}) — waiting for price to reach their level`}
+            </div>
+            <ul className="mt-1.5 space-y-1 text-xs font-mono-num text-slate-700 dark:text-slate-200">
+              {pendingOrders.map((o) => (
+                <li key={o.orderId} className="flex flex-wrap gap-x-3">
+                  <span className="font-semibold">{o.symbol}</span>
+                  <span>{o.type || o.side}</span>
+                  <span>{o.lot.toFixed(2)} lot</span>
+                  <span>@ {o.openPrice.toFixed(decimals)}</span>
+                  {o.takeProfit > 0 && <span>TP {o.takeProfit.toFixed(decimals)}</span>}
+                  {o.stopLoss > 0 && <span>SL {o.stopLoss.toFixed(decimals)}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {tab === 'open' && (
           openPositions.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">

@@ -794,6 +794,8 @@ export function computeProjectedGridLevels(
   anchorOverride?: number
 ): {
   anchorPrice: number;
+  /** True bila anchor awal terlalu jauh dari harga berjalan dan digeser mendekat. */
+  anchorAdjusted: boolean;
   effectiveStepPrice: number;
   upperBound: number;
   lowerBound: number;
@@ -802,19 +804,31 @@ export function computeProjectedGridLevels(
   const meta = getSymbolMeta(config.symbol, midPrice);
   const tech = computeTechnicalSnapshot(candles, meta.decimals);
 
-  // Use locked cycle anchor if active; otherwise blend smoothly with EMA20
-  const anchorPrice =
-    typeof anchorOverride === 'number' && anchorOverride > 0
-      ? Number(anchorOverride.toFixed(meta.decimals))
-      : config.dynamicGridEnabled && tech.ema20 > 0
-        ? Number(((midPrice * 0.65 + tech.ema20 * 0.35)).toFixed(meta.decimals))
-        : Number(midPrice.toFixed(meta.decimals));
-
   const baseStepPrice = config.gridStepPoints * meta.pointSize;
   const effectiveStepPrice =
     config.dynamicGridEnabled && tech.atr > 0
       ? Math.max(baseStepPrice * 0.75, Math.min(baseStepPrice * 1.6, tech.atr * 0.85))
       : baseStepPrice;
+
+  // Use locked cycle anchor if active; otherwise blend smoothly with EMA20.
+  // Anchor basi (EMA/candle lama jauh dari harga berjalan) membuat seluruh
+  // rentang grid tidak masuk akal, jadi sebelum ada posisi anchor dibatasi
+  // paling jauh satu langkah grid dari harga berjalan. Anchor siklus yang
+  // terkunci oleh posisi terbuka tidak digeser.
+  const rawAnchor =
+    typeof anchorOverride === 'number' && anchorOverride > 0
+      ? anchorOverride
+      : config.dynamicGridEnabled && tech.ema20 > 0
+        ? midPrice * 0.65 + tech.ema20 * 0.35
+        : midPrice;
+  const hasLockedAnchor =
+    typeof anchorOverride === 'number' && anchorOverride > 0 && openPositions.length > 0;
+  const maxAnchorDistance = Math.max(effectiveStepPrice, meta.pointSize);
+  const clampedAnchor = hasLockedAnchor
+    ? rawAnchor
+    : Math.min(midPrice + maxAnchorDistance, Math.max(midPrice - maxAnchorDistance, rawAnchor));
+  const anchorAdjusted = Math.abs(clampedAnchor - rawAnchor) > meta.pointSize / 2;
+  const anchorPrice = Number(clampedAnchor.toFixed(meta.decimals));
 
   const tpDistance = config.takeProfitPoints * meta.pointSize;
   const slDistance = (config.stopLossPoints || 0) * meta.pointSize;
@@ -879,6 +893,7 @@ export function computeProjectedGridLevels(
 
   return {
     anchorPrice,
+    anchorAdjusted,
     effectiveStepPrice,
     upperBound,
     lowerBound,

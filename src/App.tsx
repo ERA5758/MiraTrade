@@ -266,6 +266,19 @@ export default function App() {
     }
   });
   const [brokerPositions, setBrokerPositions] = useState<OpenPosition[]>([]);
+  const [brokerPendingOrders, setBrokerPendingOrders] = useState<
+    Array<{
+      orderId: string;
+      brokerAccountId: string;
+      symbol: string;
+      side: 'BUY' | 'SELL';
+      type: string;
+      lot: number;
+      openPrice: number;
+      takeProfit: number;
+      stopLoss: number;
+    }>
+  >([]);
   const [closedTrades, setClosedTrades] = useState<ClosedTrade[]>(() => {
     try {
       const raw = localStorage.getItem('miratrade_closed_trades');
@@ -2029,6 +2042,8 @@ export default function App() {
         });
         const data = await safeParseJson<{
           executed?: boolean;
+          confirmed?: boolean;
+          confirmedAs?: 'position' | 'pending' | null;
           orderId?: string;
           positionId?: string;
           resolvedSymbol?: string;
@@ -2057,11 +2072,24 @@ export default function App() {
           params.logMessage ||
           `${resolvedLabel} ${params.side} ${params.lot} lot eksekusi ke Exness #${targetAccount.accountLogin}`;
         void appendRiskLog('BOT_START', 'INFO', msg);
-        showToast(
-          language === 'id'
-            ? `Order Real terkirim ke Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
-            : `Real order executed on Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
-        );
+        if (data?.confirmed) {
+          showToast(
+            language === 'id'
+              ? data.confirmedAs === 'pending'
+                ? `Order pending terkonfirmasi di Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
+                : `Order terkonfirmasi terbuka di Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
+              : data.confirmedAs === 'pending'
+                ? `Pending order confirmed on Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
+                : `Order confirmed open on Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
+          );
+        } else {
+          brokerOrderErrorCooldownRef.current[bot.id] = Date.now();
+          showToast(
+            language === 'id'
+              ? `Broker menerima permintaan ${resolvedLabel} ${params.side}, tetapi posisi/order belum terbaca di MT5. Periksa MT5 sebelum order berikutnya.`
+              : `Broker accepted the ${resolvedLabel} ${params.side} request, but no position/order is readable in MT5 yet. Check MT5 before the next order.`
+          );
+        }
         void syncExnessSnapshot(false, targetAccount.id);
       } catch (err) {
         brokerOrderErrorCooldownRef.current[bot.id] = Date.now();
@@ -4025,6 +4053,16 @@ export default function App() {
               margin?: number;
               freeMargin?: number;
               marginLevel?: number;
+              pendingOrders?: Array<{
+                orderId: string;
+                symbol: string;
+                side: 'BUY' | 'SELL';
+                type: string;
+                lot: number;
+                openPrice: number;
+                takeProfit: number;
+                stopLoss: number;
+              }>;
               positions?: Array<{
                 positionId: string;
                 symbol: string;
@@ -4154,6 +4192,17 @@ export default function App() {
           setBrokerPositions((prev) => [
             ...prev.filter((p) => !p.brokerAccountId || !polledIds.has(p.brokerAccountId)),
             ...nextMappedForPolled,
+          ]);
+          const nextPending = results.flatMap((resItem) =>
+            resItem.status === 'fulfilled' && resItem.value.ok && resItem.value.data?.connected
+              ? (resItem.value.data.pendingOrders || [])
+                  .filter((o) => o && o.orderId)
+                  .map((o) => ({ ...o, brokerAccountId: resItem.value.acc.id }))
+              : []
+          );
+          setBrokerPendingOrders((prev) => [
+            ...prev.filter((o) => !polledIds.has(o.brokerAccountId)),
+            ...nextPending,
           ]);
         }
 
@@ -4707,6 +4756,7 @@ export default function App() {
                   openPositions={displayedOpenPositions}
                   closedTrades={displayedClosedTrades}
                   projectedLevels={gridProjection.levels}
+                  pendingOrders={activeMode === 'exness_bridge' ? brokerPendingOrders : []}
                   onClosePosition={handleClosePosition}
                   language={language}
                   isDemo={activeMode !== 'exness_bridge'}

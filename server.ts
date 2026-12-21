@@ -4101,7 +4101,7 @@ app.get('/api/exness/snapshot', async (req, res) => {
 
   try {
     if (session.method === 'metaapi') {
-      const [infoRes, posRes] = await Promise.all([
+      const [infoRes, posRes, ordRes] = await Promise.all([
         metaApiFetchJson(
           `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/account-information`,
           session.apiToken,
@@ -4110,6 +4110,12 @@ app.get('/api/exness/snapshot', async (req, res) => {
         ),
         metaApiFetchJson(
           `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/positions`,
+          session.apiToken,
+          { method: 'GET' },
+          7000
+        ).catch(() => ({ ok: false, status: 500, data: null })),
+        metaApiFetchJson(
+          `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/orders`,
           session.apiToken,
           { method: 'GET' },
           7000
@@ -4153,6 +4159,25 @@ app.get('/api/exness/snapshot', async (req, res) => {
         };
       });
 
+      const rawOrders = Array.isArray(ordRes.data) ? ordRes.data : [];
+      const pendingOrders = rawOrders.map((o: Record<string, unknown>) => {
+        const rawSym = String(o.symbol || 'XAUUSD');
+        const typeRaw = String(o.type || '').toUpperCase();
+        return {
+          orderId: String(o.id || o.orderId || ''),
+          symbol: canonicalizeBrokerSymbol(rawSym) || rawSym,
+          rawSymbol: rawSym,
+          side: typeRaw.includes('SELL') ? 'SELL' : 'BUY',
+          type: typeRaw,
+          lot: Number(o.volume ?? 0.01),
+          openPrice: Number(o.openPrice ?? o.price ?? 0),
+          takeProfit: Number(o.takeProfit ?? 0),
+          stopLoss: Number(o.stopLoss ?? 0),
+          openedAt: o.time ? Date.parse(String(o.time)) || Date.now() : Date.now(),
+          comment: typeof o.comment === 'string' ? o.comment : '',
+        };
+      });
+
       return res.json({
         connected: true,
         balance,
@@ -4162,6 +4187,8 @@ app.get('/api/exness/snapshot', async (req, res) => {
         marginLevel,
         positionsCount: positions.length,
         positions,
+        pendingOrdersCount: pendingOrders.length,
+        pendingOrders,
       });
     }
 
@@ -4231,6 +4258,80 @@ app.get('/api/exness/snapshot', async (req, res) => {
     });
   }
 });
+
+
+// MetaApi trade: HTTP 200 BUKAN berarti order diterima broker. Respons
+// membawa numericCode/stringCode retcode MT5; hanya kode sukses yang
+// berarti order/posisi benar-benar dibuat. Kode lain = penolakan broker
+// (simbol, harga, volume, margin, dll) dan harus diteruskan apa adanya.
+const METAAPI_TRADE_SUCCESS_CODES = new Set([
+  'ERR_NO_ERROR',
+  'TRADE_RETCODE_PLACED',
+  'TRADE_RETCODE_DONE',
+  'TRADE_RETCODE_DONE_PARTIAL',
+  'TRADE_RETCODE_NO_CHANGES',
+]);
+function parseMetaApiTradeResult(data: unknown): {
+  success: boolean;
+  numericCode?: number;
+  stringCode?: string;
+  message?: string;
+  orderId?: string;
+  positionId?: string;
+} {
+  const obj = (data || {}) as Record<string, unknown>;
+  const numericCode = typeof obj.numericCode === 'number' ? obj.numericCode : undefined;
+  const stringCode = typeof obj.stringCode === 'string' ? obj.stringCode : undefined;
+  const success =
+    (stringCode ? METAAPI_TRADE_SUCCESS_CODES.has(stringCode) : false) ||
+    (numericCode !== undefined && [0, 10008, 10009, 10010, 10025].includes(numericCode));
+  return {
+    success,
+    numericCode,
+    stringCode,
+    message: typeof obj.message === 'string' ? obj.message : undefined,
+    orderId: obj.orderId != null ? String(obj.orderId) : undefined,
+    positionId: obj.positionId != null ? String(obj.positionId) : undefined,
+  };
+}
+
+// Setelah broker menyatakan sukses, buktikan order/posisi itu ada di
+// terminal (posisi terbuka atau order pending). Tanpa bukti ini UI tidak
+// boleh menampilkan toast sukses.
+async function verifyMetaApiOrderExists(
+  session: { bridgeEndpoint: string; metaApiAccountId?: string; apiToken: string },
+  ids: Array<string | undefined>
+): Promise<'position' | 'pending' | null> {
+  const wanted = new Set(ids.filter(Boolean) as string[]);
+  if (wanted.size === 0) return null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 1200));
+    const base = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId || '')}`;
+    const [posRes, ordRes] = await Promise.all([
+      metaApiFetchJson(`${base}/positions`, session.apiToken, { method: 'GET' }, 7000).catch(
+        () => ({ ok: false, status: 500, data: null })
+      ),
+      metaApiFetchJson(`${base}/orders`, session.apiToken, { method: 'GET' }, 7000).catch(
+        () => ({ ok: false, status: 500, data: null })
+      ),
+    ]);
+    const positions = Array.isArray(posRes.data) ? posRes.data : [];
+    if (
+      positions.some((x: Record<string, unknown>) =>
+        wanted.has(String(x.id ?? x.positionId ?? ''))
+      )
+    ) {
+      return 'position';
+    }
+    const orders = Array.isArray(ordRes.data) ? ordRes.data : [];
+    if (
+      orders.some((x: Record<string, unknown>) => wanted.has(String(x.id ?? x.orderId ?? '')))
+    ) {
+      return 'pending';
+    }
+  }
+  return null;
+}
 
 // Endpoint: Exness Pre-Trade Risk Guard & Dual-Mode Order Proxy
 app.post('/api/exness/order', async (req, res) => {
@@ -4401,25 +4502,33 @@ app.post('/api/exness/order', async (req, res) => {
         7000
       );
 
-      if (!tradeRes.ok) {
+      const tradeResult = parseMetaApiTradeResult(tradeRes.data);
+      if (!tradeRes.ok || !tradeResult.success) {
         const rawMsg =
-          (tradeRes.data as { message?: string; stringCode?: string } | null)?.message ||
-          (tradeRes.data as { stringCode?: string } | null)?.stringCode ||
+          tradeResult.message ||
+          tradeResult.stringCode ||
           'Order MT5 Exness ditolak';
-        return res.status(tradeRes.status >= 400 ? tradeRes.status : 502).json({
+        return res.status(tradeRes.ok ? 422 : tradeRes.status >= 400 ? tradeRes.status : 502).json({
           executed: false,
-          error: formatBrokerOrderError(rawMsg, session.lastBalance),
+          confirmed: false,
+          brokerCode: tradeResult.stringCode,
+          brokerNumericCode: tradeResult.numericCode,
+          resolvedSymbol,
+          error: `Order ditolak broker (${resolvedSymbol}): ${formatBrokerOrderError(rawMsg, session.lastBalance)}${tradeResult.stringCode ? ` [${tradeResult.stringCode}]` : ''}`,
         });
       }
 
-      const payloadObj = (tradeRes.data || {}) as { orderId?: string; positionId?: string };
-      const orderId = payloadObj.orderId || `EX-${Date.now()}`;
-      const positionId = payloadObj.positionId || orderId;
+      const orderId = tradeResult.orderId || '';
+      const positionId = tradeResult.positionId || orderId;
+      const confirmedAs = await verifyMetaApiOrderExists(session, [positionId, orderId]);
       return res.json({
         executed: true,
+        confirmed: confirmedAs !== null,
+        confirmedAs,
         orderId,
         positionId,
         resolvedSymbol,
+        brokerCode: tradeResult.stringCode,
         payload: tradeRes.data,
       });
     }
@@ -4556,7 +4665,16 @@ app.post('/api/exness/close', async (req, res) => {
         },
         7000
       );
-      return res.json({ closed: closeRes.ok, payload: closeRes.data });
+      const closeResult = parseMetaApiTradeResult(closeRes.data);
+      return res.json({
+        closed: closeRes.ok && closeResult.success,
+        brokerCode: closeResult.stringCode,
+        error:
+          closeRes.ok && closeResult.success
+            ? undefined
+            : `Penutupan ditolak broker: ${closeResult.message || closeResult.stringCode || 'tidak diketahui'}`,
+        payload: closeRes.data,
+      });
     }
 
     const closeRes = await exnessSignedFetchJson(
