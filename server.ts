@@ -16,6 +16,7 @@ import {
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import webpush from 'web-push';
+import QRCode from 'qrcode';
 import { DemoEngine } from './server/demoEngine.ts';
 import { rateLimit } from './server/rateLimit.ts';
 import { authProxy } from './server/authProxy.ts';
@@ -44,6 +45,16 @@ import {
   type ExpiryCleanupResult,
   type SubscriptionExpiryInfo,
 } from './server/subscriptionExpiry.ts';
+import {
+  buildDynamicQris,
+  pickUniqueAmount,
+  readGopayQrisConfig,
+  QrisInvoiceStore,
+  GobizMerchantClient,
+  newQrisTransactionId,
+  QRIS_INVOICE_TTL_MS,
+  type QrisInvoiceRecord,
+} from './server/gopayQris.ts';
 
 dotenv.config();
 
@@ -6240,6 +6251,273 @@ app.get('/api/billing/fintar/status/:transactionId', async (req, res) => {
     paidAtMs: record.paidAtMs ?? null,
     activeUntilMs: record.activeUntilMs ?? null,
   });
+});
+
+// ---------------------------------------------------------------------------
+// Pembayaran langganan QRIS GoPay Merchant (jalur tidak resmi, keputusan
+// pengguna 21 Des 2026: pakai GoPay Merchant dulu). QRIS dinamis dibuat
+// dari QRIS statis merchant, nominal unik per invoice, pembayaran
+// dideteksi polling mutasi GoBiz. Konfigurasi hanya env Railway:
+// GOPAY_QRIS_STATIC, GOPAY_MERCHANT_ID, dan sesi GoBiz (login OTP dari
+// halaman admin atau env GOPAY_ACCESS_TOKEN/GOPAY_REFRESH_TOKEN).
+// Tanpa konfigurasi, checkout menolak jujur tanpa QR palsu.
+// ---------------------------------------------------------------------------
+
+const qrisInvoiceStore = new QrisInvoiceStore(demoDataDir);
+const gobizClient = new GobizMerchantClient(demoDataDir);
+let qrisPollInFlight: Promise<void> | null = null;
+let qrisLastPollStartedMs = 0;
+
+async function qrisQrSvg(payload: string): Promise<string> {
+  try {
+    return await QRCode.toString(payload, { type: 'svg', margin: 1, width: 280 });
+  } catch {
+    return '';
+  }
+}
+
+function qrisInvoiceResponse(inv: QrisInvoiceRecord, qrSvg = '') {
+  return {
+    transactionId: inv.transactionId,
+    externalId: inv.externalId,
+    planId: inv.planId,
+    billingCycle: inv.billingCycle,
+    baseAmountIdr: inv.baseAmountIdr,
+    uniqueCode: inv.uniqueCode,
+    amountIdr: inv.amountIdr,
+    status: inv.status,
+    paid: inv.status === 'PAID',
+    qrisPayload: inv.qrisPayload,
+    qrSvg,
+    createdAtMs: inv.createdAtMs,
+    expiresAtMs: inv.expiresAtMs,
+    paidAtMs: inv.paidAtMs ?? null,
+    activeUntilMs: inv.activeUntilMs ?? null,
+    paidVia: inv.paidVia ?? null,
+  };
+}
+
+/**
+ * Polling mutasi GoBiz (jeda sopan: maks 1x per 15 detik, hanya saat ada
+ * invoice menunggu). Mutasi cocok nominal unik + jendela waktu melunaskan
+ * invoice sekali saja; mutasi yang sudah diklaim tidak bisa dipakai lagi.
+ */
+async function pollGobizMutations(force = false): Promise<void> {
+  const now = Date.now();
+  qrisInvoiceStore.expireStale(now);
+  const pending = qrisInvoiceStore.pendingInvoices(now);
+  if (pending.length === 0) return;
+  const cfg = readGopayQrisConfig();
+  if (!cfg.configured || !gobizClient.hasSession()) return;
+  if (qrisPollInFlight) return qrisPollInFlight;
+  if (!force && now - qrisLastPollStartedMs < 15_000) return;
+  qrisLastPollStartedMs = now;
+  qrisPollInFlight = (async () => {
+    const sinceMs = Math.min(...pending.map((inv) => inv.createdAtMs)) - 5 * 60_000;
+    const mutations = await gobizClient.fetchMutations(cfg.merchantId, sinceMs);
+    for (const inv of qrisInvoiceStore.pendingInvoices()) {
+      const match = mutations.find(
+        (m) =>
+          m.amountIdr === inv.amountIdr &&
+          m.timeMs >= inv.createdAtMs - 2 * 60_000 &&
+          m.timeMs <= inv.expiresAtMs + 10 * 60_000
+      );
+      if (!match) continue;
+      const activeUntilMs =
+        inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, match.timeMs);
+      qrisInvoiceStore.markPaidByMutation(inv.transactionId, match, activeUntilMs);
+    }
+  })().finally(() => {
+    qrisPollInFlight = null;
+  });
+  return qrisPollInFlight;
+}
+
+const qrisPollTimer = setInterval(() => {
+  void pollGobizMutations().catch(() => undefined);
+}, 20_000);
+qrisPollTimer.unref?.();
+
+app.get('/api/billing/qris/config', (_req, res) => {
+  const cfg = readGopayQrisConfig();
+  res.json({
+    configured: cfg.configured && gobizClient.hasSession(),
+    qrisConfigured: cfg.configured,
+    gobizSession: gobizClient.hasSession(),
+    missing: cfg.missing,
+    provider: 'gopay-merchant-qris',
+  });
+});
+
+app.post('/api/billing/qris/checkout', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in with Google first.' });
+  }
+  const rawPlan = String(req.body?.planId || '').toUpperCase();
+  const rawCycle = String(req.body?.billingCycle || '').toUpperCase();
+  if (rawPlan !== 'BASIC' && rawPlan !== 'ADVANCED' && rawPlan !== 'PRO') {
+    return res.status(400).json({ error: 'Invalid subscription plan' });
+  }
+  if (rawCycle !== '1M' && rawCycle !== '12M') {
+    return res.status(400).json({ error: 'Invalid billing cycle' });
+  }
+  const planId = rawPlan as QrisInvoiceRecord['planId'];
+  const billingCycle = rawCycle as QrisInvoiceRecord['billingCycle'];
+  const baseAmountIdr = PLAN_BILLING_PRICING[planId][billingCycle];
+  if (baseAmountIdr <= 0) {
+    return res.status(400).json({ error: 'Selected plan does not require payment' });
+  }
+
+  const cfg = readGopayQrisConfig();
+  if (!cfg.configured || !gobizClient.hasSession()) {
+    return res.status(503).json({
+      error: 'QRIS_NOT_CONFIGURED',
+      message:
+        'Pembayaran QRIS belum aktif. Admin perlu memasang env GOPAY_QRIS_STATIC dan GOPAY_MERCHANT_ID di Railway serta login sesi GoBiz dari halaman admin.',
+      missing: cfg.missing,
+      gobizSession: gobizClient.hasSession(),
+    });
+  }
+
+  qrisInvoiceStore.expireStale();
+  const picked = pickUniqueAmount(baseAmountIdr, qrisInvoiceStore.activeAmounts());
+  if (!picked) {
+    return res.status(503).json({
+      error: 'QRIS_AMOUNT_EXHAUSTED',
+      message: 'Terlalu banyak invoice menunggu. Coba lagi beberapa menit.',
+    });
+  }
+  const qrisPayload = buildDynamicQris(cfg.qrisStatic, picked.amountIdr);
+  if (!qrisPayload) {
+    return res.status(503).json({
+      error: 'QRIS_STATIC_INVALID',
+      message: 'QRIS statis merchant di server tidak valid. Admin perlu memeriksanya.',
+    });
+  }
+
+  // Perpanjangan paket yang sama menumpuk dari tanggal habis berjalan.
+  const subState = await fetchCallerSubscription(caller).catch(() => null);
+  const plannedActiveUntilMs =
+    subState &&
+    subState.planId === planId &&
+    subState.status === 'ACTIVE' &&
+    subState.expiresAtMs &&
+    subState.expiresAtMs > Date.now()
+      ? computeActiveUntilMs(billingCycle, subState.expiresAtMs)
+      : undefined;
+
+  const nowMs = Date.now();
+  const uidTag = computeUidTag(caller.uid);
+  const invoice: QrisInvoiceRecord = {
+    transactionId: newQrisTransactionId(),
+    externalId: `MIRA-${uidTag}-${planId}-${billingCycle}-${nowMs.toString(36).toUpperCase()}`,
+    uid: caller.uid,
+    uidTag,
+    userEmail: caller.email,
+    planId,
+    billingCycle,
+    baseAmountIdr,
+    uniqueCode: picked.uniqueCode,
+    amountIdr: picked.amountIdr,
+    status: 'PENDING',
+    qrisPayload,
+    createdAtMs: nowMs,
+    expiresAtMs: nowMs + QRIS_INVOICE_TTL_MS,
+    ...(plannedActiveUntilMs ? { activeUntilMs: plannedActiveUntilMs } : {}),
+  };
+  qrisInvoiceStore.create(invoice);
+  return res.status(201).json(qrisInvoiceResponse(invoice, await qrisQrSvg(qrisPayload)));
+});
+
+app.get('/api/billing/qris/status/:transactionId', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ error: 'Authentication required' });
+  const transactionId = String(req.params.transactionId || '').trim();
+  let inv = qrisInvoiceStore.get(transactionId);
+  if (!inv) return res.status(404).json({ error: 'Invoice tidak ditemukan' });
+  if (inv.uid !== caller.uid && !caller.isAdmin) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  if (inv.status === 'PENDING') {
+    await pollGobizMutations().catch(() => undefined);
+    qrisInvoiceStore.expireStale();
+    inv = qrisInvoiceStore.get(transactionId) || inv;
+  }
+  const qrSvg = inv.status === 'PENDING' ? await qrisQrSvg(inv.qrisPayload) : '';
+  return res.json(qrisInvoiceResponse(inv, qrSvg));
+});
+
+app.post('/api/billing/qris/cancel/:transactionId', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ error: 'Authentication required' });
+  const inv = qrisInvoiceStore.get(String(req.params.transactionId || '').trim());
+  if (!inv) return res.status(404).json({ error: 'Invoice tidak ditemukan' });
+  if (inv.uid !== caller.uid && !caller.isAdmin) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  const updated = qrisInvoiceStore.markFailed(inv.transactionId) || inv;
+  return res.json(qrisInvoiceResponse(updated));
+});
+
+// --- Admin: daftar invoice, tanda manual, login OTP GoBiz ---
+app.get('/api/admin/billing/qris/invoices', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  qrisInvoiceStore.expireStale();
+  const cfg = readGopayQrisConfig();
+  return res.json({
+    configured: cfg.configured,
+    missing: cfg.missing,
+    gobizSession: gobizClient.hasSession(),
+    lastPollAtMs: gobizClient.lastPollAtMs || null,
+    lastPollError: gobizClient.lastPollError || '',
+    invoices: qrisInvoiceStore.list(100).map((inv) => ({
+      ...qrisInvoiceResponse(inv),
+      userEmail: inv.userEmail,
+      mutationId: inv.mutationId ?? null,
+      adminNote: inv.adminNote ?? '',
+      reviewedByEmail: inv.reviewedByEmail ?? '',
+    })),
+  });
+});
+
+app.post('/api/admin/billing/qris/invoices/:transactionId/mark-paid', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  const inv = qrisInvoiceStore.get(String(req.params.transactionId || '').trim());
+  if (!inv) return res.status(404).json({ error: 'Invoice tidak ditemukan' });
+  if (inv.status === 'PAID') {
+    return res.json({ ...qrisInvoiceResponse(inv), alreadyPaid: true });
+  }
+  const note = String(req.body?.note || '').trim();
+  if (!note) {
+    return res.status(400).json({ error: 'Catatan wajib diisi untuk tanda lunas manual.' });
+  }
+  const activeUntilMs =
+    inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, Date.now());
+  const updated = qrisInvoiceStore.markPaidByAdmin(
+    inv.transactionId,
+    caller.email,
+    note,
+    activeUntilMs
+  );
+  if (!updated) return res.status(409).json({ error: 'Invoice sudah tidak bisa ditandai lunas.' });
+  return res.json(qrisInvoiceResponse(updated));
+});
+
+app.post('/api/admin/billing/gopay/otp/request', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  const result = await gobizClient.requestOtp(String(req.body?.phoneNumber || ''));
+  return res.status(result.ok ? 200 : 502).json(result);
+});
+
+app.post('/api/admin/billing/gopay/otp/verify', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  const result = await gobizClient.verifyOtp(String(req.body?.otp || ''));
+  return res.status(result.ok ? 200 : 502).json(result);
 });
 
 // Endpoint: Option 3 Hybrid Exness Referral + $100 Deposit Verification (Partnership API + Firestore Admin Queue)

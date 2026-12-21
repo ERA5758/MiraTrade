@@ -379,6 +379,11 @@ export interface SubscriptionInvoice {
   createdAtMs: number;
   paidAtMs?: number;
   activeUntilMs?: number;
+  /** QRIS GoPay Merchant: harga sebelum kode unik + nominal persis. */
+  baseAmountIdr?: number;
+  uniqueCode?: number;
+  expiresAtMs?: number;
+  qrSvg?: string;
 }
 
 export interface FintarGatewayConfig {

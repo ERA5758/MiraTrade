@@ -156,6 +156,7 @@ import { UsagePlanView } from './components/UsagePlanView';
 import { SettingsView } from './components/SettingsView';
 import { BotProfileView } from './components/BotProfileView';
 import { AdminReferralView } from './components/AdminReferralView';
+import { AdminQrisView } from './components/AdminQrisView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SplashScreen } from './components/SplashScreen';
@@ -4573,7 +4574,7 @@ export default function App() {
       try {
         const idToken = await auth.currentUser.getIdToken();
         const res = await fetch(
-          `/api/billing/fintar/status/${encodeURIComponent(transactionId)}`,
+          `/api/billing/qris/status/${encodeURIComponent(transactionId)}`,
           {
             headers: {
               Authorization: `Bearer ${idToken}`,
@@ -4589,6 +4590,10 @@ export default function App() {
           status?: SubscriptionInvoice['status'];
           paid?: boolean;
           checkoutUrl?: string;
+          baseAmountIdr?: number;
+          uniqueCode?: number;
+          expiresAtMs?: number;
+          qrSvg?: string;
           paidAtMs?: number | null;
           activeUntilMs?: number | null;
           error?: string;
@@ -4601,8 +4606,8 @@ export default function App() {
               data?.message ||
                 data?.error ||
                 (language === 'id'
-                  ? 'Gagal memeriksa status transaksi Fintar.'
-                  : 'Failed to verify Fintar transaction status.')
+                  ? 'Gagal memeriksa status pembayaran QRIS.'
+                  : 'Failed to verify QRIS payment status.')
             );
           }
           return;
@@ -4615,8 +4620,12 @@ export default function App() {
           billingCycle: data.billingCycle || billingCycle,
           amountIdr: Number(data.amountIdr ?? 0),
           status: data.status || 'PENDING',
-          checkoutUrl: data.checkoutUrl || activeInvoice?.checkoutUrl || 'https://api.fintar.id',
+          checkoutUrl: data.checkoutUrl || activeInvoice?.checkoutUrl || '',
           createdAtMs: activeInvoice?.createdAtMs || Date.now(),
+          baseAmountIdr: data.baseAmountIdr ?? activeInvoice?.baseAmountIdr,
+          uniqueCode: data.uniqueCode ?? activeInvoice?.uniqueCode,
+          expiresAtMs: data.expiresAtMs ?? activeInvoice?.expiresAtMs,
+          qrSvg: data.qrSvg || activeInvoice?.qrSvg,
           ...(typeof data.paidAtMs === 'number' ? { paidAtMs: data.paidAtMs } : {}),
           ...(typeof data.activeUntilMs === 'number' ? { activeUntilMs: data.activeUntilMs } : {}),
         };
@@ -4635,7 +4644,10 @@ export default function App() {
         });
         void saveSubscriptionInvoiceToCloud(updatedInvoice);
 
-        if (data.paid && data.planId) {
+        const alreadyApplied =
+          activeInvoice?.transactionId === updatedInvoice.transactionId &&
+          activeInvoice?.status === 'PAID';
+        if (data.paid && data.planId && !alreadyApplied) {
           const nextPlan = data.planId;
           const nextCycle = data.billingCycle || billingCycle;
           const durationDays = getPlanDurationDays(nextCycle);
@@ -4652,7 +4664,10 @@ export default function App() {
               planId === nextPlan
                 ? subscriptionExpiresAtMs
                 : Date.now();
-            const expiresAt = computeSubscriptionExpiryMs(baseStartMs, nextCycle);
+            const expiresAt =
+              typeof data.activeUntilMs === 'number' && data.activeUntilMs > Date.now()
+                ? data.activeUntilMs
+                : computeSubscriptionExpiryMs(baseStartMs, nextCycle);
 
             setSubscriptionExpiresAtMs(expiresAt);
             localStorage.setItem('miratrade_sub_expires', String(expiresAt));
@@ -4664,8 +4679,8 @@ export default function App() {
             });
             showToast(
               language === 'id'
-                ? `Pembayaran Fintar Lunas! ${PLAN_QUOTAS[nextPlan].name} aktif s.d. ${formatValidityDate(expiresAt, language)}.`
-                : `Fintar Payment Verified! ${PLAN_QUOTAS[nextPlan].name} active until ${formatValidityDate(expiresAt, language)}.`
+                ? `Pembayaran QRIS Lunas! ${PLAN_QUOTAS[nextPlan].name} aktif s.d. ${formatValidityDate(expiresAt, language)}.`
+                : `QRIS Payment Verified! ${PLAN_QUOTAS[nextPlan].name} active until ${formatValidityDate(expiresAt, language)}.`
             );
           } else {
             setSubscriptionExpiresAtMs(null);
@@ -4691,8 +4706,8 @@ export default function App() {
         if (!silent) {
           setPaymentError(
             language === 'id'
-              ? 'Tidak dapat terhubung ke server verifikasi Fintar.'
-              : 'Unable to reach Fintar verification server.'
+              ? 'Tidak dapat terhubung ke server verifikasi QRIS.'
+              : 'Unable to reach QRIS verification server.'
           );
         }
       } finally {
@@ -4702,6 +4717,12 @@ export default function App() {
     [
       activeInvoice?.checkoutUrl,
       activeInvoice?.createdAtMs,
+      activeInvoice?.status,
+      activeInvoice?.transactionId,
+      activeInvoice?.baseAmountIdr,
+      activeInvoice?.uniqueCode,
+      activeInvoice?.expiresAtMs,
+      activeInvoice?.qrSvg,
       billingCycle,
       firstLiveConnectedAtMs,
       language,
@@ -4712,7 +4733,7 @@ export default function App() {
     ]
   );
 
-  // Auto-poll pending Fintar invoice every 6 seconds while user views the Plans tab
+  // Auto-poll invoice QRIS menunggu every 6 seconds while user views the Plans tab
   useEffect(() => {
     if (activeTab !== 'plans' || !activeInvoice || activeInvoice.status !== 'PENDING') return;
     let attempts = 0;
@@ -4780,7 +4801,7 @@ export default function App() {
     setCheckoutLoadingPlan(nextPlan);
     try {
       const idToken = await auth.currentUser.getIdToken();
-      const res = await fetch('/api/billing/fintar/checkout', {
+      const res = await fetch('/api/billing/qris/checkout', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -4800,21 +4821,25 @@ export default function App() {
         checkoutUrl?: string;
         status?: SubscriptionInvoice['status'];
         createdAtMs?: number;
+        baseAmountIdr?: number;
+        uniqueCode?: number;
+        expiresAtMs?: number;
+        qrSvg?: string;
         error?: string;
         message?: string;
       } | null;
 
-      if (!res.ok || !data?.transactionId || !data?.checkoutUrl) {
+      if (!res.ok || !data?.transactionId || !data?.qrSvg) {
         const msg =
-          data?.error === 'FINTAR_NOT_CONFIGURED'
+          data?.error === 'QRIS_NOT_CONFIGURED'
             ? language === 'id'
-              ? 'Layanan pembayaran sedang tidak tersedia sementara. Silakan coba beberapa saat lagi.'
-              : 'Payment service is temporarily unavailable. Please try again later.'
+              ? 'Pembayaran QRIS belum aktif. Admin perlu memasang konfigurasi GoPay Merchant di server.'
+              : 'QRIS payment is not active yet. The admin needs to configure GoPay Merchant on the server.'
             : data?.message ||
               data?.error ||
               (language === 'id'
-                ? 'Gagal membuat transaksi pembayaran Fintar.'
-                : 'Failed to create Fintar payment transaction.');
+                ? 'Gagal membuat tagihan QRIS.'
+                : 'Failed to create QRIS invoice.');
         setPaymentError(msg);
         showToast(msg);
         return;
@@ -4827,8 +4852,12 @@ export default function App() {
         billingCycle: data.billingCycle || billingCycle,
         amountIdr: Number(data.amountIdr ?? 0),
         status: data.status || 'PENDING',
-        checkoutUrl: data.checkoutUrl,
+        checkoutUrl: data.checkoutUrl || '',
         createdAtMs: Number(data.createdAtMs ?? Date.now()),
+        baseAmountIdr: Number(data.baseAmountIdr ?? data.amountIdr ?? 0),
+        uniqueCode: Number(data.uniqueCode ?? 0),
+        expiresAtMs: Number(data.expiresAtMs ?? 0) || undefined,
+        qrSvg: data.qrSvg,
       };
 
       setActiveInvoice(invoice);
@@ -4836,14 +4865,14 @@ export default function App() {
       void saveSubscriptionInvoiceToCloud(invoice);
       showToast(
         language === 'id'
-          ? 'Tagihan Fintar dibuat — ketuk "Bayar Sekarang di Fintar" untuk lanjut.'
-          : 'Fintar invoice ready — tap "Pay Now via Fintar" to complete payment.'
+          ? 'Tagihan QRIS dibuat — scan kode QR dan bayar nominal persisnya.'
+          : 'QRIS invoice ready — scan the QR code and pay the exact amount.'
       );
     } catch {
       const msg =
         language === 'id'
-          ? 'Gagal menghubungi server billing Fintar.'
-          : 'Unable to contact Fintar billing server.';
+          ? 'Gagal menghubungi server pembayaran QRIS.'
+          : 'Unable to contact QRIS billing server.';
       setPaymentError(msg);
       showToast(msg);
     } finally {
@@ -6446,7 +6475,10 @@ export default function App() {
           )}
 
           {activeTab === 'admin' && isAdminUser && (
-            <AdminReferralView language={language} onNotify={showToast} />
+            <div className="space-y-5">
+              <AdminReferralView language={language} onNotify={showToast} />
+              <AdminQrisView language={language} onNotify={showToast} />
+            </div>
           )}
 
           {activeTab === 'plans' && (

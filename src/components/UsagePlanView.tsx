@@ -125,7 +125,6 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
     },
   ];
 
-  const activeCheckoutHref = activeInvoice ? getSafeCheckoutHref(activeInvoice.checkoutUrl) : null;
   const hasActivePaidPeriod =
     typeof subscriptionExpiresAtMs === 'number' && subscriptionExpiresAtMs > Date.now();
 
@@ -263,14 +262,14 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
           <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
           <div className="space-y-1 min-w-0">
             <div className="font-semibold">
-              {isId ? 'Pembayaran Fintar Memerlukan Perhatian' : 'Fintar Payment Notice'}
+              {isId ? 'Pembayaran QRIS Memerlukan Perhatian' : 'QRIS Payment Notice'}
             </div>
             <p className="leading-relaxed">{paymentError}</p>
           </div>
         </div>
       )}
 
-      {/* Active Fintar Checkout Panel */}
+      {/* Panel checkout QRIS GoPay Merchant */}
       {activeInvoice && (
         <div className="rounded-xl border border-emerald-500/40 bg-white dark:bg-[#111827] p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -278,7 +277,7 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
               <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
                 <CreditCard className="w-4 h-4" />
                 <span>
-                  {isId ? 'Tagihan Pembayaran Fintar.id (QRIS / Virtual Account)' : 'Fintar.id Payment Invoice (QRIS / Virtual Account)'}
+                  {isId ? 'Tagihan QRIS GoPay Merchant' : 'GoPay Merchant QRIS Invoice'}
                 </span>
               </div>
               <div className="font-display font-bold text-base text-slate-900 dark:text-white">
@@ -319,18 +318,26 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
             </div>
           </div>
 
+          {activeInvoice.status === 'PENDING' && activeInvoice.qrSvg && (
+            <div className="flex flex-col items-center gap-2 py-2">
+              <div
+                className="bg-white p-3 rounded-xl [&>svg]:w-[240px] [&>svg]:h-[240px]"
+                dangerouslySetInnerHTML={{ __html: activeInvoice.qrSvg }}
+              />
+              <p className="text-xs text-slate-600 dark:text-slate-300 text-center leading-relaxed">
+                {isId
+                  ? `Scan dengan aplikasi apa pun dan bayar persis ${formatIdr(activeInvoice.amountIdr)} (termasuk kode unik ${activeInvoice.uniqueCode ?? 0}). Nominal berbeda tidak terdeteksi otomatis.`
+                  : `Scan with any app and pay exactly ${formatIdr(activeInvoice.amountIdr)} (includes unique code ${activeInvoice.uniqueCode ?? 0}). A different amount will not be detected automatically.`}
+              </p>
+              {activeInvoice.expiresAtMs && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                  {isId ? 'Berlaku sampai' : 'Valid until'} {formatDateTime(activeInvoice.expiresAtMs, language)}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-            {activeInvoice.status === 'PENDING' && activeCheckoutHref && (
-              <a
-                href={activeCheckoutHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex-1 min-w-[200px] min-h-[44px] px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-              >
-                <span>{isId ? 'Bayar Sekarang di Fintar (QRIS / VA)' : 'Pay Now via Fintar (QRIS / VA)'}</span>
-                <ExternalLink className="w-4 h-4" />
-              </a>
-            )}
 
             <button
               type="button"
@@ -550,11 +557,11 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                         : t(language, 'getFreeBtn')
                       : isCurrent
                         ? isId
-                          ? 'Perpanjang via Fintar'
-                          : 'Renew via Fintar'
+                          ? 'Perpanjang via QRIS'
+                          : 'Renew via QRIS'
                         : isId
-                          ? 'Bayar via Fintar (QRIS / VA)'
-                          : 'Pay via Fintar (QRIS / VA)'}
+                          ? 'Bayar via QRIS GoPay'
+                          : 'Pay via GoPay QRIS'}
                 </span>
               </button>
             </div>
@@ -562,11 +569,11 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
         })}
       </div>
 
-      {/* Billing History (Firestore-persisted Fintar invoices) */}
+      {/* Riwayat tagihan langganan */}
       {subscriptionInvoices.length > 0 && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-3">
           <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-            {isId ? 'Riwayat Tagihan Langganan (Fintar.id)' : 'Subscription Billing History (Fintar.id)'}
+            {isId ? 'Riwayat Tagihan Langganan (QRIS)' : 'Subscription Billing History (QRIS)'}
           </h2>
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {subscriptionInvoices.map((inv) => {
@@ -651,8 +658,8 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
         <CreditCard className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
         <span>
           {isId
-            ? 'Pembayaran QRIS & Virtual Account diproses aman melalui Fintar.id'
-            : 'QRIS & Virtual Account payments are securely processed by Fintar.id'}
+            ? 'Pembayaran QRIS masuk langsung ke GoPay Merchant MiraTrade; paket aktif otomatis setelah mutasi terdeteksi.'
+            : 'QRIS payments go directly to the MiraTrade GoPay Merchant; your plan activates automatically once the payment is detected.'}
         </span>
       </div>
 
