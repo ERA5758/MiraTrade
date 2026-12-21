@@ -81,7 +81,22 @@ function sanitizeCandles(candles: Candle[]): Candle[] {
       volume: Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0,
     });
   }
-  return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  const sorted = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  if (sorted.length < 12) return sorted;
+  // Candle historis lama yang terpisah celah waktu besar dari segmen
+  // terbaru membuat chart bercelah dan candle terbaru tertekan di
+  // bawah skala lama. Ambil segmen berurutan terakhir saja.
+  const steps: number[] = [];
+  for (let i = 1; i < sorted.length; i++) steps.push(sorted[i].time - sorted[i - 1].time);
+  const medianStep = [...steps].sort((a, b) => a - b)[Math.floor(steps.length / 2)] || 900;
+  let segmentStart = 0;
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i].time - sorted[i - 1].time > Math.max(medianStep * 6, 3600)) {
+      segmentStart = i;
+    }
+  }
+  const segment = sorted.slice(segmentStart);
+  return segment.length >= 10 ? segment.slice(-160) : sorted.slice(-160);
 }
 
 function calcEMA(bars: Candle[], period: number): Array<{ time: UTCTimestamp; value: number }> {
@@ -472,7 +487,7 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
       prevFitLevel > 0 && lastClose > 0 && Math.abs(lastClose - prevFitLevel) / prevFitLevel > 0.02;
     if (!lastFitKeyRef.current.startsWith(fitKey) || levelJumped) {
       lastFitKeyRef.current = `${fitKey}|${lastClose}`;
-      const visibleBars = Math.min(cleanCandles.length, 95);
+      const visibleBars = Math.min(cleanCandles.length, 80);
       chart.priceScale('right').applyOptions({ autoScale: true });
       chart.timeScale().setVisibleLogicalRange({
         from: Math.max(0, cleanCandles.length - visibleBars),

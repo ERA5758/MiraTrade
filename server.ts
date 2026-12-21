@@ -4960,11 +4960,22 @@ app.post('/api/bots/executor-lease', async (req, res) => {
   return res.json({
     ok: claimed,
     heldByOther: !claimed,
-    tombstonedBotIds: tombstoned,
+    tombstonedBotIds: Object.keys(botExecGuard.tombstones[caller.uid] || {}),
     leaseTtlMs: BOT_EXEC_LEASE_TTL_MS,
     error: claimed
       ? undefined
       : 'Bot di akun+simbol ini sedang dieksekusi sesi/tab lain. Tutup sesi lain itu atau tunggu lease-nya kedaluwarsa (maks 90 detik setelah sesi itu berhenti).',
+  });
+});
+
+app.get('/api/bots/tombstones', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+  }
+  return res.json({
+    ok: true,
+    tombstonedBotIds: Object.keys(botExecGuard.tombstones[caller.uid] || {}),
   });
 });
 
@@ -4990,8 +5001,17 @@ app.post('/api/bots/tombstone', async (req, res) => {
     }
   }
   persistBotExecGuard();
+  const meta = Array.isArray(req.body?.bots) ? req.body.bots : [];
+  const metaLabel = meta
+    .map((b: any) =>
+      [b?.serial, b?.name ? `"${String(b.name).slice(0, 60)}"` : '', b?.timeframe, b?.symbol]
+        .filter(Boolean)
+        .join(' ')
+    )
+    .filter(Boolean)
+    .join('; ');
   console.log(
-    `[bot-exec-guard] tombstone uid=${caller.uid.slice(0, 6)}… bot=${botIds.join(',')}`
+    `[bot-exec-guard] tombstone uid=${caller.uid.slice(0, 6)}… bot=${botIds.join(',')}${metaLabel ? ` ${metaLabel}` : ''} sesi=${String(req.body?.clientSessionId || '').slice(0, 13)}`
   );
   return res.json({ ok: true, tombstonedBotIds: botIds });
 });

@@ -240,9 +240,22 @@ export default function App() {
   const [timeframe, setTimeframe] = useState<Timeframe>('M15');
   const [activeBots, setActiveBots] = useState<ActiveBot[]>(() => {
     try {
+      const tombRaw = localStorage.getItem('miratrade_bot_tombstones_v1');
+      const tombParsed = tombRaw ? JSON.parse(tombRaw) : [];
+      const tombstones = new Set(
+        Array.isArray(tombParsed) ? tombParsed.map(String) : []
+      );
       const raw = localStorage.getItem('miratrade_active_bots');
       const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
+      if (!Array.isArray(parsed)) return [];
+      // Tombstone menang sejak render pertama: bot terhapus tidak
+      // tampil aktif sesaat pun dari salinan localStorage lama.
+      return parsed
+        .filter((b) => b && b.id && !tombstones.has(String(b.id)))
+        .map((b) => ({
+          ...b,
+          serial: isBotSerial(b.serial) ? b.serial : botSerialLabel(b.id, b.serial),
+        }));
     } catch {
       return [];
     }
@@ -699,8 +712,20 @@ export default function App() {
       setDemoBalance(state.balance);
       setActiveBots((prev) =>
         [
-          ...prev.filter((b) => b.executionMode === 'exness_bridge'),
-          ...state.bots.map((b) => ({ ...b, executionMode: 'demo' as const })),
+          ...prev.filter(
+            (b) =>
+              b.executionMode === 'exness_bridge' &&
+              !botTombstonesRef.current.has(b.id)
+          ),
+          ...state.bots
+            .filter((b) => b && b.id && !botTombstonesRef.current.has(b.id))
+            .map((b) => ({
+              ...b,
+              executionMode: 'demo' as const,
+              serial: isBotSerial(b.serial)
+                ? b.serial
+                : botSerialLabel(b.id, b.serial),
+            })),
         ].slice(0, 20)
       );
       setOpenPositions(state.openPositions);
@@ -912,7 +937,7 @@ export default function App() {
         const cloudTf = b.config?.timeframe;
         return {
           ...b,
-          serial: isBotSerial(b.serial) ? b.serial : reg?.serial,
+          serial: isBotSerial(b.serial) ? b.serial : reg?.serial || botSerialLabel(b.id, b.serial),
           config: {
             ...b.config,
             timeframe: isTimeframe(cloudTf) && cloudTf !== 'M15'
@@ -1083,6 +1108,26 @@ export default function App() {
           );
         }
 
+        // Tombstone server menang atas salinan cloud/local sesi lama:
+        // ambil dulu sebelum bot cloud/local digabung.
+        if (idToken) {
+          try {
+            const tombRes = await fetch('/api/bots/tombstones', {
+              headers: { Authorization: `Bearer ${idToken}` },
+            });
+            const tombData = await safeParseJson<{ tombstonedBotIds?: string[] }>(tombRes);
+            if (Array.isArray(tombData?.tombstonedBotIds)) {
+              for (const id of tombData.tombstonedBotIds) botTombstonesRef.current.add(id);
+              persistBotTombstones();
+              setActiveBots((prev) =>
+                prev.filter((b) => !botTombstonesRef.current.has(b.id))
+              );
+            }
+          } catch {
+            // tombstone lokal tetap berlaku
+          }
+        }
+
         let demoServerState: DemoServerState | null = null;
         let demoServerReachable = false;
         if (idToken) {
@@ -1171,11 +1216,14 @@ export default function App() {
             // Server owns demo state: cloud/local demo copies are stale.
             const exnessCloudBots = cloudBots.filter((b) => !isDemoBot(b));
             if (exnessCloudBots.length > 0) {
+              // Cloud adalah sumber kebenaran bot Real: bot lokal yang
+              // tidak ada di cloud sudah dihapus di sesi/perangkat lain,
+              // jangan dihidupkan lagi lewat union.
               setActiveBots((prev) => {
                 const map = new Map<string, ActiveBot>();
                 for (const b of reviveBotsSafely(exnessCloudBots)) map.set(b.id, b);
                 for (const b of reviveBotsSafely(prev)) {
-                  if (b.executionMode === 'exness_bridge' && !map.has(b.id)) map.set(b.id, b);
+                  if (b.executionMode !== 'exness_bridge' && !map.has(b.id)) map.set(b.id, b);
                 }
                 return Array.from(map.values()).slice(0, 20);
               });
@@ -1196,18 +1244,18 @@ export default function App() {
             applyDemoServerState(demoServerState, false);
           } else {
             if (cloudBots.length > 0) {
-              setActiveBots((prev) => {
-                const map = new Map<string, ActiveBot>();
-                for (const b of reviveBotsSafely(cloudBots)) map.set(b.id, b);
-                for (const b of reviveBotsSafely(prev)) {
-                  if (!map.has(b.id)) map.set(b.id, b);
-                }
-                return Array.from(map.values()).slice(0, 20);
-              });
+              // Cloud sumber kebenaran: salinan lokal bot yang sudah
+              // tidak ada di cloud tidak dihidupkan lagi (tombstone
+              // penghapusan menang atas union sesi lama).
+              setActiveBots(() => reviveBotsSafely(cloudBots).slice(0, 20));
             } else if (activeBots.length > 0) {
-              for (const b of activeBots) {
-                if (b.executionMode === 'exness_bridge') void saveActiveBotToCloud(b);
-              }
+              // Cloud kosong bisa berarti semua bot sudah dihapus di
+              // sesi lain; jangan simpan ulang salinan lokal ke cloud.
+              setActiveBots((prev) =>
+                reviveBotsSafely(prev).filter(
+                  (b) => b.executionMode !== 'exness_bridge'
+                )
+              );
             }
             if (cloudOpenPos.length > 0) {
               setOpenPositions((prev) => {
@@ -1561,6 +1609,13 @@ export default function App() {
     [authReady, config.symbol, user]
   );
 
+  // Identitas bot untuk log audit: nama, seri, timeframe, pair, sesi.
+  const botAuditLabel = useCallback(
+    (bot: ActiveBot) =>
+      `${botSerialLabel(bot.id, bot.serial)} "${bot.config.name}" · ${resolveBotTimeframe(bot.config)} · ${bot.config.symbol} · sesi ${clientSessionIdRef.current.slice(0, 13)}`,
+    []
+  );
+
   // Keep list of secondary bot symbols available to quote poller without recreating interval
   const allBotSymbolsRef = useRef<string[]>([]);
   useEffect(() => {
@@ -1850,10 +1905,18 @@ export default function App() {
   const lastCandleAt = displayedCandles[displayedCandles.length - 1]?.time
     ? displayedCandles[displayedCandles.length - 1].time * 1000
     : 0;
+  const candleGapStale = (() => {
+    if (displayedCandles.length < 3) return false;
+    const last = displayedCandles[displayedCandles.length - 1];
+    const prev = displayedCandles[displayedCandles.length - 2];
+    const stepSec = TF_SECONDS[timeframe] || 900;
+    return last.time - prev.time > stepSec * 6 && Date.now() - last.time * 1000 > stepSec * 2000;
+  })();
   const feedStale =
     !isRealModeEarly &&
     (!feedQuoteAt ||
       Date.now() - feedQuoteAt > 30_000 ||
+      candleGapStale ||
       (lastCandleAt > 0 && Date.now() - lastCandleAt > (TF_SECONDS[timeframe] || 900) * 2000 + 60_000) ||
       (candlesFetchedAt > 0 && Date.now() - candlesFetchedAt > 90_000));
 
@@ -2705,7 +2768,7 @@ export default function App() {
     // lot/TP/SL konfigurasinya sendiri sehingga bot uji baru tampak
     // mengabaikan konfigurasi (lot 0.02/0.05, TP 175-440 poin).
     const executedScopes = new Set<string>();
-    for (const bot of [...runningBots].sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0))) {
+    for (const bot of [...runningBots].sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))) {
       if (botTombstonesRef.current.has(bot.id)) continue;
       const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
       if (botMode === 'exness_bridge') {
@@ -3590,9 +3653,7 @@ export default function App() {
     void appendRiskLog(
       'BOT_START',
       'INFO',
-      cfg.botType === 'CUSTOM'
-        ? `Custom Bot [${accLabel}] started on ${cfg.symbol} (${formatCustomRuleSummary(cfg.customRule || DEFAULT_CUSTOM_RULE)}, ${cfg.baseVolumeLot} lot)${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
-        : `Grid Bot [${accLabel}] started on ${cfg.symbol} (${cfg.direction}, ${cfg.baseVolumeLot} lot / ${cfg.gridLevels} levels)${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
+      `Bot diaktifkan: ${botAuditLabel(newBot)} [${accLabel}] (${cfg.botType === 'CUSTOM' ? formatCustomRuleSummary(cfg.customRule || DEFAULT_CUSTOM_RULE) : cfg.direction}, ${cfg.baseVolumeLot} lot / ${cfg.gridLevels} levels)${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
     );
   };
 
@@ -3676,7 +3737,7 @@ export default function App() {
 
   // Hentikan = tombstone: bot tidak boleh hidup lagi dari sesi/tab lain
   // atau gabungan localStorage+cloud, dan server menolak ordernya.
-  const tombstoneBots = (botIds: string[]) => {
+  const tombstoneBots = (botIds: string[], botsMeta: ActiveBot[] = []) => {
     for (const id of botIds) botTombstonesRef.current.add(id);
     persistBotTombstones();
     void (async () => {
@@ -3691,7 +3752,17 @@ export default function App() {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ botIds }),
+          body: JSON.stringify({
+            botIds,
+            clientSessionId: clientSessionIdRef.current,
+            bots: botsMeta.map((b) => ({
+              id: b.id,
+              serial: botSerialLabel(b.id, b.serial),
+              name: b.config.name,
+              timeframe: resolveBotTimeframe(b.config),
+              symbol: b.config.symbol,
+            })),
+          }),
         });
       } catch {
         // Tombstone lokal tetap berlaku; server dicoba lagi saat lease
@@ -3701,8 +3772,8 @@ export default function App() {
   };
 
   const handleStopBot = (botId: string) => {
-    tombstoneBots([botId]);
     const target = activeBots.find((b) => b.id === botId);
+    tombstoneBots([botId], target ? [target] : []);
     const remaining = activeBots.filter((b) => b.id !== botId);
     setActiveBots(remaining);
     if (user) {
@@ -3740,7 +3811,7 @@ export default function App() {
       void appendRiskLog(
         'BOT_STOP',
         'INFO',
-        `${target.config.botType === 'CUSTOM' ? 'Custom Bot' : 'Grid Bot'} stopped on ${target.config.symbol}`
+        `Bot dihentikan/dihapus: ${botAuditLabel(target)}`
       );
     }
   };
@@ -3860,7 +3931,7 @@ export default function App() {
 
   const handleKillSwitch = () => {
     const botsToDelete = [...activeBots];
-    tombstoneBots(botsToDelete.map((b) => b.id));
+    tombstoneBots(botsToDelete.map((b) => b.id), botsToDelete);
     const demoToClose = [...demoOpenPositions];
     const brokerToClose = [...brokerPositions];
     setActiveBots([]);
@@ -3918,7 +3989,7 @@ export default function App() {
       void appendRiskLog(
         'BOT_STOP',
         'CRITICAL',
-        `Kill-Switch activated: all bots stopped; ${totalHeldClosed} position(s) remain open because their market is closed.`
+        `Kill-Switch: semua bot dihentikan/dihapus (${botsToDelete.map((b) => botAuditLabel(b)).join('; ') || 'tidak ada bot'}); ${totalHeldClosed} position(s) remain open because their market is closed.`
       );
       showToast(
         language === 'id'
@@ -3926,7 +3997,7 @@ export default function App() {
           : `Kill-Switch executed: all bots stopped. ${totalHeldClosed} position(s) kept open while market is closed.`
       );
     } else {
-      void appendRiskLog('BOT_STOP', 'CRITICAL', 'Emergency Kill-Switch activated: all positions flattened.');
+      void appendRiskLog('BOT_STOP', 'CRITICAL', `Emergency Kill-Switch: semua bot dihentikan/dihapus (${botsToDelete.map((b) => botAuditLabel(b)).join('; ') || 'tidak ada bot'}); all positions flattened.`);
       showToast('Kill-Switch executed');
     }
   };
