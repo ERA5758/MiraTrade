@@ -122,6 +122,7 @@ import {
   isStaleOrAutoBotName,
   resolveDailyTargetUsd,
   resolveDisplayBotName,
+  stripBelajarFromBotName,
 } from './engine/gridEngine';
 import {
   computeTechnicalSnapshot,
@@ -511,7 +512,7 @@ export default function App() {
   // dilabeli pemiliknya dan TF bot tidak berubah jadi M15 saat salinan
   // cloud kehilangan field timeframe (rules lama belum ter-deploy).
   const botRegistryRef = useRef<
-    Record<string, { name: string; serial: string; timeframe?: Timeframe }>
+    Record<string, { name: string; serial: string; timeframe?: Timeframe; executionMode?: ExecutionMode }>
   >((() => {
     try {
       const raw = localStorage.getItem('miratrade_bot_registry_v1');
@@ -884,9 +885,11 @@ export default function App() {
     let changed = false;
     for (const bot of activeBots) {
       const entry = {
-        name: bot.config.name,
+        // Nama registry mengikuti aturan mode: "Belajar" hanya demo.
+        name: resolveDisplayBotName(bot.config, { executionMode: bot.executionMode }),
         serial: botSerialLabel(bot.id, bot.serial),
         timeframe: resolveBotTimeframe(bot.config),
+        executionMode: bot.executionMode,
       };
       const prev = botRegistryRef.current[bot.id];
       // Config tanpa timeframe (salinan cloud lama) terbaca default
@@ -898,7 +901,8 @@ export default function App() {
         !prev ||
         prev.name !== entry.name ||
         prev.serial !== entry.serial ||
-        prev.timeframe !== entry.timeframe
+        prev.timeframe !== entry.timeframe ||
+        prev.executionMode !== entry.executionMode
       ) {
         botRegistryRef.current[bot.id] = entry;
         changed = true;
@@ -913,11 +917,17 @@ export default function App() {
   const botLabels = useMemo(() => {
     const labels: Record<string, { name: string; serial: string }> = {};
     for (const [botId, entry] of Object.entries(botRegistryRef.current)) {
-      labels[botId] = { name: entry.name, serial: entry.serial };
+      labels[botId] = {
+        name:
+          entry.executionMode === 'exness_bridge'
+            ? stripBelajarFromBotName(entry.name) || entry.name
+            : entry.name,
+        serial: entry.serial,
+      };
     }
     for (const bot of activeBots) {
       labels[bot.id] = {
-        name: bot.config.name,
+        name: resolveDisplayBotName(bot.config, { executionMode: bot.executionMode }),
         serial: botSerialLabel(bot.id, bot.serial),
       };
     }
@@ -1617,7 +1627,7 @@ export default function App() {
   // Identitas bot untuk log audit: nama, seri, timeframe, pair, sesi.
   const botAuditLabel = useCallback(
     (bot: ActiveBot) =>
-      `${botSerialLabel(bot.id, bot.serial)} "${bot.config.name}" · ${resolveBotTimeframe(bot.config)} · ${bot.config.symbol} · sesi ${clientSessionIdRef.current.slice(0, 13)}`,
+      `${botSerialLabel(bot.id, bot.serial)} "${resolveDisplayBotName(bot.config, { executionMode: bot.executionMode })}" · ${resolveBotTimeframe(bot.config)} · ${bot.config.symbol} · sesi ${clientSessionIdRef.current.slice(0, 13)}`,
     []
   );
 
@@ -2727,7 +2737,7 @@ export default function App() {
           persistBrokerPosBotMap();
         }
         const resolvedLabel = data.resolvedSymbol || params.symbol;
-        const sourceLabel = `${botSerialLabel(bot.id, bot.serial)} "${bot.config.name}" · sesi ${clientSessionIdRef.current.slice(0, 13)}`;
+        const sourceLabel = `${botSerialLabel(bot.id, bot.serial)} "${resolveDisplayBotName(bot.config, { executionMode: bot.executionMode })}" · sesi ${clientSessionIdRef.current.slice(0, 13)}`;
         const msg = `${params.logMessage || `${resolvedLabel} ${params.side} ${params.lot} lot eksekusi ke Exness #${maskAccountLogin(targetAccount.accountLogin)}`} [sumber: ${sourceLabel}]`;
         void appendRiskLog('BOT_START', 'INFO', msg);
         if (data?.confirmed) {
@@ -3549,7 +3559,7 @@ export default function App() {
         const totalLoss = risks.some((r) => r.maxLoss === null)
           ? null
           : risks.reduce((sum, r) => sum + (r.maxLoss || 0), 0);
-        const names = sameScope.map((b) => `"${b.config.name}"`).join(', ');
+        const names = sameScope.map((b) => `"${resolveDisplayBotName(b.config, { executionMode: b.executionMode })}"`).join(', ');
         showToast(
           language === 'id'
             ? `Peringatan risiko: ${sameScope.length} bot lain (${names}) sudah jalan di akun dan simbol yang sama (${cfg.symbol}). Bot baru tetap diaktifkan dengan seri sendiri. Gabungan ${sameScope.length + 1} bot: lot terbesar yang bisa terbuka ${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? `, perkiraan kerugian maksimum sekitar $${totalLoss.toFixed(2)} bila semua kena batas rugi` : ', ada bot tanpa batas rugi per order jadi kerugian maksimum tidak terbatas oleh SL order'}.`
@@ -3585,7 +3595,7 @@ export default function App() {
       serial: nextSerial,
       config: {
         ...cfg,
-        name: resolveDisplayBotName(cfg),
+        name: resolveDisplayBotName(cfg, { executionMode: mode }),
         id:
           cfg.id === 'default-xauusd-grid'
             ? `cfg-${cfg.symbol}-${Date.now()}`
@@ -3714,11 +3724,26 @@ export default function App() {
       return;
     }
     const existingBot = activeBots.find((b) => b.id === botId);
+    // Pindah ke akun Real/Trial: kata "Belajar" (khusus demo) dilepas
+    // dari nama bot; seri dan atribusi tidak berubah.
+    const renamedBot = existingBot
+      ? {
+          ...existingBot,
+          config: {
+            ...existingBot.config,
+            name: resolveDisplayBotName(existingBot.config, { executionMode: nextMode }),
+          },
+        }
+      : undefined;
     setActiveBots((prev) =>
       prev.map((b) => {
         if (b.id !== botId) return b;
         return {
           ...b,
+          config: {
+            ...b.config,
+            name: resolveDisplayBotName(b.config, { executionMode: nextMode }),
+          },
           executionMode: nextMode,
           ...(nextMode === 'exness_bridge' && targetAcc
             ? { brokerAccountId: targetAcc.id }
@@ -3731,7 +3756,7 @@ export default function App() {
         void demoCommand((token) =>
           upsertDemoBot(
             token,
-            { ...existingBot, executionMode: 'demo', brokerAccountId: undefined },
+            { ...(renamedBot || existingBot), executionMode: 'demo', brokerAccountId: undefined },
             resolveBotTimeframe(existingBot.config)
           )
         ).catch((err) =>
@@ -3740,7 +3765,7 @@ export default function App() {
       } else {
         void demoCommand((token) => deleteDemoBot(token, botId)).catch(() => undefined);
         void saveActiveBotToCloud({
-          ...existingBot,
+          ...(renamedBot || existingBot),
           executionMode: nextMode,
           ...(targetAcc ? { brokerAccountId: targetAcc.id } : {}),
         });
@@ -3789,7 +3814,7 @@ export default function App() {
             bots: botsMeta.map((b) => ({
               id: b.id,
               serial: botSerialLabel(b.id, b.serial),
-              name: b.config.name,
+              name: resolveDisplayBotName(b.config, { executionMode: b.executionMode }),
               timeframe: resolveBotTimeframe(b.config),
               symbol: b.config.symbol,
             })),
@@ -3848,11 +3873,13 @@ export default function App() {
   };
 
   const handleUpdateActiveBotConfig = (botId: string, nextCfg: BotConfig) => {
+    const targetBot = activeBots.find((b) => b.id === botId);
     const normalizedCfg: BotConfig = {
       ...nextCfg,
-      name: resolveDisplayBotName(nextCfg),
+      name: resolveDisplayBotName(nextCfg, {
+        executionMode: targetBot?.executionMode ?? activeMode,
+      }),
     };
-    const targetBot = activeBots.find((b) => b.id === botId);
     setActiveBots((prev) =>
       prev.map((b) => (b.id === botId ? { ...b, config: normalizedCfg } : b))
     );
@@ -4577,7 +4604,7 @@ export default function App() {
           targetConfig.id === 'default-xauusd-grid'
             ? `cfg-${targetConfig.symbol}-${Date.now()}`
             : targetConfig.id,
-        name: resolveDisplayBotName(targetConfig),
+        name: resolveDisplayBotName(targetConfig, { executionMode: activeMode }),
       };
       await saveBotConfigToCloud(cfgToSave);
       const updated = await loadBotConfigsFromCloud(user.uid);
@@ -5830,8 +5857,8 @@ export default function App() {
                         stopLossPoints: defaults.stopLossPoints,
                         maxSpreadPoints: defaults.maxSpreadPoints,
                       };
-                      if (isStaleOrAutoBotName(prev.name, prev)) {
-                        nextCfg.name = buildDefaultBotName(nextCfg);
+                      if (isStaleOrAutoBotName(prev.name, prev, { executionMode: activeMode })) {
+                        nextCfg.name = buildDefaultBotName(nextCfg, { executionMode: activeMode });
                       }
                       return nextCfg;
                     });
@@ -5993,7 +6020,7 @@ export default function App() {
                 setActiveTab('terminal');
                 setShowBotCreator(true);
                 setExpandedBotId(null);
-                showToast(`Loaded ${cfg.name}`);
+                showToast(`Loaded ${resolveDisplayBotName(cfg, { executionMode: activeMode })}`);
               }}
               onDeleteConfig={async (id) => {
                 await deleteBotConfigFromCloud(id);

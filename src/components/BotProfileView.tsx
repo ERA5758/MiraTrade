@@ -30,7 +30,7 @@ import {
   type ThemeMode,
   resolveBotTimeframe,
 } from '../types/trading';
-import { computeProjectedGridLevels } from '../engine/gridEngine';
+import { computeProjectedGridLevels, resolveDisplayBotName } from '../engine/gridEngine';
 import { t } from '../i18n/translations';
 import { ConfigFields, ExecutionAccountPicker } from './GridConfigPanel';
 
@@ -145,6 +145,8 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
   const [showProfitHint, setShowProfitHint] = useState(false);
 
   const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
+  // Kata "Belajar" hanya untuk demo; bot Real/Trial tampil tanpa kata itu.
+  const botDisplayName = resolveDisplayBotName(bot.config, { executionMode: botMode });
   const botTargetAccount =
     brokerAccounts.find((a) => a.id === bot.brokerAccountId) || brokerProfile;
   const botAccountBalance =
@@ -347,7 +349,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={bot.config.name}
+      aria-label={botDisplayName}
       className="fixed inset-0 z-50 flex justify-center bg-black/60 backdrop-blur-xs"
     >
       <div className="w-full max-w-md md:max-w-2xl lg:max-w-4xl h-full bg-slate-50 dark:bg-[#0B0C10] text-slate-900 dark:text-slate-100 flex flex-col border-x border-slate-200 dark:border-slate-800/80 shadow-2xl overflow-hidden">
@@ -363,7 +365,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
           </button>
           <div className="min-w-0 flex-1">
             <h1 className="font-display font-bold text-base text-slate-900 dark:text-white truncate">
-              {bot.config.name || `My Bot #${botIndex + 1}`}
+              {botDisplayName || `My Bot #${botIndex + 1}`}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
               Bot {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)}
@@ -765,7 +767,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
                             {pos.botId === bot.id
-                              ? `${botSerialLabel(bot.id, bot.serial)} · ${bot.config.name}`
+                              ? `${botSerialLabel(bot.id, bot.serial)} · ${botDisplayName}`
                               : isId
                                 ? 'Tanpa bot (sumber lain)'
                                 : 'No bot (other source)'}
@@ -823,7 +825,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                             L{lvl.level} · {lvl.lot.toFixed(2)}L
                           </span>
                           <div className="font-sans text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
-                            {botSerialLabel(bot.id, bot.serial)} · {bot.config.name}
+                            {botSerialLabel(bot.id, bot.serial)} · {botDisplayName}
                           </div>
                         </div>
                         <div className="text-right">
@@ -874,7 +876,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
                               {tr.botId === bot.id
-                                ? `${botSerialLabel(bot.id, bot.serial)} · ${bot.config.name}`
+                                ? `${botSerialLabel(bot.id, bot.serial)} · ${botDisplayName}`
                                 : isId
                                   ? 'Tanpa bot (sumber lain)'
                                   : 'No bot (other source)'}
@@ -938,6 +940,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
               accountBalance={botAccountBalance}
               planId={planId}
               onOpenPlans={onOpenPlans}
+              executionMode={botMode}
             />
             <div className="px-4 pb-4 space-y-2">
               <button

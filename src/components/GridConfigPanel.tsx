@@ -140,6 +140,8 @@ interface ConfigFieldsProps {
   brokerPriceStale?: boolean;
   /** Candle harga broker (mode Real) untuk pratinjau/analisa panel. */
   brokerCandles?: Candle[];
+  /** Mode akun bot ini: kata "Belajar" hanya untuk demo. */
+  executionMode?: ExecutionMode;
 }
 
 const FAST_INDICATORS: Array<{ kind: IndicatorKind; label: string }> = [
@@ -311,7 +313,9 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   onOpenPlans,
   brokerPriceStale,
   brokerCandles,
+  executionMode = 'demo',
 }) => {
+  const botNameOpts = { executionMode };
   const customRule: CustomIndicatorRule = config.customRule || DEFAULT_CUSTOM_RULE;
   const botTimeframe = resolveBotTimeframe(config);
 
@@ -461,9 +465,9 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
     }
     if (
       (key === 'direction' || key === 'strategyMode' || key === 'symbol') &&
-      isStaleOrAutoBotName(config.name, config)
+      isStaleOrAutoBotName(config.name, config, botNameOpts)
     ) {
-      nextCfg.name = buildDefaultBotName(nextCfg);
+      nextCfg.name = buildDefaultBotName(nextCfg, botNameOpts);
     }
     onChange(nextCfg);
   };
@@ -477,14 +481,14 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
         strategyMode: 'CUSTOM',
         customRule: rule,
       };
-      nextCfg.name = buildDefaultBotName(nextCfg);
+      nextCfg.name = buildDefaultBotName(nextCfg, botNameOpts);
       onChange(nextCfg);
     } else {
       const nextCfg: BotConfig = {
         ...config,
         botType: 'GRID',
       };
-      nextCfg.name = buildDefaultBotName(nextCfg);
+      nextCfg.name = buildDefaultBotName(nextCfg, botNameOpts);
       onChange(nextCfg);
     }
   };
@@ -512,8 +516,8 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   const applyStrategyPreset = (mode: StrategyMode) => {
     if (mode === 'CUSTOM') {
       const nextCfg: BotConfig = { ...config, strategyMode: 'CUSTOM' };
-      if (isStaleOrAutoBotName(config.name, config)) {
-        nextCfg.name = buildDefaultBotName(nextCfg);
+      if (isStaleOrAutoBotName(config.name, config, botNameOpts)) {
+        nextCfg.name = buildDefaultBotName(nextCfg, botNameOpts);
       }
       onChange(nextCfg);
       return;
@@ -521,15 +525,15 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
     const latestPrice = botCandles[botCandles.length - 1]?.close;
     const overrides = getPresetOverrides(mode, config.symbol, latestPrice, botAtr || undefined);
     const nextCfg: BotConfig = { ...config, ...overrides, strategyMode: mode };
-    if (isStaleOrAutoBotName(config.name, config)) {
-      nextCfg.name = buildDefaultBotName(nextCfg);
+    if (isStaleOrAutoBotName(config.name, config, botNameOpts)) {
+      nextCfg.name = buildDefaultBotName(nextCfg, botNameOpts);
     }
     onChange(nextCfg);
   };
 
   const handleSymbolChange = (sym: SymbolCode) => {
     const defaults = getDefaultPointsForSymbol(sym);
-    const shouldUpdateName = isStaleOrAutoBotName(config.name, config);
+    const shouldUpdateName = isStaleOrAutoBotName(config.name, config, botNameOpts);
     const nextCfg: BotConfig = {
       ...config,
       symbol: sym,
@@ -539,7 +543,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
       maxSpreadPoints: defaults.maxSpreadPoints,
     };
     if (shouldUpdateName) {
-      nextCfg.name = buildDefaultBotName(nextCfg);
+      nextCfg.name = buildDefaultBotName(nextCfg, botNameOpts);
     }
     onChange(nextCfg);
     void recalcPointsFromTimeframeAtr(nextCfg, {
@@ -672,15 +676,23 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
           <input
             type="text"
             value={
-              config.symbol !== 'XAUUSD' && /^XAUUSD\b/i.test(config.name || '')
-                ? resolveDisplayBotName(config)
+              (config.symbol !== 'XAUUSD' && /^XAUUSD\b/i.test(config.name || '')) ||
+              (executionMode === 'exness_bridge' && /\bBelajar\b/i.test(config.name || ''))
+                ? resolveDisplayBotName(config, botNameOpts)
                 : config.name
             }
             maxLength={60}
             onChange={(e) => onChange({ ...config, name: e.target.value })}
             onBlur={() => {
               if (!config.name.trim()) {
-                onChange({ ...config, name: buildDefaultBotName(config) });
+                onChange({ ...config, name: buildDefaultBotName(config, botNameOpts) });
+              } else if (
+                executionMode === 'exness_bridge' &&
+                /\bBelajar\b/i.test(config.name)
+              ) {
+                // Kata "Belajar" hanya untuk demo; nama bot Real/Trial
+                // disimpan tanpa kata itu.
+                onChange({ ...config, name: resolveDisplayBotName(config, botNameOpts) });
               }
             }}
             className={inputBase}
@@ -2095,6 +2107,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           onOpenPlans={onOpenPlans}
           brokerPriceStale={brokerPriceStale}
           brokerCandles={brokerPriceStale !== undefined ? candles : undefined}
+          executionMode={draftExecutionMode}
         />
 
         <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F] space-y-2.5">
@@ -2519,6 +2532,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     ? candles
                     : undefined
                 }
+                executionMode={botMode}
               />
 
               <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F]">
@@ -2565,7 +2579,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
-                  {resolveDisplayBotName(bot.config) || `${t(language, 'activeBotSummary')} #${idx + 1}`}
+                  {resolveDisplayBotName(bot.config, { executionMode: botMode }) || `${t(language, 'activeBotSummary')} #${idx + 1}`}
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {botSerialLabel(bot.id, bot.serial)} · {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}

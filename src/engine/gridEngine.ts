@@ -2,6 +2,7 @@ import {
   getSymbolMeta,
   type BotConfig,
   type Candle,
+  type ExecutionMode,
   type GridLevelOrder,
   type NewsEvent,
   type OpenPosition,
@@ -15,10 +16,36 @@ import { computeTechnicalSnapshot, formatCustomRuleSummary } from './indicators.
 const AUTO_GRID_NAME_RE =
   /^[A-Z0-9]+ (?:Precision|Conservative|Optimal|Aggressive) (?:Reversal|Trend|Neutral) Grid$/i;
 const SHORT_GRID_NAME_RE = /^[A-Z0-9]+ Grid$/i;
-const FRIENDLY_BOT_NAME_RE = /^Bot [A-Z0-9]+ (?:Pelan|Seimbang|Cepat|Belajar) (?:Ikut Tren|Dua Arah|Pembalikan)$/i;
+const FRIENDLY_BOT_NAME_RE = /^Bot [A-Z0-9]+ (?:Pelan|Seimbang|Cepat|Belajar|Kustom) (?:Ikut Tren|Dua Arah|Pembalikan)$/i;
+// Nama bawaan versi lama tanpa awalan "Bot <simbol>", mis. "Belajar Ikut Tren".
+const LEGACY_LEARNING_BOT_NAME_RE = /^Belajar (?:Ikut Tren|Dua Arah|Pembalikan)$/i;
+
+/**
+ * Kata "Belajar" hanya untuk akun demo (keputusan pengguna 21 Des 2026).
+ * Bot di akun kedua/Real — termasuk Trial yang terhubung ke broker —
+ * tidak memakai kata itu di nama bawaan maupun tampilan namanya.
+ */
+export interface BotNameOptions {
+  executionMode?: ExecutionMode;
+}
+
+function isDemoBotName(opts?: BotNameOptions): boolean {
+  // Tanpa keterangan mode dibaca demo, sesuai perilaku lama pemanggil
+  // yang memang khusus demo (Mode Pemula).
+  return opts?.executionMode !== 'exness_bridge';
+}
+
+/** Hilangkan kata "Belajar" yang berdiri sendiri dari nama bot. */
+export function stripBelajarFromBotName(name: string): string {
+  return String(name || '')
+    .replace(/\bBelajar\b\s*/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
 
 export function buildDefaultBotName(
-  cfg: Pick<BotConfig, 'symbol' | 'botType' | 'direction' | 'strategyMode' | 'customRule'>
+  cfg: Pick<BotConfig, 'symbol' | 'botType' | 'direction' | 'strategyMode' | 'customRule'>,
+  opts?: BotNameOptions
 ): string {
   const sym = String(cfg.symbol || 'XAUUSD')
     .trim()
@@ -38,7 +65,9 @@ export function buildDefaultBotName(
         ? 'Seimbang'
         : cfg.strategyMode === 'AGGRESSIVE'
           ? 'Cepat'
-          : 'Belajar';
+          : isDemoBotName(opts)
+            ? 'Belajar'
+            : 'Kustom';
   const dirWord =
     cfg.direction === 'TREND'
       ? 'Ikut Tren'
@@ -51,7 +80,8 @@ export function buildDefaultBotName(
 
 export function isStaleOrAutoBotName(
   rawName: string | undefined,
-  cfg: Pick<BotConfig, 'symbol' | 'botType' | 'direction' | 'strategyMode' | 'customRule'>
+  cfg: Pick<BotConfig, 'symbol' | 'botType' | 'direction' | 'strategyMode' | 'customRule'>,
+  opts?: BotNameOptions
 ): boolean {
   const name = (rawName || '').trim();
   if (!name) return true;
@@ -64,11 +94,15 @@ export function isStaleOrAutoBotName(
   // Legacy bug: bots created on non-XAUUSD pairs inherited "XAUUSD Precision Reversal Grid"
   if (sym !== 'XAUUSD' && /^XAUUSD\b/i.test(name)) return true;
   if (AUTO_GRID_NAME_RE.test(name) || SHORT_GRID_NAME_RE.test(name) || FRIENDLY_BOT_NAME_RE.test(name)) return true;
-  if (name === buildDefaultBotName(cfg)) return true;
+  if (LEGACY_LEARNING_BOT_NAME_RE.test(name)) return true;
+  // Nama otomatis demo yang terbawa ke akun Real/Trial harus dibuat
+  // ulang tanpa kata "Belajar".
+  if (!isDemoBotName(opts) && /\bBelajar\b/i.test(name) && name === buildDefaultBotName(cfg, { executionMode: 'demo' })) return true;
+  if (name === buildDefaultBotName(cfg, opts)) return true;
   return false;
 }
 
-export function resolveDisplayBotName(cfg: BotConfig): string {
+export function resolveDisplayBotName(cfg: BotConfig, opts?: BotNameOptions): string {
   const trimmed = (cfg.name || '').trim();
   const sym = String(cfg.symbol || 'XAUUSD')
     .trim()
@@ -76,7 +110,13 @@ export function resolveDisplayBotName(cfg: BotConfig): string {
     .replace(/^.*:/, '')
     .replace(/[^A-Z0-9]/g, '') || 'XAUUSD';
   if (!trimmed || (sym !== 'XAUUSD' && /^XAUUSD\b/i.test(trimmed))) {
-    return buildDefaultBotName(cfg);
+    return buildDefaultBotName(cfg, opts);
+  }
+  if (!isDemoBotName(opts)) {
+    // Bot Real/Trial yang terlanjur bernama "Belajar ..." ditampilkan
+    // tanpa kata itu; seri dan atribusi bot tidak berubah.
+    const stripped = stripBelajarFromBotName(trimmed);
+    return stripped || buildDefaultBotName(cfg, opts);
   }
   return trimmed;
 }

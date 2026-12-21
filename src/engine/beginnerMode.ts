@@ -62,7 +62,7 @@ export function buildBeginnerDemoPlan(
     baseVolumeLot: 0.01,
     orderPerLevelLot: 0.01,
   };
-  config.name = buildDefaultBotName(config);
+  config.name = buildDefaultBotName(config, { executionMode: 'demo' });
 
   const tpMoneyPerOrder = pointsToAccountMoney(
     symbol,
