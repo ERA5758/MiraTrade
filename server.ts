@@ -3117,6 +3117,91 @@ function metaApiClientBase(region: string): string {
   return `https://mt-client-api-v1.${region || 'london'}.agiliumtrade.ai`;
 }
 
+type MetaApiAccountInfo = {
+  balance?: number;
+  equity?: number;
+  margin?: number;
+  freeMargin?: number;
+  marginLevel?: number;
+  currency?: string;
+  leverage?: number;
+};
+
+// Terminal MetaApi bisa pindah region setelah redeploy/full redundancy.
+// Membaca account-information dari satu region saja membuat akun yang
+// sebenarnya CONNECTED/DEPLOYED terlihat belum sinkron dan sesi server
+// tidak pernah didaftarkan. Coba region detail akun dulu, lalu region
+// umum lain; region yang berhasil menjadi bridgeEndpoint sesi.
+const METAAPI_FALLBACK_REGIONS = ['london', 'new-york', 'singapore'];
+
+async function fetchMetaApiAccountInfoCrossRegion(
+  metaApiAccountId: string,
+  masterToken: string,
+  preferredRegion: string,
+  options: { rounds?: number; timeoutMs?: number; onRetry?: () => void } = {}
+): Promise<{
+  info: MetaApiAccountInfo | null;
+  region: string;
+  clientBase: string;
+  status: number;
+  data: unknown;
+}> {
+  const override = process.env.METAAPI_CLIENT_BASE_URL?.trim();
+  const regions = override
+    ? [preferredRegion || 'london']
+    : Array.from(
+        new Set(
+          [preferredRegion, ...METAAPI_FALLBACK_REGIONS]
+            .map((r) => String(r || '').trim().toLowerCase())
+            .filter(Boolean)
+        )
+      );
+  const rounds = Math.max(1, options.rounds ?? 1);
+  let lastStatus = 0;
+  let lastData: unknown = null;
+  for (let round = 0; round < rounds; round++) {
+    for (const region of regions) {
+      const clientBase = metaApiClientBase(region);
+      const res = await metaApiFetchJson(
+        `${clientBase}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/account-information`,
+        masterToken,
+        { method: 'GET' },
+        options.timeoutMs ?? 10000
+      ).catch(() => {
+        options.onRetry?.();
+        return { ok: false, status: 0, text: '', data: null } as MetaApiFetchResult;
+      });
+      lastStatus = res.status;
+      lastData = res.data;
+      if (res.ok && res.data && !Array.isArray(res.data)) {
+        return {
+          info: res.data as MetaApiAccountInfo,
+          region,
+          clientBase,
+          status: res.status,
+          data: res.data,
+        };
+      }
+      // Token ditolak: region lain akan menolak juga, berhenti.
+      if (res.status === 401 || res.status === 403) {
+        return { info: null, region, clientBase, status: res.status, data: res.data };
+      }
+    }
+    if (round + 1 < rounds) {
+      options.onRetry?.();
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  const region = regions[0] || 'london';
+  return {
+    info: null,
+    region,
+    clientBase: metaApiClientBase(region),
+    status: lastStatus,
+    data: lastData,
+  };
+}
+
 class MetaApiNetworkError extends Error {
   code: string;
   constructor(message: string, code: string) {
@@ -3453,6 +3538,8 @@ app.post('/api/exness/connect', async (req, res) => {
     privateKey,
     gatewayUrl,
     isAdditionalAccount: reqIsAdditionalAccount,
+    lastKnownBalance,
+    lastKnownEquity,
   } = req.body || {};
 
   const resolvedMethod: 'metaapi' | 'exness_api' =
@@ -3753,10 +3840,15 @@ app.post('/api/exness/connect', async (req, res) => {
 
       // New cloud terminals can take tens of seconds to connect to the
       // broker. Wait with a clear deadline instead of failing after ~7s.
+      // Detail akun selalu disegarkan minimal sekali, termasuk bila akun
+      // sudah CONNECTED sejak awal: region/state bisa berubah setelah
+      // redeploy/full redundancy di MetaApi.
       let connectionStatus = existing?.connectionStatus || 'DISCONNECTED';
       sendStage('waiting');
       const connectDeadline = Date.now() + 120000;
-      while (connectionStatus !== 'CONNECTED' && Date.now() < connectDeadline) {
+      let detailChecked = false;
+      while (!detailChecked || (connectionStatus !== 'CONNECTED' && Date.now() < connectDeadline)) {
+        detailChecked = true;
         const detailRes = await metaApiFetchJson(
           `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}`,
           masterToken,
@@ -3765,6 +3857,7 @@ app.post('/api/exness/connect', async (req, res) => {
         ).catch(() => null);
         if (!detailRes) {
           sendStage('retrying');
+          if (connectionStatus === 'CONNECTED') break;
           await new Promise((r) => setTimeout(r, 2000));
           continue;
         }
@@ -3776,73 +3869,52 @@ app.post('/api/exness/connect', async (req, res) => {
           if (d.connectionStatus) connectionStatus = d.connectionStatus;
           if (connectionStatus === 'CONNECTED') break;
         }
+        if (Date.now() >= connectDeadline) break;
         await new Promise((r) => setTimeout(r, 2000));
       }
 
       sendStage('balance');
-      const clientBase = metaApiClientBase(region);
-      let infoRes = await metaApiFetchJson(
-        `${clientBase}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/account-information`,
+      // Baca saldo lintas region: terminal bisa pindah region, satu
+      // region yang gagal bukan bukti akun belum sinkron.
+      const infoAttempt = await fetchMetaApiAccountInfoCrossRegion(
+        metaApiAccountId,
         masterToken,
-        { method: 'GET' },
-        20000
-      ).catch(() => {
-        sendStage('retrying');
-        return { ok: false, status: 0, text: '', data: null } as MetaApiFetchResult;
-      });
-      // Terminal may report CONNECTED slightly before account information
-      // is readable; retry briefly while it synchronizes.
-      for (
-        let retry = 0;
-        (!infoRes.ok || !infoRes.data || Array.isArray(infoRes.data)) &&
-        infoRes.status !== 401 &&
-        infoRes.status !== 403 &&
-        retry < 8;
-        retry++
-      ) {
-        await new Promise((r) => setTimeout(r, 2000));
-        infoRes = await metaApiFetchJson(
-          `${clientBase}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/account-information`,
-          masterToken,
-          { method: 'GET' },
-          10000
-        ).catch(() => {
-          sendStage('retrying');
-          return { ok: false, status: 0, text: '', data: null } as MetaApiFetchResult;
+        region,
+        { rounds: 3, timeoutMs: 10000, onRetry: () => sendStage('retrying') }
+      );
+      region = infoAttempt.region;
+      const clientBase = infoAttempt.clientBase;
+      const info = infoAttempt.info;
+      const balanceSyncPending = !info;
+      if (!info && (infoAttempt.status === 401 || infoAttempt.status === 403)) {
+        return respond(503, {
+          connected: false,
+          error: describeMetaApiHttpError(infoAttempt.status, infoAttempt.data, 'Gagal membaca akun'),
         });
       }
-
-      if (!infoRes.ok || !infoRes.data || Array.isArray(infoRes.data)) {
-        if (infoRes.status === 401 || infoRes.status === 403) {
-          return respond(503, {
-            connected: false,
-            error: describeMetaApiHttpError(infoRes.status, infoRes.data, 'Gagal membaca akun'),
-          });
-        }
+      if (!info && !(accState === 'DEPLOYED' && connectionStatus === 'CONNECTED')) {
         return respond(502, {
           connected: false,
-          error: `Akun MT5 #${cleanAccountId} terdaftar di cloud tetapi belum selesai sinkronisasi ke broker Exness (status ${connectionStatus}). Tunggu sekitar 1 menit lalu klik Hubungkan lagi — password tidak perlu diganti.`,
+          error: `Akun MT5 #${cleanAccountId} terdaftar di cloud tetapi belum selesai sinkronisasi ke broker Exness (status ${connectionStatus}). Tunggu sekitar 1 menit lalu klik Reconnect Broker — password tidak perlu diganti.`,
         });
       }
-
-      const info = infoRes.data as {
-        balance?: number;
-        equity?: number;
-        margin?: number;
-        freeMargin?: number;
-        marginLevel?: number;
-        currency?: string;
-        leverage?: number;
-      };
+      // DEPLOYED + CONNECTED tetapi saldo belum terbaca dari region mana
+      // pun: sesi tetap didaftarkan dengan saldo terakhir yang diketahui
+      // dan penanda sinkronisasi tertunda, bukan ditolak sebagai offline.
+      const knownBalance = Number(lastKnownBalance);
+      const knownEquity = Number(lastKnownEquity);
+      const fallbackBalance = Number.isFinite(knownBalance) && knownBalance > 0 ? knownBalance : 0;
+      const fallbackEquity =
+        Number.isFinite(knownEquity) && knownEquity > 0 ? knownEquity : fallbackBalance;
 
       const resolvedAccType: 'REAL' | 'TRIAL' =
         accountType === 'TRIAL' || cleanServer.toLowerCase().includes('trial') ? 'TRIAL' : 'REAL';
 
-      const balance = Number(info.balance ?? 0);
-      const equity = Number(info.equity ?? balance);
-      const margin = Number(info.margin ?? 0);
-      const freeMargin = Number(info.freeMargin ?? Math.max(0, equity - margin));
-      const marginLevel = Number(info.marginLevel ?? 1000);
+      const balance = Number(info?.balance ?? fallbackBalance);
+      const equity = Number(info?.equity ?? (info ? balance : fallbackEquity));
+      const margin = Number(info?.margin ?? 0);
+      const freeMargin = Number(info?.freeMargin ?? Math.max(0, equity - margin));
+      const marginLevel = Number(info?.marginLevel ?? 1000);
 
       const baseSessionKey = String(sessionKey || '').trim();
       const accountSessionKey = caller?.uid
@@ -3974,8 +4046,9 @@ app.post('/api/exness/connect', async (req, res) => {
         margin,
         freeMargin,
         marginLevel,
-        leverage: info.leverage ? `1:${info.leverage}` : '1:200',
-        currency: info.currency || 'USD',
+        leverage: info?.leverage ? `1:${info.leverage}` : '1:200',
+        currency: info?.currency || 'USD',
+        balanceSyncPending,
         partnerVerification,
       });
     } catch (err) {
@@ -4712,12 +4785,20 @@ function claimBotExecLease(
   sessionKey: string,
   symbol: string,
   clientSessionId: string,
-  botIds: string[]
+  botIds: string[],
+  takeover = false
 ): boolean {
   const key = botExecLeaseKey(uid, sessionKey, symbol);
   const now = Date.now();
   const existing = botExecGuard.leases[key];
-  if (existing && existing.expiresAt > now && existing.clientSessionId !== clientSessionId) {
+  // Tab yang menekan Reconnect Broker mengambil alih lease secara
+  // eksplisit; sesi lama tidak mengunci eksekusi selamanya.
+  if (
+    !takeover &&
+    existing &&
+    existing.expiresAt > now &&
+    existing.clientSessionId !== clientSessionId
+  ) {
     return false;
   }
   botExecGuard.leases[key] = {
@@ -4735,7 +4816,7 @@ app.post('/api/bots/executor-lease', async (req, res) => {
   if (!caller) {
     return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
   }
-  const { clientSessionId, sessionKey, symbol, botIds } = req.body || {};
+  const { clientSessionId, sessionKey, symbol, botIds, takeover } = req.body || {};
   const cleanSession = String(clientSessionId || '').trim().slice(0, 80);
   const cleanSymbol = String(symbol || '')
     .trim()
@@ -4756,7 +4837,8 @@ app.post('/api/bots/executor-lease', async (req, res) => {
     String(sessionKey),
     cleanSymbol,
     cleanSession,
-    aliveBotIds
+    aliveBotIds,
+    takeover === true
   );
   return res.json({
     ok: claimed,
@@ -5432,22 +5514,16 @@ app.post('/api/exness/restore', async (req, res) => {
 
     try {
       if (session.method === 'metaapi') {
-        const infoRes = await metaApiFetchJson(
-          `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/account-information`,
+        const infoAttempt = await fetchMetaApiAccountInfoCrossRegion(
+          session.metaApiAccountId,
           session.apiToken,
-          { method: 'GET' },
-          7000
+          session.region || 'london',
+          { rounds: 1, timeoutMs: 7000 }
         );
-        if (infoRes.ok && infoRes.data && !Array.isArray(infoRes.data)) {
-          const info = infoRes.data as {
-            balance?: number;
-            equity?: number;
-            margin?: number;
-            freeMargin?: number;
-            marginLevel?: number;
-            leverage?: number;
-            currency?: string;
-          };
+        if (infoAttempt.info) {
+          const info = infoAttempt.info;
+          session.region = infoAttempt.region;
+          session.bridgeEndpoint = infoAttempt.clientBase;
           session.lastBalance = Number(info.balance ?? session.lastBalance);
           session.lastEquity = Number(info.equity ?? session.lastBalance);
           const margin = Number(info.margin ?? 0);
@@ -5471,6 +5547,7 @@ app.post('/api/exness/restore', async (req, res) => {
             marginLevel,
             leverage: info.leverage ? `1:${info.leverage}` : '1:200',
             currency: info.currency || 'USD',
+            balanceSyncPending: false,
             realTradeAllowed: Boolean(caller.isAdmin || session.accountType === 'TRIAL'),
           });
         }
@@ -5492,6 +5569,7 @@ app.post('/api/exness/restore', async (req, res) => {
           marginLevel: 1000,
           leverage: '1:200',
           currency: 'USD',
+          balanceSyncPending: true,
           realTradeAllowed: Boolean(caller.isAdmin || session.accountType === 'TRIAL'),
         });
       }
@@ -5591,6 +5669,7 @@ app.post('/api/exness/restore', async (req, res) => {
             login?: string | number;
             server?: string;
             state?: string;
+            connectionStatus?: string;
             region?: string;
           };
           const matched = (listRes.data as MetaApiAcc[]).find(
@@ -5600,39 +5679,60 @@ app.post('/api/exness/restore', async (req, res) => {
           );
           const metaApiAccountId = matched ? String(matched._id || matched.id || '') : '';
           if (metaApiAccountId) {
-            if (matched?.state !== 'DEPLOYED') {
+            let accState = matched?.state || 'CREATED';
+            let connectionStatus = matched?.connectionStatus || 'DISCONNECTED';
+            let region = matched?.region || 'london';
+            if (accState !== 'DEPLOYED') {
               await metaApiFetchJson(
                 `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/deploy`,
                 masterToken,
                 { method: 'POST' },
                 7000
-              );
+              ).catch(() => null);
             }
-            const region = matched?.region || 'london';
-            const clientBase = metaApiClientBase(region);
-            const infoRes = await metaApiFetchJson(
-              `${clientBase}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/account-information`,
+            // Segarkan detail meski sudah CONNECTED: region/state bisa
+            // berubah setelah redeploy/full redundancy.
+            const detailRes = await metaApiFetchJson(
+              `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}`,
               masterToken,
-              { method: 'GET' },
-              7000
-            );
-            if (infoRes.ok && infoRes.data && !Array.isArray(infoRes.data)) {
-              const info = infoRes.data as {
-                balance?: number;
-                equity?: number;
-                margin?: number;
-                freeMargin?: number;
-                marginLevel?: number;
-                leverage?: number;
-                currency?: string;
+              {},
+              15000
+            ).catch(() => null);
+            if (detailRes?.ok && detailRes.data && !Array.isArray(detailRes.data)) {
+              const d = detailRes.data as {
+                state?: string;
+                connectionStatus?: string;
+                region?: string;
               };
+              if (d.state) accState = d.state;
+              if (d.connectionStatus) connectionStatus = d.connectionStatus;
+              if (d.region) region = d.region;
+            }
+            const infoAttempt = await fetchMetaApiAccountInfoCrossRegion(
+              metaApiAccountId,
+              masterToken,
+              region,
+              { rounds: 2, timeoutMs: 7000 }
+            );
+            region = infoAttempt.region;
+            const clientBase = infoAttempt.clientBase;
+            const info = infoAttempt.info;
+            const balanceSyncPending = !info;
+            if (info || (accState === 'DEPLOYED' && connectionStatus === 'CONNECTED')) {
               const resolvedAccType: 'REAL' | 'TRIAL' =
                 cleanServer.toLowerCase().includes('trial') ? 'TRIAL' : 'REAL';
-              const balance = Number(info.balance ?? 0);
-              const equity = Number(info.equity ?? balance);
-              const margin = Number(info.margin ?? 0);
-              const freeMargin = Number(info.freeMargin ?? Math.max(0, equity - margin));
-              const marginLevel = Number(info.marginLevel ?? 1000);
+              const knownBalance = Number(req.body?.lastKnownBalance);
+              const knownEquity = Number(req.body?.lastKnownEquity);
+              const fallbackBalance =
+                Number.isFinite(knownBalance) && knownBalance > 0 ? knownBalance : 0;
+              const balance = Number(info?.balance ?? fallbackBalance);
+              const equity = Number(
+                info?.equity ??
+                  (Number.isFinite(knownEquity) && knownEquity > 0 ? knownEquity : balance)
+              );
+              const margin = Number(info?.margin ?? 0);
+              const freeMargin = Number(info?.freeMargin ?? Math.max(0, equity - margin));
+              const marginLevel = Number(info?.marginLevel ?? 1000);
               const activeKey = `sess-${caller.uid}-${cleanAccountId}`;
 
               registerExnessSession(
@@ -5672,8 +5772,9 @@ app.post('/api/exness/restore', async (req, res) => {
                 margin,
                 freeMargin,
                 marginLevel,
-                leverage: info.leverage ? `1:${info.leverage}` : '1:200',
-                currency: info.currency || 'USD',
+                leverage: info?.leverage ? `1:${info.leverage}` : '1:200',
+                currency: info?.currency || 'USD',
+                balanceSyncPending,
                 realTradeAllowed: Boolean(
                   caller.isAdmin || policy.isManualApprovedAccount || resolvedAccType === 'TRIAL'
                 ),

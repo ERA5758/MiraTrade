@@ -470,6 +470,7 @@ export default function App() {
       return `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     }
   })());
+  const executorTakeoverRef = useRef(false);
   // Bot yang sudah dihentikan/dihapus di perangkat ini: tidak boleh hidup
   // lagi dari gabungan localStorage+cloud dan tidak boleh membuka order.
   const botTombstonesRef = useRef<Set<string>>((() => {
@@ -1338,6 +1339,8 @@ export default function App() {
                       serverName: acc.serverName || 'Exness-MT5Real10',
                       connectionMethod: accMethod,
                       accountType: acc.accountType || 'REAL',
+                      lastKnownBalance: acc.balance ?? 0,
+                      lastKnownEquity: acc.equity ?? acc.balance ?? 0,
                     }),
                   });
                   const restoreData = await safeParseJson<Record<string, any>>(restoreRes);
@@ -2429,6 +2432,7 @@ export default function App() {
               sessionKey: resolveAccountSessionKey(scope.acc),
               symbol: scope.symbol,
               botIds: scope.botIds,
+              takeover: executorTakeoverRef.current,
             }),
           });
           const data = await safeParseJson<{
@@ -2449,7 +2453,8 @@ export default function App() {
         }
       }
       if (!cancelled) {
-        executorBlockedScopesRef.current = blocked;
+        executorTakeoverRef.current = false;
+      executorBlockedScopesRef.current = blocked;
         setExecutorBlockedScopes(blocked);
       }
     };
@@ -4520,6 +4525,7 @@ export default function App() {
       return false;
     }
 
+    if (!isNewAccount) executorTakeoverRef.current = true;
     setExnessConnecting(true);
     setExnessConnectStage('contacting');
     setExnessError(null);
@@ -4543,6 +4549,8 @@ export default function App() {
               serverName: profile.serverName,
               accountType: profile.accountType,
               isAdditionalAccount: isAdditionalConnect,
+              lastKnownBalance: existingMatch?.balance ?? profile.balance ?? 0,
+              lastKnownEquity: existingMatch?.equity ?? profile.equity ?? 0,
             }
           : {
               sessionKey: targetSessionKey,
@@ -4782,7 +4790,13 @@ export default function App() {
         syncUserProfile({ activeMode: 'demo' });
       }
 
-      showToast(`Exness #${cleanLogin} ${t(language, 'activeAccountStatus')}${activatedValidityMsg}`);
+      showToast(
+        data.balanceSyncPending
+          ? language === 'id'
+            ? `Exness #${cleanLogin} terhubung — saldo broker sedang disinkronkan, menampilkan saldo terakhir yang diketahui.`
+            : `Exness #${cleanLogin} connected — broker balance is syncing, showing last known balance.`
+          : `Exness #${cleanLogin} ${t(language, 'activeAccountStatus')}${activatedValidityMsg}`
+      );
       return true;
     } catch (err) {
       setExnessError(err instanceof Error ? err.message : 'Connection error');

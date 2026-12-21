@@ -308,6 +308,25 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     setRegWarning(null);
   };
 
+  // Akun yang sudah terdaftar di MetaApi cukup satu klik Reconnect
+  // Broker, tanpa mengisi password lagi.
+  const handleReconnectBroker = async (acc: BrokerProfile) => {
+    if (exnessConnecting) return;
+    setRegWarning(null);
+    onSelectActiveBrokerAccount(acc.id);
+    const ok = await onConnectExness(
+      {
+        ...acc,
+        connectionMethod: 'metaapi',
+        label: `Exness #${acc.accountLogin}`,
+      },
+      { method: 'metaapi', mt5Password: '' }
+    );
+    if (ok !== false) {
+      onSelectMode('exness_bridge');
+    }
+  };
+
   const isRealMode = activeMode === 'exness_bridge';
   useEffect(() => {
     if (isRealMode) {
@@ -467,7 +486,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         setRegWarning('Gunakan nama server resmi Exness.');
         return;
       }
-      if (!mt5Password.trim() && !existingTarget?.connected) {
+      if (!mt5Password.trim() && !existingTarget) {
         setRegWarning('Masukkan Password Trading MT5 Exness Anda.');
         return;
       }
@@ -781,10 +800,14 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          if (!selectedSlideAcc.connected) {
+                            void handleReconnectBroker(selectedSlideAcc);
+                            return;
+                          }
                           onSelectActiveBrokerAccount(selectedSlideAcc.id);
                           onSelectMode('exness_bridge');
                         }}
-                        disabled={isActiveHeaderAcc || !selectedSlideAcc.connected}
+                        disabled={isActiveHeaderAcc || exnessConnecting}
                         className={`flex-1 py-2.5 px-4 rounded-lg text-xs font-medium transition-colors ${
                           isActiveHeaderAcc
                             ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
@@ -795,9 +818,11 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                           ? t(language, 'modeExness')
                           : selectedSlideAcc.connected
                             ? t(language, 'makeActiveAccountBtn')
-                            : language === 'id'
-                              ? 'Hubungkan Ulang'
-                              : 'Reconnect'}
+                            : exnessConnecting
+                              ? language === 'id'
+                                ? 'Menghubungkan…'
+                                : 'Reconnecting…'
+                              : 'Reconnect Broker'}
                       </button>
                       <button
                         type="button"
