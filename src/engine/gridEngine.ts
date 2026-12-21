@@ -561,6 +561,7 @@ export function evaluateSmartProtection(
     return {
       isLocked: true,
       reasonCode: 'SPREAD_SPIKE',
+      activeEventTitle: `spread ${Math.round(spreadPoints)} poin > batas ${config.maxSpreadPoints} poin`,
     };
   }
 
@@ -865,6 +866,17 @@ export function gridAnchorResetNeeded(
   return Math.abs(midPrice - anchorPrice) > (Math.max(1, gridLevels) + 1) * effectiveStepPrice;
 }
 
+/** Anchor harus harga absolut yang masuk akal terhadap harga berjalan.
+ * Nilai offset relatif (mis. TP $1 tersimpan sebagai anchor 1.00 pada
+ * XAUUSD 3665) adalah data rusak, bukan harga. */
+export function isPlausiblePriceAnchor(anchor: number, midPrice: number): boolean {
+  return (
+    Number.isFinite(anchor) && anchor > 0 &&
+    Number.isFinite(midPrice) && midPrice > 0 &&
+    Math.abs(anchor - midPrice) / midPrice <= 0.2
+  );
+}
+
 export function computeProjectedGridLevels(
   config: BotConfig,
   midPrice: number,
@@ -898,7 +910,11 @@ export function computeProjectedGridLevels(
   // harga berjalan — level limit harus diam supaya bisa tersentuh. Tanpa
   // anchor tersimpan (pratinjau formulir bot baru), anchor pratinjau dari
   // harga berjalan dibatasi satu langkah agar tidak basi.
-  const hasLockedAnchor = typeof anchorOverride === 'number' && anchorOverride > 0;
+  // Anchor tersimpan yang tidak masuk akal terhadap harga berjalan
+  // (offset relatif tampil sebagai harga: anchor 1.00, grid -1.50-3.50,
+  // jarak $3665) dibuang dan dihitung ulang sekali dari harga berjalan.
+  const hasLockedAnchor =
+    typeof anchorOverride === 'number' && isPlausiblePriceAnchor(anchorOverride, midPrice);
   const rawAnchor = hasLockedAnchor
     ? (anchorOverride as number)
     : config.dynamicGridEnabled && tech.ema20 > 0

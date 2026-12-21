@@ -30,6 +30,8 @@ export interface BotHumanStatusInput {
    * protection memang berlaku untuk bot/simbol ini.
    */
   protectionReasonCode?: ProtectionStatus['reasonCode'] | null;
+  spreadPoints?: number;
+  maxSpreadPoints?: number;
   dailyTargetHit?: boolean;
   /** Anchor grid digeser mendekati harga berjalan karena terlalu jauh. */
   anchorAdjusted?: boolean;
@@ -76,7 +78,9 @@ function positionsSentence(input: BotHumanStatusInput): string {
 
 function protectionSentence(
   code: ProtectionStatus['reasonCode'],
-  language: Language
+  language: Language,
+  spreadPoints?: number,
+  maxSpreadPoints?: number
 ): string | null {
   switch (code) {
     case 'HIGH_IMPACT_NEWS':
@@ -90,8 +94,8 @@ function protectionSentence(
         : 'The bot is pausing new orders during a risky time window.';
     case 'SPREAD_SPIKE':
       return language === 'id'
-        ? 'Bot jeda membuka order baru karena biaya transaksi (spread) sedang melebar.'
-        : 'The bot is pausing new orders because the transaction cost (spread) is widening.';
+        ? `Bot jeda membuka order baru karena spread ${Math.round(spreadPoints ?? 0)} poin melewati batas ${maxSpreadPoints ?? 0} poin.`
+        : `The bot is pausing new orders because the spread of ${Math.round(spreadPoints ?? 0)} points exceeds the ${maxSpreadPoints ?? 0}-point limit.`;
     case 'DAILY_DRAWDOWN_LIMIT':
       return language === 'id'
         ? 'Bot berhenti membuka order baru hari ini karena batas rugi harian tercapai.'
@@ -141,7 +145,7 @@ export function buildBotHumanStatus(input: BotHumanStatusInput): string {
 
   // 2) Pengaman / target harian mengunci order baru.
   const guard = input.protectionReasonCode
-    ? protectionSentence(input.protectionReasonCode, language)
+    ? protectionSentence(input.protectionReasonCode, language, input.spreadPoints, input.maxSpreadPoints)
     : null;
   if (guard) {
     return `${guard} ${positionsSentence(input)}`;

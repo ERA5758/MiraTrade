@@ -484,6 +484,13 @@ export default function App() {
     }
   };
   const prevBrokerPosMapRef = useRef<Record<string, OpenPosition>>({});
+  // Niat atribusi: order bot yang terkirim tanpa positionId terbaca
+  // (pending/fill belakangan) diklaim posisi tak berpemilik berikutnya
+  // yang simbol+arah+lotnya sama dalam 5 menit, supaya order bot
+  // sendiri terhitung statistik bot itu, bukan hilang.
+  const pendingAttributionRef = useRef<
+    Array<{ accountId: string; symbol: string; side: string; lot: number; botId: string; at: number }>
+  >([]);
   const seenBrokerJournalIdsRef = useRef<Set<string> | null>(null);
   const [brokerJournalError, setBrokerJournalError] = useState<string | null>(null);
 
@@ -1648,7 +1655,12 @@ export default function App() {
       : candles[candles.length - 1]?.close ?? meta.basePrice);
   const currentBid = activeQuote?.bid ?? Number((currentMid - (meta.typicalSpreadPoints * meta.pointSize) / 2).toFixed(meta.decimals));
   const currentAsk = activeQuote?.ask ?? Number((currentMid + (meta.typicalSpreadPoints * meta.pointSize) / 2).toFixed(meta.decimals));
-  const currentSpread = activeQuote?.spreadPoints ?? meta.typicalSpreadPoints;
+  // Spread penjaga = spread tampil: hitung dari bid/ask broker dengan
+  // poin aplikasi, bukan poin spesifikasi broker (0.001 vs 0.01).
+  const currentSpread =
+    activeQuote && activeQuote.ask > activeQuote.bid
+      ? Math.round((activeQuote.ask - activeQuote.bid) / meta.pointSize)
+      : activeQuote?.spreadPoints ?? meta.typicalSpreadPoints;
 
   useEffect(() => {
     // Mode Real tidak menggabungkan harga broker ke candle feed umum;
@@ -2322,6 +2334,14 @@ export default function App() {
         }
 
         const brokerPosId = String(data.positionId || data.orderId || '');
+        pendingAttributionRef.current.push({
+          accountId: targetAccount.id,
+          symbol: params.symbol,
+          side: params.side,
+          lot: params.lot,
+          botId: bot.id,
+          at: Date.now(),
+        });
         if (brokerPosId) {
           brokerPosBotMapRef.current[`${targetAccount.id}:${brokerPosId}`] = bot.id;
           brokerPosBotMapRef.current[brokerPosId] = bot.id;
@@ -2413,7 +2433,10 @@ export default function App() {
       const symMid =
         q?.mid ??
         (botCfg.symbol === config.symbol ? currentMid : botMeta.basePrice);
-      const symSpread = q?.spreadPoints ?? botMeta.typicalSpreadPoints;
+      const symSpread =
+        q && q.ask > q.bid
+          ? Math.round((q.ask - q.bid) / botMeta.pointSize)
+          : q?.spreadPoints ?? botMeta.typicalSpreadPoints;
       const symBid =
         q?.bid ??
         Number((symMid - (symSpread * botMeta.pointSize) / 2).toFixed(botMeta.decimals));
@@ -2465,6 +2488,22 @@ export default function App() {
           cycleAnchorByBotRef.current[bot.id] = { anchor: botPositions[0].entryPrice };
           persistCycleAnchors();
         }
+      }
+      // Anchor rusak (offset relatif, mis. 1.00 pada XAUUSD 3665):
+      // hitung ulang sekali dari harga berjalan dan catat.
+      const storedAnchor = cycleAnchorByBotRef.current[bot.id];
+      if (
+        storedAnchor &&
+        symMid > 0 &&
+        Math.abs(storedAnchor.anchor - symMid) / symMid > 0.2
+      ) {
+        void appendRiskLog(
+          'BOT_START',
+          'WARNING',
+          `${botCfg.symbol}: anchor tersimpan ${storedAnchor.anchor} tidak masuk akal terhadap harga ${symMid}; dihitung ulang dari harga berjalan.`
+        );
+        delete cycleAnchorByBotRef.current[bot.id];
+        persistCycleAnchors();
       }
       if (botCfg.botType === 'GRID' && !cycleAnchorByBotRef.current[bot.id] && symMid > 0) {
         const fresh = computeProjectedGridLevels(botCfg, symMid, [], []);
@@ -4497,9 +4536,29 @@ export default function App() {
                 // Tanpa fallback "bot pertama simbol sama": posisi tanpa
                 // catatan pemilik adalah posisi akun, bukan milik bot
                 // mana pun, dan tidak masuk statistik bot.
-                const matchedBotId =
+                let matchedBotId =
                   brokerPosBotMapRef.current[keyWithAcc] ||
                   brokerPosBotMapRef.current[p.positionId];
+                if (!matchedBotId) {
+                  const nowMs = Date.now();
+                  pendingAttributionRef.current = pendingAttributionRef.current.filter(
+                    (x) => nowMs - x.at < 5 * 60_000
+                  );
+                  const idx = pendingAttributionRef.current.findIndex(
+                    (x) =>
+                      x.accountId === acc.id &&
+                      x.symbol === (p.symbol || 'XAUUSD') &&
+                      x.side === p.side &&
+                      Math.abs(x.lot - Number(p.lot || 0)) < 0.0001
+                  );
+                  if (idx >= 0) {
+                    matchedBotId = pendingAttributionRef.current[idx].botId;
+                    pendingAttributionRef.current.splice(idx, 1);
+                    brokerPosBotMapRef.current[keyWithAcc] = matchedBotId;
+                    brokerPosBotMapRef.current[p.positionId] = matchedBotId;
+                    persistBrokerPosBotMap();
+                  }
+                }
                 const mapped: OpenPosition = {
                   id: `broker-${acc.accountLogin || acc.id}-${p.positionId}`,
                   brokerPositionId: p.positionId,
@@ -4962,7 +5021,11 @@ export default function App() {
           </div>
           <p className={`text-[11px] font-semibold leading-snug ${isRealMode ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
             {isRealMode
-              ? brokerConnected
+              ? brokerConnected && brokerProfile.accountType === 'TRIAL'
+                ? language === 'id'
+                  ? `MODE AKUN TRIAL — UANG VIRTUAL${brokerProfile.accountLogin ? ` · Exness Trial #${brokerProfile.accountLogin}` : ''}. Saldo, bot, posisi, dan jurnal di bawah adalah akun Trial/demo, bukan uang asli.`
+                  : `TRIAL ACCOUNT MODE — VIRTUAL MONEY${brokerProfile.accountLogin ? ` · Exness Trial #${brokerProfile.accountLogin}` : ''}. Balance, bots, positions, and journal below are the Trial/demo account, not real money.`
+                : brokerConnected
                 ? language === 'id'
                   ? `MODE REAL — UANG ASLI${brokerProfile.accountLogin ? ` · Exness #${brokerProfile.accountLogin}` : ''}. Saldo, bot, posisi, dan jurnal di bawah adalah akun real.`
                   : `REAL MODE — REAL MONEY${brokerProfile.accountLogin ? ` · Exness #${brokerProfile.accountLogin}` : ''}. Balance, bots, positions, and journal below are the real account.`

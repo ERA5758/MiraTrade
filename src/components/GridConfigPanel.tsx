@@ -2253,9 +2253,13 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
 
         {selectedExecutionMode === 'exness_bridge' && (
           <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-[11px] leading-relaxed font-medium text-rose-700 dark:text-rose-300">
-            {language === 'id'
-              ? 'Mode Real — UANG ASLI. Bot di bawah hanya bot real; bot demo tidak tampil di sini. Mulai Demo Aman hanya tersedia di mode Demo.'
-              : 'Real mode — REAL MONEY. Bots below are real only; demo bots are not shown here. Start Safe Demo is only available in Demo mode.'}
+            {brokerProfile.connected && brokerProfile.accountType === 'TRIAL'
+              ? language === 'id'
+                ? 'Mode Akun Trial — UANG VIRTUAL. Bot di bawah berjalan di akun Trial/demo terhubung, bukan uang asli.'
+                : 'Trial account mode — VIRTUAL MONEY. Bots below run on the connected Trial/demo account, not real money.'
+              : language === 'id'
+                ? 'Mode Real — UANG ASLI. Bot di bawah hanya bot real; bot demo tidak tampil di sini. Mulai Demo Aman hanya tersedia di mode Demo.'
+                : 'Real mode — REAL MONEY. Bots below are real only; demo bots are not shown here. Start Safe Demo is only available in Demo mode.'}
           </p>
         )}
 
@@ -2375,6 +2379,11 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
             protection.isLocked && bot.config.symbol === draftConfig.symbol
               ? protection.reasonCode
               : null,
+          spreadPoints: (() => {
+            const m = /spread (\d+) poin/.exec(protection.activeEventTitle || '');
+            return m ? Number(m[1]) : undefined;
+          })(),
+          maxSpreadPoints: bot.config.maxSpreadPoints,
           brokerPriceStale: botMode === 'exness_bridge' ? brokerPriceStale : undefined,
           dailyTargetHit:
             Boolean(bot.config.dailyTargetEnabled) &&

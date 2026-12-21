@@ -363,7 +363,14 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                          {when} · {formatCloseReasonHuman(tr.reason, language)}
+                          {when} · {formatCloseReasonHuman(tr.reason, language)} ·{' '}
+                          {tr.botId
+                            ? language === 'id'
+                              ? 'dari bot'
+                              : 'from a bot'
+                            : language === 'id'
+                              ? 'sumber lain (manual/bot lama, tidak masuk statistik bot aktif)'
+                              : 'other source (manual/old bot, not in active bot statistics)'}
                         </div>
                         <div className="text-[10px] font-mono-num text-slate-400 dark:text-slate-500">
                           {tr.lot.toFixed(2)} lot · {tr.entryPrice.toFixed(dec)} →{' '}

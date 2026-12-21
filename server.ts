@@ -1402,7 +1402,10 @@ async function fetchMetaApiBrokerQuote(
   if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask <= 0) {
     return cached?.quote ?? null;
   }
-  const point = spec?.point || getServerSymbolMeta(requestedSymbol).point;
+  // Poin aplikasi (XAUUSD 0.01), BUKAN poin spesifikasi broker
+  // (XAUUSDm 3 digit = 0.001): spread 0.20 harus terbaca 20 poin,
+  // bukan 200, supaya penjaga spread sama dengan yang tampil.
+  const point = getServerSymbolMeta(requestedSymbol).point;
   const timeMs = d.time ? Date.parse(String(d.time)) : NaN;
   const quote: BrokerQuote = {
     symbol: requestedSymbol,

@@ -26,7 +26,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * Sidik jari satu order tertutup. Salinan lokal + cloud + migrasi server
  * dari order yang sama bisa membawa id berbeda, jadi deduplikasi tidak
  * cukup memakai id. Entri yang identik persis (simbol, arah, lot, harga
- * masuk/keluar, laba, waktu tutup) adalah salinan ganda, bukan dua order.
+ * masuk/keluar, laba) adalah salinan ganda, bukan dua order. Waktu
+ * tutup TIDAK ikut sidik jari: salinan deteksi client mencatat waktu
+ * deteksinya sendiri sehingga berbeda dari waktu tutup broker dan
+ * duplikat persis lolos (bukti 21 Des SELL 0.01 -$0.54 dua kali).
  * Data asli tidak dihapus dari penyimpanan; hanya tampilan/statistik dan
  * penggabungan baru yang memakai hasil dedupe ini.
  */
@@ -38,7 +41,6 @@ export function closedTradeFingerprint(tr: ClosedTrade): string {
     Number(tr.entryPrice).toFixed(6),
     Number(tr.exitPrice).toFixed(6),
     Number(tr.pnl).toFixed(2),
-    Math.round(Number(tr.closedAt) || 0),
     tr.mode || 'demo',
   ].join('|');
 }
