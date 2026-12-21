@@ -6520,6 +6520,31 @@ app.post('/api/admin/billing/gopay/otp/verify', async (req, res) => {
   return res.status(result.ok ? 200 : 502).json(result);
 });
 
+// Jalur alternatif: admin menempel token sesi dari browser portal resmi.
+// Token hanya diterima dari admin terautentikasi, tidak pernah dicatat.
+app.post('/api/admin/billing/gopay/session', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  const result = gopayMerchantClient.savePastedSession(
+    String(req.body?.accessToken || ''),
+    String(req.body?.refreshToken || '')
+  );
+  if (!result.ok) return res.status(400).json(result);
+  const cfg = readGopayQrisConfig();
+  let verified = false;
+  if (cfg.configured) {
+    await gopayMerchantClient.fetchMutations(cfg.merchantId, Date.now() - 24 * 60 * 60 * 1000);
+    verified = !gopayMerchantClient.lastPollError;
+  }
+  return res.json({
+    ...result,
+    verified,
+    message: verified
+      ? `${result.message} Mutasi terbaca, token valid.`
+      : `${result.message} Token belum terbukti valid: ${gopayMerchantClient.lastPollError || 'konfigurasi QRIS belum lengkap.'}`,
+  });
+});
+
 // Endpoint: Option 3 Hybrid Exness Referral + $100 Deposit Verification (Partnership API + Firestore Admin Queue)
 app.post('/api/exness/verify-referral', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);

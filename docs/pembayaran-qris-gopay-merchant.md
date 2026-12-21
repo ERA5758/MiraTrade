@@ -57,3 +57,21 @@ menunggu). Gateway resmi tetap tujuan jangka panjang.
 - Perpanjangan paket yang sama menumpuk dari tanggal habis berjalan.
 - Tanpa konfigurasi env/sesi, checkout menolak jujur dan tidak
   menampilkan QR palsu.
+
+## Login OTP ditolak / jalur token sesi (21 Des 2026)
+
+Bukti live: `POST /goid/login/request` ke host portal
+`portal.gofoodmerchant.co.id` ditolak HTTP 404, ke `api.gobiz.co.id`
+ditolak HTTP 401. Endpoint auth yang benar adalah
+`https://api.gobiz.co.id/goid/login/request` dan `/goid/token`
+(Origin/Referer portal). Panggilan auth tidak boleh membawa header
+`Authorization: Bearer` kosong.
+
+Bila login OTP dari server tetap ditolak, pakai jalur token sesi:
+1. Buka `portal.gofoodmerchant.co.id` di browser, login OTP di sana.
+2. Tekan F12 → tab Network → cari permintaan `token`.
+3. Salin `access_token` dan `refresh_token` dari responsnya.
+4. Tempel di MiraTrade → tab Admin → panel QRIS → "Alternatif: tempel
+   token sesi portal resmi" → Simpan token sesi.
+Token tidak pernah lewat chat; tersimpan di server mode 600 dan polling
+mutasi memakainya. Tanpa refresh token, tempel ulang saat kedaluwarsa.

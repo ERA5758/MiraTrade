@@ -382,10 +382,15 @@ export function newQrisTransactionId(): string {
 // Klien GoPay Merchant (sesi merchant admin, polling mutasi sopan)
 // ---------------------------------------------------------------------------
 
-// Auth GoID (/goid/*) dikirim portal resmi ke host portal, bukan api.gobiz.co.id
-// (HAR portal 2026-10-03 di proyek QrisMerchantID). Mengirimnya ke
-// api.gobiz.co.id ditolak HTTP 401; host itu hanya untuk API data merchant.
-const GOPAY_MERCHANT_AUTH_BASE = 'https://portal.gofoodmerchant.co.id';
+// Bukti live 21 Des 2026: POST /goid/login/request ke host portal
+// ditolak HTTP 404 (endpoint tidak ada di sana), sedangkan ke
+// api.gobiz.co.id ditolak HTTP 401 (endpoint ada, permintaan ditolak).
+// Katalog API proyek gopay-merchant-qris-gateway juga menunjuk
+// api.gobiz.co.id untuk GoID auth. Jadi auth base = api.gobiz.co.id;
+// Origin/Referer tetap portal. Penolakan 401 sebelumnya diduga karena
+// header Authorization: Bearer kosong ikut terkirim pada panggilan auth
+// dan login_type otp_whatsapp yang tidak dikenal portal.
+const GOPAY_MERCHANT_AUTH_BASE = 'https://api.gobiz.co.id';
 const GOPAY_MERCHANT_PORTAL_ORIGIN = 'https://portal.gofoodmerchant.co.id';
 const GOPAY_MERCHANT_ANALYTICS_BASE = 'https://api.gojekapi.com';
 const GOPAY_MERCHANT_CLIENT_ID = 'go-biz-web-new';
@@ -444,6 +449,31 @@ export class GopayMerchantClient {
     return Boolean(this.session?.accessToken);
   }
 
+  /**
+   * Jalur alternatif jujur bila login OTP dari server ditolak: admin
+   * login sendiri di portal resmi lewat browser, lalu menempel access
+   * token (+ refresh token bila ada) di panel admin. Token tidak pernah
+   * lewat chat, tersimpan mode 600, dan polling mutasi memakainya.
+   */
+  savePastedSession(accessToken: string, refreshToken: string): { ok: boolean; message: string } {
+    const access = String(accessToken || '').trim();
+    const refresh = String(refreshToken || '').trim();
+    if (access.length < 20 || /\s/.test(access)) {
+      return { ok: false, message: 'Access token tidak valid. Salin access_token utuh dari sesi portal resmi.' };
+    }
+    if (refresh && /\s/.test(refresh)) {
+      return { ok: false, message: 'Refresh token tidak valid (mengandung spasi).' };
+    }
+    this.session = { accessToken: access, refreshToken: refresh, updatedAtMs: Date.now() };
+    this.persistSession();
+    return {
+      ok: true,
+      message: refresh
+        ? 'Token sesi tersimpan di server. Polling mutasi memakai token ini dan refresh otomatis.'
+        : 'Access token tersimpan di server. Tanpa refresh token, sesi berhenti saat token kedaluwarsa dan perlu ditempel ulang.',
+    };
+  }
+
   private loadSession(): void {
     try {
       if (!fs.existsSync(this.sessionPath)) return;
@@ -471,15 +501,15 @@ export class GopayMerchantClient {
       Accept: 'application/json, text/plain, */*',
       'Accept-Language': 'en-US,en;q=0.9',
       'Authentication-Type': 'go-id',
-      Authorization: this.session?.accessToken
-        ? `Bearer ${this.session.accessToken}`
-        : 'Bearer',
       'Content-Type': 'application/json',
       Origin: GOPAY_MERCHANT_PORTAL_ORIGIN,
       Referer: `${GOPAY_MERCHANT_PORTAL_ORIGIN}/`,
       'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
     };
+    if (!authCall && this.session?.accessToken) {
+      base.Authorization = `Bearer ${this.session.accessToken}`;
+    }
     if (authCall) {
       Object.assign(base, {
         'Accept-Language': 'id',
@@ -489,7 +519,7 @@ export class GopayMerchantClient {
         'X-PhoneMake': 'Windows 10 64-bit',
         'X-PhoneModel': 'Chrome 148.0.0.0 on Windows 10 64-bit',
         'X-Platform': 'Web',
-        'X-User-Locale': 'en-US',
+        'X-User-Locale': 'en-GB',
         'X-User-Type': 'merchant',
         'x-DeviceOS': 'Web',
         'x-appId': 'go-biz-web-dashboard',

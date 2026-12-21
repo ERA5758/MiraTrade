@@ -45,6 +45,8 @@ export const AdminQrisView: React.FC<{ language: Language; onNotify?: (msg: stri
   const [otp, setOtp] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [noteById, setNoteById] = useState<Record<string, string>>({});
+  const [accessToken, setAccessToken] = useState('');
+  const [refreshToken, setRefreshToken] = useState('');
   const [busy, setBusy] = useState('');
 
   const isAdmin = Boolean(
@@ -100,6 +102,18 @@ export const AdminQrisView: React.FC<{ language: Language; onNotify?: (msg: stri
       void reload();
     }
     onNotify?.(String(json?.message || (ok ? 'Sesi GoPay Merchant tersimpan.' : 'OTP ditolak.')));
+  };
+
+  const saveToken = async () => {
+    setBusy('token-save');
+    const { ok, json } = await call('/api/admin/billing/gopay/session', { accessToken, refreshToken });
+    setBusy('');
+    if (ok) {
+      setAccessToken('');
+      setRefreshToken('');
+      void reload();
+    }
+    onNotify?.(String(json?.message || (ok ? 'Token sesi tersimpan.' : 'Token ditolak.')));
   };
 
   const markPaid = async (inv: AdminQrisInvoice) => {
@@ -223,6 +237,43 @@ export const AdminQrisView: React.FC<{ language: Language; onNotify?: (msg: stri
             </button>
           </>
         )}
+      </div>
+
+      <div className="rounded-lg border border-slate-100 dark:border-slate-800 p-3 space-y-2">
+        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+          {isId ? 'Alternatif: tempel token sesi portal resmi' : 'Alternative: paste official portal session token'}
+        </p>
+        <p className="text-[11px] text-slate-500">
+          {isId
+            ? 'Bila login OTP dari server tetap ditolak: buka portal.gofoodmerchant.co.id di browser, login OTP di sana, tekan F12 → tab Network → cari permintaan token → salin access_token dan refresh_token dari responsnya, tempel di sini. Token tidak pernah lewat chat dan hanya tersimpan di server.'
+            : 'If server OTP login keeps failing: open portal.gofoodmerchant.co.id, log in there, press F12 → Network → find the token request → copy access_token and refresh_token from its response and paste here. Never send tokens via chat.'}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <input
+            value={accessToken}
+            onChange={(e) => setAccessToken(e.target.value)}
+            type="password"
+            autoComplete="off"
+            placeholder="access_token"
+            className="flex-1 min-w-[220px] min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
+          />
+          <input
+            value={refreshToken}
+            onChange={(e) => setRefreshToken(e.target.value)}
+            type="password"
+            autoComplete="off"
+            placeholder="refresh_token (opsional)"
+            className="flex-1 min-w-[220px] min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
+          />
+          <button
+            type="button"
+            disabled={busy === 'token-save' || accessToken.trim().length < 20}
+            onClick={() => void saveToken()}
+            className="min-h-[40px] px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+          >
+            {isId ? 'Simpan token sesi' : 'Save session token'}
+          </button>
+        </div>
       </div>
 
       <div className="space-y-2">
