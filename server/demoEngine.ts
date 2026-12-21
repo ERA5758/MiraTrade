@@ -31,6 +31,7 @@ import {
   analyzeMarketForEntry,
   calculatePositionPnl,
   computeProjectedGridLevels,
+  gridAnchorResetNeeded,
   evaluateSmartProtection,
 } from '../src/engine/gridEngine.ts';
 import {
@@ -57,6 +58,8 @@ import {
 
 export interface DemoBotRuntime {
   cycleAnchor?: number;
+  cycleStep?: number;
+  cycleAnchorResetAt?: number;
   lastOrderAt?: number;
   lastCycleCloseAt?: number;
   hadOpenPos?: boolean;
@@ -1070,16 +1073,37 @@ export class DemoEngine {
       (p) => p.botId === bot.id || (!p.botId && p.symbol === botCfg.symbol)
     );
 
-    // Track cycle completion -> reset anchor and start post-close cooldown.
-    if (botPositions.length === 0) {
-      if (runtime.hadOpenPos) {
-        runtime.hadOpenPos = false;
-        delete runtime.cycleAnchor;
-        runtime.lastCycleCloseAt = now;
-      }
-    } else {
+    // Anchor siklus terkunci & persisten: ditetapkan sekali saat bot
+    // aktif/siklus baru, tidak bergerak mengikuti harga. Reset tengah
+    // siklus hanya bila harga keluar melewati batas luar grid + 1
+    // langkah tanpa posisi (demo tidak punya order pending broker).
+    if (botPositions.length === 0 && runtime.hadOpenPos) {
+      runtime.hadOpenPos = false;
+      runtime.lastCycleCloseAt = now;
+      runtime.cycleAnchor = symMid;
+      delete runtime.cycleStep;
+      runtime.cycleAnchorResetAt = now;
+    } else if (botPositions.length > 0) {
       runtime.hadOpenPos = true;
       if (!runtime.cycleAnchor) runtime.cycleAnchor = botPositions[0].entryPrice;
+    }
+    if (botCfg.botType === 'GRID' && !runtime.cycleAnchor && symMid > 0) {
+      runtime.cycleAnchor = symMid;
+      runtime.cycleStep = computeProjectedGridLevels(botCfg, symMid, [], []).effectiveStepPrice;
+    }
+    if (
+      botCfg.botType === 'GRID' &&
+      runtime.cycleAnchor &&
+      botPositions.length === 0 &&
+      gridAnchorResetNeeded(
+        runtime.cycleAnchor,
+        symMid,
+        runtime.cycleStep || botCfg.gridStepPoints * botMeta.pointSize,
+        botCfg.gridLevels
+      )
+    ) {
+      runtime.cycleAnchor = symMid;
+      runtime.cycleAnchorResetAt = now;
     }
 
     // Per-account GLOBAL daily target (demo scope).
@@ -1202,11 +1226,27 @@ export class DemoEngine {
       const lastCloseAt = runtime.lastCycleCloseAt || 0;
       if (now - lastCloseAt < CYCLE_COOLDOWN_MS) return false;
       const analysis = analyzeMarketForEntry(botCfg, liveCandles, symMid);
-      if (!analysis.signal) return false;
-      const entry = analysis.signal === 'BUY' ? symAsk : symBid;
-      const opened = openDemoPosition(analysis.signal, botCfg.baseVolumeLot, entry, 1);
+      const firstProjection = computeProjectedGridLevels(
+        botCfg,
+        symMid,
+        liveCandles,
+        [],
+        runtime.cycleAnchor,
+        runtime.cycleStep
+      );
+      const touchedLevel = firstProjection.levels
+        .filter((lvl) => lvl.level === 1)
+        .find(
+          (lvl) =>
+            (lvl.side === 'BUY' && symAsk <= lvl.price) ||
+            (lvl.side === 'SELL' && symBid >= lvl.price)
+        );
+      const entrySignal = analysis.signal || touchedLevel?.side || null;
+      if (!entrySignal) return false;
+      const entry = entrySignal === 'BUY' ? symAsk : symBid;
+      const opened = openDemoPosition(entrySignal, botCfg.baseVolumeLot, entry, 1);
       if (opened) {
-        runtime.cycleAnchor = entry;
+        if (!runtime.cycleAnchor) runtime.cycleAnchor = entry;
         runtime.hadOpenPos = true;
       }
       return opened;
@@ -1223,7 +1263,8 @@ export class DemoEngine {
       symMid,
       liveCandles,
       botPositions,
-      runtime.cycleAnchor
+      runtime.cycleAnchor,
+      runtime.cycleStep
     );
     for (const lvl of botProjection.levels) {
       if (lvl.status === 'FILLED') continue;

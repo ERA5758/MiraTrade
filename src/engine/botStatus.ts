@@ -162,8 +162,8 @@ export function buildBotHumanStatus(input: BotHumanStatusInput): string {
   // 4) Belum ada order: jelaskan apa yang ditunggu.
   const anchorNote = input.anchorAdjusted
     ? language === 'id'
-      ? ' Titik awal grid digeser mendekati harga sekarang karena harga sudah jauh dari titik awal sebelumnya.'
-      : ' The grid starting point was moved closer to the current price because price had moved far from the previous one.'
+      ? ' Titik awal grid terkunci dan levelnya diam; bot menunggu harga menyentuh level terdekat atau sinyal entry terkonfirmasi.'
+      : ' The grid anchor is locked and its levels stay put; the bot waits for price to touch the nearest level or for a confirmed entry signal.'
     : '';
   const analysis = input.analysis;
   if (analysis?.regime === 'HIGH_VOLATILITY' && !analysis.signal) {

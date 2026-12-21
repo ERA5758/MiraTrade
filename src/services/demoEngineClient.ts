@@ -15,6 +15,8 @@ import type {
 
 export interface DemoServerBotRuntime {
   cycleAnchor?: number;
+  cycleStep?: number;
+  cycleAnchorResetAt?: number;
   lastOrderAt?: number;
   lastCycleCloseAt?: number;
   hadOpenPos?: boolean;

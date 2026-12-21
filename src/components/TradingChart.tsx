@@ -240,8 +240,23 @@ export const TradingChart: React.FC<TradingChartProps> = ({
             </span>
           )}
           <span>
-            Anchor <span className="text-slate-800 dark:text-slate-200">{gridProjection.anchorPrice.toFixed(meta.decimals)}</span>
+            Anchor terkunci <span className="text-slate-800 dark:text-slate-200">{gridProjection.anchorPrice.toFixed(meta.decimals)}</span>
           </span>
+          {(() => {
+            const mid = (currentBid + currentAsk) / 2;
+            const nearest = gridProjection.levels
+              .filter((lvl) => lvl.status !== 'FILLED')
+              .sort((a, b) => Math.abs(a.price - mid) - Math.abs(b.price - mid))[0];
+            return nearest ? (
+              <>
+                <span className="text-slate-400 dark:text-slate-600">·</span>
+                <span>
+                  Level terdekat {nearest.side} {nearest.price.toFixed(meta.decimals)} (jarak{' '}
+                  {Math.abs(nearest.price - mid).toFixed(meta.decimals)})
+                </span>
+              </>
+            ) : null;
+          })()}
           <span className="text-slate-400 dark:text-slate-600">·</span>
           <span>
             Grid <span className="text-slate-800 dark:text-slate-200">{gridProjection.lowerBound.toFixed(meta.decimals)} – {gridProjection.upperBound.toFixed(meta.decimals)}</span>

@@ -786,12 +786,29 @@ export function analyzeMarketForEntry(
   };
 }
 
+/**
+ * Anchor siklus hanya boleh di-reset bila harga sudah keluar melewati
+ * batas luar grid sejauh satu langkah lagi DAN tidak ada posisi/order
+ * pending. Di dalam rentang itu anchor TIDAK bergerak mengikuti harga,
+ * supaya level limit diam dan benar-benar bisa tersentuh.
+ */
+export function gridAnchorResetNeeded(
+  anchorPrice: number,
+  midPrice: number,
+  effectiveStepPrice: number,
+  gridLevels: number
+): boolean {
+  if (!(anchorPrice > 0) || !(midPrice > 0) || !(effectiveStepPrice > 0)) return false;
+  return Math.abs(midPrice - anchorPrice) > (Math.max(1, gridLevels) + 1) * effectiveStepPrice;
+}
+
 export function computeProjectedGridLevels(
   config: BotConfig,
   midPrice: number,
   candles: Candle[],
   openPositions: OpenPosition[],
-  anchorOverride?: number
+  anchorOverride?: number,
+  stepOverride?: number
 ): {
   anchorPrice: number;
   /** True bila anchor awal terlalu jauh dari harga berjalan dan digeser mendekat. */
@@ -805,24 +822,25 @@ export function computeProjectedGridLevels(
   const tech = computeTechnicalSnapshot(candles, meta.decimals);
 
   const baseStepPrice = config.gridStepPoints * meta.pointSize;
+  // Langkah grid siklus yang sudah terkunci dipakai apa adanya; langkah
+  // dinamis ATR hanya dihitung saat siklus baru dimulai, bukan tiap tick.
   const effectiveStepPrice =
-    config.dynamicGridEnabled && tech.atr > 0
-      ? Math.max(baseStepPrice * 0.75, Math.min(baseStepPrice * 1.6, tech.atr * 0.85))
-      : baseStepPrice;
+    typeof stepOverride === 'number' && stepOverride > 0
+      ? stepOverride
+      : config.dynamicGridEnabled && tech.atr > 0
+        ? Math.max(baseStepPrice * 0.75, Math.min(baseStepPrice * 1.6, tech.atr * 0.85))
+        : baseStepPrice;
 
-  // Use locked cycle anchor if active; otherwise blend smoothly with EMA20.
-  // Anchor basi (EMA/candle lama jauh dari harga berjalan) membuat seluruh
-  // rentang grid tidak masuk akal, jadi sebelum ada posisi anchor dibatasi
-  // paling jauh satu langkah grid dari harga berjalan. Anchor siklus yang
-  // terkunci oleh posisi terbuka tidak digeser.
-  const rawAnchor =
-    typeof anchorOverride === 'number' && anchorOverride > 0
-      ? anchorOverride
-      : config.dynamicGridEnabled && tech.ema20 > 0
-        ? midPrice * 0.65 + tech.ema20 * 0.35
-        : midPrice;
-  const hasLockedAnchor =
-    typeof anchorOverride === 'number' && anchorOverride > 0 && openPositions.length > 0;
+  // Anchor tersimpan siklus dipakai apa adanya dan TIDAK digeser mengikuti
+  // harga berjalan — level limit harus diam supaya bisa tersentuh. Tanpa
+  // anchor tersimpan (pratinjau formulir bot baru), anchor pratinjau dari
+  // harga berjalan dibatasi satu langkah agar tidak basi.
+  const hasLockedAnchor = typeof anchorOverride === 'number' && anchorOverride > 0;
+  const rawAnchor = hasLockedAnchor
+    ? (anchorOverride as number)
+    : config.dynamicGridEnabled && tech.ema20 > 0
+      ? midPrice * 0.65 + tech.ema20 * 0.35
+      : midPrice;
   const maxAnchorDistance = Math.max(effectiveStepPrice, meta.pointSize);
   const clampedAnchor = hasLockedAnchor
     ? rawAnchor

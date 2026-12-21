@@ -108,6 +108,7 @@ import {
   buildDefaultBotName,
   calculatePositionPnl,
   computeProjectedGridLevels,
+  gridAnchorResetNeeded,
   evaluateSmartProtection,
   getDefaultPointsForSymbol,
   pointsToAccountMoney,
@@ -418,7 +419,29 @@ export default function App() {
   const firebaseTokenRef = useRef<string>('');
   const candlesBySymbolRef = useRef<Record<string, Candle[]>>({});
   const lastCustomSignalBarRef = useRef<Record<string, number>>({});
-  const cycleAnchorByBotRef = useRef<Record<string, number>>({});
+  // Anchor siklus grid per bot: ditetapkan SEKALI saat bot aktif/siklus
+  // baru, disimpan persisten, dan tidak bergerak mengikuti harga.
+  const cycleAnchorByBotRef = useRef<
+    Record<string, { anchor: number; step?: number; resetAt?: number }>
+  >((() => {
+    try {
+      const raw = localStorage.getItem('miratrade_cycle_anchors_v1');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  })());
+  const persistCycleAnchors = () => {
+    try {
+      localStorage.setItem(
+        'miratrade_cycle_anchors_v1',
+        JSON.stringify(cycleAnchorByBotRef.current)
+      );
+    } catch {
+      /* penyimpanan lokal tidak tersedia */
+    }
+  };
   const lastOrderTimeByBotRef = useRef<Record<string, number>>({});
   const lastCycleCloseTimeByBotRef = useRef<Record<string, number>>({});
   const hadOpenPosByBotRef = useRef<Record<string, boolean>>({});
@@ -575,7 +598,11 @@ export default function App() {
       });
       setGlobalDailyTargets((prev) => ({ ...prev, demo: state.globalDailyTarget }));
       for (const [botId, runtime] of Object.entries(state.botRuntime || {})) {
-        if (runtime?.cycleAnchor) cycleAnchorByBotRef.current[botId] = runtime.cycleAnchor;
+        if (runtime?.cycleAnchor)
+          cycleAnchorByBotRef.current[botId] = {
+            anchor: runtime.cycleAnchor,
+            step: runtime.cycleStep,
+          };
       }
       if (demoSeenClosedIdsRef.current === null) {
         demoSeenClosedIdsRef.current = new Set(state.closedTrades.map((tr) => tr.id));
@@ -1878,11 +1905,10 @@ export default function App() {
         b.config.symbol === config.symbol &&
         (b.executionMode || 'demo') === activeMode
     );
+    const storedCycle = activeBot ? cycleAnchorByBotRef.current[activeBot.id] : undefined;
     const lockedAnchor =
-      activeSymPositions.length > 0
-        ? (activeBot ? cycleAnchorByBotRef.current[activeBot.id] : undefined) ||
-          activeSymPositions[0].entryPrice
-        : undefined;
+      storedCycle?.anchor ||
+      (activeSymPositions.length > 0 ? activeSymPositions[0].entryPrice : undefined);
     const botTfCandles = isRealModeEarly
       ? brokerMarket[`${brokerProfile.id}|${config.symbol}|${resolveBotTimeframe(config)}`]
           ?.candles?.length
@@ -1890,7 +1916,14 @@ export default function App() {
         : displayedCandles
       : candlesBySymbolRef.current[`${config.symbol}|${resolveBotTimeframe(config)}`] ||
         (resolveBotTimeframe(config) === timeframe ? candles : []);
-    return computeProjectedGridLevels(config, currentMid, botTfCandles, displayedOpenPositions, lockedAnchor);
+    return computeProjectedGridLevels(
+      config,
+      currentMid,
+      botTfCandles,
+      displayedOpenPositions,
+      lockedAnchor,
+      storedCycle?.step
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeMode, config, currentMid, candles, displayedCandles, brokerMarket, displayedOpenPositions, runningBots, timeframe]);
 
@@ -2334,23 +2367,60 @@ export default function App() {
         (p) => p.botId === bot.id || (!p.botId && p.symbol === botCfg.symbol)
       );
 
-      // Track cycle completion -> reset anchor and start post-close cooldown
-      if (botPositions.length === 0) {
-        // Anchor lama (mis. dari harga feed umum) tidak dipakai lagi;
-        // anchor berikutnya lahir dari harga broker berjalan.
-        if (!hadOpenPosByBotRef.current[bot.id]) {
-          delete cycleAnchorByBotRef.current[bot.id];
-        }
-        if (hadOpenPosByBotRef.current[bot.id]) {
-          hadOpenPosByBotRef.current[bot.id] = false;
-          delete cycleAnchorByBotRef.current[bot.id];
-          lastCycleCloseTimeByBotRef.current[bot.id] = now;
-        }
-      } else {
+      // Anchor siklus: ditetapkan sekali, terkunci, persisten. Tidak
+      // dihapus/digeser tiap tick saat belum ada posisi — level limit
+      // harus diam supaya harga bisa menyentuhnya.
+      const botPendingOrders =
+        botMode === 'exness_bridge' && targetAccount
+          ? brokerPendingOrders.filter(
+              (o) =>
+                o.symbol === botCfg.symbol &&
+                (!o.brokerAccountId || o.brokerAccountId === targetAccount.id)
+            )
+          : [];
+      if (botPositions.length === 0 && hadOpenPosByBotRef.current[bot.id]) {
+        // Siklus selesai: anchor lama selesai, siklus baru mulai dari
+        // harga sekarang (sekali), lalu terkunci lagi.
+        hadOpenPosByBotRef.current[bot.id] = false;
+        lastCycleCloseTimeByBotRef.current[bot.id] = now;
+        cycleAnchorByBotRef.current[bot.id] = { anchor: symMid, resetAt: now };
+        persistCycleAnchors();
+      } else if (botPositions.length > 0) {
         hadOpenPosByBotRef.current[bot.id] = true;
         if (!cycleAnchorByBotRef.current[bot.id]) {
-          cycleAnchorByBotRef.current[bot.id] = botPositions[0].entryPrice;
+          cycleAnchorByBotRef.current[bot.id] = { anchor: botPositions[0].entryPrice };
+          persistCycleAnchors();
         }
+      }
+      if (botCfg.botType === 'GRID' && !cycleAnchorByBotRef.current[bot.id] && symMid > 0) {
+        const fresh = computeProjectedGridLevels(botCfg, symMid, [], []);
+        cycleAnchorByBotRef.current[bot.id] = {
+          anchor: symMid,
+          step: fresh.effectiveStepPrice,
+        };
+        persistCycleAnchors();
+      }
+      const storedCycle = cycleAnchorByBotRef.current[bot.id];
+      if (
+        botCfg.botType === 'GRID' &&
+        storedCycle &&
+        botPositions.length === 0 &&
+        botPendingOrders.length === 0 &&
+        gridAnchorResetNeeded(
+          storedCycle.anchor,
+          symMid,
+          storedCycle.step || botCfg.gridStepPoints * botMeta.pointSize,
+          botCfg.gridLevels
+        )
+      ) {
+        // Harga keluar jauh melewati batas luar grid tanpa posisi/order:
+        // satu-satunya reset di tengah siklus, bukan tiap tick.
+        cycleAnchorByBotRef.current[bot.id] = {
+          anchor: symMid,
+          step: storedCycle.step,
+          resetAt: now,
+        };
+        persistCycleAnchors();
       }
 
       const targetBal =
@@ -2506,14 +2576,34 @@ export default function App() {
         }
 
         const analysis = analyzeMarketForEntry(botCfg, liveCandles, symMid);
-        if (!analysis.signal) {
+        // Entry pertama juga terpicu saat harga menyentuh level grid
+        // terkunci — grid tidak boleh menunggu skor sinyal selamanya
+        // sementara levelnya diam di depan harga.
+        const cycle = cycleAnchorByBotRef.current[bot.id];
+        const firstProjection = computeProjectedGridLevels(
+          botCfg,
+          symMid,
+          liveCandles,
+          [],
+          cycle?.anchor,
+          cycle?.step
+        );
+        const touchedLevel = firstProjection.levels
+          .filter((lvl) => lvl.level === 1)
+          .find(
+            (lvl) =>
+              (lvl.side === 'BUY' && symAsk <= lvl.price) ||
+              (lvl.side === 'SELL' && symBid >= lvl.price)
+          );
+        const entrySignal = analysis.signal || touchedLevel?.side || null;
+        if (!entrySignal) {
           continue;
         }
 
-        const entry = analysis.signal === 'BUY' ? symAsk : symBid;
+        const entry = entrySignal === 'BUY' ? symAsk : symBid;
         lastOrderTimeByBotRef.current[bot.id] = now;
         const takeProfit = Number(
-          (analysis.signal === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
+          (entrySignal === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
         );
         const stopLoss =
           slDist > 0
@@ -2521,14 +2611,14 @@ export default function App() {
                 (analysis.signal === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals)
               )
             : 0;
-        const entryReason = `${botCfg.symbol} ${analysis.signal} (${analysis.score}%) — ${
+        const entryReason = `${botCfg.symbol} ${entrySignal} (${analysis.score}%) — ${
           language === 'id' ? analysis.reasonId : analysis.reasonEn
         }`;
 
         if (botMode === 'exness_bridge' && targetAccount) {
           void submitBrokerOrder(bot, targetAccount, {
             symbol: botCfg.symbol,
-            side: analysis.signal,
+            side: entrySignal,
             lot: botCfg.baseVolumeLot,
             price: entry,
             takeProfit,
@@ -2557,7 +2647,8 @@ export default function App() {
         symMid,
         liveCandles,
         botPositions,
-        cycleAnchorByBotRef.current[bot.id]
+        cycleAnchorByBotRef.current[bot.id]?.anchor,
+        cycleAnchorByBotRef.current[bot.id]?.step
       );
 
       for (const lvl of botProjection.levels) {
@@ -2604,6 +2695,7 @@ export default function App() {
     brokerBalance,
     brokerFloatingPnl,
     brokerPositions,
+    brokerPendingOrders,
     candles,
     closedTrades,
     config.symbol,
