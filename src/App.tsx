@@ -567,6 +567,12 @@ export default function App() {
   const seenBrokerJournalIdsRef = useRef<Set<string> | null>(null);
   // Kunci log batas order bot agar peringatan tidak spam tiap tick.
   const gridLimitLoggedRef = useRef<Record<string, string>>({});
+  // Akun yang snapshot pertamanya sudah terbaca sesudah muat ulang.
+  // Bot tidak menembak order sebelum snapshot pertama: hitungan
+  // posisi/pending client masih kosong saat itu, sehingga order
+  // terkirim lalu ditahan server "belum terbaca" padahal UI sesaat
+  // kemudian menampilkan pending yang sama.
+  const snapshotReadyAccountsRef = useRef<Set<string>>(new Set());
   const [brokerJournalError, setBrokerJournalError] = useState<string | null>(null);
 
   const [orderNotifications, setOrderNotifications] = useState<OrderNotificationItem[]>([]);
@@ -1527,7 +1533,12 @@ export default function App() {
       // trail records it once per minute instead of dozens of repeats.
       const dedupeKey = `${eventType}|${severity}|${message}`;
       const lastAt = lastRiskLogRef.current.get(dedupeKey) || 0;
-      if (Date.now() - lastAt < 60_000) return;
+      const dedupeWindowMs =
+        message.includes('tidak teridentifikasi sebagai eksekutor') ||
+        message.includes('dieksekusi sesi/tab lain')
+          ? 600_000
+          : 60_000;
+      if (Date.now() - lastAt < dedupeWindowMs) return;
       lastRiskLogRef.current.set(dedupeKey, Date.now());
       const entry: RiskLogEntry = {
         id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -2550,11 +2561,18 @@ export default function App() {
           positionId?: string;
           resolvedSymbol?: string;
           stopsAdjusted?: boolean;
+          blockedBy?: string;
           error?: string;
         }>(res);
 
         if (!res.ok || !data?.executed) {
-          brokerOrderErrorCooldownRef.current[bot.id] = Date.now();
+          // Penolakan eksekutor (tab lama/bukan pemegang lease) tidak
+          // dicoba ulang tiap menit: jeda 10 menit supaya log audit
+          // tidak dipenuhi penolakan berulang yang sama.
+          brokerOrderErrorCooldownRef.current[bot.id] =
+            data?.blockedBy?.startsWith('BOT_EXECUTOR')
+              ? Date.now() + ERROR_COOLDOWN_MS * 9
+              : Date.now();
           const errText =
             data?.error ||
             (language === 'id'
@@ -2657,7 +2675,9 @@ export default function App() {
         botMode === 'exness_bridge' ? resolveBrokerAccount(bot.brokerAccountId) : undefined;
       if (botMode === 'exness_bridge') {
         const canRunBroker =
-          Boolean(targetAccount?.connected) && isAccountUnlockedForReal(targetAccount);
+          Boolean(targetAccount?.connected) &&
+          isAccountUnlockedForReal(targetAccount) &&
+          snapshotReadyAccountsRef.current.has(targetAccount?.id || '');
         if (!canRunBroker || !targetAccount) continue;
         if (inFlightBrokerOrderRef.current[bot.id]) continue;
       }
@@ -4891,6 +4911,7 @@ export default function App() {
           if (!ok || !data?.connected || data.error) continue;
 
           polledIds.add(acc.id);
+          snapshotReadyAccountsRef.current.add(acc.id);
           updatesByAccId.set(acc.id, {
             balance: Number(data.balance ?? acc.balance ?? 0),
             equity: Number(data.equity ?? acc.equity ?? data.balance ?? 0),

@@ -3273,58 +3273,110 @@ type MetaApiFetchResult = Awaited<ReturnType<typeof metaApiFetchJson>>;
 // berhasil mengisi cache; pemeriksaan batas memakai cache segar (<15 dtk)
 // atau mengambil ulang dengan retry singkat ke endpoint region sesi yang
 // sama, lalu memperbarui cache.
-type BrokerOpenCache = { at: number; symbols: string[] };
+type BrokerOpenCache = {
+  posAt: number;
+  posSymbols: string[];
+  ordAt: number;
+  ordSymbols: string[];
+};
 function brokerOpenCache(session: object): BrokerOpenCache | undefined {
   return (session as { brokerOpenCache?: BrokerOpenCache }).brokerOpenCache;
 }
 function setBrokerOpenCache(session: object, positions: unknown, orders: unknown): void {
   const sym = (x: Record<string, unknown>) => String(x?.symbol || '').toUpperCase();
-  const symbols = [
-    ...(Array.isArray(positions) ? positions.map(sym) : []),
-    ...(Array.isArray(orders) ? orders.map(sym) : []),
-  ].filter(Boolean);
-  (session as { brokerOpenCache?: BrokerOpenCache }).brokerOpenCache = {
-    at: Date.now(),
-    symbols,
+  const prev = brokerOpenCache(session);
+  const next: BrokerOpenCache = {
+    posAt: prev?.posAt || 0,
+    posSymbols: prev?.posSymbols || [],
+    ordAt: prev?.ordAt || 0,
+    ordSymbols: prev?.ordSymbols || [],
+  };
+  // Posisi dan pending dicache terpisah: snapshot yang hanya berhasil
+  // membaca salah satunya tetap memperbarui bagian itu, bukan membuang
+  // keduanya sehingga pemeriksaan batas menganggap belum terbaca.
+  if (Array.isArray(positions)) {
+    next.posAt = Date.now();
+    next.posSymbols = positions.map(sym).filter(Boolean);
+  }
+  if (Array.isArray(orders)) {
+    next.ordAt = Date.now();
+    next.ordSymbols = orders.map(sym).filter(Boolean);
+  }
+  (session as { brokerOpenCache?: BrokerOpenCache }).brokerOpenCache = next;
+}
+function cachedBrokerOpenCount(
+  session: object,
+  resolvedSymbol: string
+): { count: number; ageMs: number } | null {
+  const cached = brokerOpenCache(session);
+  if (!cached || !cached.posAt || !cached.ordAt) return null;
+  const wanted = resolvedSymbol.toUpperCase();
+  return {
+    count:
+      cached.posSymbols.filter((x) => x === wanted).length +
+      cached.ordSymbols.filter((x) => x === wanted).length,
+    ageMs: Date.now() - Math.min(cached.posAt, cached.ordAt),
   };
 }
 async function fetchBrokerOpenCount(
-  session: { bridgeEndpoint: string; metaApiAccountId: string; apiToken: string },
-  resolvedSymbol: string
+  session: {
+    bridgeEndpoint: string;
+    metaApiAccountId: string;
+    apiToken: string;
+    region?: string;
+  },
+  resolvedSymbol: string,
+  maxOpenOrders = 0
 ): Promise<{ count: number; source: 'cache' | 'broker'; ageMs: number } | null> {
-  const cached = brokerOpenCache(session);
-  if (cached && Date.now() - cached.at < 15_000) {
-    return {
-      count: cached.symbols.filter((x) => x === resolvedSymbol.toUpperCase()).length,
-      source: 'cache',
-      ageMs: Date.now() - cached.at,
-    };
+  const cached = cachedBrokerOpenCount(session, resolvedSymbol);
+  if (cached && cached.ageMs < 15_000) {
+    return { ...cached, source: 'cache' };
   }
-  const base = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}`;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // Cache yang sudah mencapai batas aman dipakai untuk MENAHAN order
+  // walau umurnya lewat 60 detik: pending 4 dari maksimum 4 harus
+  // dilaporkan sebagai batas tercapai, bukan "belum terbaca". Cache
+  // lama tidak pernah dipakai untuk MELOLOSKAN order di bawah batas.
+  if (cached && maxOpenOrders > 0 && cached.count >= maxOpenOrders && cached.ageMs < 600_000) {
+    return { ...cached, source: 'cache' };
+  }
+  // Ambil ulang lintas region seperti account-information: terminal
+  // bisa pindah region, dan endpoint region lama gagal membaca
+  // posisi/pending padahal snapshot UI baru saja menampilkannya.
+  const bases = Array.from(
+    new Set(
+      [
+        session.bridgeEndpoint,
+        ...METAAPI_FALLBACK_REGIONS.map((r) => metaApiClientBase(r)),
+      ].filter(Boolean)
+    )
+  );
+  for (const base of bases) {
+    const accountBase = `${base}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}`;
     const [posRes, ordRes] = await Promise.all([
-      metaApiFetchJson(`${base}/positions`, session.apiToken, { method: 'GET' }, 7000).catch(() => null),
-      metaApiFetchJson(`${base}/orders`, session.apiToken, { method: 'GET' }, 7000).catch(() => null),
+      metaApiFetchJson(`${accountBase}/positions`, session.apiToken, { method: 'GET' }, 7000).catch(() => null),
+      metaApiFetchJson(`${accountBase}/orders`, session.apiToken, { method: 'GET' }, 7000).catch(() => null),
     ]);
-    if (posRes?.ok && ordRes?.ok && Array.isArray(posRes.data) && Array.isArray(ordRes.data)) {
-      setBrokerOpenCache(session, posRes.data, ordRes.data);
-      const fresh = brokerOpenCache(session)!;
-      return {
-        count: fresh.symbols.filter((x) => x === resolvedSymbol.toUpperCase()).length,
-        source: 'broker',
-        ageMs: 0,
-      };
+    if (posRes?.ok && Array.isArray(posRes.data)) {
+      setBrokerOpenCache(session, posRes.data, undefined);
     }
-    if (attempt === 0) await new Promise((r) => setTimeout(r, 600));
+    if (ordRes?.ok && Array.isArray(ordRes.data)) {
+      setBrokerOpenCache(session, undefined, ordRes.data);
+    }
+    if (posRes?.ok && ordRes?.ok && Array.isArray(posRes.data) && Array.isArray(ordRes.data)) {
+      session.bridgeEndpoint = base;
+      const fresh = cachedBrokerOpenCount(session, resolvedSymbol)!;
+      return { count: fresh.count, source: 'broker', ageMs: 0 };
+    }
+    if (posRes?.status === 401 || posRes?.status === 403 || ordRes?.status === 401 || ordRes?.status === 403) {
+      break;
+    }
   }
-  // Cache lama yang masih cukup segar (<60 dtk) lebih jujur daripada
-  // menganggap belum terbaca padahal UI baru saja menampilkannya.
-  if (cached && Date.now() - cached.at < 60_000) {
-    return {
-      count: cached.symbols.filter((x) => x === resolvedSymbol.toUpperCase()).length,
-      source: 'cache',
-      ageMs: Date.now() - cached.at,
-    };
+  const after = cachedBrokerOpenCount(session, resolvedSymbol);
+  if (after && after.ageMs < 60_000) {
+    return { ...after, source: 'cache' };
+  }
+  if (after && maxOpenOrders > 0 && after.count >= maxOpenOrders && after.ageMs < 600_000) {
+    return { ...after, source: 'cache' };
   }
   return null;
 }
@@ -4516,7 +4568,7 @@ app.get('/api/exness/snapshot', async (req, res) => {
       session.lastBalance = balance;
       session.lastEquity = equity;
 
-      if (posRes.ok && ordRes.ok) setBrokerOpenCache(session, posRes.data, ordRes.data);
+      setBrokerOpenCache(session, posRes.ok ? posRes.data : undefined, ordRes.ok ? ordRes.data : undefined);
       const rawPositions = Array.isArray(posRes.data) ? posRes.data : [];
       const positions = rawPositions.map((p: Record<string, unknown>) => {
         const rawSym = String(p.symbol || 'XAUUSD');
@@ -5223,7 +5275,7 @@ app.post('/api/exness/order', async (req, res) => {
           ? Math.max(1, Math.min(100, Math.round(maxOpenOrders)))
           : 0;
       if (cleanMaxOpen > 0) {
-        const openState = await fetchBrokerOpenCount(session, resolvedSymbol);
+        const openState = await fetchBrokerOpenCount(session, resolvedSymbol, cleanMaxOpen);
         if (!openState) {
           return res.status(503).json({
             executed: false,

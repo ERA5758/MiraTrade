@@ -2254,7 +2254,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                       {new Date(log.createdAt).toLocaleTimeString()}
                     </span>
                   </div>
-                  <p className="text-slate-600 dark:text-slate-300">{log.message}</p>
+                  <p className="text-slate-600 dark:text-slate-300 break-words whitespace-pre-wrap">{log.message}</p>
                 </div>
               ))}
             </div>
