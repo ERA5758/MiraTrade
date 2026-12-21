@@ -67,6 +67,7 @@ interface ExnessRiskViewProps {
   onRemoveBrokerAccount: (accountId: string) => Promise<void>;
   startAddNewAccountTrigger?: number;
   exnessConnecting: boolean;
+  exnessConnectStage?: string;
   exnessError: string | null;
   riskLogs: RiskLogEntry[];
   planId: PlanId;
@@ -125,6 +126,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   onRemoveBrokerAccount,
   startAddNewAccountTrigger = 0,
   exnessConnecting,
+  exnessConnectStage = 'contacting',
   exnessError,
   riskLogs,
   planId,
@@ -155,6 +157,20 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   projectedLevels,
   symbol,
 }) => {
+  const [connectElapsedSec, setConnectElapsedSec] = useState(0);
+  useEffect(() => {
+    if (!exnessConnecting) {
+      setConnectElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = setInterval(
+      () => setConnectElapsedSec(Math.floor((Date.now() - started) / 1000)),
+      500
+    );
+    return () => clearInterval(timer);
+  }, [exnessConnecting]);
+
   const [accountSlide, setAccountSlide] = useState<'DEMO' | 'NEW' | string>(
     activeMode === 'exness_bridge' && brokerProfile.id ? brokerProfile.id : 'DEMO'
   );
@@ -2053,8 +2069,34 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
               disabled={exnessConnecting || accountQuotaFull}
               className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium transition-colors"
             >
-              {exnessConnecting ? '...' : t(language, 'connectExnessBtn')}
+              {exnessConnecting ? (
+                <span className="inline-flex items-center gap-2">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  <span>
+                    {t(
+                      language,
+                      exnessConnectStage === 'registering'
+                        ? 'connectStageRegistering'
+                        : exnessConnectStage === 'deploying'
+                          ? 'connectStageDeploying'
+                          : exnessConnectStage === 'waiting'
+                            ? 'connectStageWaiting'
+                            : exnessConnectStage === 'balance'
+                              ? 'connectStageBalance'
+                              : 'connectStageContacting'
+                    )}{' '}
+                    ({connectElapsedSec}s)
+                  </span>
+                </span>
+              ) : (
+                t(language, 'connectExnessBtn')
+              )}
             </button>
+            {exnessConnecting && (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t(language, 'connectStageHint')}
+              </span>
+            )}
             {!isAddingNewAccount && brokerProfile.connected && (
               <>
                 <button

@@ -3102,14 +3102,52 @@ app.post('/api/exness/connect', async (req, res) => {
       });
     }
 
+    // Optional NDJSON progress stream: the client asks for it so the connect
+    // button can show the real step (contacting/registering/deploying/
+    // waiting/balance) with a running timer instead of looking stuck.
+    // Account creation on MetaApi can take well over 20s, so each step gets
+    // its own generous timeout below and the whole flow may run ~3 minutes.
+    const wantProgress = req.headers['x-connect-progress'] === '1';
+    let progressStarted = false;
+    const sendStage = (stage: string) => {
+      if (!wantProgress) return;
+      if (!progressStarted) {
+        progressStarted = true;
+        res.writeHead(200, {
+          'Content-Type': 'application/x-ndjson',
+          'Cache-Control': 'no-cache',
+          'X-Accel-Buffering': 'no',
+        });
+      }
+      res.write(JSON.stringify({ type: 'stage', stage }) + '\n');
+    };
+    const respond = (status: number, payload: Record<string, unknown>) => {
+      if (wantProgress) {
+        if (!progressStarted) {
+          progressStarted = true;
+          res.writeHead(200, {
+            'Content-Type': 'application/x-ndjson',
+            'Cache-Control': 'no-cache',
+            'X-Accel-Buffering': 'no',
+          });
+        }
+        res.end(JSON.stringify({ type: 'result', status, data: payload }) + '\n');
+        return res;
+      }
+      return res.status(status).json(payload);
+    };
+
     try {
+      sendStage('contacting');
       const listRes = await metaApiFetchJson(
         `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-        masterToken
+        masterToken,
+        {},
+        30000
       );
 
       if (!listRes.ok || !Array.isArray(listRes.data)) {
-        return res.status(listRes.status === 401 || listRes.status === 403 ? 503 : 502).json({
+        return respond(listRes.status === 401 || listRes.status === 403 ? 503 : 502, {
           connected: false,
           error: describeMetaApiHttpError(
             listRes.status,
@@ -3141,7 +3179,7 @@ app.post('/api/exness/connect', async (req, res) => {
 
       if (!metaApiAccountId) {
         if (!cleanPassword) {
-          return res.status(400).json({
+          return respond(400, {
             connected: false,
             error: 'Masukkan Password Trading MT5 Exness Anda untuk menghubungkan akun pertama kali.',
           });
@@ -3157,20 +3195,9 @@ app.post('/api/exness/connect', async (req, res) => {
           type: 'cloud-g2',
           magic: 882026,
         });
-        let createRes = await metaApiFetchJson(
-          `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-          masterToken,
-          {
-            method: 'POST',
-            headers: { 'transaction-id': txId },
-            body: createBody,
-          },
-          20000
-        );
-        // MetaApi may answer 202 while provisioning; poll with the SAME
-        // transaction-id until the create settles (per MetaApi docs).
-        for (let poll = 0; createRes.status === 202 && poll < 10; poll++) {
-          await new Promise((r) => setTimeout(r, 2000));
+        sendStage('registering');
+        let createRes: Awaited<ReturnType<typeof metaApiFetchJson>> | null = null;
+        try {
           createRes = await metaApiFetchJson(
             `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
             masterToken,
@@ -3179,12 +3206,53 @@ app.post('/api/exness/connect', async (req, res) => {
               headers: { 'transaction-id': txId },
               body: createBody,
             },
-            20000
+            90000
+          );
+        } catch (createErr) {
+          // A slow create may still have registered the account before our
+          // timeout. Re-list and adopt that account instead of failing or
+          // creating a duplicate on the next attempt.
+          if (createErr instanceof MetaApiNetworkError && createErr.code === 'TIMEOUT') {
+            const relist = await metaApiFetchJson(
+              `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
+              masterToken,
+              {},
+              30000
+            ).catch(() => null);
+            const adopted =
+              relist && relist.ok && Array.isArray(relist.data)
+                ? (relist.data as MetaApiAcc[]).find(
+                    (a) =>
+                      String(a.login || '').trim() === cleanAccountId &&
+                      String(a.server || '').trim().toLowerCase() === cleanServer.toLowerCase()
+                  )
+                : undefined;
+            if (adopted) {
+              metaApiAccountId = String(adopted._id || adopted.id || '');
+              region = adopted.region || region;
+              accState = adopted.state || 'DEPLOYING';
+            }
+          }
+          if (!metaApiAccountId) throw createErr;
+        }
+        // MetaApi may answer 202 while provisioning; poll with the SAME
+        // transaction-id until the create settles (per MetaApi docs).
+        for (let poll = 0; createRes && createRes.status === 202 && poll < 40; poll++) {
+          await new Promise((r) => setTimeout(r, 3000));
+          createRes = await metaApiFetchJson(
+            `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
+            masterToken,
+            {
+              method: 'POST',
+              headers: { 'transaction-id': txId },
+              body: createBody,
+            },
+            30000
           );
         }
 
-        if (!createRes.ok) {
-          return res.status(createRes.status >= 400 ? createRes.status : 502).json({
+        if (createRes && !createRes.ok) {
+          return respond(createRes.status >= 400 ? createRes.status : 502, {
             connected: false,
             error: describeMetaApiHttpError(
               createRes.status,
@@ -3194,27 +3262,30 @@ app.post('/api/exness/connect', async (req, res) => {
           });
         }
 
-        const created = (createRes.data || {}) as { id?: string; _id?: string; state?: string };
-        metaApiAccountId = String(created.id || created._id || '');
-        accState = String(created.state || 'DEPLOYING');
+        if (createRes) {
+          const created = (createRes.data || {}) as { id?: string; _id?: string; state?: string };
+          metaApiAccountId = String(created.id || created._id || '');
+          accState = String(created.state || 'DEPLOYING');
+        }
       }
 
       if (!metaApiAccountId) {
-        return res.status(502).json({
+        return respond(502, {
           connected: false,
           error: 'Cloud tidak mengembalikan ID akun untuk akun MT5 Exness tersebut.',
         });
       }
 
       if (accState !== 'DEPLOYED') {
+        sendStage('deploying');
         const deployRes = await metaApiFetchJson(
           `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/deploy`,
           masterToken,
           { method: 'POST' },
-          15000
+          60000
         );
         if (!deployRes.ok && deployRes.status !== 409) {
-          return res.status(502).json({
+          return respond(502, {
             connected: false,
             error: describeMetaApiHttpError(
               deployRes.status,
@@ -3228,12 +3299,19 @@ app.post('/api/exness/connect', async (req, res) => {
       // New cloud terminals can take tens of seconds to connect to the
       // broker. Wait with a clear deadline instead of failing after ~7s.
       let connectionStatus = existing?.connectionStatus || 'DISCONNECTED';
-      const connectDeadline = Date.now() + 45000;
+      sendStage('waiting');
+      const connectDeadline = Date.now() + 120000;
       while (connectionStatus !== 'CONNECTED' && Date.now() < connectDeadline) {
         const detailRes = await metaApiFetchJson(
           `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}`,
-          masterToken
-        );
+          masterToken,
+          {},
+          15000
+        ).catch(() => null);
+        if (!detailRes) {
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
         if (detailRes.ok && detailRes.data && !Array.isArray(detailRes.data)) {
           const d = detailRes.data as MetaApiAcc;
           if (d.region) region = d.region;
@@ -3244,12 +3322,13 @@ app.post('/api/exness/connect', async (req, res) => {
         await new Promise((r) => setTimeout(r, 2000));
       }
 
+      sendStage('balance');
       const clientBase = metaApiClientBase(region);
       let infoRes = await metaApiFetchJson(
         `${clientBase}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/account-information`,
         masterToken,
         { method: 'GET' },
-        10000
+        20000
       );
       // Terminal may report CONNECTED slightly before account information
       // is readable; retry briefly while it synchronizes.
@@ -3258,7 +3337,7 @@ app.post('/api/exness/connect', async (req, res) => {
         (!infoRes.ok || !infoRes.data || Array.isArray(infoRes.data)) &&
         infoRes.status !== 401 &&
         infoRes.status !== 403 &&
-        retry < 5;
+        retry < 8;
         retry++
       ) {
         await new Promise((r) => setTimeout(r, 2000));
@@ -3272,12 +3351,12 @@ app.post('/api/exness/connect', async (req, res) => {
 
       if (!infoRes.ok || !infoRes.data || Array.isArray(infoRes.data)) {
         if (infoRes.status === 401 || infoRes.status === 403) {
-          return res.status(503).json({
+          return respond(503, {
             connected: false,
             error: describeMetaApiHttpError(infoRes.status, infoRes.data, 'Gagal membaca akun'),
           });
         }
-        return res.status(502).json({
+        return respond(502, {
           connected: false,
           error: `Akun MT5 #${cleanAccountId} terdaftar di cloud tetapi belum selesai sinkronisasi ke broker Exness (status ${connectionStatus}). Tunggu sekitar 1 menit lalu klik Hubungkan lagi — password tidak perlu diganti.`,
         });
@@ -3417,7 +3496,7 @@ app.post('/api/exness/connect', async (req, res) => {
         }
       }
 
-      return res.json({
+      return respond(200, {
         connected: true,
         sessionKey: accountSessionKey,
         connectionMethod: 'metaapi',
@@ -3443,7 +3522,7 @@ app.post('/api/exness/connect', async (req, res) => {
           : err instanceof Error
             ? err.message
             : 'Gagal menghubungi server MT5 Cloud.';
-      return res.status(502).json({
+      return respond(502, {
         connected: false,
         error: message,
       });

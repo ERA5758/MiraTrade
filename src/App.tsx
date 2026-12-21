@@ -341,6 +341,7 @@ export default function App() {
   const [brokerAccounts, setBrokerAccounts] = useState<BrokerProfile[]>([]);
   const [activeBrokerId, setActiveBrokerId] = useState<string>('');
   const [exnessConnecting, setExnessConnecting] = useState(false);
+  const [exnessConnectStage, setExnessConnectStage] = useState<string>('contacting');
   const [exnessError, setExnessError] = useState<string | null>(null);
 
   const brokerProfile = useMemo<BrokerProfile>(
@@ -3728,6 +3729,7 @@ export default function App() {
     }
 
     setExnessConnecting(true);
+    setExnessConnectStage('contacting');
     setExnessError(null);
     try {
       const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
@@ -3765,11 +3767,46 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...(credentials.method === 'metaapi' ? { 'X-Connect-Progress': '1' } : {}),
           ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
         },
         body: JSON.stringify(payload),
       });
-      const data = await safeParseJson<Record<string, any>>(res);
+      // MetaApi connect streams NDJSON stage lines, then one result line,
+      // so the button shows the real step instead of looking stuck.
+      let data: Record<string, any> | null = null;
+      if ((res.headers.get('content-type') || '').includes('ndjson') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const msg = JSON.parse(line) as { type?: string; stage?: string; data?: Record<string, any> };
+              if (msg.type === 'stage' && msg.stage) setExnessConnectStage(msg.stage);
+              if (msg.type === 'result' && msg.data) data = msg.data;
+            } catch {
+              /* ignore partial line */
+            }
+          }
+        }
+        if (buffer.trim()) {
+          try {
+            const msg = JSON.parse(buffer) as { type?: string; data?: Record<string, any> };
+            if (msg.type === 'result' && msg.data) data = msg.data;
+          } catch {
+            /* ignore */
+          }
+        }
+      } else {
+        data = await safeParseJson<Record<string, any>>(res);
+      }
       if (!data) {
         setExnessError(
           language === 'id'
@@ -4811,6 +4848,7 @@ export default function App() {
               onRemoveBrokerAccount={handleRemoveBrokerAccount}
               startAddNewAccountTrigger={startAddNewAccountTrigger}
               exnessConnecting={exnessConnecting}
+              exnessConnectStage={exnessConnectStage}
               exnessError={exnessError}
               riskLogs={riskLogs}
               planId={planId}
