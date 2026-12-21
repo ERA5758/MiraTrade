@@ -5755,6 +5755,14 @@ export default function App() {
               closedTrades={displayedClosedTrades}
               projectedLevels={gridProjection.levels}
               symbol={config.symbol}
+              botLabels={botLabels}
+              projectedBotId={
+                runningBots.find(
+                  (b) =>
+                    b.config.symbol === config.symbol &&
+                    (b.executionMode || 'demo') === activeMode
+                )?.id
+              }
             />
           )}
 

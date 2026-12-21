@@ -102,6 +102,10 @@ interface ExnessRiskViewProps {
   closedTrades: ClosedTrade[];
   projectedLevels: GridLevelOrder[];
   symbol: SymbolCode;
+  /** Nama + nomor seri bot per botId, termasuk bot yang sudah dihapus. */
+  botLabels?: Record<string, { name: string; serial: string }>;
+  /** Bot pemilik proyeksi level pending yang ditampilkan. */
+  projectedBotId?: string;
 }
 
 function formatUsdAmount(val: number): string {
@@ -156,7 +160,20 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   closedTrades,
   projectedLevels,
   symbol,
+  botLabels = {},
+  projectedBotId,
 }) => {
+  // Label pemilik order per baris: "BOT-001 · Nama Bot". Tanpa botId
+  // dikenal dilabeli apa adanya, tidak diklaim milik bot aktif.
+  const ownerLabel = (botId?: string | null): string => {
+    if (botId && botLabels[botId]) {
+      return `${botLabels[botId].serial} · ${botLabels[botId].name}`;
+    }
+    if (botId) {
+      return language === 'id' ? 'Bot sudah dihapus' : 'Deleted bot';
+    }
+    return language === 'id' ? 'Tanpa bot (sumber lain)' : 'No bot (other source)';
+  };
   const [connectElapsedSec, setConnectElapsedSec] = useState(0);
   useEffect(() => {
     if (!exnessConnecting) {
@@ -1202,7 +1219,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                             </div>
                             <div className="flex items-center gap-1.5 mt-1 text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
                               <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">
-                                {pos.mode === 'exness_bridge' ? 'Real Bot' : 'Demo Bot'} L{pos.gridLevel}
+                                {ownerLabel(pos.botId)} · L{pos.gridLevel}
                               </span>
                               <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">
                                 TP
@@ -1264,6 +1281,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                               </span>{' '}
                               {lvl.lot.toFixed(2)} lot @ {lvl.price.toFixed(decimals)}
                             </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
+                              {ownerLabel(projectedBotId)}
+                            </div>
                           </div>
                         </div>
                         <div className="text-right text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
@@ -1294,6 +1314,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                           <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
                             {tr.side} {tr.lot.toFixed(2)} lot @ {tr.entryPrice.toFixed(decimals)} →{' '}
                             {tr.exitPrice.toFixed(decimals)}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
+                            {ownerLabel(tr.botId)}
                           </div>
                         </div>
                         <div

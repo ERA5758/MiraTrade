@@ -14,6 +14,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  botSerialLabel,
   getSymbolMeta,
   type ActiveBot,
   type BotConfig,
@@ -762,6 +763,13 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                               {pos.lot.toFixed(2)}L · L{pos.gridLevel}
                             </span>
                           </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
+                            {pos.botId === bot.id
+                              ? `${botSerialLabel(bot.id, bot.serial)} · ${bot.config.name}`
+                              : isId
+                                ? 'Tanpa bot (sumber lain)'
+                                : 'No bot (other source)'}
+                          </div>
                           <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 mt-0.5">
                             {pos.entryPrice.toFixed(meta.decimals)} → TP{' '}
                             {pos.takeProfit.toFixed(meta.decimals)}
@@ -814,6 +822,9 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                           <span className="text-slate-600 dark:text-slate-300">
                             L{lvl.level} · {lvl.lot.toFixed(2)}L
                           </span>
+                          <div className="font-sans text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
+                            {botSerialLabel(bot.id, bot.serial)} · {bot.config.name}
+                          </div>
                         </div>
                         <div className="text-right">
                           <div className="font-semibold text-slate-900 dark:text-white">
@@ -860,6 +871,13 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                               <span className="text-slate-500 dark:text-slate-400">
                                 {tr.lot.toFixed(2)}L
                               </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
+                              {tr.botId === bot.id
+                                ? `${botSerialLabel(bot.id, bot.serial)} · ${bot.config.name}`
+                                : isId
+                                  ? 'Tanpa bot (sumber lain)'
+                                  : 'No bot (other source)'}
                             </div>
                             <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                               {tr.entryPrice.toFixed(meta.decimals)} →{' '}
