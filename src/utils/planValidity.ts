@@ -97,13 +97,9 @@ export function evaluatePlanValidity(params: {
       startsAtMs,
       expiresAtMs: effectiveExpiry,
       headline: isId ? `Masa berlaku habis (${expiredStr})` : `Expired on ${expiredStr}`,
-      subline: startsAtMs
-        ? isId
-          ? `Aktif pertama: ${formatValidityDate(startsAtMs, language)} · Perpanjang paket via Fintar`
-          : `First live: ${formatValidityDate(startsAtMs, language)} · Renew via Fintar`
-        : isId
-          ? 'Perpanjang paket melalui Fintar untuk melanjutkan kuota penuh'
-          : 'Renew your subscription via Fintar to continue',
+      subline: isId
+        ? 'Bot berhenti, pending order bot dibatalkan, dan koneksi Exness di TickerAll diputus. Posisi terbuka tidak ditutup paksa. Perpanjang paket lalu Reconnect Broker; profil akun tetap tersimpan.'
+        : 'Bots stop, bot pending orders are cancelled, and the Exness connection on TickerAll is disconnected. Open positions are not force-closed. Renew, then Reconnect Broker; your account profile stays saved.',
     };
   }
 

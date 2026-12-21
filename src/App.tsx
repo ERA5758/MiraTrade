@@ -2680,7 +2680,13 @@ export default function App() {
             ok?: boolean;
             heldByOther?: boolean;
             tombstonedBotIds?: string[];
+            blockedBy?: string;
+            error?: string;
           }>(res);
+          if (data?.blockedBy === 'SUBSCRIPTION_EXPIRED') {
+            blocked.add(key);
+            if (data.error) setExnessError(data.error);
+          }
           if (data) claimAnswered = true;
           if (data?.heldByOther) {
             blocked.add(key);
@@ -5309,7 +5315,12 @@ export default function App() {
             const res = await fetch(
               `/api/exness/snapshot?sessionKey=${encodeURIComponent(
                 resolveAccountSessionKey(acc)
-              )}`
+              )}`,
+              {
+                headers: firebaseTokenRef.current
+                  ? { Authorization: `Bearer ${firebaseTokenRef.current}` }
+                  : undefined,
+              }
             );
             const data = await safeParseJson<{
               connected?: boolean;
@@ -5345,6 +5356,7 @@ export default function App() {
               error?: string;
               journalClosedTrades?: Array<Omit<ClosedTrade, 'gridLevel' | 'mode'>>;
               journalError?: string | null;
+              reason?: string;
             }>(res);
             return { acc, ok: res.ok, data };
           })
@@ -5377,6 +5389,16 @@ export default function App() {
         for (const resItem of results) {
           if (resItem.status !== 'fulfilled') continue;
           const { acc, ok, data } = resItem.value;
+          if (data?.reason === 'SUBSCRIPTION_EXPIRED') {
+            // Langganan habis: server sudah membatalkan pending bot dan
+            // memutus sesi TickerAll. Tandai terputus (profil tetap
+            // tersimpan untuk Reconnect Broker setelah perpanjangan).
+            setBrokerAccounts((prev) =>
+              prev.map((a) => (a.id === acc.id ? { ...a, connected: false } : a))
+            );
+            if (data.error) setExnessError(data.error);
+            continue;
+          }
           if (!ok || !data?.connected || data.error) continue;
 
           polledIds.add(acc.id);
@@ -5631,6 +5653,13 @@ export default function App() {
             }),
           });
           const data = await safeParseJson<Record<string, any>>(res);
+          if (data?.reason === 'SUBSCRIPTION_EXPIRED') {
+            // Jangan coba restore berulang: perpanjang dulu, baru
+            // Reconnect Broker. Profil akun tetap tersimpan.
+            cancelled = true;
+            if (data.error) setExnessError(String(data.error));
+            return;
+          }
           if (!cancelled && res.ok && data?.connected) {
             setBrokerAccounts((prev) =>
               prev.map((a) =>

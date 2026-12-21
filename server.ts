@@ -37,6 +37,13 @@ import {
   TickerAllNetworkError,
   type TickerAllFetchResult,
 } from './server/tickerall.ts';
+import {
+  cleanupExpiredBrokerSession,
+  evaluateSubscriptionExpiry,
+  SUBSCRIPTION_EXPIRED_MESSAGE,
+  type ExpiryCleanupResult,
+  type SubscriptionExpiryInfo,
+} from './server/subscriptionExpiry.ts';
 
 dotenv.config();
 
@@ -804,6 +811,8 @@ type ExnessSession =
       connectedAt: number;
       lastEquity: number;
       lastBalance: number;
+      subscriptionExpiresAtMs?: number | null;
+      subscriptionExpiredCleanupAt?: number;
       resolvedSymbols?: Map<string, string>;
       symbolsLoaded?: boolean;
       brokerSpecCache?: Map<string, BrokerSymbolSpec>;
@@ -3462,6 +3471,276 @@ async function fetchBrokerPendingForSerial(
     .filter((o) => o.openPrice > 0);
 }
 
+// ---------------------------------------------------------------------------
+// Masa berlaku langganan vs akun TickerAll.
+//
+// Sebelumnya kedaluwarsa hanya ditampilkan di UI: sesi TickerAll tetap
+// panas (kena biaya pay as you go), bot tetap bisa order, pending bot
+// tetap resting di broker. Sekarang server yang menegakkan: profil
+// langganan dibaca dari Firestore dengan token pengguna sendiri, order
+// dan koneksi baru ditolak saat habis, dan penyapu berkala membatalkan
+// pending bot lalu memutus sesi TickerAll. Posisi terbuka tidak ditutup
+// paksa; profil akun broker tetap tersimpan untuk Reconnect Broker
+// setelah perpanjangan.
+// ---------------------------------------------------------------------------
+interface CallerSubscriptionState extends SubscriptionExpiryInfo {
+  checkedAtMs: number;
+}
+
+const callerSubscriptionCache = new Map<
+  string,
+  { state: CallerSubscriptionState; fetchedAtMs: number }
+>();
+const SUBSCRIPTION_CACHE_TTL_MS = 15_000;
+
+function applySubscriptionToSessions(uid: string, state: SubscriptionExpiryInfo): void {
+  for (const session of exnessSessions.values()) {
+    if (session.method !== 'tickerall' || session.uid !== uid) continue;
+    session.subscriptionExpiresAtMs = state.expiresAtMs;
+    if (state.status !== 'EXPIRED') delete session.subscriptionExpiredCleanupAt;
+  }
+}
+
+async function fetchCallerSubscription(
+  caller: VerifiedFirebaseUser,
+  force = false
+): Promise<CallerSubscriptionState> {
+  if (caller.isAdmin) {
+    return {
+      ...evaluateSubscriptionExpiry(null, Date.now(), true),
+      checkedAtMs: Date.now(),
+    };
+  }
+  const cached = callerSubscriptionCache.get(caller.uid);
+  if (!force && cached && Date.now() - cached.fetchedAtMs < SUBSCRIPTION_CACHE_TTL_MS) {
+    return cached.state;
+  }
+  const { projectId, firestoreDatabaseId } = getFirebaseConfig();
+  let state: CallerSubscriptionState | null = null;
+  if (projectId && firestoreDatabaseId) {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/users/${encodeURIComponent(caller.uid)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${caller.idToken}`,
+          Accept: 'application/json',
+        },
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const raw = (await res.json()) as {
+          fields?: Record<
+            string,
+            { stringValue?: string; integerValue?: string; doubleValue?: number }
+          >;
+        };
+        const f = raw.fields || {};
+        const num = (v?: { integerValue?: string; doubleValue?: number }) =>
+          v?.doubleValue ?? (v?.integerValue !== undefined ? Number(v.integerValue) : undefined);
+        state = {
+          ...evaluateSubscriptionExpiry(
+            {
+              planId: f.planId?.stringValue,
+              billingCycle: f.billingCycle?.stringValue,
+              subscriptionExpiresAtMs: num(f.subscriptionExpiresAtMs),
+              firstLiveConnectedAtMs: num(f.firstLiveConnectedAtMs),
+            },
+            Date.now(),
+            false
+          ),
+          checkedAtMs: Date.now(),
+        };
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+  if (!state) {
+    // Profil tidak terbaca: jangan putus sesi / blokir dari tebakan.
+    // Keadaan terakhir yang diketahui tetap dipakai bila ada.
+    state = cached?.state ?? {
+      ...evaluateSubscriptionExpiry(null),
+      checkedAtMs: Date.now(),
+    };
+  }
+  callerSubscriptionCache.set(caller.uid, { state, fetchedAtMs: Date.now() });
+  applySubscriptionToSessions(caller.uid, state);
+  return state;
+}
+
+const expiryCleanupInFlight = new Set<string>();
+
+/**
+ * Batalkan pending bot lalu putuskan satu akun TickerAll. Posisi terbuka
+ * dibiarkan. Gagal baca/batal = sesi dipertahankan untuk dicoba lagi
+ * penyapu berkala, bukan diputus meninggalkan pending resting.
+ */
+async function cleanupExpiredTickerAllAccount(
+  tickerAllAccountId: string,
+  apiToken: string
+): Promise<ExpiryCleanupResult | null> {
+  if (!tickerAllAccountId || expiryCleanupInFlight.has(tickerAllAccountId)) return null;
+  expiryCleanupInFlight.add(tickerAllAccountId);
+  try {
+    let detail = await fetchTickerAllAccountDetail(tickerAllAccountId, apiToken, 12000).catch(
+      () => null
+    );
+    if (!detail?.info?.online) {
+      // Sesi dingin: pending tetap resting di broker. Hangatkan sekali
+      // supaya pending bot bisa dibatalkan sebelum sesi diputus.
+      const reconnectRes = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(tickerAllAccountId)}/reconnect`,
+        apiToken,
+        { method: 'POST', body: JSON.stringify({}) },
+        30000
+      ).catch(() => null);
+      if (reconnectRes?.ok) {
+        detail = await fetchTickerAllAccountDetail(tickerAllAccountId, apiToken, 12000).catch(
+          () => null
+        );
+      }
+    }
+    const online = detail?.info?.online ? detail : null;
+    return await cleanupExpiredBrokerSession({
+      detail: online
+        ? { orders: online.orders, openPositions: online.positions.length }
+        : null,
+      cancelPending: async (orderId) => {
+        const res = await tickerAllFetchJson(
+          `/v1/accounts/${encodeURIComponent(tickerAllAccountId)}/orders/${encodeURIComponent(orderId)}`,
+          apiToken,
+          { method: 'DELETE' },
+          15000
+        ).catch(() => null);
+        return Boolean(res && (res.ok || res.status === 404));
+      },
+      disconnectSession: async () => {
+        const res = await tickerAllFetchJson(
+          `/v1/sessions/${encodeURIComponent(tickerAllAccountId)}`,
+          apiToken,
+          { method: 'DELETE' },
+          10000
+        ).catch(() => null);
+        return Boolean(res && (res.ok || res.status === 404));
+      },
+    });
+  } finally {
+    expiryCleanupInFlight.delete(tickerAllAccountId);
+  }
+}
+
+/** Bersihkan semua sesi TickerAll milik pengguna yang langganannya habis. */
+async function cleanupExpiredSessionsForUid(uid: string): Promise<ExpiryCleanupResult[]> {
+  const targets = new Map<
+    string,
+    { keys: string[]; session: Extract<ExnessSession, { method: 'tickerall' }> }
+  >();
+  for (const [key, session] of exnessSessions.entries()) {
+    if (session.method !== 'tickerall' || session.uid !== uid || session.isAdmin) continue;
+    const entry = targets.get(session.tickerAllAccountId);
+    if (entry) entry.keys.push(key);
+    else targets.set(session.tickerAllAccountId, { keys: [key], session });
+  }
+  const results: ExpiryCleanupResult[] = [];
+  let disconnectedAccounts = 0;
+  let cancelledPending = 0;
+  let openPositionsLeft = 0;
+  for (const { keys, session } of targets.values()) {
+    // Jeda antarpercobaan pembersihan yang gagal: snapshot/order/lease
+    // yang datang beruntun tidak mengulang reconnect TickerAll terus.
+    if (
+      session.subscriptionExpiredCleanupAt &&
+      Date.now() - session.subscriptionExpiredCleanupAt < 60_000
+    ) {
+      continue;
+    }
+    const result = await cleanupExpiredTickerAllAccount(
+      session.tickerAllAccountId,
+      session.apiToken
+    );
+    if (!result) continue;
+    results.push(result);
+    cancelledPending += result.cancelledPending;
+    openPositionsLeft += result.openPositionsLeft;
+    if (result.disconnected) {
+      disconnectedAccounts += 1;
+      for (const key of keys) unregisterExnessSession(key, uid);
+      brokerOpenCacheByAccount.delete(session.tickerAllAccountId);
+    } else {
+      session.subscriptionExpiredCleanupAt = Date.now();
+    }
+    console.log(
+      `[subscription-expiry] uid=${uid.slice(0, 6)}… akun=#....${session.accountLogin.slice(-4)} pendingBotDibatalkan=${result.cancelledPending} pendingGagal=${result.failedPending} posisiDibiarkan=${result.openPositionsLeft} sesiDiputus=${result.disconnected} detailTidakTerbaca=${result.detailUnavailable}`
+    );
+  }
+  if (disconnectedAccounts > 0) {
+    clearBotExecLeasesForUid(uid);
+    void sendPushToUser(uid, {
+      title: 'Masa berlaku MiraTrade habis',
+      body: `Bot berhenti, ${cancelledPending} pending order bot dibatalkan, koneksi Exness diputus. ${openPositionsLeft > 0 ? `${openPositionsLeft} posisi terbuka tidak ditutup paksa. ` : ''}Perpanjang paket lalu Reconnect Broker.`,
+      tag: `miratrade-subscription-expired-${uid.slice(0, 6)}`,
+      url: '/',
+    }).catch(() => null);
+  }
+  return results;
+}
+
+/**
+ * Baca langganan pengguna dan, bila habis, bersihkan sesi TickerAll-nya.
+ * Mengembalikan keadaan langganan untuk keputusan endpoint pemanggil.
+ */
+async function enforceCallerSubscription(
+  caller: VerifiedFirebaseUser
+): Promise<CallerSubscriptionState> {
+  const state = await fetchCallerSubscription(caller);
+  if (state.status === 'EXPIRED' && !caller.isAdmin) {
+    await cleanupExpiredSessionsForUid(caller.uid);
+  }
+  return state;
+}
+
+let subscriptionExpirySweepRunning = false;
+
+/**
+ * Penyapu berkala: sesi yang tanggal habisnya sudah diketahui server
+ * dibersihkan walau aplikasi pengguna tertutup, supaya sesi TickerAll
+ * tidak terus kena biaya pay as you go. Perpanjangan yang dilakukan di
+ * aplikasi memperbarui tanggal di sesi lewat snapshot/order berikutnya.
+ */
+async function sweepExpiredSubscriptions(): Promise<void> {
+  if (subscriptionExpirySweepRunning) return;
+  subscriptionExpirySweepRunning = true;
+  try {
+    const now = Date.now();
+    const uids = new Set<string>();
+    for (const session of exnessSessions.values()) {
+      if (
+        session.method === 'tickerall' &&
+        session.uid &&
+        !session.isAdmin &&
+        typeof session.subscriptionExpiresAtMs === 'number' &&
+        session.subscriptionExpiresAtMs <= now
+      ) {
+        uids.add(session.uid);
+      }
+    }
+    for (const uid of uids) {
+      await cleanupExpiredSessionsForUid(uid);
+    }
+  } finally {
+    subscriptionExpirySweepRunning = false;
+  }
+}
+
+const subscriptionExpirySweepTimer = setInterval(() => {
+  void sweepExpiredSubscriptions();
+}, 60_000);
+subscriptionExpirySweepTimer.unref?.();
+
 // Endpoint: status kunci TickerAll (login diperlukan, hanya baca).
 // Memastikan TICKERALL_API_KEY terpasang dan diterima TickerAll.
 // Hanya hitungan — tidak pernah key, login akun, atau saldo.
@@ -3615,6 +3894,26 @@ app.post('/api/exness/connect', async (req, res) => {
         connected: false,
         error:
           'Koneksi MT5 Cloud belum aktif: admin perlu memasang env TICKERALL_API_KEY di server. Sementara itu gunakan Mode Demo simulasi aplikasi.',
+      });
+    }
+
+    // Masa berlaku habis: jangan buat sesi TickerAll baru (kena biaya
+    // pay as you go). Akun yang sudah terdaftar dibersihkan: pending
+    // bot dibatalkan, sesi diputus, posisi terbuka dibiarkan.
+    const subscriptionState = await enforceCallerSubscription(caller);
+    if (subscriptionState.status === 'EXPIRED') {
+      const roster = await listTickerAllAccounts(tickerAllKey).catch(() => null);
+      const existing = roster
+        ? findTickerAllRosterAccount(roster, cleanAccountId, cleanServer, knownTickerAllId)
+        : undefined;
+      if (existing) {
+        await cleanupExpiredTickerAllAccount(existing.id, tickerAllKey);
+      }
+      return res.status(403).json({
+        connected: false,
+        reason: 'SUBSCRIPTION_EXPIRED',
+        subscriptionExpiresAtMs: subscriptionState.expiresAtMs,
+        error: SUBSCRIPTION_EXPIRED_MESSAGE,
       });
     }
 
@@ -3831,6 +4130,7 @@ app.post('/api/exness/connect', async (req, res) => {
           connectedAt: Date.now(),
           lastBalance: balance,
           lastEquity: equity,
+          subscriptionExpiresAtMs: subscriptionState.expiresAtMs,
         },
         caller?.uid
       );
@@ -3982,6 +4282,36 @@ app.get('/api/exness/snapshot', async (req, res) => {
   const session = sessionKey ? exnessSessions.get(sessionKey) : undefined;
   if (!session) {
     return res.status(401).json({ connected: false, error: 'Sesi Exness belum aktif.' });
+  }
+  // Masa berlaku: segarkan dari profil bila token pengguna ikut, dan
+  // bersihkan sesi yang sudah habis (pending bot batal, sesi TickerAll
+  // putus, posisi terbuka dibiarkan) alih-alih terus memanaskannya.
+  if (session.method === 'tickerall' && !session.isAdmin) {
+    const snapshotCaller = await verifyFirebaseCaller(req).catch(() => null);
+    if (snapshotCaller && (!session.uid || session.uid === snapshotCaller.uid)) {
+      if (!session.uid) session.uid = snapshotCaller.uid;
+      const subState = await enforceCallerSubscription(snapshotCaller);
+      if (subState.status === 'EXPIRED') {
+        return res.status(403).json({
+          connected: false,
+          reason: 'SUBSCRIPTION_EXPIRED',
+          subscriptionExpiresAtMs: subState.expiresAtMs,
+          error: SUBSCRIPTION_EXPIRED_MESSAGE,
+        });
+      }
+    } else if (
+      session.uid &&
+      typeof session.subscriptionExpiresAtMs === 'number' &&
+      session.subscriptionExpiresAtMs <= Date.now()
+    ) {
+      await cleanupExpiredSessionsForUid(session.uid);
+      return res.status(403).json({
+        connected: false,
+        reason: 'SUBSCRIPTION_EXPIRED',
+        subscriptionExpiresAtMs: session.subscriptionExpiresAtMs,
+        error: SUBSCRIPTION_EXPIRED_MESSAGE,
+      });
+    }
   }
 
   try {
@@ -4202,6 +4532,20 @@ app.get('/api/exness/broker-market', async (req, res) => {
       error: 'Harga broker langsung hanya tersedia untuk koneksi MT5 Cloud (TickerAll).',
     });
   }
+  if (
+    !session.isAdmin &&
+    session.uid &&
+    typeof session.subscriptionExpiresAtMs === 'number' &&
+    session.subscriptionExpiresAtMs <= Date.now()
+  ) {
+    await cleanupExpiredSessionsForUid(session.uid);
+    return res.status(403).json({
+      connected: false,
+      symbol,
+      reason: 'SUBSCRIPTION_EXPIRED',
+      error: SUBSCRIPTION_EXPIRED_MESSAGE,
+    });
+  }
   try {
     const brokerSymbol = await resolveTickerAllBrokerSymbol(session, symbol);
     const spec = await fetchTickerAllBrokerSpec(session, brokerSymbol);
@@ -4360,6 +4704,17 @@ function persistBotExecGuard(): void {
   }
 }
 
+function clearBotExecLeasesForUid(uid: string): void {
+  let changed = false;
+  for (const [key, lease] of Object.entries(botExecGuard.leases)) {
+    if (lease.uid === uid) {
+      delete botExecGuard.leases[key];
+      changed = true;
+    }
+  }
+  if (changed) persistBotExecGuard();
+}
+
 function botExecLeaseKey(uid: string, sessionKey: string, symbol: string): string {
   return `${uid}|${sessionKey}|${symbol}`;
 }
@@ -4409,6 +4764,16 @@ app.post('/api/bots/executor-lease', async (req, res) => {
     .replace(/[^A-Z0-9]/g, '');
   if (!cleanSession || !sessionKey || !cleanSymbol) {
     return res.status(400).json({ ok: false, error: 'Lease eksekutor tidak valid.' });
+  }
+  const leaseSubState = await enforceCallerSubscription(caller);
+  if (leaseSubState.status === 'EXPIRED') {
+    return res.status(403).json({
+      ok: false,
+      heldByOther: false,
+      blockedBy: 'SUBSCRIPTION_EXPIRED',
+      subscriptionExpiresAtMs: leaseSubState.expiresAtMs,
+      error: SUBSCRIPTION_EXPIRED_MESSAGE,
+    });
   }
   const cleanBotIds = (Array.isArray(botIds) ? botIds : [])
     .map((b: unknown) => String(b || '').slice(0, 80))
@@ -4563,6 +4928,22 @@ app.post('/api/exness/order', async (req, res) => {
       executed: false,
       blockedBy: 'BOT_EXECUTOR_UNAUTHENTICATED',
       error: 'Order ditolak: masuk dengan Google terlebih dahulu.',
+    });
+  }
+  if (session.uid && session.uid !== orderCaller.uid && !orderCaller.isAdmin) {
+    return res.status(403).json({
+      executed: false,
+      blockedBy: 'SESSION_OWNER_MISMATCH',
+      error: 'Order ditolak: sesi broker ini bukan milik akun yang sedang masuk.',
+    });
+  }
+  const orderSubState = await enforceCallerSubscription(orderCaller);
+  if (orderSubState.status === 'EXPIRED') {
+    return res.status(403).json({
+      executed: false,
+      blockedBy: 'SUBSCRIPTION_EXPIRED',
+      subscriptionExpiresAtMs: orderSubState.expiresAtMs,
+      error: SUBSCRIPTION_EXPIRED_MESSAGE,
     });
   }
   if (botExecGuard.tombstones[orderCaller.uid]?.[cleanBotId]) {
@@ -5247,6 +5628,32 @@ app.post('/api/exness/restore', async (req, res) => {
     });
   }
 
+  // Masa berlaku habis: sesi lokal dibersihkan dan akun TickerAll yang
+  // masih panas (mis. sisa sebelum restart server) ikut diputus setelah
+  // pending bot dibatalkan. Posisi terbuka dibiarkan, profil tersimpan.
+  const restoreSubState = await enforceCallerSubscription(caller);
+  if (restoreSubState.status === 'EXPIRED') {
+    const tickerAllKey = getTickerAllApiKey();
+    if (tickerAllKey && /^[1-9][0-9]*$/.test(cleanAccountId)) {
+      const roster = await listTickerAllAccounts(tickerAllKey).catch(() => null);
+      const matched = roster
+        ? findTickerAllRosterAccount(
+            roster,
+            cleanAccountId,
+            cleanServer,
+            String(req.body?.tickerAllAccountId || '').trim()
+          )
+        : undefined;
+      if (matched) await cleanupExpiredTickerAllAccount(matched.id, tickerAllKey);
+    }
+    return res.json({
+      connected: false,
+      reason: 'SUBSCRIPTION_EXPIRED',
+      subscriptionExpiresAtMs: restoreSubState.expiresAtMs,
+      error: SUBSCRIPTION_EXPIRED_MESSAGE,
+    });
+  }
+
   // 1) Look up active in-memory session by sessionKey or (caller.uid, accountLogin)
   const found = findExnessSessionForCaller(caller.uid, rawSessionKey, cleanAccountId);
   const session = found?.session;
@@ -5484,6 +5891,7 @@ app.post('/api/exness/restore', async (req, res) => {
                 connectedAt: Date.now(),
                 lastBalance: balance,
                 lastEquity: equity,
+                subscriptionExpiresAtMs: restoreSubState.expiresAtMs,
               },
               caller.uid
             );
