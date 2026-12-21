@@ -101,7 +101,14 @@ export async function subscribeToOrderPushDetailed(
     const expectedKeyBytes = urlBase64ToUint8Array(publicKey);
     let subscription = await registration.pushManager.getSubscription();
     // If the server's VAPID public key rotated (e.g. after redeploy), replace the stale subscription
-    if (subscription && !keysEqual(subscription.options?.applicationServerKey, expectedKeyBytes)) {
+    // Only replace when the existing key is readable AND different. Some
+    // browsers report applicationServerKey as null; unsubscribing a healthy
+    // subscription then failing to re-subscribe loses push entirely.
+    if (
+      subscription &&
+      subscription.options?.applicationServerKey &&
+      !keysEqual(subscription.options.applicationServerKey, expectedKeyBytes)
+    ) {
       await subscription.unsubscribe().catch(() => false);
       subscription = null;
     }

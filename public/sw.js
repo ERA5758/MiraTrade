@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'miratrade-v5';
+const CACHE_VERSION = 'miratrade-v6';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -151,5 +151,22 @@ self.addEventListener('notificationclick', (event) => {
         }
         return self.clients.openWindow(targetUrl);
       })
+  );
+});
+
+
+// If the browser rotates/expires the push subscription, re-subscribe with
+// the same application server key immediately; the next app open (or the
+// focus re-register) binds the new endpoint to the signed-in user.
+self.addEventListener('pushsubscriptionchange', (event) => {
+  const key =
+    event.oldSubscription && event.oldSubscription.options
+      ? event.oldSubscription.options.applicationServerKey
+      : null;
+  if (!key) return;
+  event.waitUntil(
+    self.registration.pushManager
+      .subscribe({ userVisibleOnly: true, applicationServerKey: key })
+      .catch(() => undefined)
   );
 });

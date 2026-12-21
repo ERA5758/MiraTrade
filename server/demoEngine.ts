@@ -76,6 +76,7 @@ export interface DemoUserState {
 export interface PushSubscriptionRecord {
   endpoint: string;
   keys: { p256dh: string; auth: string };
+  recordedAtMs?: number;
 }
 
 interface DemoStoreFile {
@@ -432,22 +433,92 @@ export class DemoEngine {
     }
   }
 
-  // --- push subscription persistence (shared store file) -------------------
+  // --- push subscription persistence (own file on the same volume) -------
+  // Deliberately NOT gated on leader and NOT inside the demo store file:
+  // during a redeploy overlap the new instance is not leader yet, and a
+  // subscription registered then used to be memory-only and vanished on
+  // the next restart. A separate file also means engine persist() can
+  // never clobber subscriptions with a stale store snapshot.
+
+  private pushSubsPath(): string {
+    return path.join(this.deps.dataDir, 'push-subscriptions.json');
+  }
+
+  private readPushSubsFile(): Record<string, PushSubscriptionRecord[]> {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.pushSubsPath(), 'utf8')) as {
+        subscriptions?: Record<string, PushSubscriptionRecord[]>;
+      };
+      return parsed?.subscriptions && typeof parsed.subscriptions === 'object'
+        ? parsed.subscriptions
+        : {};
+    } catch {
+      return {};
+    }
+  }
 
   loadPushSubscriptions(): Record<string, PushSubscriptionRecord[]> {
     this.loadStore(false);
-    return this.store.pushSubscriptions;
+    // Merge legacy subscriptions from the demo store with the dedicated
+    // file (dedicated file wins per endpoint).
+    const merged: Record<string, Map<string, PushSubscriptionRecord>> = {};
+    for (const source of [this.store.pushSubscriptions || {}, this.readPushSubsFile()]) {
+      for (const [uid, subs] of Object.entries(source)) {
+        if (!Array.isArray(subs)) continue;
+        const map = merged[uid] || new Map<string, PushSubscriptionRecord>();
+        for (const sub of subs) {
+          if (sub?.endpoint && sub?.keys?.p256dh && sub?.keys?.auth) map.set(sub.endpoint, sub);
+        }
+        if (map.size > 0) merged[uid] = map;
+      }
+    }
+    const out: Record<string, PushSubscriptionRecord[]> = {};
+    for (const [uid, map] of Object.entries(merged)) out[uid] = Array.from(map.values());
+    return out;
   }
 
-  savePushSubscriptions(map: Map<string, Map<string, PushSubscriptionRecord>>): void {
-    if (!this.leader) return;
-    const out: Record<string, PushSubscriptionRecord[]> = {};
-    for (const [uid, subs] of map.entries()) {
-      if (subs.size > 0) out[uid] = Array.from(subs.values());
+  savePushSubscriptions(
+    map: Map<string, Map<string, PushSubscriptionRecord>>,
+    removedEndpoints?: Set<string>
+  ): void {
+    // Merge with what is already on disk so a non-leader instance (or one
+    // that started before another registered a device) cannot erase
+    // subscriptions it has not seen. Endpoints the caller removed are
+    // only dropped when the caller still tracks that user with fewer
+    // endpoints than disk AND the removal is explicit via
+    // removePushSubscription; here we union and prune to the newest 10.
+    const merged: Record<string, Map<string, PushSubscriptionRecord>> = {};
+    for (const [uid, subs] of Object.entries(this.readPushSubsFile())) {
+      const m = new Map<string, PushSubscriptionRecord>();
+      for (const sub of subs || []) if (sub?.endpoint) m.set(sub.endpoint, sub);
+      if (m.size > 0) merged[uid] = m;
     }
-    this.store.pushSubscriptions = out;
+    for (const [uid, subs] of map.entries()) {
+      const m = merged[uid] || new Map<string, PushSubscriptionRecord>();
+      for (const sub of subs.values()) m.set(sub.endpoint, sub);
+      for (const endpoint of Array.from(m.keys())) {
+        if (removedEndpoints?.has(endpoint)) m.delete(endpoint);
+      }
+      if (m.size > 0) merged[uid] = m;
+      else delete merged[uid];
+    }
+    if (removedEndpoints?.size) {
+      for (const [uid, m] of Object.entries(merged)) {
+        for (const endpoint of removedEndpoints) m.delete(endpoint);
+        if (m.size === 0) delete merged[uid];
+      }
+    }
+    const out: Record<string, PushSubscriptionRecord[]> = {};
+    for (const [uid, m] of Object.entries(merged)) {
+      out[uid] = Array.from(m.values())
+        .sort((a, b) => (b.recordedAtMs || 0) - (a.recordedAtMs || 0))
+        .slice(0, 10);
+    }
     try {
-      this.persist();
+      fs.mkdirSync(this.deps.dataDir, { recursive: true });
+      const tmp = `${this.pushSubsPath()}.tmp-${this.instanceId}`;
+      fs.writeFileSync(tmp, JSON.stringify({ schema: 1, subscriptions: out }));
+      fs.renameSync(tmp, this.pushSubsPath());
     } catch (err) {
       this.log(`push subscription persist error: ${err instanceof Error ? err.message : String(err)}`);
     }
