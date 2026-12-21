@@ -579,12 +579,23 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   const tpMoney = pointsToAccountMoney(config.symbol, config.takeProfitPoints, moneyLot);
   const slMoney = pointsToAccountMoney(config.symbol, config.stopLossPoints || 0, moneyLot);
   const gridStepMoney = pointsToAccountMoney(config.symbol, config.gridStepPoints, moneyLot);
+  // Grid membuka DUA sisi (beli dan jual) di tiap tingkat, jadi order
+  // maksimum = 2 x tingkat, bukan 1 x tingkat. Lot tingkat 1 = lot dasar,
+  // tingkat berikutnya = lot per tingkat. Ringkasan risiko harus sama
+  // dengan eksposur SL nyata semua order itu (bukti 21 Des: aplikasi
+  // menyatakan ~$6 padahal eksposur SL nyata ~$32,60).
+  const gridLevelLots =
+    config.botType === 'GRID'
+      ? Array.from({ length: config.gridLevels }, (_, i) =>
+          i === 0 ? config.baseVolumeLot : config.orderPerLevelLot
+        )
+      : [];
   const maxTotalLot =
     config.botType === 'GRID'
-      ? config.gridLevels * config.orderPerLevelLot
+      ? 2 * gridLevelLots.reduce((sum, lot) => sum + lot, 0)
       : config.baseVolumeLot * (customRule.maxPositions ?? 1);
   const maxOrders =
-    config.botType === 'GRID' ? config.gridLevels : customRule.maxPositions ?? 1;
+    config.botType === 'GRID' ? 2 * config.gridLevels : customRule.maxPositions ?? 1;
   const estimatedMaxLoss = config.stopLossPoints > 0 ? slMoney * maxOrders : null;
   const liveSignal =
     config.botType === 'CUSTOM'
@@ -2318,10 +2329,12 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               : 'Exness (Disconnected)'
             : t(language, 'accountDemoOption');
 
+        // Atribusi ketat: hanya posisi bot ini. Posisi akun tanpa botId
+        // (manual / bot lain / sebelum atribusi tercatat) BUKAN milik bot
+        // ini — fallback simbol membuat bot baru mewarisi posisi dan
+        // riwayat akun (bukti 21 Des: bot baru langsung 19 perdagangan).
         const botOpenPositions = openPositions.filter(
-          (p) =>
-            p.mode === botMode &&
-            (p.botId === bot.id || (!p.botId && p.symbol === bot.config.symbol))
+          (p) => p.mode === botMode && p.botId === bot.id
         );
         const botOpenCount = botOpenPositions.length;
         const openWinCount = botOpenPositions.filter((p) => p.unrealizedPnl > 0).length;
@@ -2331,7 +2344,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         const botClosedTrades = closedTrades.filter(
           (c) =>
             (c.mode || 'demo') === botMode &&
-            (c.botId === bot.id || (!c.botId && c.symbol === bot.config.symbol))
+            c.botId === bot.id &&
+            c.closedAt >= (bot.startedAt || 0)
         );
         const closedWinCount = botClosedTrades.filter((c) => c.pnl > 0).length;
         const closedLossCount = botClosedTrades.filter((c) => c.pnl < 0).length;
@@ -2641,8 +2655,14 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 leading-snug mt-1.5">
                 {(() => {
                   const perOrderLot = bot.config.botType === 'GRID' ? bot.config.orderPerLevelLot : bot.config.baseVolumeLot;
-                  const orders = bot.config.botType === 'GRID' ? bot.config.gridLevels : bot.config.customRule?.maxPositions ?? 1;
-                  const maxLot = perOrderLot * orders;
+                  // Grid dua sisi: order maksimum 2 x tingkat.
+                  const orders = bot.config.botType === 'GRID' ? 2 * bot.config.gridLevels : bot.config.customRule?.maxPositions ?? 1;
+                  const levelLots = bot.config.botType === 'GRID'
+                    ? Array.from({ length: bot.config.gridLevels }, (_, i) => (i === 0 ? bot.config.baseVolumeLot : bot.config.orderPerLevelLot))
+                    : [perOrderLot];
+                  const maxLot = bot.config.botType === 'GRID'
+                    ? 2 * levelLots.reduce((sum, lot) => sum + lot, 0)
+                    : perOrderLot * orders;
                   const slPerOrder = pointsToAccountMoney(bot.config.symbol, bot.config.stopLossPoints || 0, perOrderLot);
                   return language === 'id'
                     ? `Total risiko: lot terbesar ${Number(maxLot.toFixed(2))} lot (${orders} order x ${perOrderLot} lot)${bot.config.stopLossPoints > 0 ? `, perkiraan kerugian maksimum sekitar $${formatAccountMoney(slPerOrder * orders)}` : ', batas rugi per order nonaktif'}.`

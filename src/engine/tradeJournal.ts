@@ -50,14 +50,21 @@ export function dedupeClosedTrades(trades: ClosedTrade[]): ClosedTrade[] {
   const out: ClosedTrade[] = [];
   for (const tr of trades) {
     // Jurnal broker: identitasnya positionId MT5, satu posisi satu baris.
+    // Kunci memakai login akun (bukan id internal) supaya entri akun yang
+    // sama yang terdaftar dobel tidak menggandakan jurnal. Sidik jari
+    // persis juga diperiksa untuk baris broker: baris deteksi client lama
+    // yang identik persis dengan baris broker adalah salinan, bukan order
+    // kedua (bukti 21 Des: SELL 0.01 -$0.54 tampil dua kali).
+    const print = closedTradeFingerprint(tr);
     if (tr.brokerPositionId) {
-      const key = `${tr.brokerAccountId || tr.accountLogin || ''}:${tr.brokerPositionId}`;
-      if (seenBrokerPositions.has(key)) continue;
+      const key = `${tr.accountLogin || tr.brokerAccountId || ''}:${tr.brokerPositionId}`;
+      if (seenBrokerPositions.has(key) || seenPrints.has(print)) continue;
       seenBrokerPositions.add(key);
+      seenPrints.add(print);
+      seenIds.add(tr.id);
       out.push(tr);
       continue;
     }
-    const print = closedTradeFingerprint(tr);
     if (seenIds.has(tr.id) || seenPrints.has(print)) continue;
     seenIds.add(tr.id);
     seenPrints.add(print);

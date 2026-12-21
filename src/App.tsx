@@ -109,7 +109,6 @@ import {
   calculatePositionPnl,
   computeOrderStops,
   computeProjectedGridLevels,
-  gridAnchorResetNeeded,
   evaluateSmartProtection,
   getDefaultPointsForSymbol,
   pointsToAccountMoney,
@@ -447,6 +446,7 @@ export default function App() {
   const lastOrderTimeByBotRef = useRef<Record<string, number>>({});
   const lastCycleCloseTimeByBotRef = useRef<Record<string, number>>({});
   const hadOpenPosByBotRef = useRef<Record<string, boolean>>({});
+  const emptyPositionsSinceByBotRef = useRef<Record<string, number>>({});
   const inFlightBrokerOrderRef = useRef<Record<string, boolean>>({});
   // Server-side demo engine sync (demo bots run on the server 24/7 now)
   const demoServerSyncedRef = useRef<boolean>(false);
@@ -461,7 +461,28 @@ export default function App() {
     timeframe: Timeframe;
   } | null>(null);
   const brokerOrderErrorCooldownRef = useRef<Record<string, number>>({});
-  const brokerPosBotMapRef = useRef<Record<string, string>>({});
+  // Peta posisi broker -> bot pemiliknya, persisten supaya atribusi
+  // selamat dari reload. Tanpa ini posisi bot sendiri tampak tanpa
+  // pemilik dan diklaim bot lain / statistik tercampur.
+  const brokerPosBotMapRef = useRef<Record<string, string>>((() => {
+    try {
+      const raw = localStorage.getItem('miratrade_broker_pos_bot_v1');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  })());
+  const persistBrokerPosBotMap = () => {
+    try {
+      localStorage.setItem(
+        'miratrade_broker_pos_bot_v1',
+        JSON.stringify(brokerPosBotMapRef.current)
+      );
+    } catch {
+      /* penyimpanan lokal tidak tersedia */
+    }
+  };
   const prevBrokerPosMapRef = useRef<Record<string, OpenPosition>>({});
   const seenBrokerJournalIdsRef = useRef<Set<string> | null>(null);
   const [brokerJournalError, setBrokerJournalError] = useState<string | null>(null);
@@ -2304,6 +2325,7 @@ export default function App() {
         if (brokerPosId) {
           brokerPosBotMapRef.current[`${targetAccount.id}:${brokerPosId}`] = bot.id;
           brokerPosBotMapRef.current[brokerPosId] = bot.id;
+          persistBrokerPosBotMap();
         }
         const resolvedLabel = data.resolvedSymbol || params.symbol;
         const msg =
@@ -2347,8 +2369,18 @@ export default function App() {
       }
     };
 
-    for (const bot of runningBots) {
+    // Satu bot real per akun+simbol yang boleh mengeksekusi. Bot lama
+    // yang masih jalan di akun+simbol sama dulu membuka order dengan
+    // lot/TP/SL konfigurasinya sendiri sehingga bot uji baru tampak
+    // mengabaikan konfigurasi (lot 0.02/0.05, TP 175-440 poin).
+    const executedScopes = new Set<string>();
+    for (const bot of [...runningBots].sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0))) {
       const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
+      if (botMode === 'exness_bridge') {
+        const scope = `${bot.brokerAccountId || 'default'}|${bot.config.symbol}`;
+        if (executedScopes.has(scope)) continue;
+        executedScopes.add(scope);
+      }
       // Demo bots run on the server engine 24/7 — never execute them here.
       if (botMode === 'demo') continue;
       const targetAccount =
@@ -2395,9 +2427,11 @@ export default function App() {
               (p) => !p.brokerAccountId || p.brokerAccountId === targetAccount.id
             )
           : demoOpenPositions;
-      const botPositions = modePool.filter(
-        (p) => p.botId === bot.id || (!p.botId && p.symbol === botCfg.symbol)
-      );
+      // Atribusi ketat: bot hanya mengelola posisinya sendiri. Posisi
+      // akun tanpa botId bukan milik bot mana pun; fallback simbol dulu
+      // membuat semua bot mengklaim posisi yang sama dan membuka order
+      // bertumpuk di akun yang sama.
+      const botPositions = modePool.filter((p) => p.botId === bot.id);
 
       // Anchor siklus: ditetapkan sekali, terkunci, persisten. Tidak
       // dihapus/digeser tiap tick saat belum ada posisi — level limit
@@ -2410,14 +2444,22 @@ export default function App() {
                 (!o.brokerAccountId || o.brokerAccountId === targetAccount.id)
             )
           : [];
-      if (botPositions.length === 0 && hadOpenPosByBotRef.current[bot.id]) {
-        // Siklus selesai: anchor lama selesai, siklus baru mulai dari
-        // harga sekarang (sekali), lalu terkunci lagi.
-        hadOpenPosByBotRef.current[bot.id] = false;
-        lastCycleCloseTimeByBotRef.current[bot.id] = now;
-        cycleAnchorByBotRef.current[bot.id] = { anchor: symMid, resetAt: now };
-        persistCycleAnchors();
+      if (botPositions.length === 0 && botPendingOrders.length === 0 && hadOpenPosByBotRef.current[bot.id]) {
+        // Siklus selesai hanya bila posisi bot ini benar-benar kosong
+        // terus-menerus >= 20 detik. Snapshot broker yang berkedip
+        // 4<->0 dulu mereset anchor tiap kedipan sehingga anchor
+        // "terkunci" tetap bergerak mengikuti harga.
+        const emptySince = emptyPositionsSinceByBotRef.current[bot.id] || now;
+        emptyPositionsSinceByBotRef.current[bot.id] = emptySince;
+        if (now - emptySince >= 20_000) {
+          hadOpenPosByBotRef.current[bot.id] = false;
+          delete emptyPositionsSinceByBotRef.current[bot.id];
+          lastCycleCloseTimeByBotRef.current[bot.id] = now;
+          cycleAnchorByBotRef.current[bot.id] = { anchor: symMid, resetAt: now };
+          persistCycleAnchors();
+        }
       } else if (botPositions.length > 0) {
+        delete emptyPositionsSinceByBotRef.current[bot.id];
         hadOpenPosByBotRef.current[bot.id] = true;
         if (!cycleAnchorByBotRef.current[bot.id]) {
           cycleAnchorByBotRef.current[bot.id] = { anchor: botPositions[0].entryPrice };
@@ -2432,28 +2474,11 @@ export default function App() {
         };
         persistCycleAnchors();
       }
-      const storedCycle = cycleAnchorByBotRef.current[bot.id];
-      if (
-        botCfg.botType === 'GRID' &&
-        storedCycle &&
-        botPositions.length === 0 &&
-        botPendingOrders.length === 0 &&
-        gridAnchorResetNeeded(
-          storedCycle.anchor,
-          symMid,
-          storedCycle.step || botCfg.gridStepPoints * botMeta.pointSize,
-          botCfg.gridLevels
-        )
-      ) {
-        // Harga keluar jauh melewati batas luar grid tanpa posisi/order:
-        // satu-satunya reset di tengah siklus, bukan tiap tick.
-        cycleAnchorByBotRef.current[bot.id] = {
-          anchor: symMid,
-          step: storedCycle.step,
-          resetAt: now,
-        };
-        persistCycleAnchors();
-      }
+      // Anchor TIDAK direset hanya karena harga keluar rentang grid:
+      // reset tengah siklus itu membuat anchor mengejar harga. Anchor
+      // baru hanya saat siklus benar-benar selesai (di atas) atau saat
+      // entry pertama siklus baru benar-benar terjadi dan anchor lama
+      // sudah di luar rentang (di jalur entry pertama).
 
       const targetBal =
         botMode === 'exness_bridge' && targetAccount
@@ -2506,7 +2531,7 @@ export default function App() {
         ) {
           return acc;
         }
-        const sameBot = tr.botId === bot.id || (!tr.botId && tr.symbol === botCfg.symbol);
+        const sameBot = tr.botId === bot.id && tr.closedAt >= (bot.startedAt || 0);
         return sameBot ? acc + tr.pnl : acc;
       }, 0);
 
@@ -2628,6 +2653,17 @@ export default function App() {
         }
 
         const entry = entrySignal === 'BUY' ? symAsk : symBid;
+        // Entry pertama siklus baru: bila anchor lama sudah di luar
+        // rentang grid, tetapkan anchor baru sekali dari harga entry.
+        const cycleStep =
+          cycle?.step || botCfg.gridStepPoints * botMeta.pointSize;
+        if (
+          cycle?.anchor &&
+          Math.abs(entry - cycle.anchor) > botCfg.gridLevels * cycleStep
+        ) {
+          cycleAnchorByBotRef.current[bot.id] = { anchor: entry, step: cycleStep, resetAt: now };
+          persistCycleAnchors();
+        }
         lastOrderTimeByBotRef.current[bot.id] = now;
         const { takeProfit, stopLoss } = computeOrderStops(
           botCfg,
@@ -3000,6 +3036,26 @@ export default function App() {
       showToast(t(language, 'limitReachedBots'));
       setActiveTab('plans');
       return;
+    }
+    // Tolak bot real kedua di akun+simbol yang sama: bot lama yang masih
+    // jalan akan membuka order dengan lot/TP/SL-nya sendiri dan risiko
+    // total tidak sama dengan ringkasan bot baru. Hentikan bot lama dulu.
+    if (mode === 'exness_bridge' && targetAcc) {
+      const conflict = activeBots.find(
+        (b) =>
+          b.running &&
+          b.executionMode === 'exness_bridge' &&
+          (b.brokerAccountId || targetAcc.id) === targetAcc.id &&
+          b.config.symbol === cfg.symbol
+      );
+      if (conflict) {
+        showToast(
+          language === 'id'
+            ? `Bot "${conflict.config.name}" masih jalan di akun dan simbol yang sama (${cfg.symbol}). Hentikan bot itu dulu sebelum mengaktifkan bot baru, supaya lot/TP/SL dan risiko tidak tercampur.`
+            : `Bot "${conflict.config.name}" is still running on the same account and symbol (${cfg.symbol}). Stop it before activating a new bot so lot/TP/SL and risk do not mix.`
+        );
+        return;
+      }
     }
     if (mode !== activeMode) {
       showToast(
@@ -4438,15 +4494,12 @@ export default function App() {
               .filter((p) => p && p.positionId)
               .map((p, i) => {
                 const keyWithAcc = `${acc.id}:${p.positionId}`;
+                // Tanpa fallback "bot pertama simbol sama": posisi tanpa
+                // catatan pemilik adalah posisi akun, bukan milik bot
+                // mana pun, dan tidak masuk statistik bot.
                 const matchedBotId =
                   brokerPosBotMapRef.current[keyWithAcc] ||
-                  brokerPosBotMapRef.current[p.positionId] ||
-                  runningBots.find(
-                    (b) =>
-                      (b.executionMode || 'demo') === 'exness_bridge' &&
-                      (!b.brokerAccountId || b.brokerAccountId === acc.id) &&
-                      b.config.symbol === p.symbol
-                  )?.id;
+                  brokerPosBotMapRef.current[p.positionId];
                 const mapped: OpenPosition = {
                   id: `broker-${acc.accountLogin || acc.id}-${p.positionId}`,
                   brokerPositionId: p.positionId,
@@ -4490,6 +4543,11 @@ export default function App() {
                 mode: 'exness_bridge' as const,
                 brokerAccountId: acc.id,
                 accountLogin: acc.accountLogin,
+                botId:
+                  brokerPosBotMapRef.current[`${acc.id}:${tr.brokerPositionId}`] ||
+                  (tr.brokerPositionId
+                    ? brokerPosBotMapRef.current[tr.brokerPositionId]
+                    : undefined),
               }))
             );
           }
@@ -4540,14 +4598,20 @@ export default function App() {
             for (const tr of allBroker) seenBrokerJournalIdsRef.current.add(tr.id);
             if (fresh.length > 0) notifyClosedOrders(fresh.slice(0, 3));
           }
-          setClosedTrades((c) => [
-            ...allBroker,
-            ...c.filter(
-              (tr) =>
-                (tr.mode || 'demo') !== 'exness_bridge' ||
-                !brokerJournalByAcc.has(tr.brokerAccountId || '')
-            ),
-          ]);
+          setClosedTrades((c) =>
+            dedupeClosedTrades([
+              ...allBroker,
+              ...c.filter(
+                (tr) =>
+                  (tr.mode || 'demo') !== 'exness_bridge' ||
+                  // Baris real lama tanpa akun (deteksi client) dibuang
+                  // dari tampilan bila jurnal broker sudah ada: baris itu
+                  // yang menggandakan jurnal broker secara persis.
+                  (Boolean(tr.brokerAccountId) &&
+                    !brokerJournalByAcc.has(tr.brokerAccountId || ''))
+              ),
+            ])
+          );
         }
 
         if (notifyOnSuccess) {
