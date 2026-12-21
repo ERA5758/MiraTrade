@@ -2901,7 +2901,30 @@ async function exnessSignedFetchJson<T = Record<string, unknown>>(
   return { ok: res.ok, status: res.status, data, errorText };
 }
 
-const METAAPI_PROVISIONING_BASE = 'https://mt-provisioning-api-v1.agiliumtrade.ai';
+// MetaApi provisioning host has a doubled agiliumtrade subdomain
+// (mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai). The single-domain
+// variant resolves but drops the connection, which surfaced to users as
+// Node's bare "fetch failed". Client API hosts are single-domain per region:
+// mt-client-api-v1.<region>.agiliumtrade.ai. Env overrides exist for tests.
+const METAAPI_PROVISIONING_BASE = (
+  process.env.METAAPI_PROVISIONING_BASE_URL ||
+  'https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai'
+).replace(/\/$/, '');
+
+function metaApiClientBase(region: string): string {
+  const override = process.env.METAAPI_CLIENT_BASE_URL?.trim();
+  if (override) return override.replace(/\/$/, '');
+  return `https://mt-client-api-v1.${region || 'london'}.agiliumtrade.ai`;
+}
+
+class MetaApiNetworkError extends Error {
+  code: string;
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = 'MetaApiNetworkError';
+    this.code = code;
+  }
+}
 
 async function metaApiFetchJson(
   url: string,
@@ -2930,9 +2953,53 @@ async function metaApiFetchJson(
       data = null;
     }
     return { ok: res.ok, status: res.status, text, data };
+  } catch (err) {
+    // Translate Node's opaque "fetch failed" into an honest, specific cause.
+    // Never include the token, password, or full URL query in the message.
+    const cause = (err as { cause?: { code?: string } })?.cause;
+    const code = String(cause?.code || (err as Error)?.name || 'NETWORK');
+    let host = 'MetaApi';
+    try {
+      host = new URL(url).host;
+    } catch {
+      /* keep generic */
+    }
+    if ((err as Error)?.name === 'AbortError' || code === 'ABORT_ERR') {
+      throw new MetaApiNetworkError(
+        `MetaApi tidak merespons dalam ${Math.round(timeoutMs / 1000)} detik (${host}). Coba lagi sebentar lagi.`,
+        'TIMEOUT'
+      );
+    }
+    throw new MetaApiNetworkError(
+      `Tidak dapat menjangkau server MetaApi (${host}, ${code}). Ini gangguan jaringan, bukan password Anda. Coba lagi sebentar lagi.`,
+      code
+    );
   } finally {
     clearTimeout(timer);
   }
+}
+
+function describeMetaApiHttpError(
+  status: number,
+  data: unknown,
+  fallback: string
+): string {
+  const message = String(
+    (data as { message?: string } | null)?.message || ''
+  ).trim();
+  if (status === 401 || status === 403) {
+    return 'Token MetaApi production ditolak (401/403). Admin perlu memeriksa METAAPI_MASTER_TOKEN dan izin Trading account management read-write.';
+  }
+  if (status === 404) {
+    return message || 'Akun/server tidak ditemukan di MetaApi. Periksa nama server Exness persis seperti di MT5.';
+  }
+  if (status === 400 && /server|broker/i.test(message)) {
+    return `Server broker tidak dikenali MetaApi: ${message}. Periksa nama server Exness persis seperti di MT5.`;
+  }
+  if (status >= 500) {
+    return `Server MetaApi sedang bermasalah (HTTP ${status})${message ? `: ${message}` : ''}. Coba lagi sebentar lagi.`;
+  }
+  return message ? `${fallback}: ${message}` : `${fallback} (HTTP ${status}).`;
 }
 
 // Endpoint: MetaApi production token status (authenticated, read-only).
@@ -2973,8 +3040,15 @@ app.get('/api/exness/metaapi-status', async (req, res) => {
         (a) => String(a.connectionStatus || '').toUpperCase() === 'CONNECTED'
       ).length,
     });
-  } catch {
-    return res.json({ configured: true, tokenAccepted: false, accounts: 0, deployed: 0, connected: 0 });
+  } catch (err) {
+    return res.json({
+      configured: true,
+      tokenAccepted: false,
+      accounts: 0,
+      deployed: 0,
+      connected: 0,
+      reason: err instanceof MetaApiNetworkError ? 'network' : 'unknown',
+    });
   }
 });
 
@@ -3034,17 +3108,14 @@ app.post('/api/exness/connect', async (req, res) => {
         masterToken
       );
 
-      if (listRes.status === 401) {
-        return res.status(503).json({
-          connected: false,
-          error: 'Koneksi layanan MT5 cloud sedang mengalami kendala. Silakan coba lagi atau gunakan Exness API Resmi.',
-        });
-      }
-
       if (!listRes.ok || !Array.isArray(listRes.data)) {
-        return res.status(502).json({
+        return res.status(listRes.status === 401 || listRes.status === 403 ? 503 : 502).json({
           connected: false,
-          error: `Gagal memeriksa daftar akun cloud (${listRes.status}).`,
+          error: describeMetaApiHttpError(
+            listRes.status,
+            listRes.data,
+            'Gagal memeriksa daftar akun cloud'
+          ),
         });
       }
 
@@ -3077,33 +3148,49 @@ app.post('/api/exness/connect', async (req, res) => {
         }
 
         const txId = randomUUID().replace(/-/g, '');
-        const createRes = await metaApiFetchJson(
+        const createBody = JSON.stringify({
+          login: cleanAccountId,
+          password: cleanPassword,
+          server: cleanServer,
+          platform: 'mt5',
+          name: `MiraTrade-Exness-${cleanAccountId}`,
+          type: 'cloud-g2',
+          magic: 882026,
+        });
+        let createRes = await metaApiFetchJson(
           `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
           masterToken,
           {
             method: 'POST',
             headers: { 'transaction-id': txId },
-            body: JSON.stringify({
-              login: cleanAccountId,
-              password: cleanPassword,
-              server: cleanServer,
-              platform: 'mt5',
-              name: `MiraTrade-Exness-${cleanAccountId}`,
-              type: 'cloud-g2',
-              magic: 882026,
-            }),
+            body: createBody,
           },
-          12000
+          20000
         );
+        // MetaApi may answer 202 while provisioning; poll with the SAME
+        // transaction-id until the create settles (per MetaApi docs).
+        for (let poll = 0; createRes.status === 202 && poll < 10; poll++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          createRes = await metaApiFetchJson(
+            `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
+            masterToken,
+            {
+              method: 'POST',
+              headers: { 'transaction-id': txId },
+              body: createBody,
+            },
+            20000
+          );
+        }
 
         if (!createRes.ok) {
-          const errMsg =
-            (createRes.data as { message?: string } | null)?.message ||
-            createRes.text.slice(0, 160) ||
-            'Gagal mendaftarkan akun MT5 Exness ke Cloud.';
           return res.status(createRes.status >= 400 ? createRes.status : 502).json({
             connected: false,
-            error: `Gagal menghubungkan akun MT5 #${cleanAccountId}: ${errMsg}`,
+            error: describeMetaApiHttpError(
+              createRes.status,
+              createRes.data,
+              `Gagal mendaftarkan akun MT5 #${cleanAccountId} ke cloud`
+            ),
           });
         }
 
@@ -3120,16 +3207,29 @@ app.post('/api/exness/connect', async (req, res) => {
       }
 
       if (accState !== 'DEPLOYED') {
-        await metaApiFetchJson(
+        const deployRes = await metaApiFetchJson(
           `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/deploy`,
           masterToken,
           { method: 'POST' },
-          8000
+          15000
         );
+        if (!deployRes.ok && deployRes.status !== 409) {
+          return res.status(502).json({
+            connected: false,
+            error: describeMetaApiHttpError(
+              deployRes.status,
+              deployRes.data,
+              'Gagal mengaktifkan terminal cloud akun MT5'
+            ),
+          });
+        }
       }
 
+      // New cloud terminals can take tens of seconds to connect to the
+      // broker. Wait with a clear deadline instead of failing after ~7s.
       let connectionStatus = existing?.connectionStatus || 'DISCONNECTED';
-      for (let attempt = 0; attempt < 6; attempt++) {
+      const connectDeadline = Date.now() + 45000;
+      while (connectionStatus !== 'CONNECTED' && Date.now() < connectDeadline) {
         const detailRes = await metaApiFetchJson(
           `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}`,
           masterToken
@@ -3141,24 +3241,45 @@ app.post('/api/exness/connect', async (req, res) => {
           if (d.connectionStatus) connectionStatus = d.connectionStatus;
           if (connectionStatus === 'CONNECTED') break;
         }
-        await new Promise((r) => setTimeout(r, 1200));
+        await new Promise((r) => setTimeout(r, 2000));
       }
 
-      const clientBase = `https://mt-client-api-v1.${region}.agiliumtrade.ai`;
-      const infoRes = await metaApiFetchJson(
+      const clientBase = metaApiClientBase(region);
+      let infoRes = await metaApiFetchJson(
         `${clientBase}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/account-information`,
         masterToken,
         { method: 'GET' },
-        7000
+        10000
       );
+      // Terminal may report CONNECTED slightly before account information
+      // is readable; retry briefly while it synchronizes.
+      for (
+        let retry = 0;
+        (!infoRes.ok || !infoRes.data || Array.isArray(infoRes.data)) &&
+        infoRes.status !== 401 &&
+        infoRes.status !== 403 &&
+        retry < 5;
+        retry++
+      ) {
+        await new Promise((r) => setTimeout(r, 2000));
+        infoRes = await metaApiFetchJson(
+          `${clientBase}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/account-information`,
+          masterToken,
+          { method: 'GET' },
+          10000
+        );
+      }
 
       if (!infoRes.ok || !infoRes.data || Array.isArray(infoRes.data)) {
-        const msg =
-          (infoRes.data as { message?: string } | null)?.message ||
-          `Akun MT5 #${cleanAccountId} sedang sinkronisasi broker Exness (${connectionStatus}). Coba klik Hubungkan lagi dalam 10 detik.`;
-        return res.status(infoRes.status === 401 ? 401 : 502).json({
+        if (infoRes.status === 401 || infoRes.status === 403) {
+          return res.status(503).json({
+            connected: false,
+            error: describeMetaApiHttpError(infoRes.status, infoRes.data, 'Gagal membaca akun'),
+          });
+        }
+        return res.status(502).json({
           connected: false,
-          error: msg,
+          error: `Akun MT5 #${cleanAccountId} terdaftar di cloud tetapi belum selesai sinkronisasi ke broker Exness (status ${connectionStatus}). Tunggu sekitar 1 menit lalu klik Hubungkan lagi — password tidak perlu diganti.`,
         });
       }
 
@@ -3316,10 +3437,15 @@ app.post('/api/exness/connect', async (req, res) => {
         partnerVerification,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Gagal menghubungi server MT5 Cloud.';
+      const message =
+        err instanceof MetaApiNetworkError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Gagal menghubungi server MT5 Cloud.';
       return res.status(502).json({
         connected: false,
-        error: `Koneksi MT5 Cloud Exness gagal: ${message}`,
+        error: message,
       });
     }
   }
@@ -4306,7 +4432,7 @@ app.post('/api/exness/restore', async (req, res) => {
               );
             }
             const region = matched?.region || 'london';
-            const clientBase = `https://mt-client-api-v1.${region}.agiliumtrade.ai`;
+            const clientBase = metaApiClientBase(region);
             const infoRes = await metaApiFetchJson(
               `${clientBase}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/account-information`,
               masterToken,
