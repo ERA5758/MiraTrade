@@ -173,7 +173,7 @@ service cloud.firestore {
 
     function isValidBrokerProfile(data, userId) {
       return data.keys().hasAll(['ownerId', 'label', 'serverName', 'accountLogin', 'accountType', 'bridgeEndpoint', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'label', 'serverName', 'accountLogin', 'accountType', 'bridgeEndpoint', 'tickerAllAccountId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'label', 'serverName', 'accountLogin', 'accountType', 'bridgeEndpoint', 'tickerAllAccountId', 'currency', 'createdAt', 'updatedAt'])
         && data.ownerId == userId
         && isValidId(data.ownerId)
         && data.label is string && data.label.size() >= 1 && data.label.size() <= 60
@@ -184,6 +184,8 @@ service cloud.firestore {
         && data.serverName != 'Exness-Official-API'
         && data.bridgeEndpoint is string && data.bridgeEndpoint.size() >= 1 && data.bridgeEndpoint.size() <= 200
         && (!('tickerAllAccountId' in data) || (data.tickerAllAccountId is string && data.tickerAllAccountId.size() <= 64))
+        && (!('currency' in data) || (data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 8
+          && data.currency.lower() != 'usc' && !data.currency.lower().matches('.*cent.*')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
@@ -537,7 +539,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().accountLogin == existing().accountLogin
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'label', 'serverName', 'accountType', 'bridgeEndpoint', 'tickerAllAccountId', 'updatedAt'
+            'label', 'serverName', 'accountType', 'bridgeEndpoint', 'tickerAllAccountId', 'currency', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
       }

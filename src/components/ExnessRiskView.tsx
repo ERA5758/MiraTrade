@@ -42,7 +42,7 @@ import type {
   ServerReferralCheckResponse,
   SymbolCode,
 } from '../types/trading';
-import { brokerAccountKind, checkAccountQuota, EXNESS_PARTNER_REGISTER_URL, getSymbolMeta, planAccountLimitText, PLAN_QUOTAS } from '../types/trading';
+import { brokerAccountKind, checkAccountQuota, isCentBrokerProfile, EXNESS_PARTNER_REGISTER_URL, getSymbolMeta, planAccountLimitText, PLAN_QUOTAS } from '../types/trading';
 import { t } from '../i18n/translations';
 import { evaluatePlanValidity } from '../utils/planValidity';
 
@@ -205,7 +205,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       ? brokerProfile.serverName
       : 'Exness-MT5Real10'
   );
-  // Akun Trial dihapus: semua akun broker wajib Standard Real.
+  // Akun Trial dan Standard Cent dihapus: wajib Standard biasa Real.
   const accountType = 'REAL' as const;
   const [mt5Password, setMt5Password] = useState('');
   const [showMt5Password, setShowMt5Password] = useState(false);
@@ -484,8 +484,8 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       if (cleanServer.toLowerCase().includes('trial')) {
         setRegWarning(
           language === 'id'
-            ? 'Akun Trial Exness tidak lagi didukung. Semua akun broker wajib Standard Real; latihan lewat Mode Demo simulasi aplikasi.'
-            : 'Exness Trial accounts are no longer supported. All broker accounts must be Standard Real; practice in the app Demo simulation.'
+            ? 'Akun Trial Exness tidak lagi didukung. Semua akun broker wajib Standard biasa Real (bukan Cent, bukan Trial); latihan lewat Mode Demo simulasi aplikasi.'
+            : 'Exness Trial accounts are no longer supported. All broker accounts must be regular Standard Real (not Cent, not Trial); practice in the app Demo simulation.'
         );
         return;
       }
@@ -564,9 +564,13 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
               ? language === 'id'
                 ? 'Akun Trial — UANG VIRTUAL'
                 : 'Trial Account — VIRTUAL MONEY'
-              : language === 'id'
-                ? 'Akun Real — UANG ASLI'
-                : 'Real Account — REAL MONEY'
+              : isCentBrokerProfile(brokerProfile)
+                ? language === 'id'
+                  ? 'Akun Standard Cent — TIDAK DIDUKUNG'
+                  : 'Standard Cent Account — NOT SUPPORTED'
+                : language === 'id'
+                  ? 'Akun Real — UANG ASLI'
+                  : 'Real Account — REAL MONEY'
             : language === 'id'
               ? 'Demo & Belajar'
               : 'Demo & Learning'}
@@ -575,8 +579,12 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
           {isRealMode
             ? brokerProfile.accountType === 'TRIAL'
               ? language === 'id'
-                ? 'Profil lama ini akun Trial Exness (uang virtual), bukan Standard dan tidak lagi didukung: hubungkan akun Standard Real, atau latihan lewat Mode Demo simulasi aplikasi.'
-                : 'This legacy profile is an Exness Trial (virtual money), not Standard, and is no longer supported: connect a Standard Real account, or practice in the app Demo simulation.'
+                ? 'Profil lama ini akun Trial Exness (uang virtual), bukan Standard dan tidak lagi didukung: hubungkan akun Standard biasa Real, atau latihan lewat Mode Demo simulasi aplikasi.'
+                : 'This legacy profile is an Exness Trial (virtual money), not Standard, and is no longer supported: connect a regular Standard Real account, or practice in the app Demo simulation.'
+              : isCentBrokerProfile(brokerProfile)
+                ? language === 'id'
+                  ? 'Profil lama ini akun Standard Cent (mata uang USC) dan tidak didukung: bot tidak jalan di akun ini. Hubungkan akun Standard biasa Exness.'
+                  : 'This legacy profile is a Standard Cent account (USC currency) and is not supported: bots do not run on it. Connect a regular Exness Standard account.'
               : language === 'id'
                 ? 'Halaman ini mengikuti mode Real: saldo, posisi, dan riwayat di bawah hanya akun real. Angka demo tidak ditampilkan di sini; kembali ke switch Demo untuk belajar dengan uang virtual.'
                 : 'This page follows Real mode: balance, positions, and history below are the real account only. Demo figures are not shown here; use the Demo switch to learn with virtual money.'
@@ -707,7 +715,12 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
               if (selectedSlideAcc && selectedSlideAcc.accountLogin && accountSlide !== 'NEW') {
                 const isActiveHeaderAcc =
                   activeMode === 'exness_bridge' && selectedSlideAcc.id === activeBrokerId;
-                const accTypeTag = selectedSlideAcc.accountType === 'TRIAL' ? 'Trial' : 'Real';
+                const accTypeTag =
+                  selectedSlideAcc.accountType === 'TRIAL'
+                    ? 'Trial'
+                    : isCentBrokerProfile(selectedSlideAcc)
+                      ? 'Cent — tidak didukung'
+                      : 'Real';
                 return (
                   <div className="rounded-xl border border-emerald-500/40 bg-white dark:bg-[#111827] p-5 space-y-4">
                     <div className="flex items-center justify-between gap-2">
@@ -1828,7 +1841,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   </label>
                   <input
                     type="text"
-                    value="REAL — Standard"
+                    value="REAL — Standard biasa (bukan Cent)"
                     readOnly
                     aria-label={t(language, 'accountTypeLabel')}
                     className={`${inputClass} opacity-80 cursor-not-allowed`}

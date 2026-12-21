@@ -31,6 +31,9 @@ import {
   normalizeTickerAllOrders,
   normalizeTickerAllDeals,
   buildTickerAllOrderBody,
+  assessCentAccount,
+  balanceToUsd,
+  isCentCurrency,
   TickerAllNetworkError,
   type TickerAllFetchResult,
 } from './server/tickerall.ts';
@@ -796,6 +799,7 @@ type ExnessSession =
       accountLogin: string;
       serverName: string;
       accountType: 'REAL' | 'TRIAL';
+      currency?: string;
       apiToken: string;
       connectedAt: number;
       lastEquity: number;
@@ -3164,6 +3168,62 @@ async function fetchTickerAllAccountDetail(
   };
 }
 
+const CENT_REJECTED_MESSAGE =
+  'Akun ini terdeteksi Standard Cent oleh broker dan tidak bisa dipakai. MiraTrade hanya menerima akun Standard biasa Exness (bukan Cent, bukan Trial); gunakan akun Standard biasa Anda.';
+const CENT_UNVERIFIED_MESSAGE =
+  'Jenis akun belum bisa diverifikasi dari data broker (mata uang/simbol akun belum terbaca), jadi koneksi belum diterima. MiraTrade hanya menerima akun Standard biasa (bukan Cent, bukan Trial). Coba hubungkan lagi sebentar lagi.';
+
+/** Nama simbol broker akun ini dari TickerAll (bukti jenis akun:
+ * Standard XAUUSDm, Cent XAUUSDc). Gagal baca = daftar kosong. */
+async function fetchTickerAllSymbolNames(
+  tickerAllAccountId: string,
+  apiKey: string
+): Promise<string[]> {
+  const res = await tickerAllFetchJson(
+    `/v1/accounts/${encodeURIComponent(tickerAllAccountId)}/symbols`,
+    apiKey,
+    { method: 'GET' },
+    10000
+  ).catch(() => null);
+  if (!res || !res.ok) return [];
+  const rows = Array.isArray(res.data)
+    ? res.data
+    : res.data && Array.isArray((res.data as Record<string, unknown>).symbols)
+      ? ((res.data as Record<string, unknown>).symbols as unknown[])
+      : [];
+  return rows
+    .map((row) =>
+      typeof row === 'string'
+        ? row
+        : String((row as Record<string, unknown>)?.symbol || (row as Record<string, unknown>)?.name || '')
+    )
+    .filter(Boolean);
+}
+
+/** Nilai Cent dari detail akun + simbol posisi/pending + daftar simbol
+ * broker. Daftar simbol hanya diambil bila mata uang belum memutuskan
+ * atau untuk menguatkan bukti. */
+async function assessTickerAllCent(
+  tickerAllAccountId: string,
+  apiKey: string,
+  detail: TickerAllAccountDetail | null
+) {
+  const info = detail?.info?.online ? detail.info : null;
+  const openSymbols = [
+    ...(detail?.positions || []).map((x) => x.symbol),
+    ...(detail?.orders || []).map((x) => x.symbol),
+  ];
+  let assessment = assessCentAccount({ currency: info?.currency, symbols: openSymbols });
+  if (!assessment.isCent && !info?.currency) {
+    const symbolNames = await fetchTickerAllSymbolNames(tickerAllAccountId, apiKey);
+    assessment = assessCentAccount({
+      currency: info?.currency,
+      symbols: [...openSymbols, ...symbolNames],
+    });
+  }
+  return assessment;
+}
+
 interface TickerAllRosterAccount {
   id: string;
   server: string;
@@ -3717,13 +3777,35 @@ app.post('/api/exness/connect', async (req, res) => {
             'Akun ini terdeteksi Trial/demo oleh broker dan tidak lagi didukung. Gunakan akun Standard Real Exness; untuk latihan gunakan Mode Demo simulasi aplikasi.',
         });
       }
+      // Akun Standard Cent ditolak (keputusan pengguna 21 Des 2026):
+      // hanya Standard biasa. Deteksi dari mata uang akun (USC) dan
+      // simbol broker berakhiran c, bukan tebakan nama server.
+      const centAssessment = await assessTickerAllCent(tickerAllAccountId, tickerAllKey, detail);
+      if (centAssessment.isCent) {
+        return respond(400, {
+          connected: false,
+          reason: 'CENT_NOT_SUPPORTED',
+          error: CENT_REJECTED_MESSAGE,
+        });
+      }
+      if (!centAssessment.verified) {
+        return respond(409, {
+          connected: false,
+          reason: 'ACCOUNT_TYPE_UNVERIFIED',
+          error: CENT_UNVERIFIED_MESSAGE,
+        });
+      }
       const resolvedAccType: 'REAL' = 'REAL';
+      const accountCurrency = info?.currency || '';
 
       const balance = Number(info?.balance ?? fallbackBalance);
       const equity = Number(info?.equity ?? (info ? balance : fallbackEquity));
       const margin = Number(info?.margin ?? 0);
       const freeMargin = Number(info?.freeMargin ?? Math.max(0, equity - margin));
       const marginLevel = Number(info?.marginLevel ?? 1000);
+      // Deposit $100 membaca mata uang akun: saldo USC tidak lolos
+      // sebagai dolar, mata uang selain USD tidak diklaim dolar.
+      const balanceUsd = balanceToUsd(Math.max(balance, equity), accountCurrency);
 
       const baseSessionKey = String(sessionKey || '').trim();
       const accountSessionKey = caller?.uid
@@ -3744,6 +3826,7 @@ app.post('/api/exness/connect', async (req, res) => {
           accountLogin: cleanAccountId,
           serverName: cleanServer,
           accountType: resolvedAccType,
+          currency: accountCurrency,
           apiToken: tickerAllKey,
           connectedAt: Date.now(),
           lastBalance: balance,
@@ -3767,7 +3850,7 @@ app.post('/api/exness/connect', async (req, res) => {
           ftdVerified: true,
           balanceVerified: true,
           autoVerified: true,
-          verifiedBalanceUsd: Math.max(balance, equity),
+          verifiedBalanceUsd: balanceUsd ?? 0,
           clientUid: caller.uid,
           matchedAccounts: [cleanAccountId],
           partnerNote: 'Akses Admin terverifikasi: koneksi Exness tanpa syarat deposit minimal $100.',
@@ -3778,7 +3861,7 @@ app.post('/api/exness/connect', async (req, res) => {
           exnessEmail: cleanExnessEmail || caller.email,
           clientUid: caller.uid,
           method: 'ADMIN_MANUAL',
-          verifiedBalanceUsd: Math.max(balance, equity),
+          verifiedBalanceUsd: balanceUsd ?? 0,
           verifiedAtMs: Date.now(),
         });
       } else if (resolvedAccType === 'REAL' && caller) {
@@ -3793,10 +3876,11 @@ app.post('/api/exness/connect', async (req, res) => {
             partnershipConfigured: isExnessPartnershipConfigured(),
             partnershipMatched: policy.isManualApprovedAccount,
             ftdVerified: policy.isManualApprovedAccount,
-            balanceVerified: policy.isManualApprovedAccount || Math.max(balance, equity) >= 100,
+            balanceVerified:
+              policy.isManualApprovedAccount || (balanceUsd !== null && balanceUsd >= 100),
             autoVerified: policy.isManualApprovedAccount,
             requiresAdminApproval: !policy.isManualApprovedAccount,
-            verifiedBalanceUsd: Math.max(balance, equity),
+            verifiedBalanceUsd: balanceUsd ?? 0,
             clientUid: policy.perAccountDoc?.clientUid || '',
             matchedAccounts: policy.isManualApprovedAccount ? [cleanAccountId] : [],
             partnerNote: policy.isManualApprovedAccount
@@ -3810,7 +3894,7 @@ app.post('/api/exness/connect', async (req, res) => {
               exnessEmail: cleanExnessEmail,
               clientUid: policy.perAccountDoc?.clientUid || '',
               method: 'ADMIN_MANUAL',
-              verifiedBalanceUsd: Math.max(balance, equity),
+              verifiedBalanceUsd: balanceUsd ?? 0,
               verifiedAtMs: Date.now(),
             });
           }
@@ -3818,7 +3902,7 @@ app.post('/api/exness/connect', async (req, res) => {
           partnerVerification = await verifyExnessPartnerReferral({
             exnessEmail: cleanExnessEmail,
             accountLogin: cleanAccountId,
-            liveBalanceUsd: Math.max(balance, equity),
+            liveBalanceUsd: balanceUsd ?? undefined,
           });
           if (policy.isManualApprovedAccount && !partnerVerification.autoVerified) {
             partnerVerification = {
@@ -3827,7 +3911,7 @@ app.post('/api/exness/connect', async (req, res) => {
               ftdVerified: true,
               balanceVerified: true,
               autoVerified: true,
-              verifiedBalanceUsd: Math.max(balance, equity),
+              verifiedBalanceUsd: balanceUsd ?? 0,
               matchedAccounts: [cleanAccountId],
               partnerNote: `Akun #${cleanAccountId} telah disetujui Admin.`,
             };
@@ -3839,7 +3923,7 @@ app.post('/api/exness/connect', async (req, res) => {
               exnessEmail: cleanExnessEmail,
               clientUid: partnerVerification.clientUid,
               method: policy.isManualApprovedAccount ? 'ADMIN_MANUAL' : 'PARTNERSHIP_API',
-              verifiedBalanceUsd: Math.max(balance, equity),
+              verifiedBalanceUsd: balanceUsd ?? 0,
               verifiedAtMs: Date.now(),
             });
           }
@@ -3917,6 +4001,24 @@ app.get('/api/exness/snapshot', async (req, res) => {
         });
       }
       const info = detail.info;
+      // Sesi lama Cent (sebelum aturan ini) diputus di snapshot:
+      // bot tidak jalan di akun Cent.
+      const snapshotCent = assessCentAccount({
+        currency: info.currency,
+        symbols: [
+          ...detail.positions.map((x) => x.symbol),
+          ...detail.orders.map((x) => x.symbol),
+        ],
+      });
+      if (snapshotCent.isCent || isCentCurrency(session.currency)) {
+        unregisterExnessSession(sessionKey, session.uid);
+        return res.status(403).json({
+          connected: false,
+          reason: 'CENT_NOT_SUPPORTED',
+          error: CENT_REJECTED_MESSAGE,
+        });
+      }
+      if (info.currency) session.currency = info.currency;
       const balance = info.balance;
       const equity = info.equity;
       const margin = info.margin;
@@ -3998,6 +4100,7 @@ app.get('/api/exness/snapshot', async (req, res) => {
         margin,
         freeMargin,
         marginLevel,
+        currency: info.currency || session.currency || 'USD',
         positionsCount: positions.length,
         positions,
         pendingOrdersCount: pendingOrders.length,
@@ -4430,6 +4533,13 @@ app.post('/api/exness/order', async (req, res) => {
       error: 'Sesi Exness belum aktif di server. Hubungkan akun Exness Anda terlebih dahulu.',
     });
   }
+  if (session.method === 'tickerall' && isCentCurrency(session.currency)) {
+    return res.status(403).json({
+      executed: false,
+      blockedBy: 'CENT_NOT_SUPPORTED',
+      error: CENT_REJECTED_MESSAGE,
+    });
+  }
 
   // Penjaga bot hantu: order hanya dari bot terdaftar aktif di sesi
   // eksekutor tunggal. Sesi/tab lama tanpa botId+clientSessionId, bot
@@ -4501,7 +4611,12 @@ app.post('/api/exness/order', async (req, res) => {
     const sessionAccountLogin =
       session.method === 'tickerall' ? session.accountLogin : session.accountId;
     const cacheKey = uid ? getReferralCacheKey(uid, sessionAccountLogin) : '';
-    const liveBalance = Math.max(session.lastBalance, session.lastEquity);
+    // Syarat $100 membaca mata uang akun, bukan angka saja.
+    const liveBalance =
+      balanceToUsd(
+        Math.max(session.lastBalance, session.lastEquity),
+        session.method === 'tickerall' ? session.currency : 'USD'
+      ) ?? 0;
     let realAuthorized = Boolean(caller?.isAdmin || session.isAdmin);
     let blockedAsAdditional = false;
 
@@ -5146,6 +5261,14 @@ app.post('/api/exness/restore', async (req, res) => {
           : 'Akun Trial Exness tidak lagi didukung. Gunakan akun Standard Real; latihan lewat Mode Demo simulasi aplikasi.',
     });
   }
+  if (session && found && session.method === 'tickerall' && isCentCurrency(session.currency)) {
+    unregisterExnessSession(found.key, caller.uid);
+    return res.json({
+      connected: false,
+      reason: 'CENT_NOT_SUPPORTED',
+      error: CENT_REJECTED_MESSAGE,
+    });
+  }
   if (session && found) {
     const activeKey = found.key;
     if (!session.uid) session.uid = caller.uid;
@@ -5160,6 +5283,22 @@ app.post('/api/exness/restore', async (req, res) => {
         ).catch(() => null);
         const info = detail?.info?.online ? detail.info : null;
         if (info) {
+          const restoreCent = assessCentAccount({
+            currency: info.currency,
+            symbols: [
+              ...(detail?.positions || []).map((x) => x.symbol),
+              ...(detail?.orders || []).map((x) => x.symbol),
+            ],
+          });
+          if (restoreCent.isCent) {
+            unregisterExnessSession(activeKey, caller.uid);
+            return res.json({
+              connected: false,
+              reason: 'CENT_NOT_SUPPORTED',
+              error: CENT_REJECTED_MESSAGE,
+            });
+          }
+          if (info.currency) session.currency = info.currency;
           session.lastBalance = info.balance;
           session.lastEquity = info.equity;
           setBrokerOpenCache(session, detail!.positions, detail!.orders);
@@ -5180,7 +5319,7 @@ app.post('/api/exness/restore', async (req, res) => {
           freeMargin: info?.freeMargin ?? session.lastEquity,
           marginLevel: info?.marginLevel ?? 1000,
           leverage: info?.leverage ? `1:${info.leverage}` : '1:200',
-          currency: info?.currency || 'USD',
+          currency: info?.currency || session.currency || 'USD',
           balanceSyncPending: !info,
           realTradeAllowed: Boolean(caller.isAdmin),
         });
@@ -5302,6 +5441,21 @@ app.post('/api/exness/restore', async (req, res) => {
                   'Akun Trial Exness tidak lagi didukung. Gunakan akun Standard Real; latihan lewat Mode Demo simulasi aplikasi.',
               });
             }
+            const reattachCent = await assessTickerAllCent(matched.id, tickerAllKey, detail);
+            if (reattachCent.isCent) {
+              return res.json({
+                connected: false,
+                reason: 'CENT_NOT_SUPPORTED',
+                error: CENT_REJECTED_MESSAGE,
+              });
+            }
+            if (!reattachCent.verified) {
+              return res.json({
+                connected: false,
+                reason: 'ACCOUNT_TYPE_UNVERIFIED',
+                error: CENT_UNVERIFIED_MESSAGE,
+              });
+            }
             const resolvedAccType: 'REAL' = 'REAL';
             const knownBalance = Number(req.body?.lastKnownBalance);
             const knownEquity = Number(req.body?.lastKnownEquity);
@@ -5325,6 +5479,7 @@ app.post('/api/exness/restore', async (req, res) => {
                 accountLogin: cleanAccountId,
                 serverName: cleanServer,
                 accountType: resolvedAccType,
+                currency: info?.currency || '',
                 apiToken: tickerAllKey,
                 connectedAt: Date.now(),
                 lastBalance: balance,
@@ -5692,9 +5847,31 @@ app.post('/api/exness/verify-referral', async (req, res) => {
   const sessionKey = String(req.body?.sessionKey || '').trim();
   const activeSession = sessionKey ? exnessSessions.get(sessionKey) : undefined;
 
+  // Deposit $100 membaca mata uang akun: saldo Cent (USC) dibagi 100,
+  // mata uang selain USD tidak diklaim sebagai dolar.
   const liveBalanceUsd = activeSession
-    ? Math.max(activeSession.lastBalance, activeSession.lastEquity)
+    ? (balanceToUsd(
+        Math.max(activeSession.lastBalance, activeSession.lastEquity),
+        activeSession.method === 'tickerall' ? activeSession.currency : 'USD'
+      ) ?? undefined)
     : undefined;
+  if (activeSession?.method === 'tickerall' && isCentCurrency(activeSession.currency)) {
+    return res.json({
+      status: 'REJECTED',
+      verificationMethod: 'NONE',
+      realTradeAllowed: false,
+      isAdmin: caller.isAdmin,
+      partnershipConfigured: isExnessPartnershipConfigured(),
+      partnershipMatched: false,
+      ftdVerified: false,
+      balanceVerified: false,
+      verifiedBalanceUsd: liveBalanceUsd ?? 0,
+      clientUid: '',
+      matchedAccounts: [],
+      partnerNote: CENT_REJECTED_MESSAGE,
+      checkedAtMs: Date.now(),
+    });
+  }
 
   if (caller.isAdmin) {
     referralVerifiedCache.set(getReferralCacheKey(caller.uid, accountLogin), {

@@ -21,6 +21,7 @@ import {
   isTimeframe,
   resolveBotTimeframe,
   botSerialLabel,
+  isCentBrokerProfile,
   isBotSerial,
   type ActiveBot,
   type BacktestResult,
@@ -394,10 +395,11 @@ export async function saveBrokerProfileToCloud(profile: BrokerProfile): Promise<
     profile.accountType === 'TRIAL' ||
     /trial/i.test(profile.serverName || '') ||
     profile.serverName === 'Exness-Official-API' ||
-    profile.connectionMethod === 'exness_api'
+    profile.connectionMethod === 'exness_api' ||
+    isCentBrokerProfile(profile)
   ) {
     throw new Error(
-      'Profil Trial/Exness API tidak disimpan: semua akun broker wajib Standard Real via Login MT5 (TickerAll).'
+      'Profil Trial/Cent/Exness API tidak disimpan: semua akun broker wajib Standard biasa Real via Login MT5 (TickerAll), bukan Cent dan bukan Trial.'
     );
   }
   const profileId = sanitizeId(profile.id);
@@ -418,6 +420,7 @@ export async function saveBrokerProfileToCloud(profile: BrokerProfile): Promise<
       accountType: profile.accountType,
       bridgeEndpoint: safeEndpoint,
       tickerAllAccountId: String(profile.tickerAllAccountId || '').slice(0, 64),
+      currency: String(profile.currency || 'USD').trim().toUpperCase().slice(0, 8),
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -461,6 +464,7 @@ export async function loadBrokerProfilesFromCloud(uid: string): Promise<BrokerPr
         accountType: d.accountType === 'TRIAL' ? 'TRIAL' : 'REAL',
         bridgeEndpoint: String(d.bridgeEndpoint || ''),
         tickerAllAccountId: String(d.tickerAllAccountId || '') || undefined,
+        currency: String(d.currency || 'USD'),
         activated: true,
       };
     });

@@ -444,6 +444,16 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
 /** Jenis akun untuk batas paket: profil lama Trial dihitung demo, akun baru wajib Standard Real. */
 export type BrokerAccountKind = 'demo' | 'real';
 
+/** Akun Standard Cent Exness bermata uang USC; hanya Standard biasa diterima. */
+export function isCentCurrency(currency?: string): boolean {
+  const c = String(currency || '').trim().toUpperCase();
+  return c === 'USC' || c === 'USCENT' || c === 'CENT' || c.endsWith('CENT');
+}
+
+export function isCentBrokerProfile(acc: { currency?: string }): boolean {
+  return isCentCurrency(acc.currency);
+}
+
 export function brokerAccountKind(acc: {
   accountType?: string;
   serverName?: string;

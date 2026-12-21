@@ -179,6 +179,63 @@ export function describeTickerAllError(
 // Normalisasi bentuk data TickerAll -> bentuk internal aplikasi.
 // ---------------------------------------------------------------------------
 
+/** Mata uang akun Cent Exness: USC (saldo tampil 100x lipat dolar). */
+export function isCentCurrency(currency: unknown): boolean {
+  const c = String(currency || '').trim().toUpperCase();
+  return c === 'USC' || c === 'USCENT' || c === 'CENT' || c.endsWith('CENT');
+}
+
+/** Simbol akun Cent Exness berakhiran c kecil (mis. XAUUSDc, EURUSDc);
+ * akun Standard memakai akhiran m (XAUUSDm). Hanya pola pasangan mata
+ * uang/logam yang jelas, supaya simbol lain tidak salah tuduh. */
+export function isCentSymbol(symbol: unknown): boolean {
+  const sym = String(symbol || '').trim();
+  return /^[A-Z]{3}(USD|EUR|GBP|JPY|CHF|AUD|NZD|CAD)c$/.test(sym) ||
+    /^(XAU|XAG)(USD|EUR)c$/.test(sym) ||
+    /^(BTC|ETH|LTC|XRP)(USD|EUR)c$/.test(sym);
+}
+
+export interface CentAssessment {
+  isCent: boolean;
+  /** Bukti cukup untuk memutuskan (mata uang terbaca atau simbol broker ada). */
+  verified: boolean;
+  evidence: string;
+}
+
+/** Keputusan Cent dari data broker sebenarnya: mata uang akun dan/atau
+ * simbol broker. Nama server tidak dipakai sebagai bukti. */
+export function assessCentAccount(args: {
+  currency?: unknown;
+  symbols?: unknown[];
+}): CentAssessment {
+  const currency = String(args.currency || '').trim().toUpperCase();
+  const symbols = (args.symbols || []).map((x) => String(x || '').trim()).filter(Boolean);
+  if (isCentCurrency(currency)) {
+    return { isCent: true, verified: true, evidence: `mata uang akun ${currency}` };
+  }
+  const centSymbol = symbols.find((sym) => isCentSymbol(sym));
+  if (centSymbol) {
+    return { isCent: true, verified: true, evidence: `simbol broker ${centSymbol}` };
+  }
+  if (currency) {
+    return { isCent: false, verified: true, evidence: `mata uang akun ${currency}` };
+  }
+  if (symbols.length > 0) {
+    return { isCent: false, verified: true, evidence: 'simbol broker bukan Cent' };
+  }
+  return { isCent: false, verified: false, evidence: '' };
+}
+
+/** Saldo dalam dolar AS membaca mata uang akun: USC dibagi 100, mata
+ * uang lain tidak diklaim sebagai dolar (null). */
+export function balanceToUsd(amount: number, currency: unknown): number | null {
+  if (!Number.isFinite(amount)) return null;
+  const c = String(currency || '').trim().toUpperCase();
+  if (c === 'USD') return amount;
+  if (isCentCurrency(c)) return amount / 100;
+  return null;
+}
+
 export interface TickerAllAccountInfo {
   balance: number;
   equity: number;
@@ -200,7 +257,7 @@ export function normalizeTickerAllAccount(
   if (!account) {
     return {
       balance: 0, equity: 0, margin: 0, freeMargin: 0, marginLevel: 1000,
-      currency: 'USD', leverage: 0,
+      currency: '', leverage: 0,
       isDemo: typeof data.isDemo === 'boolean' ? data.isDemo : null,
       online: false,
     };
@@ -214,7 +271,7 @@ export function normalizeTickerAllAccount(
     margin,
     freeMargin: Number(account.freeMargin ?? Math.max(0, equity - margin)),
     marginLevel: Number(account.marginLevel ?? 1000),
-    currency: String(account.currency || 'USD'),
+    currency: String(account.currency || '').trim().toUpperCase(),
     leverage: Number(account.leverage ?? 0),
     isDemo:
       typeof data.isDemo === 'boolean'

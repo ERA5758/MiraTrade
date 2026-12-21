@@ -254,7 +254,7 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     freeMarginShort: 'Margin bebas',
     depositBtn: 'Lanjut Akun Real',
     addNewAccountTitle: 'Akun Standard Real Exness',
-    addNewAccountDesc: 'Login MT5 Mudah: server Standard, ID akun, dan password trading. ID terverifikasi terkunci untuk akun pertama.',
+    addNewAccountDesc: 'Login MT5 Mudah: server Standard biasa (bukan Cent, bukan Trial), ID akun, dan password trading. ID terverifikasi terkunci untuk akun pertama.',
     chooseBrokerBtn: 'Hubungkan Akun Exness',
     checklistTitle: 'Panduan 4 Langkah Mulai Trading',
     step1CreateAccount: 'Masuk / Buat akun MiraTrade AI',
@@ -276,7 +276,7 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     mt5ConnectSubtitle: 'Satu jalur koneksi: Login MT5 akun Standard Exness via TickerAll.',
     methodEasyMt5: 'Login MT5 Mudah',
     methodOfficialApi: 'Exness API Resmi (dinonaktifkan)',
-    easyMt5Desc: 'Akun pertama: ID terverifikasi terkunci, cukup isi server Standard dan Password Trading. Akun tambahan memakai ID-nya sendiri.',
+    easyMt5Desc: 'Akun pertama: ID terverifikasi terkunci, cukup isi server Standard biasa dan Password Trading. Akun Standard Cent dan Trial ditolak. Akun tambahan memakai ID-nya sendiri.',
     officialApiDesc: 'Jalur Exness API Resmi sudah dinonaktifkan; gunakan Login MT5 akun Standard.',
     mt5ServerPresetLabel: 'Pilih Cepat Server Exness',
     mt5ServerInputLabel: 'Nama Server Exness',
@@ -314,7 +314,7 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     referralStatusUnverified: 'Belum Terverifikasi Referral & Deposit $100',
     mustVerifyReferralError:
       'Trade Real diblokir: Selesaikan verifikasi otomatis API Partnership Exness atau tunggu persetujuan Admin (min. deposit $100).',
-    trialNoGateNote: 'Akun Trial Exness tidak didukung: semua akun broker wajib Standard Real. Latihan lewat Mode Demo simulasi aplikasi.',
+    trialNoGateNote: 'Akun Trial dan Standard Cent Exness tidak didukung: semua akun broker wajib Standard biasa Real. Latihan lewat Mode Demo simulasi aplikasi.',
     // TradingView Symbol Picker
     tvPickerTitle: 'Cari Instrumen TradingView',
     tvCatAll: 'Semua',
@@ -600,7 +600,7 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     freeMarginShort: 'Free margin',
     depositBtn: 'Setup Real Account',
     addNewAccountTitle: 'Standard Real Exness Account',
-    addNewAccountDesc: 'Easy MT5 Login: Standard server, account ID, and trading password. The verified ID is locked for the first account.',
+    addNewAccountDesc: 'Easy MT5 Login: regular Standard server (not Cent, not Trial), account ID, and trading password. The verified ID is locked for the first account.',
     chooseBrokerBtn: 'Connect Exness Account',
     checklistTitle: '4-Step Getting Started Guide',
     step1CreateAccount: 'Sign in / Create MiraTrade AI account',
@@ -622,7 +622,7 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     mt5ConnectSubtitle: 'One connection path: Standard Exness MT5 Login via TickerAll.',
     methodEasyMt5: 'Easy MT5 Login',
     methodOfficialApi: 'Official Exness API (disabled)',
-    easyMt5Desc: 'First account: the verified ID is locked, just enter the Standard server and trading password. Additional accounts use their own ID.',
+    easyMt5Desc: 'First account: the verified ID is locked, just enter the regular Standard server and trading password. Standard Cent and Trial accounts are rejected. Additional accounts use their own ID.',
     officialApiDesc: 'The Official Exness API path is disabled; use Standard MT5 Login.',
     mt5ServerPresetLabel: 'Quick Exness Server Preset',
     mt5ServerInputLabel: 'Exness Server Name',
@@ -660,7 +660,7 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     referralStatusUnverified: 'Referral & $100 Deposit Not Verified',
     mustVerifyReferralError:
       'Real trading is locked: Complete automatic Exness Partnership verification or wait for Admin approval (min. $100 deposit).',
-    trialNoGateNote: 'Exness Trial accounts are not supported: all broker accounts must be Standard Real. Practice in the app Demo simulation.',
+    trialNoGateNote: 'Exness Trial and Standard Cent accounts are not supported: all broker accounts must be regular Standard Real. Practice in the app Demo simulation.',
     // TradingView Symbol Picker
     tvPickerTitle: 'TradingView Symbol Search',
     tvCatAll: 'All',

@@ -76,6 +76,8 @@ import {
   getSymbolMeta,
   PLAN_QUOTAS,
   brokerAccountKind,
+  isCentBrokerProfile,
+  isCentCurrency,
   checkAccountQuota,
   SYMBOL_CATALOG,
   type ActiveBot,
@@ -1018,7 +1020,8 @@ export default function App() {
       Boolean(profile.connected) &&
       profile.connectionMethod !== 'exness_api' &&
       profile.accountType !== 'TRIAL' &&
-      !/trial/i.test(profile.serverName || ''),
+      !/trial/i.test(profile.serverName || '') &&
+      !isCentBrokerProfile(profile),
     activated: Boolean(profile.activated),
     partnerRegistered: Boolean(profile.partnerRegistered),
     firstDeposit100Confirmed: Boolean(profile.firstDeposit100Confirmed),
@@ -4968,8 +4971,17 @@ export default function App() {
     if (profile.accountType === 'TRIAL' || /trial/i.test(profile.serverName)) {
       const msg =
         language === 'id'
-          ? 'Akun Trial Exness tidak lagi didukung. Semua akun broker wajib Standard Real; latihan lewat Mode Demo simulasi aplikasi.'
-          : 'Exness Trial accounts are no longer supported. All broker accounts must be Standard Real; practice in the app Demo simulation.';
+          ? 'Akun Trial Exness tidak lagi didukung. Semua akun broker wajib Standard biasa Real (bukan Cent, bukan Trial); latihan lewat Mode Demo simulasi aplikasi.'
+          : 'Exness Trial accounts are no longer supported. All broker accounts must be regular Standard Real (not Cent, not Trial); practice in the app Demo simulation.';
+      setExnessError(msg);
+      showToast(msg);
+      return false;
+    }
+    if (isCentBrokerProfile(profile)) {
+      const msg =
+        language === 'id'
+          ? 'Profil ini akun Standard Cent dan tidak bisa dipakai. MiraTrade hanya menerima akun Standard biasa Exness (bukan Cent, bukan Trial).'
+          : 'This profile is a Standard Cent account and cannot be used. MiraTrade only accepts regular Exness Standard accounts (not Cent, not Trial).';
       setExnessError(msg);
       showToast(msg);
       return false;
@@ -5107,11 +5119,15 @@ export default function App() {
         });
       }
 
-      if (data.connectionMethod === 'exness_api' || data.accountType === 'TRIAL') {
+      if (
+        data.connectionMethod === 'exness_api' ||
+        data.accountType === 'TRIAL' ||
+        isCentCurrency(data.currency)
+      ) {
         const msg =
           language === 'id'
-            ? 'Koneksi ditolak: jalur Exness API dan akun Trial sudah dinonaktifkan. Gunakan akun Standard Real via Login MT5.'
-            : 'Connection rejected: the Exness API path and Trial accounts are disabled. Use a Standard Real account via MT5 Login.';
+            ? 'Koneksi ditolak: jalur Exness API, akun Trial, dan akun Standard Cent tidak didukung. Gunakan akun Standard biasa Real via Login MT5.'
+            : 'Connection rejected: the Exness API path, Trial accounts, and Standard Cent accounts are not supported. Use a regular Standard Real account via MT5 Login.';
         setExnessError(msg);
         showToast(msg);
         return false;
