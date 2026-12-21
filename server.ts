@@ -4642,8 +4642,175 @@ async function verifyMetaApiOrderExists(
 }
 
 // Endpoint: Exness Pre-Trade Risk Guard & Dual-Mode Order Proxy
+
+// ---------------------------------------------------------------------------
+// Penjaga eksekusi bot Real/Trial (bot hantu).
+//
+// Bukti 21 Des 12.17-12.19: di aplikasi hanya terdaftar 1 bot, tetapi
+// posisi pola bot lama (L0 lot 0.02 TP $5.20 SL $8.80) bertambah sendiri.
+// Akarnya: eksekusi berjalan di SETIAP tab/sesi client yang terbuka, dan
+// daftar bot digabung union dari localStorage + cloud, jadi sesi lama/tab
+// lain yang masih memegang bot yang sudah dihentikan/dihapus tetap membuka
+// order. Server kini menjadi penentu:
+// 1. Order wajib membawa botId + clientSessionId. Sesi lama (kode lama yang
+//    tidak mengirim keduanya) ditolak — bot hantu dari tab lama mati.
+// 2. Bot yang dihentikan/dihapus dicatat sebagai tombstone persisten per
+//    pengguna; order dari botId itu ditolak selamanya dari sesi mana pun.
+// 3. Lease eksekutor tunggal per pengguna+akun+simbol (TTL 45 detik,
+//    diperbarui heartbeat client): dua tab/perangkat tidak bisa
+//    mengeksekusi bersamaan dan menggandakan order/melewati batas.
+// Setiap order yang lolos dicatat sumbernya (botId, seri, sesi) di log
+// server dan dikembalikan ke client untuk log audit aplikasi.
+// ---------------------------------------------------------------------------
+
+interface BotExecGuardState {
+  tombstones: Record<string, Record<string, number>>;
+  leases: Record<
+    string,
+    { uid: string; clientSessionId: string; botIds: string[]; expiresAt: number }
+  >;
+}
+
+const botExecGuardPath = path.join(demoDataDir, 'bot-execution-guard.json');
+const BOT_EXEC_LEASE_TTL_MS = 45_000;
+
+function loadBotExecGuard(): BotExecGuardState {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(botExecGuardPath, 'utf8'));
+    return {
+      tombstones:
+        parsed?.tombstones && typeof parsed.tombstones === 'object' ? parsed.tombstones : {},
+      leases: parsed?.leases && typeof parsed.leases === 'object' ? parsed.leases : {},
+    };
+  } catch {
+    return { tombstones: {}, leases: {} };
+  }
+}
+
+const botExecGuard: BotExecGuardState = loadBotExecGuard();
+
+function persistBotExecGuard(): void {
+  try {
+    fs.mkdirSync(demoDataDir, { recursive: true });
+    const tmp = `${botExecGuardPath}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(botExecGuard), { mode: 0o600 });
+    fs.renameSync(tmp, botExecGuardPath);
+  } catch {
+    // Lease tetap berlaku di memori instance ini (replicas=1); tombstone
+    // yang gagal persisten dicatat agar tidak hilang diam-diam.
+    console.warn('[bot-exec-guard] gagal menyimpan state penjaga eksekusi');
+  }
+}
+
+function botExecLeaseKey(uid: string, sessionKey: string, symbol: string): string {
+  return `${uid}|${sessionKey}|${symbol}`;
+}
+
+/** Klaim/perbarui lease. Mengembalikan false bila sesi lain yang memegang. */
+function claimBotExecLease(
+  uid: string,
+  sessionKey: string,
+  symbol: string,
+  clientSessionId: string,
+  botIds: string[]
+): boolean {
+  const key = botExecLeaseKey(uid, sessionKey, symbol);
+  const now = Date.now();
+  const existing = botExecGuard.leases[key];
+  if (existing && existing.expiresAt > now && existing.clientSessionId !== clientSessionId) {
+    return false;
+  }
+  botExecGuard.leases[key] = {
+    uid,
+    clientSessionId,
+    botIds: botIds.slice(0, 20),
+    expiresAt: now + BOT_EXEC_LEASE_TTL_MS,
+  };
+  persistBotExecGuard();
+  return true;
+}
+
+app.post('/api/bots/executor-lease', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+  }
+  const { clientSessionId, sessionKey, symbol, botIds } = req.body || {};
+  const cleanSession = String(clientSessionId || '').trim().slice(0, 80);
+  const cleanSymbol = String(symbol || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  if (!cleanSession || !sessionKey || !cleanSymbol) {
+    return res.status(400).json({ ok: false, error: 'Lease eksekutor tidak valid.' });
+  }
+  const cleanBotIds = (Array.isArray(botIds) ? botIds : [])
+    .map((b: unknown) => String(b || '').slice(0, 80))
+    .filter(Boolean);
+  const tombstoned = cleanBotIds.filter(
+    (id: string) => botExecGuard.tombstones[caller.uid]?.[id]
+  );
+  const aliveBotIds = cleanBotIds.filter((id: string) => !tombstoned.includes(id));
+  const claimed = claimBotExecLease(
+    caller.uid,
+    String(sessionKey),
+    cleanSymbol,
+    cleanSession,
+    aliveBotIds
+  );
+  return res.json({
+    ok: claimed,
+    heldByOther: !claimed,
+    tombstonedBotIds: tombstoned,
+    leaseTtlMs: BOT_EXEC_LEASE_TTL_MS,
+    error: claimed
+      ? undefined
+      : 'Bot di akun+simbol ini sedang dieksekusi sesi/tab lain. Tutup sesi lain itu atau tunggu lease-nya kedaluwarsa (maks 45 detik setelah sesi itu berhenti).',
+  });
+});
+
+app.post('/api/bots/tombstone', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+  }
+  const botIds = (Array.isArray(req.body?.botIds) ? req.body.botIds : [req.body?.botId])
+    .map((b: unknown) => String(b || '').trim().slice(0, 80))
+    .filter(Boolean);
+  if (botIds.length === 0) {
+    return res.status(400).json({ ok: false, error: 'botId tidak valid.' });
+  }
+  if (!botExecGuard.tombstones[caller.uid]) botExecGuard.tombstones[caller.uid] = {};
+  for (const id of botIds) {
+    botExecGuard.tombstones[caller.uid][id] = Date.now();
+  }
+  // Lepaskan bot terhapus dari lease mana pun milik pengguna ini.
+  for (const lease of Object.values(botExecGuard.leases)) {
+    if (lease.uid === caller.uid) {
+      lease.botIds = lease.botIds.filter((id) => !botIds.includes(id));
+    }
+  }
+  persistBotExecGuard();
+  console.log(
+    `[bot-exec-guard] tombstone uid=${caller.uid.slice(0, 6)}… bot=${botIds.join(',')}`
+  );
+  return res.json({ ok: true, tombstonedBotIds: botIds });
+});
+
 app.post('/api/exness/order', async (req, res) => {
-  const { sessionKey, symbol, side, volumeLot, price, takeProfit, stopLoss, riskState } = req.body || {};
+  const {
+    sessionKey,
+    symbol,
+    side,
+    volumeLot,
+    price,
+    takeProfit,
+    stopLoss,
+    riskState,
+    botId,
+    botSerial,
+    clientSessionId,
+  } = req.body || {};
 
   if (riskState?.isLocked) {
     return res.status(403).json({
@@ -4664,6 +4831,66 @@ app.post('/api/exness/order', async (req, res) => {
       error: 'Sesi Exness belum aktif di server. Hubungkan akun Exness Anda terlebih dahulu.',
     });
   }
+
+  // Penjaga bot hantu: order hanya dari bot terdaftar aktif di sesi
+  // eksekutor tunggal. Sesi/tab lama tanpa botId+clientSessionId, bot
+  // yang sudah dihentikan/dihapus (tombstone), dan sesi kedua yang bukan
+  // pemegang lease ditolak di sini, apa pun keadaan client-nya.
+  const cleanBotId = String(botId || '').trim().slice(0, 80);
+  const cleanClientSession = String(clientSessionId || '').trim().slice(0, 80);
+  const cleanBotSerial =
+    typeof botSerial === 'string' && /^BOT-\d{3,4}$/.test(botSerial) ? botSerial : '';
+  if (!cleanBotId || !cleanClientSession) {
+    return res.status(403).json({
+      executed: false,
+      blockedBy: 'BOT_EXECUTOR_UNIDENTIFIED',
+      error:
+        'Order ditolak: sesi aplikasi ini tidak teridentifikasi sebagai eksekutor bot (kemungkinan tab/sesi lama). Muat ulang aplikasi; bot yang sudah dihentikan tidak boleh membuka order baru.',
+    });
+  }
+  const orderCaller = await verifyFirebaseCaller(req);
+  if (!orderCaller) {
+    return res.status(401).json({
+      executed: false,
+      blockedBy: 'BOT_EXECUTOR_UNAUTHENTICATED',
+      error: 'Order ditolak: masuk dengan Google terlebih dahulu.',
+    });
+  }
+  if (botExecGuard.tombstones[orderCaller.uid]?.[cleanBotId]) {
+    console.log(
+      `[bot-exec-guard] order DITOLAK bot terhapus ${cleanBotSerial || cleanBotId} sesi=${cleanClientSession.slice(0, 8)}`
+    );
+    return res.status(403).json({
+      executed: false,
+      blockedBy: 'BOT_TOMBSTONED',
+      error: `Order ditolak: bot ${cleanBotSerial || cleanBotId} sudah dihentikan/dihapus dan tidak boleh membuka order baru.`,
+    });
+  }
+  const guardSymbol = String(symbol || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  if (
+    !claimBotExecLease(orderCaller.uid, String(sessionKey), guardSymbol, cleanClientSession, [
+      cleanBotId,
+    ])
+  ) {
+    return res.status(409).json({
+      executed: false,
+      blockedBy: 'BOT_EXECUTOR_ELSEWHERE',
+      error:
+        'Order ditahan: bot di akun+simbol ini sedang dieksekusi sesi/tab lain. Tutup sesi lain itu supaya order tidak dobel.',
+    });
+  }
+  const executionSource = {
+    botId: cleanBotId,
+    botSerial: cleanBotSerial || undefined,
+    clientSessionId: cleanClientSession,
+    engine: 'client',
+  };
+  console.log(
+    `[bot-exec] order ${guardSymbol} ${side === 'SELL' ? 'SELL' : 'BUY'} ${volumeLot} lot oleh ${cleanBotSerial || cleanBotId} sesi=${cleanClientSession.slice(0, 8)}`
+  );
 
   // Server-side enforcement for REAL accounts:
   // - Admin bypasses
@@ -4851,7 +5078,7 @@ app.post('/api/exness/order', async (req, res) => {
             volume: volumeLot,
             takeProfit: adjustedStops.takeProfit,
             stopLoss: adjustedStops.stopLoss,
-            comment: 'MiraTrade-AI',
+            comment: cleanBotSerial ? `MiraTrade-${cleanBotSerial}` : 'MiraTrade-AI',
           }),
         },
         7000
@@ -4967,6 +5194,7 @@ app.post('/api/exness/order', async (req, res) => {
         stopsAdjusted: adjustedStops.adjusted,
         adjustedTakeProfit: finalTakeProfit,
         adjustedStopLoss: finalStopLoss,
+        executionSource,
         payload: tradeRes.data,
       });
     }
@@ -5015,7 +5243,7 @@ app.post('/api/exness/order', async (req, res) => {
       instrument: cleanInstrument,
       side: side === 'SELL' ? 'sell' : 'buy',
       volume: steppedVol.toFixed(2),
-      comment: 'MiraTrade-AI',
+      comment: cleanBotSerial ? `MiraTrade-${cleanBotSerial}` : 'MiraTrade-AI',
     };
 
     if (cond.execMode === 'instant' && typeof price === 'number' && Number.isFinite(price)) {
@@ -5058,6 +5286,7 @@ app.post('/api/exness/order', async (req, res) => {
       positionId: tradeRes.data?.operation_id || idempotencyKey,
       resolvedSymbol: cleanInstrument,
       clientRequestId: tradeRes.data?.client_request_id || idempotencyKey,
+      executionSource,
       status: tradeRes.data?.status || 'accepted',
       payload: tradeRes.data,
     });

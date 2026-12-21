@@ -206,7 +206,7 @@ service cloud.firestore {
         'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
         'dailyTargetUsd', 'dailyTargetPct', 'customFastIndicator', 'customFastPeriod',
         'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
-        'customRsiOverbought', 'customMaxPositions', 'customConfirmationsJson', 'strategyId', 'strategyName', 'executionMode', 'brokerAccountId', 'timeframe', 'createdAt', 'updatedAt'
+        'customRsiOverbought', 'customMaxPositions', 'customConfirmationsJson', 'strategyId', 'strategyName', 'executionMode', 'brokerAccountId', 'timeframe', 'botSerial', 'createdAt', 'updatedAt'
       ])
         && data.ownerId == userId
         && isValidId(data.ownerId)
@@ -253,6 +253,7 @@ service cloud.firestore {
         && (!('strategyId' in data) || (data.strategyId is string && data.strategyId.size() <= 80))
         && (!('strategyName' in data) || (data.strategyName is string && data.strategyName.size() <= 80))
         && (!('timeframe' in data) || data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'])
+        && (!('botSerial' in data) || (data.botSerial is string && data.botSerial.matches('^BOT-[0-9]{3,4}$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;

@@ -26,6 +26,7 @@ interface PositionsLedgerProps {
   projectedLevels: GridLevelOrder[];
   pendingOrders?: Array<{
     orderId: string;
+    botId?: string;
     symbol: string;
     side: 'BUY' | 'SELL';
     type: string;
@@ -40,6 +41,8 @@ interface PositionsLedgerProps {
   isDemo?: boolean;
   /** Riwayat broker gagal diambil: tampilkan apa adanya, bukan angka tebakan. */
   journalError?: string | null;
+  /** Nama + nomor seri bot per botId, termasuk bot yang sudah dihapus. */
+  botLabels?: Record<string, { name: string; serial: string }>;
 }
 
 export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
@@ -52,7 +55,19 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
   language,
   isDemo = true,
   journalError = null,
+  botLabels = {},
 }) => {
+  // Label pemilik order: "BOT-001 · Nama Bot". Tanpa botId dikenal
+  // dilabeli apa adanya, tidak diklaim milik bot aktif.
+  const ownerLabel = (botId?: string | null): string => {
+    if (botId && botLabels[botId]) {
+      return `${botLabels[botId].serial} · ${botLabels[botId].name}`;
+    }
+    if (botId) {
+      return language === 'id' ? 'Bot sudah dihapus' : 'Deleted bot';
+    }
+    return language === 'id' ? 'Tanpa bot (sumber lain)' : 'No bot (other source)';
+  };
   const [tab, setTab] = useState<'open' | 'grid' | 'history'>('open');
   const decimals = getSymbolMeta(symbol).decimals;
   const uniqueClosed = dedupeClosedTrades(closedTrades);
@@ -153,6 +168,9 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                   <span>@ {o.openPrice.toFixed(decimals)}</span>
                   {o.takeProfit > 0 && <span>TP {o.takeProfit.toFixed(decimals)}</span>}
                   {o.stopLoss > 0 && <span>SL {o.stopLoss.toFixed(decimals)}</span>}
+                  <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400">
+                    {ownerLabel(o.botId)}
+                  </span>
                 </li>
               ))}
             </ul>
@@ -193,6 +211,9 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                           </span>
                         )}
                       </span>
+                      <div className="font-sans text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                        {ownerLabel(pos.botId)}
+                      </div>
                     </td>
                     <td className={`px-3 py-2 font-semibold ${pos.side === 'BUY' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {pos.side}
@@ -364,13 +385,11 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                           {when} · {formatCloseReasonHuman(tr.reason, language)} ·{' '}
-                          {tr.botId
-                            ? language === 'id'
-                              ? 'dari bot'
-                              : 'from a bot'
-                            : language === 'id'
-                              ? 'sumber lain (manual/bot lama, tidak masuk statistik bot aktif)'
-                              : 'other source (manual/old bot, not in active bot statistics)'}
+                          {ownerLabel(tr.botId)}
+                          {!tr.botId &&
+                            (language === 'id'
+                              ? ' — manual/bot lama, tidak masuk statistik bot aktif'
+                              : ' — manual/old bot, not in active bot statistics')}
                         </div>
                         <div className="text-[10px] font-mono-num text-slate-400 dark:text-slate-500">
                           {tr.lot.toFixed(2)} lot · {tr.entryPrice.toFixed(dec)} →{' '}

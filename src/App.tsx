@@ -102,6 +102,9 @@ import {
   type ThemeMode,
   type Timeframe,
   resolveBotTimeframe,
+  botSerialLabel,
+  isBotSerial,
+  isTimeframe,
 } from './types/trading';
 import {
   analyzeMarketForEntry,
@@ -289,6 +292,7 @@ export default function App() {
     Array<{
       orderId: string;
       brokerAccountId: string;
+      botId?: string;
       symbol: string;
       side: 'BUY' | 'SELL';
       type: string;
@@ -450,6 +454,70 @@ export default function App() {
   const hadOpenPosByBotRef = useRef<Record<string, boolean>>({});
   const emptyPositionsSinceByBotRef = useRef<Record<string, number>>({});
   const inFlightBrokerOrderRef = useRef<Record<string, boolean>>({});
+  // Identitas sesi/tab ini sebagai eksekutor bot. Server hanya menerima
+  // order dari satu sesi pemegang lease per akun+simbol; tab/sesi lama
+  // tanpa identitas ini ditolak (bot hantu).
+  const clientSessionIdRef = useRef<string>((() => {
+    try {
+      const existing = sessionStorage.getItem('miratrade_client_session_id');
+      if (existing) return existing;
+      const fresh = `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      sessionStorage.setItem('miratrade_client_session_id', fresh);
+      return fresh;
+    } catch {
+      return `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+  })());
+  // Bot yang sudah dihentikan/dihapus di perangkat ini: tidak boleh hidup
+  // lagi dari gabungan localStorage+cloud dan tidak boleh membuka order.
+  const botTombstonesRef = useRef<Set<string>>((() => {
+    try {
+      const raw = localStorage.getItem('miratrade_bot_tombstones_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+    } catch {
+      return new Set<string>();
+    }
+  })());
+  const persistBotTombstones = () => {
+    try {
+      localStorage.setItem(
+        'miratrade_bot_tombstones_v1',
+        JSON.stringify([...botTombstonesRef.current].slice(-200))
+      );
+    } catch {
+      /* penyimpanan lokal tidak tersedia */
+    }
+  };
+  // Registry nama+seri+timeframe bot yang pernah terlihat di perangkat
+  // ini, supaya posisi/pending/jurnal bot yang sudah dihapus tetap bisa
+  // dilabeli pemiliknya dan TF bot tidak berubah jadi M15 saat salinan
+  // cloud kehilangan field timeframe (rules lama belum ter-deploy).
+  const botRegistryRef = useRef<
+    Record<string, { name: string; serial: string; timeframe?: Timeframe }>
+  >((() => {
+    try {
+      const raw = localStorage.getItem('miratrade_bot_registry_v1');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  })());
+  const persistBotRegistry = () => {
+    try {
+      localStorage.setItem('miratrade_bot_registry_v1', JSON.stringify(botRegistryRef.current));
+    } catch {
+      /* penyimpanan lokal tidak tersedia */
+    }
+  };
+  // Scope akun+simbol yang lease eksekutornya dipegang sesi lain: bot di
+  // scope itu tidak dieksekusi dari tab ini.
+  const [executorBlockedScopes, setExecutorBlockedScopes] = useState<Set<string>>(new Set());
+  const executorBlockedScopesRef = useRef<Set<string>>(new Set());
+  // Jumlah order bot yang sedang terkirim (in-flight) ikut dihitung ke
+  // batas order, bukan hanya yang sudah tampil sebagai posisi.
+  const inFlightOrderCountRef = useRef<Record<string, number>>({});
   // Server-side demo engine sync (demo bots run on the server 24/7 now)
   const demoServerSyncedRef = useRef<boolean>(false);
   const demoHydrationDoneRef = useRef<boolean>(false);
@@ -776,6 +844,70 @@ export default function App() {
     }
   }, [activeBots]);
 
+  // Catat nama+seri+TF tiap bot yang terlihat ke registry persisten.
+  useEffect(() => {
+    let changed = false;
+    for (const bot of activeBots) {
+      const entry = {
+        name: bot.config.name,
+        serial: botSerialLabel(bot.id, bot.serial),
+        timeframe: resolveBotTimeframe(bot.config),
+      };
+      const prev = botRegistryRef.current[bot.id];
+      if (
+        !prev ||
+        prev.name !== entry.name ||
+        prev.serial !== entry.serial ||
+        prev.timeframe !== entry.timeframe
+      ) {
+        botRegistryRef.current[bot.id] = entry;
+        changed = true;
+      }
+    }
+    if (changed) persistBotRegistry();
+  }, [activeBots]);
+
+  // Label pemilik order untuk posisi/pending/jurnal: nama + nomor seri
+  // bot, dari bot aktif atau registry bot yang sudah dihapus. Tanpa
+  // botId dikenal = tanpa bot, tidak diklaim bot aktif.
+  const botLabels = useMemo(() => {
+    const labels: Record<string, { name: string; serial: string }> = {};
+    for (const [botId, entry] of Object.entries(botRegistryRef.current)) {
+      labels[botId] = { name: entry.name, serial: entry.serial };
+    }
+    for (const bot of activeBots) {
+      labels[bot.id] = {
+        name: bot.config.name,
+        serial: botSerialLabel(bot.id, bot.serial),
+      };
+    }
+    return labels;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeBots, brokerPositions, closedTrades]);
+
+  // Bot dari cloud/localStorage tidak boleh menghidupkan bot yang sudah
+  // dihentikan/dihapus (tombstone), dan TF/seri bot dipulihkan dari
+  // registry perangkat ini bila salinan cloud kehilangan field itu
+  // (bot M1 dulu tampil M15 setelah reload).
+  const reviveBotsSafely = useCallback((bots: ActiveBot[]): ActiveBot[] => {
+    return bots
+      .filter((b) => b && b.id && !botTombstonesRef.current.has(b.id))
+      .map((b) => {
+        const reg = botRegistryRef.current[b.id];
+        const cloudTf = b.config?.timeframe;
+        return {
+          ...b,
+          serial: isBotSerial(b.serial) ? b.serial : reg?.serial,
+          config: {
+            ...b.config,
+            timeframe: isTimeframe(cloudTf) && cloudTf !== 'M15'
+              ? cloudTf
+              : reg?.timeframe || (isTimeframe(cloudTf) ? cloudTf : undefined),
+          },
+        };
+      });
+  }, []);
+
   useEffect(() => {
     try {
       localStorage.setItem('miratrade_open_positions', JSON.stringify(openPositions.slice(0, 100)));
@@ -1026,8 +1158,8 @@ export default function App() {
             if (exnessCloudBots.length > 0) {
               setActiveBots((prev) => {
                 const map = new Map<string, ActiveBot>();
-                for (const b of exnessCloudBots) map.set(b.id, b);
-                for (const b of prev) {
+                for (const b of reviveBotsSafely(exnessCloudBots)) map.set(b.id, b);
+                for (const b of reviveBotsSafely(prev)) {
                   if (b.executionMode === 'exness_bridge' && !map.has(b.id)) map.set(b.id, b);
                 }
                 return Array.from(map.values()).slice(0, 20);
@@ -1051,8 +1183,8 @@ export default function App() {
             if (cloudBots.length > 0) {
               setActiveBots((prev) => {
                 const map = new Map<string, ActiveBot>();
-                for (const b of cloudBots) map.set(b.id, b);
-                for (const b of prev) {
+                for (const b of reviveBotsSafely(cloudBots)) map.set(b.id, b);
+                for (const b of reviveBotsSafely(prev)) {
                   if (!map.has(b.id)) map.set(b.id, b);
                 }
                 return Array.from(map.values()).slice(0, 20);
@@ -1963,7 +2095,10 @@ export default function App() {
     ]
   );
 
-  const runningBots = useMemo(() => activeBots.filter((b) => b.running), [activeBots]);
+  const runningBots = useMemo(
+    () => activeBots.filter((b) => b.running && !botTombstonesRef.current.has(b.id)),
+    [activeBots]
+  );
   const anyBotRunning = runningBots.length > 0;
 
   // Projected Dynamic Grid Levels (anchored to active cycle entry if positions are open in active view)
@@ -2247,6 +2382,76 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuote?.timestamp]);
 
+  // Heartbeat lease eksekutor tunggal: tab ini mengklaim hak mengeksekusi
+  // bot Real/Trial per akun+simbol. Bila sesi/tab lain memegang lease,
+  // bot scope itu tidak dieksekusi dari sini (order tidak dobel dan bot
+  // lama di sesi lain tidak jalan bersamaan). Server juga menolak order
+  // dari sesi bukan pemegang lease dan bot yang sudah di-tombstone.
+  useEffect(() => {
+    const exnessRunning = runningBots.filter((b) => b.executionMode === 'exness_bridge');
+    if (!user || exnessRunning.length === 0) return;
+    let cancelled = false;
+    const claim = async () => {
+      const token =
+        firebaseTokenRef.current ||
+        (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
+      if (!token || cancelled) return;
+      const scopes = new Map<string, { acc: BrokerProfile; symbol: string; botIds: string[] }>();
+      for (const bot of exnessRunning) {
+        const acc = resolveBrokerAccount(bot.brokerAccountId);
+        if (!acc) continue;
+        const key = `${acc.id}|${bot.config.symbol}`;
+        const entry = scopes.get(key) || { acc, symbol: bot.config.symbol, botIds: [] };
+        entry.botIds.push(bot.id);
+        scopes.set(key, entry);
+      }
+      const blocked = new Set<string>();
+      for (const [key, scope] of scopes) {
+        try {
+          const res = await fetch('/api/bots/executor-lease', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              clientSessionId: clientSessionIdRef.current,
+              sessionKey: resolveAccountSessionKey(scope.acc),
+              symbol: scope.symbol,
+              botIds: scope.botIds,
+            }),
+          });
+          const data = await safeParseJson<{
+            ok?: boolean;
+            heldByOther?: boolean;
+            tombstonedBotIds?: string[];
+          }>(res);
+          if (data?.heldByOther) blocked.add(key);
+          if (Array.isArray(data?.tombstonedBotIds) && data.tombstonedBotIds.length > 0) {
+            for (const id of data.tombstonedBotIds) botTombstonesRef.current.add(id);
+            persistBotTombstones();
+            setActiveBots((prev) =>
+              prev.filter((b) => !data.tombstonedBotIds!.includes(b.id))
+            );
+          }
+        } catch {
+          // Server tidak terjangkau: order tetap dijaga server saat kirim.
+        }
+      }
+      if (!cancelled) {
+        executorBlockedScopesRef.current = blocked;
+        setExecutorBlockedScopes(blocked);
+      }
+    };
+    void claim();
+    const id = setInterval(() => void claim(), 15_000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, runningBots, brokerAccounts]);
+
   // Multi-Bot Intelligent Market Analysis & Strict Per-Bot Execution Engine
   // (Exness Real only — demo bots execute on the server demo engine)
   useEffect(() => {
@@ -2290,10 +2495,13 @@ export default function App() {
       }
     ) => {
       if (inFlightBrokerOrderRef.current[bot.id]) return;
+      if (botTombstonesRef.current.has(bot.id)) return;
       const lastErrAt = brokerOrderErrorCooldownRef.current[bot.id] || 0;
       if (Date.now() - lastErrAt < ERROR_COOLDOWN_MS) return;
 
       inFlightBrokerOrderRef.current[bot.id] = true;
+      inFlightOrderCountRef.current[bot.id] =
+        (inFlightOrderCountRef.current[bot.id] || 0) + 1;
       try {
         const res = await fetch('/api/exness/order', {
           method: 'POST',
@@ -2312,6 +2520,9 @@ export default function App() {
             takeProfit: params.takeProfit,
             stopLoss: params.stopLoss > 0 ? params.stopLoss : undefined,
             riskState: params.riskState,
+            botId: bot.id,
+            botSerial: botSerialLabel(bot.id, bot.serial),
+            clientSessionId: clientSessionIdRef.current,
           }),
         });
         const data = await safeParseJson<{
@@ -2358,9 +2569,8 @@ export default function App() {
           persistBrokerPosBotMap();
         }
         const resolvedLabel = data.resolvedSymbol || params.symbol;
-        const msg =
-          params.logMessage ||
-          `${resolvedLabel} ${params.side} ${params.lot} lot eksekusi ke Exness #${targetAccount.accountLogin}`;
+        const sourceLabel = `${botSerialLabel(bot.id, bot.serial)} "${bot.config.name}" · sesi ${clientSessionIdRef.current.slice(0, 13)}`;
+        const msg = `${params.logMessage || `${resolvedLabel} ${params.side} ${params.lot} lot eksekusi ke Exness #${targetAccount.accountLogin}`} [sumber: ${sourceLabel}]`;
         void appendRiskLog('BOT_START', 'INFO', msg);
         if (data?.confirmed) {
           if (data.stopsAdjusted) {
@@ -2396,6 +2606,10 @@ export default function App() {
         showToast(errMsg);
       } finally {
         inFlightBrokerOrderRef.current[bot.id] = false;
+        inFlightOrderCountRef.current[bot.id] = Math.max(
+          0,
+          (inFlightOrderCountRef.current[bot.id] || 1) - 1
+        );
       }
     };
 
@@ -2405,11 +2619,20 @@ export default function App() {
     // mengabaikan konfigurasi (lot 0.02/0.05, TP 175-440 poin).
     const executedScopes = new Set<string>();
     for (const bot of [...runningBots].sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0))) {
+      if (botTombstonesRef.current.has(bot.id)) continue;
       const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
       if (botMode === 'exness_bridge') {
         const scope = `${bot.brokerAccountId || 'default'}|${bot.config.symbol}`;
         if (executedScopes.has(scope)) continue;
         executedScopes.add(scope);
+        // Lease eksekutor dipegang sesi/tab lain: jangan eksekusi dari sini.
+        const leaseAcc = resolveBrokerAccount(bot.brokerAccountId);
+        if (
+          leaseAcc &&
+          executorBlockedScopesRef.current.has(`${leaseAcc.id}|${bot.config.symbol}`)
+        ) {
+          continue;
+        }
       }
       // Demo bots run on the server engine 24/7 — never execute them here.
       if (botMode === 'demo') continue;
@@ -2483,9 +2706,14 @@ export default function App() {
       // Pending akun di simbol sama ikut dihitung karena satu bot real
       // per akun+simbol yang boleh mengeksekusi. Order baru jalan lagi
       // otomatis setelah ada yang tertutup.
+      const inFlightCount = inFlightOrderCountRef.current[bot.id] || 0;
       if (
         botCfg.botType === 'GRID' &&
-        gridOrderLimitReached(botCfg, botPositions.length, botPendingOrders.length)
+        gridOrderLimitReached(
+          botCfg,
+          botPositions.length + inFlightCount,
+          botPendingOrders.length
+        )
       ) {
         const limitLogKey = `${bot.id}|${botPositions.length}|${botPendingOrders.length}`;
         if (gridLimitLoggedRef.current[bot.id] !== limitLogKey) {
@@ -2493,7 +2721,7 @@ export default function App() {
           void appendRiskLog(
             'BOT_START',
             'WARNING',
-            `${botCfg.symbol}: batas order bot tercapai (${botPositions.length} terbuka + ${botPendingOrders.length} pending dari maksimum ${maxGridOpenOrders(botCfg)}); order baru ditahan sampai ada yang tertutup.`
+            `${botCfg.symbol}: batas order bot tercapai (${botPositions.length} terbuka + ${botPendingOrders.length} pending + ${inFlightCount} terkirim dari maksimum ${maxGridOpenOrders(botCfg)}); order baru ditahan sampai ada yang tertutup.`
           );
         }
         continue;
@@ -2836,6 +3064,7 @@ export default function App() {
     resolveBrokerAccount,
     runningBots,
     showToast,
+    executorBlockedScopes,
   ]);
 
   const activeQuota = PLAN_QUOTAS[planId];
@@ -3135,8 +3364,24 @@ export default function App() {
       );
       return;
     }
+    const nextSerial = (() => {
+      try {
+        const used = new Set(
+          Object.values(botRegistryRef.current).map((e) => e.serial)
+        );
+        let n = Number(localStorage.getItem('miratrade_bot_serial_counter') || 0);
+        do {
+          n += 1;
+        } while (used.has(`BOT-${String(n).padStart(3, '0')}`));
+        localStorage.setItem('miratrade_bot_serial_counter', String(n));
+        return `BOT-${String(n).padStart(3, '0')}`;
+      } catch {
+        return undefined;
+      }
+    })();
     const newBot: ActiveBot = {
       id: `bot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      serial: nextSerial,
       config: {
         ...cfg,
         name: resolveDisplayBotName(cfg),
@@ -3322,7 +3567,34 @@ export default function App() {
     applyChangeBotExecutionMode(botId, nextMode, brokerAccountId);
   };
 
+  // Hentikan = tombstone: bot tidak boleh hidup lagi dari sesi/tab lain
+  // atau gabungan localStorage+cloud, dan server menolak ordernya.
+  const tombstoneBots = (botIds: string[]) => {
+    for (const id of botIds) botTombstonesRef.current.add(id);
+    persistBotTombstones();
+    void (async () => {
+      try {
+        const token =
+          firebaseTokenRef.current ||
+          (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
+        if (!token) return;
+        await fetch('/api/bots/tombstone', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ botIds }),
+        });
+      } catch {
+        // Tombstone lokal tetap berlaku; server dicoba lagi saat lease
+        // berikutnya melaporkan bot ini masih terdaftar.
+      }
+    })();
+  };
+
   const handleStopBot = (botId: string) => {
+    tombstoneBots([botId]);
     const target = activeBots.find((b) => b.id === botId);
     const remaining = activeBots.filter((b) => b.id !== botId);
     setActiveBots(remaining);
@@ -3481,6 +3753,7 @@ export default function App() {
 
   const handleKillSwitch = () => {
     const botsToDelete = [...activeBots];
+    tombstoneBots(botsToDelete.map((b) => b.id));
     const demoToClose = [...demoOpenPositions];
     const brokerToClose = [...brokerPositions];
     setActiveBots([]);
@@ -4676,7 +4949,18 @@ export default function App() {
             resItem.status === 'fulfilled' && resItem.value.ok && resItem.value.data?.connected
               ? (resItem.value.data.pendingOrders || [])
                   .filter((o) => o && o.orderId)
-                  .map((o) => ({ ...o, brokerAccountId: resItem.value.acc.id }))
+                  .map((o) => ({
+                    ...o,
+                    brokerAccountId: resItem.value.acc.id,
+                    botId:
+                      (
+                        brokerPosBotMapRef.current[
+                          `${resItem.value.acc.id}:${o.orderId}`
+                        ] ||
+                        brokerPosBotMapRef.current[o.orderId] ||
+                        ''
+                      ).split('|')[0] || undefined,
+                  }))
               : []
           );
           setBrokerPendingOrders((prev) => [
@@ -5267,6 +5551,7 @@ export default function App() {
                   closedTrades={displayedClosedTrades}
                   projectedLevels={gridProjection.levels}
                   pendingOrders={activeMode === 'exness_bridge' ? brokerPendingOrders : []}
+                  botLabels={botLabels}
                   onClosePosition={handleClosePosition}
                   language={language}
                   isDemo={activeMode !== 'exness_bridge'}

@@ -43,6 +43,27 @@ export function resolveBotTimeframe(
 ): Timeframe {
   return isTimeframe(config?.timeframe) ? config.timeframe : DEFAULT_BOT_TIMEFRAME;
 }
+
+/** Nomor seri bot yang valid: BOT-001 s.d. BOT-9999. */
+export function isBotSerial(raw: unknown): raw is string {
+  return typeof raw === 'string' && /^BOT-\d{3,4}$/.test(raw);
+}
+
+/**
+ * Nomor seri pendek dan stabil untuk satu bot. Bot baru mendapat seri
+ * urut saat dibuat (disimpan bersama bot); bot lama tanpa seri mendapat
+ * seri turunan deterministik dari botId-nya, jadi labelnya sama di kartu
+ * bot, posisi, pending, dan jurnal di sesi mana pun.
+ */
+export function botSerialLabel(botId: string, serial?: string | null): string {
+  if (isBotSerial(serial)) return serial;
+  let hash = 0;
+  const raw = String(botId || '');
+  for (let i = 0; i < raw.length; i++) {
+    hash = (hash * 31 + raw.charCodeAt(i)) >>> 0;
+  }
+  return `BOT-${String((hash % 900) + 100).padStart(3, '0')}`;
+}
 export type TradeDirection = 'REVERSAL' | 'TREND' | 'NEUTRAL';
 export type StrategyMode = 'CUSTOM' | 'CONSERVATIVE' | 'OPTIMAL' | 'AGGRESSIVE';
 export type BotType = 'GRID' | 'CUSTOM';
@@ -227,10 +248,6 @@ export interface OpenPosition {
   brokerPositionId?: string;
   brokerAccountId?: string;
   accountLogin?: string;
-  /** Identitas posisi broker (positionId MT5) untuk jurnal real. */
-  brokerPositionId?: string;
-  /** 'broker' = dari history deals MT5; jurnal real hanya dari sumber ini. */
-  source?: 'broker' | 'client' | 'demo';
 }
 
 export interface ClosedTrade {
@@ -261,6 +278,9 @@ export interface ClosedTrade {
 
 export interface ActiveBot {
   id: string;
+  /** Nomor seri pendek stabil, mis. BOT-001. Ditampilkan di kartu bot,
+   * posisi aktif, pending, dan jurnal supaya pemilik order bisa dicocokkan. */
+  serial?: string;
   config: BotConfig;
   running: boolean;
   startedAt: number;

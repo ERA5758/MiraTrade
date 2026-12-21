@@ -23,6 +23,7 @@ import {
   DEFAULT_CUSTOM_RULE,
   getSymbolMeta,
   resolveBotTimeframe,
+  botSerialLabel,
   PLAN_QUOTAS,
   SYMBOL_CATALOG,
   type ActiveBot,
@@ -2429,7 +2430,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     {t(language, 'botDetailsBtn')} #{idx + 1}
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
+                    {botSerialLabel(bot.id, bot.serial)} · {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
                     {(() => {
                       const expMarket = getMarketSessionStatus(bot.config.symbol);
                       const expNonMarketLock =
@@ -2562,7 +2563,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                   {resolveDisplayBotName(bot.config) || `${t(language, 'activeBotSummary')} #${idx + 1}`}
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
+                  {botSerialLabel(bot.id, bot.serial)} · {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
                   {(() => {
                     const botMarket = getMarketSessionStatus(bot.config.symbol);
                     const nonMarketLock =

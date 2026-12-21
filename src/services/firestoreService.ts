@@ -20,6 +20,8 @@ import {
   DEFAULT_CUSTOM_RULE,
   isTimeframe,
   resolveBotTimeframe,
+  botSerialLabel,
+  isBotSerial,
   type ActiveBot,
   type BacktestResult,
   type BillingCycle,
@@ -480,6 +482,7 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
       running: Boolean(bot.running),
       startedAtMs: Math.max(0, Math.round(Number(bot.startedAt) || Date.now())),
       name: (cfg.name || `${cfg.symbol} ${cfg.botType}`).slice(0, 80),
+      botSerial: botSerialLabel(bot.id, bot.serial),
       botType: cfg.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
       symbol: sanitizeSymbolForRules(cfg.symbol),
       timeframe: resolveBotTimeframe(cfg),
@@ -539,6 +542,7 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
       // tersimpan; field lengkapnya ikut setelah rules baru dideploy.
       const {
         timeframe: _droppedTimeframe,
+        botSerial: _droppedBotSerial,
         customConfirmationsJson: _droppedConfirmations,
         strategyId: _droppedStrategyId,
         strategyName: _droppedStrategyName,
@@ -565,6 +569,7 @@ export async function loadActiveBotsFromCloud(uid: string): Promise<ActiveBot[]>
       const d = docSnap.data();
       return {
         id: docSnap.id,
+        serial: isBotSerial(d.botSerial) ? d.botSerial : undefined,
         running: Boolean(d.running),
         startedAt: Number(d.startedAtMs ?? Date.now()),
         executionMode: d.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo',
