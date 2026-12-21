@@ -34,6 +34,13 @@ const LIMITS = {
   read: 1800,
   write: 180,
   sensitive: 30,
+  // Order bot sah dan heartbeat lease eksekutor TIDAK boleh kehabisan
+  // kuota tulis umum (180/menit per IP dibagi semua tab/perangkat di
+  // NAT yang sama): bukti 21 Des log "Terlalu banyak permintaan"
+  // 14.34-14.45 bersamaan order tidak masuk. Bucket sendiri yang
+  // longgar; penyalahgunaan tetap dibatasi penjaga bot di endpoint.
+  order: 1200,
+  lease: 1200,
 } as const;
 
 type BucketGroup = keyof typeof LIMITS;
@@ -82,6 +89,8 @@ function classify(req: Request): BucketGroup | null {
   const path = req.path;
   if (!path.startsWith('/api/')) return null;
   if (EXEMPT_API_PATHS.some((exempt) => path === exempt)) return null;
+  if (path === '/api/exness/order') return 'order';
+  if (path === '/api/bots/executor-lease') return 'lease';
   if (SENSITIVE_PATHS.some((sensitive) => path.startsWith(sensitive))) {
     return 'sensitive';
   }
@@ -111,8 +120,9 @@ export function rateLimit(req: Request, res: Response, next: NextFunction) {
     );
     res.setHeader('Retry-After', String(retryAfterSeconds));
     return res.status(429).json({
-      error:
-        'Terlalu banyak permintaan. Silakan coba lagi sebentar lagi.',
+      error: `Terlalu banyak permintaan. Order/permintaan diantrekan; coba lagi dalam ${retryAfterSeconds} detik.`,
+      retryAfterSeconds,
+      blockedBy: 'RATE_LIMITED',
     });
   }
 

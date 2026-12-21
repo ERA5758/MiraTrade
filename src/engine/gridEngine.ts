@@ -1084,6 +1084,92 @@ export function computeProjectedGridLevels(
   };
 }
 
+
+/** Jenis order pending sungguhan untuk satu level grid terhadap quote
+ * broker saat ini. Level REVERSAL (BUY di bawah harga, SELL di atas)
+ * adalah limit; level TREND (BUY di atas, SELL di bawah) adalah stop.
+ * Level yang sudah terlewati harga adalah 'market' (pending limit di
+ * harga itu akan ditolak broker / langsung terpicu). */
+export type GridPendingKind = 'limit' | 'stop' | 'market';
+export function pendingKindForGridLevel(args: {
+  side: 'BUY' | 'SELL';
+  levelPrice: number;
+  bid: number;
+  ask: number;
+  direction?: string;
+}): GridPendingKind {
+  const { side, levelPrice, bid, ask } = args;
+  if (!(levelPrice > 0) || !(bid > 0) || !(ask > 0)) return 'market';
+  // Level yang sudah terlewati harga = market, apa pun arah gridnya:
+  // memasang stop/limit di sisi yang salah hanya memicu seketika atau
+  // ditolak broker.
+  if (args.direction === 'TREND') {
+    if (side === 'BUY') return levelPrice > ask ? 'stop' : 'market';
+    return levelPrice < bid ? 'stop' : 'market';
+  }
+  if (side === 'BUY') return levelPrice < ask ? 'limit' : 'market';
+  return levelPrice > bid ? 'limit' : 'market';
+}
+
+/** Rencana pemasangan pending broker sungguhan untuk level grid bot:
+ * hanya level yang belum punya pending broker (sisi+harga sama) dan
+ * belum terisi posisi, dibatasi sisa kuota order bot. Proyeksi level
+ * TIDAK menggantikan pending broker: tanpa rencana ini tidak ada
+ * limit order diam di MT5 yang bisa tersentuh harga. */
+export function planGridPendingPlacements(args: {
+  levels: Array<{ level: number; side: 'BUY' | 'SELL'; price: number; lot: number; status?: string }>;
+  existingPending: Array<{ side: 'BUY' | 'SELL'; openPrice: number }>;
+  openPositions: Array<{ side: 'BUY' | 'SELL'; gridLevel?: number }>;
+  maxOrders: number;
+  bid: number;
+  ask: number;
+  priceTolerance: number;
+  direction?: string;
+}): Array<{ level: number; side: 'BUY' | 'SELL'; price: number; lot: number; kind: GridPendingKind }> {
+  const used = args.existingPending.length + args.openPositions.length;
+  let slots = Math.max(0, args.maxOrders - used);
+  const plan: Array<{ level: number; side: 'BUY' | 'SELL'; price: number; lot: number; kind: GridPendingKind }> = [];
+  for (const lvl of args.levels) {
+    if (slots <= 0) break;
+    if (lvl.status === 'FILLED') continue;
+    const alreadyPending = args.existingPending.some(
+      (o) => o.side === lvl.side && Math.abs(o.openPrice - lvl.price) <= args.priceTolerance
+    );
+    if (alreadyPending) continue;
+    const alreadyFilled = args.openPositions.some(
+      (pos) => pos.side === lvl.side && pos.gridLevel === lvl.level
+    );
+    if (alreadyFilled) continue;
+    plan.push({
+      level: lvl.level,
+      side: lvl.side,
+      price: lvl.price,
+      lot: lvl.lot,
+      kind: pendingKindForGridLevel({ side: lvl.side, levelPrice: lvl.price, bid: args.bid, ask: args.ask, direction: args.direction }),
+    });
+    slots -= 1;
+  }
+  return plan;
+}
+
+/** Tab yang terlihat pengguna adalah eksekutor: bila lease dipegang
+ * sesi lain terus-menerus padahal tab ini yang sedang dilihat,
+ * ambil alih secara eksplisit. Tab tersembunyi tidak pernah merebut,
+ * supaya dua tab tidak bergantian menolak order. */
+export function shouldTakeoverExecutorLease(args: {
+  documentVisible: boolean;
+  heldByOtherMs: number;
+}): boolean {
+  return args.documentVisible && args.heldByOtherMs >= 10_000;
+}
+
+/** Jeda antre rate limit: hormati Retry-After server, naik bertahap,
+ * dibatasi 60 detik. Pesan ke pengguna menyebut angka ini. */
+export function rateLimitRetryDelayMs(retryAfterSeconds: number, attempt: number): number {
+  const base = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : 5_000;
+  return Math.min(60_000, Math.round(base * Math.pow(1.5, Math.max(0, attempt))));
+}
+
 function rawPositionPnlUsd(
   symbol: BotConfig['symbol'],
   side: 'BUY' | 'SELL',

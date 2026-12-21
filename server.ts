@@ -3403,6 +3403,34 @@ async function fetchBrokerOpenCount(
 }
 
 
+/** Pending broker milik satu seri bot (komentar MiraTrade-BOT-xxx),
+ * untuk anti-dobel pemasangan pending antar tab/sesi. */
+async function fetchBrokerPendingForSerial(
+  session: { bridgeEndpoint: string; metaApiAccountId: string; apiToken: string },
+  resolvedSymbol: string,
+  botSerial: string
+): Promise<Array<{ side: 'BUY' | 'SELL'; openPrice: number }>> {
+  const base = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}`;
+  const ordRes = await metaApiFetchJson(`${base}/orders`, session.apiToken, { method: 'GET' }, 7000).catch(
+    () => null
+  );
+  if (!ordRes?.ok || !Array.isArray(ordRes.data)) return [];
+  setBrokerOpenCache(session, undefined, ordRes.data);
+  const wantedComment = `MiraTrade-${botSerial}`;
+  return (ordRes.data as Array<Record<string, unknown>>)
+    .filter(
+      (o) =>
+        String(o.symbol || '').toUpperCase() === resolvedSymbol.toUpperCase() &&
+        String(o.comment || '') === wantedComment
+    )
+    .map((o) => ({
+      side: String(o.type || '').toUpperCase().includes('SELL') ? ('SELL' as const) : ('BUY' as const),
+      openPrice: Number(o.openPrice ?? o.price ?? 0),
+    }))
+    .filter((o) => o.openPrice > 0);
+}
+
+
 // Read-only MetaApi calls (account list, profile list, account detail) are
 // safe to repeat, and MetaApi's provisioning API can be slow to answer them
 // (the account-list check alone timed out at 30s in production, aborting the
@@ -4978,9 +5006,12 @@ app.post('/api/bots/executor-lease', async (req, res) => {
     aliveBotIds,
     takeover === true
   );
+  const leaseNow = botExecGuard.leases[botExecLeaseKey(caller.uid, String(sessionKey), cleanSymbol)];
   return res.json({
     ok: claimed,
     heldByOther: !claimed,
+    executorSession: leaseNow ? leaseNow.clientSessionId.slice(0, 13) : undefined,
+    leaseExpiresAt: leaseNow?.expiresAt,
     tombstonedBotIds: Object.keys(botExecGuard.tombstones[caller.uid] || {}),
     leaseTtlMs: BOT_EXEC_LEASE_TTL_MS,
     error: claimed
@@ -5051,7 +5082,18 @@ app.post('/api/exness/order', async (req, res) => {
     botSerial,
     clientSessionId,
     maxOpenOrders,
+    orderKind,
+    limitPrice,
   } = req.body || {};
+  // Pending limit/stop sungguhan di broker: level grid dipasang sekali
+  // pada harga masuk terkunci dan diam menunggu tersentuh, bukan
+  // proyeksi client yang trailing mengikuti harga.
+  const cleanOrderKind =
+    orderKind === 'limit' || orderKind === 'stop' ? orderKind : 'market';
+  const cleanLimitPrice =
+    typeof limitPrice === 'number' && Number.isFinite(limitPrice) && limitPrice > 0
+      ? limitPrice
+      : 0;
 
   if (riskState?.isLocked) {
     return res.status(403).json({
@@ -5283,6 +5325,7 @@ app.post('/api/exness/order', async (req, res) => {
         });
       }
       if (
+        cleanOrderKind === 'market' &&
         typeof price === 'number' &&
         Number.isFinite(price) &&
         price > 0 &&
@@ -5297,10 +5340,46 @@ app.post('/api/exness/order', async (req, res) => {
           error: `Order ditahan: harga aplikasi (${price}) selisih jauh dari harga broker ${resolvedSymbol} (${brokerQuote.mid}). Segarkan chart mode Real lalu coba lagi.`,
         });
       }
+      if (cleanOrderKind !== 'market') {
+        const isBuySide = side !== 'SELL';
+        const crossed =
+          !cleanLimitPrice ||
+          (cleanOrderKind === 'limit' &&
+            ((isBuySide && cleanLimitPrice >= brokerQuote.ask) ||
+              (!isBuySide && cleanLimitPrice <= brokerQuote.bid))) ||
+          (cleanOrderKind === 'stop' &&
+            ((isBuySide && cleanLimitPrice <= brokerQuote.ask) ||
+              (!isBuySide && cleanLimitPrice >= brokerQuote.bid)));
+        if (crossed) {
+          return res.status(409).json({
+            executed: false,
+            confirmed: false,
+            blockedBy: 'PENDING_PRICE_CROSSED',
+            resolvedSymbol,
+            brokerPrice: brokerQuote.mid,
+            error:
+              'Harga level pending sudah terlewati harga broker; eksekutor memasang ulang pada anchor terkunci atau masuk market, bukan memasang pending basi.',
+          });
+        }
+        if (Math.abs(cleanLimitPrice - brokerQuote.mid) / brokerQuote.mid > 0.05) {
+          return res.status(409).json({
+            executed: false,
+            confirmed: false,
+            blockedBy: 'PENDING_PRICE_IMPLAUSIBLE',
+            resolvedSymbol,
+            brokerPrice: brokerQuote.mid,
+            error: 'Harga pending selisih terlalu jauh dari harga broker; order ditahan.',
+          });
+        }
+      }
+      const stopsReference =
+        cleanOrderKind !== 'market' && cleanLimitPrice > 0
+          ? { bid: cleanLimitPrice, ask: cleanLimitPrice }
+          : { bid: brokerQuote.bid, ask: brokerQuote.ask };
       const adjustedStops = adjustStopsToBrokerMinimum({
         side: side === 'SELL' ? 'SELL' : 'BUY',
-        bid: brokerQuote.bid,
-        ask: brokerQuote.ask,
+        bid: stopsReference.bid,
+        ask: stopsReference.ask,
         takeProfit: typeof takeProfit === 'number' ? takeProfit : undefined,
         stopLoss: typeof stopLoss === 'number' ? stopLoss : undefined,
         minStopDistancePrice: brokerSpec?.minStopDistancePrice ?? 0,
@@ -5343,6 +5422,30 @@ app.post('/api/exness/order', async (req, res) => {
           });
         }
       }
+      if (cleanOrderKind !== 'market' && cleanBotSerial) {
+        // Anti-dobel antar tab: pending seri+sisi+harga yang sama sudah
+        // terpasang di broker = jangan pasang lagi.
+        const existing = await fetchBrokerPendingForSerial(session, resolvedSymbol, cleanBotSerial).catch(
+          () => []
+        );
+        const point = brokerSpec?.point ?? getServerSymbolMeta(cleanInstrument).point;
+        const dup = existing.some(
+          (o) =>
+            o.side === (side === 'SELL' ? 'SELL' : 'BUY') &&
+            Math.abs(o.openPrice - cleanLimitPrice) <= Math.max(point * 2, cleanLimitPrice * 0.0002)
+        );
+        if (dup) {
+          return res.json({
+            executed: true,
+            confirmed: true,
+            confirmedAs: 'pending',
+            duplicate: true,
+            resolvedSymbol,
+            brokerPrice: brokerQuote.mid,
+            executionSource,
+          });
+        }
+      }
       const targetUrl = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/trade`;
       const tradeRes = await metaApiFetchJson(
         targetUrl,
@@ -5350,9 +5453,23 @@ app.post('/api/exness/order', async (req, res) => {
         {
           method: 'POST',
           body: JSON.stringify({
-            actionType: side === 'SELL' ? 'ORDER_TYPE_SELL' : 'ORDER_TYPE_BUY',
+            actionType:
+              cleanOrderKind === 'limit'
+                ? side === 'SELL'
+                  ? 'ORDER_TYPE_SELL_LIMIT'
+                  : 'ORDER_TYPE_BUY_LIMIT'
+                : cleanOrderKind === 'stop'
+                  ? side === 'SELL'
+                    ? 'ORDER_TYPE_SELL_STOP'
+                    : 'ORDER_TYPE_BUY_STOP'
+                  : side === 'SELL'
+                    ? 'ORDER_TYPE_SELL'
+                    : 'ORDER_TYPE_BUY',
             symbol: resolvedSymbol,
             volume: volumeLot,
+            ...(cleanOrderKind !== 'market' && cleanLimitPrice > 0
+              ? { openPrice: cleanLimitPrice }
+              : {}),
             takeProfit: adjustedStops.takeProfit,
             stopLoss: adjustedStops.stopLoss,
             comment: cleanBotSerial ? `MiraTrade-${cleanBotSerial}` : 'MiraTrade-AI',
@@ -5477,6 +5594,15 @@ app.post('/api/exness/order', async (req, res) => {
     }
 
     // Official Exness API route
+    if (cleanOrderKind !== 'market') {
+      return res.status(501).json({
+        executed: false,
+        confirmed: false,
+        blockedBy: 'PENDING_UNSUPPORTED_ROUTE',
+        error:
+          'Pending limit/stop hanya didukung jalur MetaApi; jalur Exness API resmi belum mendukungnya, order tidak dikirim sebagai market diam-diam.',
+      });
+    }
     let cond = session.instrumentConditions.get(cleanInstrument);
     if (!cond) {
       const condRes = await exnessSignedFetchJson<{

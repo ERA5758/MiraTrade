@@ -115,6 +115,9 @@ import {
   computeOrderStops,
   computeProjectedGridLevels,
   gridOrderLimitReached,
+  planGridPendingPlacements,
+  rateLimitRetryDelayMs,
+  shouldTakeoverExecutorLease,
   shouldRecenterGridAnchor,
   maxGridOpenOrders,
   evaluateSmartProtection,
@@ -493,6 +496,13 @@ export default function App() {
     }
   })());
   const executorTakeoverRef = useRef(false);
+  // Sejak kapan lease scope dipegang sesi lain (untuk takeover tab
+  // yang sedang terlihat) dan percobaan pemasangan pending per level
+  // (anti-dobel/anti-burst; pending broker sungguhan yang sudah
+  // terpasang tidak dipasang ulang).
+  const executorHeldSinceRef = useRef<Record<string, number>>({});
+  const pendingPlacementAttemptRef = useRef<Record<string, number>>({});
+  const [executorIsThisTab, setExecutorIsThisTab] = useState<boolean | null>(null);
   // Bot yang sudah dihentikan/dihapus di perangkat ini: tidak boleh hidup
   // lagi dari gabungan localStorage+cloud dan tidak boleh membuka order.
   const botTombstonesRef = useRef<Set<string>>((() => {
@@ -2611,6 +2621,11 @@ export default function App() {
     if (!user || exnessRunning.length === 0) return;
     let cancelled = false;
     const claim = async () => {
+      // Tab tersembunyi tidak mengklaim lease: eksekutor adalah tab
+      // yang sedang terlihat pengguna. Dulu tab HP di latar memegang
+      // lease tetapi loop eksekusinya tertahan browser, sementara tab
+      // depan ditolak "bukan eksekutor" — tidak ada order yang masuk.
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const token =
         firebaseTokenRef.current ||
         (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
@@ -2639,7 +2654,15 @@ export default function App() {
               sessionKey: resolveAccountSessionKey(scope.acc),
               symbol: scope.symbol,
               botIds: scope.botIds,
-              takeover: executorTakeoverRef.current,
+              takeover:
+                executorTakeoverRef.current ||
+                shouldTakeoverExecutorLease({
+                  documentVisible:
+                    typeof document === 'undefined' || document.visibilityState === 'visible',
+                  heldByOtherMs: executorHeldSinceRef.current[key]
+                    ? Date.now() - executorHeldSinceRef.current[key]
+                    : 0,
+                }),
             }),
           });
           const data = await safeParseJson<{
@@ -2648,8 +2671,15 @@ export default function App() {
             tombstonedBotIds?: string[];
           }>(res);
           if (data) claimAnswered = true;
-          if (data?.heldByOther) blocked.add(key);
-          else if (data?.ok) blocked.delete(key);
+          if (data?.heldByOther) {
+            blocked.add(key);
+            if (!executorHeldSinceRef.current[key]) {
+              executorHeldSinceRef.current[key] = Date.now();
+            }
+          } else if (data?.ok) {
+            blocked.delete(key);
+            delete executorHeldSinceRef.current[key];
+          }
           if (Array.isArray(data?.tombstonedBotIds) && data.tombstonedBotIds.length > 0) {
             for (const id of data.tombstonedBotIds) botTombstonesRef.current.add(id);
             persistBotTombstones();
@@ -2665,10 +2695,11 @@ export default function App() {
         executorTakeoverRef.current = false;
         executorBlockedScopesRef.current = blocked;
         setExecutorBlockedScopes(blocked);
+        setExecutorIsThisTab(blocked.size === 0);
       }
     };
     void claim();
-    const id = setInterval(() => void claim(), 5_000);
+    const id = setInterval(() => void claim(), 15_000);
     const onFocus = () => void claim();
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
@@ -2721,14 +2752,20 @@ export default function App() {
         gridLevel: number;
         riskState: ProtectionStatus;
         logMessage?: string;
+        orderKind?: 'market' | 'limit' | 'stop';
+        limitPrice?: number;
+        attempt?: number;
       }
     ) => {
-      if (inFlightBrokerOrderRef.current[bot.id]) return;
+      // In-flight per bot+level+sisi: memasang 4 pending satu bot tidak
+      // saling memblokir, tetapi level yang sama tidak terkirim dobel.
+      const flightKey = `${bot.id}|${params.gridLevel}|${params.side}|${params.orderKind || 'market'}`;
+      if (inFlightBrokerOrderRef.current[flightKey]) return;
       if (botTombstonesRef.current.has(bot.id)) return;
       const lastErrAt = brokerOrderErrorCooldownRef.current[bot.id] || 0;
       if (Date.now() - lastErrAt < ERROR_COOLDOWN_MS) return;
 
-      inFlightBrokerOrderRef.current[bot.id] = true;
+      inFlightBrokerOrderRef.current[flightKey] = true;
       inFlightOrderCountRef.current[bot.id] =
         (inFlightOrderCountRef.current[bot.id] || 0) + 1;
       try {
@@ -2754,6 +2791,8 @@ export default function App() {
               bot.config.botType === 'GRID' ? maxGridOpenOrders(bot.config) : undefined,
             botSerial: botSerialLabel(bot.id, bot.serial),
             clientSessionId: clientSessionIdRef.current,
+            orderKind: params.orderKind || 'market',
+            limitPrice: params.limitPrice,
           }),
         });
         const data = await safeParseJson<{
@@ -2766,8 +2805,30 @@ export default function App() {
           stopsAdjusted?: boolean;
           blockedBy?: string;
           error?: string;
+          retryAfterSeconds?: number;
+          duplicate?: boolean;
         }>(res);
 
+        if (res.status === 429 || data?.blockedBy === 'RATE_LIMITED') {
+          // Rate limit tidak membuang order sah: antrekan ulang setelah
+          // Retry-After server, dengan pesan menunggu yang jujur.
+          const attempt = params.attempt || 0;
+          const delayMs = rateLimitRetryDelayMs(
+            Number(data?.retryAfterSeconds || res.headers.get('Retry-After') || 5),
+            attempt
+          );
+          void appendRiskLog(
+            'BOT_START',
+            'WARNING',
+            `${botSerialLabel(bot.id, bot.serial)} ${params.symbol} ${params.side}: rate limit, order diantrekan dan dicoba lagi dalam ${Math.ceil(delayMs / 1000)} detik.`
+          );
+          if (attempt < 5) {
+            setTimeout(() => {
+              void submitBrokerOrder(bot, targetAccount, { ...params, attempt: attempt + 1 });
+            }, delayMs);
+          }
+          return;
+        }
         if (!res.ok || !data?.executed) {
           // Penolakan eksekutor (tab lama/bukan pemegang lease) tidak
           // dicoba ulang tiap menit: jeda 10 menit supaya log audit
@@ -2843,7 +2904,7 @@ export default function App() {
         const errMsg = err instanceof Error ? err.message : 'Network error';
         showToast(errMsg);
       } finally {
-        inFlightBrokerOrderRef.current[bot.id] = false;
+        inFlightBrokerOrderRef.current[flightKey] = false;
         inFlightOrderCountRef.current[bot.id] = Math.max(
           0,
           (inFlightOrderCountRef.current[bot.id] || 1) - 1
@@ -2878,7 +2939,6 @@ export default function App() {
           isAccountUnlockedForReal(targetAccount) &&
           snapshotReadyAccountsRef.current.has(targetAccount?.id || '');
         if (!canRunBroker || !targetAccount) continue;
-        if (inFlightBrokerOrderRef.current[bot.id]) continue;
       }
 
       const botCfg = bot.config;
@@ -3122,6 +3182,86 @@ export default function App() {
         targetBal
       );
       if (botProtection.isLocked) continue;
+
+      // GRID broker: pasang pending limit/stop SUNGGUHAN di MT5 untuk
+      // tiap level anchor terkunci yang belum terpasang. Dulu level
+      // hanya proyeksi client dan order market menunggu skor sinyal /
+      // sentuhan yang terhalang gerbang diam (lease, candle, cooldown,
+      // rate limit) — harga melewati level pun tidak ada order masuk
+      // (bukti 21 Des 14.53-14.55, grid pendek 125-150 poin). Pending
+      // broker diam pada harga masuknya sampai tersentuh/dibatalkan;
+      // level yang sudah terlewati harga masuk market sekali.
+      if (botCfg.botType === 'GRID' && botMode === 'exness_bridge' && targetAccount) {
+        const cycle = cycleAnchorByBotRef.current[bot.id];
+        if (cycle?.anchor) {
+          const proj = computeProjectedGridLevels(
+            botCfg,
+            symMid,
+            [],
+            botPositions,
+            cycle.anchor,
+            cycle.step
+          );
+          const plan = planGridPendingPlacements({
+            levels: proj.levels,
+            existingPending: botPendingOrders.map((o) => ({
+              side: o.side,
+              openPrice: o.openPrice,
+            })),
+            openPositions: botPositions.map((pos) => ({
+              side: pos.side,
+              gridLevel: pos.gridLevel,
+            })),
+            maxOrders: maxGridOpenOrders(botCfg),
+            bid: symBid,
+            ask: symAsk,
+            priceTolerance: Math.max(botMeta.pointSize * 2, symMid * 0.0002),
+            direction: botCfg.direction,
+          });
+          for (const item of plan) {
+            const lvl = proj.levels.find(
+              (l) => l.level === item.level && l.side === item.side
+            );
+            const attemptKey = `${bot.id}|${cycle.anchor}|${item.side}|${item.level}|${item.price}`;
+            const lastAttempt = pendingPlacementAttemptRef.current[attemptKey] || 0;
+            if (now - lastAttempt < 30_000) continue;
+            pendingPlacementAttemptRef.current[attemptKey] = now;
+            if (item.kind === 'market') {
+              const entry = item.side === 'BUY' ? symAsk : symBid;
+              const stops = computeOrderStops(botCfg, item.side, entry, item.lot);
+              void submitBrokerOrder(bot, targetAccount, {
+                symbol: botCfg.symbol,
+                side: item.side,
+                lot: item.lot,
+                price: entry,
+                takeProfit: stops.takeProfit,
+                stopLoss: stops.stopLoss,
+                gridLevel: item.level,
+                riskState: botProtection,
+                logMessage: `${botSerialLabel(bot.id, bot.serial)} ${botCfg.symbol} ${item.side} level ${item.level}: harga melewati level terkunci ${item.price}, masuk market.`,
+              });
+            } else {
+              void submitBrokerOrder(bot, targetAccount, {
+                symbol: botCfg.symbol,
+                side: item.side,
+                lot: item.lot,
+                price: item.price,
+                takeProfit: lvl?.takeProfitPrice || 0,
+                stopLoss: lvl?.stopLossPrice || 0,
+                gridLevel: item.level,
+                riskState: botProtection,
+                orderKind: item.kind,
+                limitPrice: item.price,
+                logMessage: `${botSerialLabel(bot.id, bot.serial)} ${botCfg.symbol} pending ${item.side} ${item.kind.toUpperCase()} level ${item.level} dipasang di ${item.price} (anchor terkunci ${cycle.anchor}).`,
+              });
+            }
+          }
+          // Pending broker yang menangani sentuhan level; jalur market
+          // berbasis sinyal di bawah tidak jalan untuk GRID broker
+          // supaya tidak dobel dengan pending yang terpasang.
+          continue;
+        }
+      }
 
       const botTf = resolveBotTimeframe(botCfg);
       const generalBotCandles =
@@ -6001,6 +6141,17 @@ export default function App() {
 
               {/* Right 4/3 Columns: Multi-Bot Add / Active Bot Summary / Rincian Bot Panel */}
               <div data-tour="bot-panel" className="order-1 xl:order-2 xl:col-span-4 2xl:col-span-3">
+                {activeMode === 'exness_bridge' && executorIsThisTab !== null && (
+                  <div className={`mb-3 rounded-lg border px-3 py-2.5 text-xs leading-relaxed ${executorIsThisTab ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200' : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'}`}>
+                    {executorIsThisTab
+                      ? language === 'id'
+                        ? `Tab ini eksekutor bot (sesi ${clientSessionIdRef.current.slice(0, 13)}): pending limit dipasang dari sini.`
+                        : `This tab is the bot executor (session ${clientSessionIdRef.current.slice(0, 13)}).`
+                      : language === 'id'
+                        ? 'Bot sedang dieksekusi tab/sesi lain; tab yang terlihat akan mengambil alih otomatis dalam ±10 detik.'
+                        : 'Bots are executed by another tab/session; the visible tab takes over automatically within ~10 seconds.'}
+                  </div>
+                )}
                 {(() => {
                   const modeRunning = runningBots.filter(
                     (b) => (b.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo') === activeMode
