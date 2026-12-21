@@ -75,6 +75,8 @@ import {
   DEFAULT_CUSTOM_RULE,
   getSymbolMeta,
   PLAN_QUOTAS,
+  brokerAccountKind,
+  checkAccountQuota,
   SYMBOL_CATALOG,
   type ActiveBot,
   type AIAnalysisResult,
@@ -3095,8 +3097,9 @@ export default function App() {
   ]);
 
   const activeQuota = PLAN_QUOTAS[planId];
-  // Built-in Demo account consumes 1 slot of trader account quota
-  const traderAccountsUsed = 1 + brokerAccounts.length;
+  // Batas akun per paket: Basic 2 (1 demo + 1 real), Advanced 3
+  // (1 demo + 2 real), Pro 4 (1 demo + 3 real). Trial dihitung demo.
+  const traderAccountsUsed = brokerAccounts.length;
   const activeBotsUsed = runningBots.length;
 
   const handleVerifyReferral = useCallback(
@@ -4503,10 +4506,17 @@ export default function App() {
       (a) => (cleanLogin && a.accountLogin === cleanLogin) || (profile.id && a.id === profile.id)
     );
     const isNewAccount = !existingMatch;
-    if (isNewAccount && traderAccountsUsed >= activeQuota.maxTraderAccounts) {
-      const msg = t(language, 'limitReachedAccounts');
-      setExnessError(msg);
-      showToast(msg);
+    // Reconnect akun yang sudah terdaftar di MetaApi bukan akun baru.
+    const quotaCheck = checkAccountQuota(
+      activeQuota,
+      brokerAccounts,
+      brokerAccountKind(profile),
+      !isNewAccount,
+      language
+    );
+    if (!quotaCheck.allowed) {
+      setExnessError(quotaCheck.message);
+      showToast(quotaCheck.message);
       return false;
     }
 

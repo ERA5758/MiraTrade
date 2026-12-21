@@ -347,6 +347,10 @@ export interface PlanQuota {
   regularPrice1MIdr: number;
   price12MIdr: number;
   maxTraderAccounts: number;
+  /** Akun demo (termasuk Trial Exness): maksimum 1 di semua paket. */
+  maxDemoAccounts: number;
+  /** Akun real: Basic 1, Advanced 2, Pro 3. */
+  maxRealAccounts: number;
   maxActiveBots: number;
   maxAiAgentUses: number;
   /** Konfirmasi entry bot CUSTOM: Basic 0, Advanced 2, Pro 4. */
@@ -388,6 +392,8 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
     regularPrice1MIdr: 309000,
     price12MIdr: 249000,
     maxTraderAccounts: 2,
+    maxDemoAccounts: 1,
+    maxRealAccounts: 1,
     maxActiveBots: 2,
     maxAiAgentUses: 2,
     maxEntryConfirmations: 0,
@@ -402,7 +408,9 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
     price1MIdr: 590000,
     regularPrice1MIdr: 590000,
     price12MIdr: 472000,
-    maxTraderAccounts: 5,
+    maxTraderAccounts: 3,
+    maxDemoAccounts: 1,
+    maxRealAccounts: 2,
     maxActiveBots: 5,
     maxAiAgentUses: 5,
     maxEntryConfirmations: 2,
@@ -416,7 +424,9 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
     price1MIdr: 1590000,
     regularPrice1MIdr: 1590000,
     price12MIdr: 1272000,
-    maxTraderAccounts: 10,
+    maxTraderAccounts: 4,
+    maxDemoAccounts: 1,
+    maxRealAccounts: 3,
     maxActiveBots: 25,
     maxAiAgentUses: 20,
     maxEntryConfirmations: 4,
@@ -425,6 +435,50 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
     canConnectAnyBroker: true,
   },
 };
+
+/** Jenis akun untuk batas paket: Trial Exness dihitung demo. */
+export type BrokerAccountKind = 'demo' | 'real';
+
+export function brokerAccountKind(acc: {
+  accountType?: string;
+  serverName?: string;
+}): BrokerAccountKind {
+  return acc.accountType === 'TRIAL' || /trial/i.test(acc.serverName || '')
+    ? 'demo'
+    : 'real';
+}
+
+export function planAccountLimitText(plan: PlanQuota, language: 'id' | 'en' = 'id'): string {
+  return language === 'id'
+    ? `${plan.name} ${plan.maxTraderAccounts} akun (${plan.maxDemoAccounts} demo + ${plan.maxRealAccounts} real)`
+    : `${plan.name} ${plan.maxTraderAccounts} accounts (${plan.maxDemoAccounts} demo + ${plan.maxRealAccounts} real)`;
+}
+
+/**
+ * Batas akun per paket (keputusan 21 Des 2026): Basic 2 akun
+ * (1 demo + 1 real), Advanced 3 akun (1 demo + 2 real),
+ * Pro 4 akun (1 demo + 3 real). Akun yang sudah terdaftar
+ * (reconnect) tidak terhitung akun baru. Akun lama yang melebihi
+ * batas tidak diputus; hanya penambahan yang ditahan.
+ */
+export function checkAccountQuota(
+  plan: PlanQuota,
+  existing: Array<{ accountType?: string; serverName?: string }>,
+  candidateKind: BrokerAccountKind,
+  isExistingAccount: boolean,
+  language: 'id' | 'en' = 'id'
+): { allowed: boolean; message: string } {
+  if (isExistingAccount) return { allowed: true, message: '' };
+  const used = existing.filter((a) => brokerAccountKind(a) === candidateKind).length;
+  const limit = candidateKind === 'demo' ? plan.maxDemoAccounts : plan.maxRealAccounts;
+  if (used < limit) return { allowed: true, message: '' };
+  const kindLabel = candidateKind === 'demo' ? 'demo' : 'real';
+  const message =
+    language === 'id'
+      ? `Batas akun ${kindLabel} paket ${plan.name} tercapai (${used}/${limit}). Paket ${plan.name} mencakup ${plan.maxTraderAccounts} akun (${plan.maxDemoAccounts} demo + ${plan.maxRealAccounts} real). Akun yang sudah terhubung tetap berjalan; naik paket bila ingin menambah akun ${kindLabel}.`
+      : `${plan.name} ${kindLabel} account limit reached (${used}/${limit}). ${plan.name} includes ${plan.maxTraderAccounts} accounts (${plan.maxDemoAccounts} demo + ${plan.maxRealAccounts} real). Connected accounts keep running; upgrade if you want another ${kindLabel} account.`;
+  return { allowed: false, message };
+}
 
 /** Strategi bot CUSTOM tersimpan di perpustakaan pengguna (Advanced/Pro). */
 export interface SavedCustomStrategy {

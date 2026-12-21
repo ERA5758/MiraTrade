@@ -43,7 +43,7 @@ import type {
   ServerReferralCheckResponse,
   SymbolCode,
 } from '../types/trading';
-import { EXNESS_PARTNER_REGISTER_URL, getSymbolMeta, PLAN_QUOTAS } from '../types/trading';
+import { brokerAccountKind, checkAccountQuota, EXNESS_PARTNER_REGISTER_URL, getSymbolMeta, planAccountLimitText, PLAN_QUOTAS } from '../types/trading';
 import { t } from '../i18n/translations';
 import { evaluatePlanValidity } from '../utils/planValidity';
 
@@ -254,18 +254,29 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     subscriptionExpiresAtMs: subscriptionExpiresAtMs ?? null,
     language,
   });
-  const canAddMoreAccounts = traderAccountsUsed < quota.maxTraderAccounts;
-  const accountQuotaFull =
-    isAddingNewAccount
-      ? traderAccountsUsed >= quota.maxTraderAccounts
-      : traderAccountsUsed > quota.maxTraderAccounts &&
-        !brokerAccounts.some(
-          (a) => a.accountLogin && a.accountLogin === accountLogin.trim().replace(/^#/, '')
-        );
+  const demoAccountsUsed = brokerAccounts.filter((a) => brokerAccountKind(a) === 'demo').length;
+  const realAccountsUsed = brokerAccounts.filter((a) => brokerAccountKind(a) === 'real').length;
+  const canAddMoreAccounts =
+    demoAccountsUsed < quota.maxDemoAccounts || realAccountsUsed < quota.maxRealAccounts;
+  const candidateKind = brokerAccountKind({ accountType, serverName });
+  const accountQuotaCheck = checkAccountQuota(
+    quota,
+    brokerAccounts,
+    candidateKind,
+    brokerAccounts.some(
+      (a) => a.accountLogin && a.accountLogin === accountLogin.trim().replace(/^#/, '')
+    ),
+    language
+  );
+  const accountQuotaFull = isAddingNewAccount && !accountQuotaCheck.allowed;
 
   const startAddingNewAccountFlow = () => {
     if (!canAddMoreAccounts) {
-      setRegWarning(t(language, 'limitReachedAccounts'));
+      setRegWarning(
+        language === 'id'
+          ? `Batas akun ${planAccountLimitText(quota, language)} tercapai. Akun yang sudah terhubung tetap berjalan; naik paket bila ingin menambah akun.`
+          : `${planAccountLimitText(quota, language)} limit reached. Connected accounts keep running; upgrade if you want another account.`
+      );
       onOpenPlans();
       return;
     }
@@ -427,8 +438,15 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     const alreadyExists = brokerAccounts.some(
       (a) => a.accountLogin === cleanLogin || a.id === targetId
     );
-    if (traderAccountsUsed >= quota.maxTraderAccounts && !alreadyExists) {
-      setRegWarning(t(language, 'limitReachedAccounts'));
+    const submitQuotaCheck = checkAccountQuota(
+      quota,
+      brokerAccounts,
+      brokerAccountKind({ accountType, serverName }),
+      alreadyExists,
+      language
+    );
+    if (!submitQuotaCheck.allowed) {
+      setRegWarning(submitQuotaCheck.message);
       return;
     }
     if (!/^[1-9][0-9]*$/.test(cleanLogin)) {
@@ -614,7 +632,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             </div>
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-mono-num text-slate-600 dark:text-slate-300 font-semibold">
-                {t(language, 'traderAccountsLabel')}: {traderAccountsUsed}/{quota.maxTraderAccounts}
+                {t(language, 'traderAccountsLabel')}: {traderAccountsUsed}/{quota.maxTraderAccounts} · {planAccountLimitText(quota, language)} · demo {demoAccountsUsed}/{quota.maxDemoAccounts} · real {realAccountsUsed}/{quota.maxRealAccounts}
               </span>
               {canAddMoreAccounts && (
                 <button
@@ -1755,7 +1773,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
 
           {accountQuotaFull && (
             <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-3">
-              <span>{t(language, 'limitReachedAccounts')}</span>
+              <span>{accountQuotaCheck.message || t(language, 'limitReachedAccounts')}</span>
               <button
                 type="button"
                 onClick={onOpenPlans}

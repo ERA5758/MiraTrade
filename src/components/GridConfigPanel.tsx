@@ -1981,7 +1981,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   brokerPriceStale,
 }) => {
   const quota = PLAN_QUOTAS[planId];
-  const canAddMoreAccounts = 1 + brokerAccounts.length < quota.maxTraderAccounts;
+  const canAddMoreAccounts = brokerAccounts.length < quota.maxTraderAccounts;
   const [showBeginnerSummary, setShowBeginnerSummary] = React.useState(false);
   const beginnerCardRef = React.useRef<HTMLDivElement | null>(null);
   // Batal ringkasan: jaga posisi kartu di layar agar halaman tidak melompat

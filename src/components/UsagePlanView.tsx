@@ -14,6 +14,7 @@ import {
 import {
   EXNESS_PARTNER_REGISTER_URL,
   PLAN_QUOTAS,
+  planAccountLimitText,
   type BillingCycle,
   type Language,
   type PlanId,
@@ -105,7 +106,7 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
 
   const meters = [
     {
-      label: t(language, 'traderAccountsLabel'),
+      label: `${t(language, 'traderAccountsLabel')} (${planAccountLimitText(activeQuota, language)})`,
       used: traderAccountsUsed,
       max: activeQuota.maxTraderAccounts,
       unit: '',
@@ -446,7 +447,7 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                       {plan.maxTraderAccounts}
                     </span>
                     <span className="text-slate-700 dark:text-slate-200">
-                      {t(language, 'traderAccountsLabel')}
+                      {t(language, 'traderAccountsLabel')} — {plan.maxDemoAccounts} demo + {plan.maxRealAccounts} real
                     </span>
                   </li>
                   <li className="flex items-center gap-3">
