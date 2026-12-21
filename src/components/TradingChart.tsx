@@ -51,6 +51,9 @@ interface TradingChartProps {
   onOpenSymbolPicker?: () => void;
   dataSource?: string;
   onReloadChart?: () => void;
+  feedStale?: boolean;
+  feedUpdatedAt?: number;
+  chartModeKey?: string;
 }
 
 export const TradingChart: React.FC<TradingChartProps> = ({
@@ -68,6 +71,9 @@ export const TradingChart: React.FC<TradingChartProps> = ({
   onOpenSymbolPicker,
   dataSource,
   onReloadChart,
+  feedStale,
+  feedUpdatedAt,
+  chartModeKey,
 }) => {
   // Default to Lightweight Charts — single source of truth 100% synced with the bot engine
   const [chartMode, setChartMode] = useState<'lightweight' | 'tradingview'>('lightweight');
@@ -286,6 +292,9 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           overlays={overlays}
           dataSource={dataSource}
           onReloadChart={onReloadChart}
+          feedStale={feedStale}
+          feedUpdatedAt={feedUpdatedAt}
+          chartModeKey={chartModeKey}
         />
       ) : (
         <TradingViewWidget

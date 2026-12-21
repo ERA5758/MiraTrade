@@ -52,6 +52,9 @@ interface LightweightGridChartProps {
   overlays: LightweightOverlayState;
   dataSource?: string;
   onReloadChart?: () => void;
+  feedStale?: boolean;
+  feedUpdatedAt?: number;
+  chartModeKey?: string;
 }
 
 function sanitizeCandles(candles: Candle[]): Candle[] {
@@ -144,6 +147,9 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
   overlays,
   dataSource,
   onReloadChart,
+  feedStale,
+  feedUpdatedAt,
+  chartModeKey,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -425,7 +431,7 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
       return;
     }
 
-    const fitKey = `${symbol}|${timeframe}`;
+    const fitKey = `${symbol}|${timeframe}|${chartModeKey || ''}`;
     candleSeries.setData(
       cleanCandles.map((c) => ({
         time: c.time as UTCTimestamp,
@@ -460,15 +466,20 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
       bbLowerSeries.setData([]);
     }
 
-    if (lastFitKeyRef.current !== fitKey) {
-      lastFitKeyRef.current = fitKey;
+    const lastClose = cleanCandles[cleanCandles.length - 1]?.close || 0;
+    const prevFitLevel = Number(lastFitKeyRef.current.split('|').pop()) || 0;
+    const levelJumped =
+      prevFitLevel > 0 && lastClose > 0 && Math.abs(lastClose - prevFitLevel) / prevFitLevel > 0.02;
+    if (!lastFitKeyRef.current.startsWith(fitKey) || levelJumped) {
+      lastFitKeyRef.current = `${fitKey}|${lastClose}`;
       const visibleBars = Math.min(cleanCandles.length, 95);
+      chart.priceScale('right').applyOptions({ autoScale: true });
       chart.timeScale().setVisibleLogicalRange({
         from: Math.max(0, cleanCandles.length - visibleBars),
         to: cleanCandles.length + 6,
       });
     }
-  }, [cleanCandles, symbol, timeframe, overlays]);
+  }, [cleanCandles, symbol, timeframe, overlays, chartModeKey]);
 
   // Draw Grid levels, Anchor & Open Positions (Entry/TP/SL) directly onto the chart
   useEffect(() => {
@@ -636,6 +647,18 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
             {t(language, 'marketClosedShort')}
           </span>
         )}
+        {feedStale && (
+          <button
+            type="button"
+            onClick={() => onReloadChart?.()}
+            className="pointer-events-auto px-2 py-0.5 text-[10px] font-mono-num font-semibold rounded bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-400"
+          >
+            {language === 'id' ? 'Basi — sambung ulang feed' : 'Stale — reconnect feed'}
+            {feedUpdatedAt
+              ? ` · ${new Date(feedUpdatedAt).toLocaleTimeString(language === 'id' ? 'id-ID' : 'en-US')}`
+              : ''}
+          </button>
+        )}
         <span
           className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono-num rounded border ${
             dataSource === 'binance_live' || dataSource === 'yahoo_live'
@@ -652,7 +675,14 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
                   : 'bg-amber-500'
             }`}
           />
-          {sourceBadge}
+          {feedStale
+            ? language === 'id'
+              ? 'Basi/Terputus'
+              : 'Stale/Disconnected'
+            : sourceBadge}
+          {feedUpdatedAt
+            ? ` · ${new Date(feedUpdatedAt).toLocaleTimeString(language === 'id' ? 'id-ID' : 'en-US')}`
+            : ''}
         </span>
       </div>
 

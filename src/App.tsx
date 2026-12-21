@@ -258,6 +258,7 @@ export default function App() {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [candlesSymbol, setCandlesSymbol] = useState<string>(DEFAULT_BOT_CONFIG.symbol);
   const [candlesSource, setCandlesSource] = useState<string>('');
+  const [candlesFetchedAt, setCandlesFetchedAt] = useState<number>(0);
   const [chartReloadNonce, setChartReloadNonce] = useState(0);
   // Harga broker MT5 per akun|simbol|timeframe (mode Real). Chart, anchor,
   // sinyal, dan order akun terhubung memakai harga ini, bukan feed umum.
@@ -1578,6 +1579,7 @@ export default function App() {
             setCandles(data.candles);
             setCandlesSymbol(config.symbol);
             setCandlesSource(data.source || '');
+            setCandlesFetchedAt(Date.now());
             return;
           }
         } catch (err) {
@@ -1589,8 +1591,13 @@ export default function App() {
       }
     };
     void loadCandles();
+    // Candle Demo disegarkan berkala, bukan hanya sekali saat ganti
+    // pair/TF: tanpa ini chart berhenti pada candle historis sementara
+    // panel Bid/Ask terus bergerak (bukti 21 Des 13.55, selisih ~$72).
+    const refreshId = setInterval(() => void loadCandles(), 20_000);
     return () => {
       cancelled = true;
+      clearInterval(refreshId);
     };
   }, [config.symbol, timeframe, chartReloadNonce]);
 
@@ -1768,7 +1775,27 @@ export default function App() {
   // tidak tersedia, bentuk candle umum digeser ke level harga broker
   // (offset) supaya levelnya sama dengan MT5, bukan harga feed umum.
   const displayedCandles = useMemo<Candle[]>(() => {
-    if (!isRealModeEarly) return candles;
+    if (!isRealModeEarly) {
+      // Panel dan chart Demo harus satu level harga: bila candle feed
+      // umum dan quote panel berasal dari sumber berbeda (mis. candle
+      // Yahoo futures vs quote simulasi), geser candle ke level quote
+      // panel supaya candle terakhir sinkron dengan Bid/Ask tampil.
+      const q = quotes[config.symbol];
+      if (q && candles.length > 0) {
+        const lastClose = candles[candles.length - 1].close;
+        if (lastClose > 0 && Math.abs(q.mid - lastClose) / lastClose > 0.0025) {
+          const offset = q.mid - lastClose;
+          return candles.map((c) => ({
+            ...c,
+            open: c.open + offset,
+            high: c.high + offset,
+            low: c.low + offset,
+            close: c.close + offset,
+          }));
+        }
+      }
+      return candles;
+    }
     if (brokerChartEntry && brokerChartEntry.candles.length >= 30) {
       const brokerCandles = brokerChartEntry.candles;
       if (brokerChartQuote) {
@@ -1803,7 +1830,7 @@ export default function App() {
     }
     return candles;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRealModeEarly, brokerChartEntry, brokerChartQuote?.mid, candles]);
+  }, [isRealModeEarly, brokerChartEntry, brokerChartQuote?.mid, candles, quotes, config.symbol]);
   const meta = getSymbolMeta(config.symbol, activeQuote?.mid);
   const currentMid =
     activeQuote?.mid ??
@@ -1818,6 +1845,17 @@ export default function App() {
     activeQuote && activeQuote.ask > activeQuote.bid
       ? Math.round((activeQuote.ask - activeQuote.bid) / meta.pointSize)
       : activeQuote?.spreadPoints ?? meta.typicalSpreadPoints;
+
+  const feedQuoteAt = activeQuote?.timestamp ?? 0;
+  const lastCandleAt = displayedCandles[displayedCandles.length - 1]?.time
+    ? displayedCandles[displayedCandles.length - 1].time * 1000
+    : 0;
+  const feedStale =
+    !isRealModeEarly &&
+    (!feedQuoteAt ||
+      Date.now() - feedQuoteAt > 30_000 ||
+      (lastCandleAt > 0 && Date.now() - lastCandleAt > (TF_SECONDS[timeframe] || 900) * 2000 + 60_000) ||
+      (candlesFetchedAt > 0 && Date.now() - candlesFetchedAt > 90_000));
 
   useEffect(() => {
     // Mode Real tidak menggabungkan harga broker ke candle feed umum;
@@ -1838,6 +1876,12 @@ export default function App() {
       const stepSec = TF_SECONDS[timeframe] || 900;
       const quoteBucket = Math.floor(Math.floor(activeQuote.timestamp / 1000) / stepSec) * stepSec;
 
+      if (quoteBucket < last.time) {
+        // Quote lebih tua dari candle terakhir (candle historis basi/
+        // masa depan): jangan mutasi candle terakhir jadi wick raksasa;
+        // penyegaran candle berkala yang memperbaikinya.
+        return prev;
+      }
       if (quoteBucket > last.time) {
         const newBar: Candle = {
           time: quoteBucket,
@@ -2429,7 +2473,8 @@ export default function App() {
         entry.botIds.push(bot.id);
         scopes.set(key, entry);
       }
-      const blocked = new Set<string>();
+      const blocked = new Set<string>(executorBlockedScopesRef.current);
+      let claimAnswered = false;
       for (const [key, scope] of scopes) {
         try {
           const res = await fetch('/api/bots/executor-lease', {
@@ -2451,7 +2496,9 @@ export default function App() {
             heldByOther?: boolean;
             tombstonedBotIds?: string[];
           }>(res);
+          if (data) claimAnswered = true;
           if (data?.heldByOther) blocked.add(key);
+          else if (data?.ok) blocked.delete(key);
           if (Array.isArray(data?.tombstonedBotIds) && data.tombstonedBotIds.length > 0) {
             for (const id of data.tombstonedBotIds) botTombstonesRef.current.add(id);
             persistBotTombstones();
@@ -2463,17 +2510,22 @@ export default function App() {
           // Server tidak terjangkau: order tetap dijaga server saat kirim.
         }
       }
-      if (!cancelled) {
+      if (!cancelled && claimAnswered) {
         executorTakeoverRef.current = false;
-      executorBlockedScopesRef.current = blocked;
+        executorBlockedScopesRef.current = blocked;
         setExecutorBlockedScopes(blocked);
       }
     };
     void claim();
-    const id = setInterval(() => void claim(), 10_000);
+    const id = setInterval(() => void claim(), 5_000);
+    const onFocus = () => void claim();
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
     return () => {
       cancelled = true;
       clearInterval(id);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, runningBots, brokerAccounts]);
@@ -5582,6 +5634,9 @@ export default function App() {
                   currentAsk={currentAsk}
                   onOpenSymbolPicker={() => setShowSymbolPicker(true)}
                   onReloadChart={() => setChartReloadNonce((n) => n + 1)}
+                  feedStale={isRealMode ? brokerPriceStale : feedStale}
+                  feedUpdatedAt={feedQuoteAt || lastCandleAt}
+                  chartModeKey={activeMode}
                   dataSource={
                     isRealMode
                       ? brokerPriceStale
