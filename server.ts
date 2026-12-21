@@ -2979,6 +2979,44 @@ async function metaApiFetchJson(
   }
 }
 
+type MetaApiFetchResult = Awaited<ReturnType<typeof metaApiFetchJson>>;
+
+// Read-only MetaApi calls (account list, profile list, account detail) are
+// safe to repeat, and MetaApi's provisioning API can be slow to answer them
+// (the account-list check alone timed out at 30s in production, aborting the
+// connect before registration even started). Retry network/timeout/5xx with
+// a short backoff; HTTP answers like 401 are returned immediately so real
+// errors (bad token) are never masked. Writes never go through here.
+async function metaApiReadJson(
+  url: string,
+  masterToken: string,
+  options: {
+    timeoutMs?: number;
+    attempts?: number;
+    onRetry?: () => void;
+  } = {}
+): Promise<MetaApiFetchResult> {
+  const timeoutMs = options.timeoutMs ?? 45000;
+  const attempts = Math.max(1, options.attempts ?? 3);
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const res = await metaApiFetchJson(url, masterToken, {}, timeoutMs);
+      if (res.status < 500 || attempt === attempts) return res;
+      lastError = new MetaApiNetworkError(
+        `Server MetaApi sedang bermasalah (HTTP ${res.status}). Coba lagi sebentar lagi.`,
+        `HTTP_${res.status}`
+      );
+    } catch (err) {
+      lastError = err;
+      if (attempt === attempts) throw err;
+    }
+    options.onRetry?.();
+    await new Promise((r) => setTimeout(r, 2000 * attempt));
+  }
+  throw lastError;
+}
+
 function metaApiErrorCode(data: unknown): string {
   const details = (data as { details?: unknown } | null)?.details;
   if (typeof details === 'string') return details.trim().toUpperCase();
@@ -3050,7 +3088,10 @@ function describeMetaApiHttpError(
 // Returns '' when no profile is available; the caller then reports the exact
 // one-time admin step instead of blaming the user's credentials.
 let cachedExnessProfileId = '';
-async function ensureExnessProvisioningProfile(masterToken: string): Promise<string> {
+async function ensureExnessProvisioningProfile(
+  masterToken: string,
+  onRetry?: () => void
+): Promise<string> {
   const envProfileId = process.env.METAAPI_PROVISIONING_PROFILE_ID?.trim();
   if (envProfileId) return envProfileId;
   if (cachedExnessProfileId) return cachedExnessProfileId;
@@ -3063,11 +3104,10 @@ async function ensureExnessProvisioningProfile(masterToken: string): Promise<str
     status?: string;
   };
   const listProfiles = async (): Promise<MetaApiProfile[]> => {
-    const res = await metaApiFetchJson(
+    const res = await metaApiReadJson(
       `${METAAPI_PROVISIONING_BASE}/users/current/provisioning-profiles`,
       masterToken,
-      {},
-      30000
+      { timeoutMs: 45000, attempts: 2, onRetry }
     ).catch(() => null);
     return res && res.ok && Array.isArray(res.data) ? (res.data as MetaApiProfile[]) : [];
   };
@@ -3143,9 +3183,10 @@ app.get('/api/exness/metaapi-status', async (req, res) => {
     return res.json({ configured: false, tokenAccepted: false, accounts: 0, deployed: 0, connected: 0 });
   }
   try {
-    const listRes = await metaApiFetchJson(
+    const listRes = await metaApiReadJson(
       `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-      masterToken
+      masterToken,
+      { timeoutMs: 20000, attempts: 2 }
     );
     if (!listRes.ok || !Array.isArray(listRes.data)) {
       return res.json({
@@ -3284,14 +3325,20 @@ app.post('/api/exness/connect', async (req, res) => {
 
     try {
       sendStage('contacting');
-      const listRes = await metaApiFetchJson(
+      // The account-list check is only an optimization (adopt an existing
+      // account instead of re-registering). MetaApi can take >30s to answer
+      // it, so give it 45s and one retry, and if it still fails on the
+      // network/5xx side, do NOT abort the connect: fall through to
+      // registration with a transaction-id and let the anti-duplicate
+      // re-check after create adopt any account that already exists.
+      // A real HTTP answer (401 bad token etc.) still stops here.
+      const listRes = await metaApiReadJson(
         `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
         masterToken,
-        {},
-        30000
-      );
+        { timeoutMs: 45000, attempts: 2, onRetry: () => sendStage('retrying') }
+      ).catch(() => null);
 
-      if (!listRes.ok || !Array.isArray(listRes.data)) {
+      if (listRes && !listRes.ok && listRes.status < 500) {
         return respond(listRes.status === 401 || listRes.status === 403 ? 503 : 502, {
           connected: false,
           error: describeMetaApiHttpError(
@@ -3301,6 +3348,8 @@ app.post('/api/exness/connect', async (req, res) => {
           ),
         });
       }
+      const accountListChecked = Boolean(listRes && listRes.ok && Array.isArray(listRes.data));
+      if (!accountListChecked) sendStage('retrying');
 
       type MetaApiAcc = {
         _id?: string;
@@ -3312,7 +3361,7 @@ app.post('/api/exness/connect', async (req, res) => {
         region?: string;
       };
 
-      const existing = (listRes.data as MetaApiAcc[]).find(
+      const existing = (accountListChecked ? (listRes!.data as MetaApiAcc[]) : []).find(
         (a) =>
           String(a.login || '').trim() === cleanAccountId &&
           String(a.server || '').trim().toLowerCase() === cleanServer.toLowerCase()
@@ -3367,11 +3416,10 @@ app.post('/api/exness/connect', async (req, res) => {
             // timeout. Re-list and adopt that account instead of failing or
             // creating a duplicate on the next attempt.
             if (createErr instanceof MetaApiNetworkError && createErr.code === 'TIMEOUT') {
-              const relist = await metaApiFetchJson(
+              const relist = await metaApiReadJson(
                 `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
                 masterToken,
-                {},
-                30000
+                { timeoutMs: 45000, attempts: 2, onRetry: () => sendStage('retrying') }
               ).catch(() => null);
               const adopted =
                 relist && relist.ok && Array.isArray(relist.data)
@@ -3394,6 +3442,8 @@ app.post('/api/exness/connect', async (req, res) => {
           // transaction-id until the create settles (per MetaApi docs).
           for (let poll = 0; res && res.status === 202 && poll < 40; poll++) {
             await new Promise((r) => setTimeout(r, 3000));
+            // Same transaction-id makes this poll idempotent, so a network
+            // hiccup mid-poll just retries instead of failing the connect.
             res = await metaApiFetchJson(
               `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
               masterToken,
@@ -3402,8 +3452,11 @@ app.post('/api/exness/connect', async (req, res) => {
                 headers: { 'transaction-id': txId },
                 body: createBody,
               },
-              30000
-            );
+              45000
+            ).catch(() => {
+              sendStage('retrying');
+              return res;
+            });
           }
           return res;
         };
@@ -3416,10 +3469,36 @@ app.post('/api/exness/connect', async (req, res) => {
           !createRes.ok &&
           isMetaApiServerProfileError(createRes.status, createRes.data)
         ) {
-          const profileId = await ensureExnessProvisioningProfile(masterToken);
+          const profileId = await ensureExnessProvisioningProfile(masterToken, () =>
+            sendStage('retrying')
+          );
           if (profileId) {
             sendStage('registering');
             createRes = await attemptCreate(profileId);
+          }
+        }
+
+        if (!metaApiAccountId && createRes && !createRes.ok && !accountListChecked) {
+          // We registered blind because the account list never answered; if
+          // this login+server was already provisioned, adopt it now instead
+          // of reporting the create error.
+          const relist = await metaApiReadJson(
+            `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
+            masterToken,
+            { timeoutMs: 45000, attempts: 2, onRetry: () => sendStage('retrying') }
+          ).catch(() => null);
+          const adopted =
+            relist && relist.ok && Array.isArray(relist.data)
+              ? (relist.data as MetaApiAcc[]).find(
+                  (a) =>
+                    String(a.login || '').trim() === cleanAccountId &&
+                    String(a.server || '').trim().toLowerCase() === cleanServer.toLowerCase()
+                )
+              : undefined;
+          if (adopted) {
+            metaApiAccountId = String(adopted._id || adopted.id || '');
+            region = adopted.region || region;
+            accState = adopted.state || 'DEPLOYING';
           }
         }
 
@@ -3456,8 +3535,11 @@ app.post('/api/exness/connect', async (req, res) => {
           masterToken,
           { method: 'POST' },
           60000
-        );
-        if (!deployRes.ok && deployRes.status !== 409) {
+        ).catch(() => null);
+        // A network failure here does not prove deploy failed; the waiting
+        // loop below reads the real state and decides.
+        if (!deployRes) sendStage('retrying');
+        if (deployRes && !deployRes.ok && deployRes.status !== 409) {
           return respond(502, {
             connected: false,
             error: describeMetaApiHttpError(
@@ -3482,9 +3564,11 @@ app.post('/api/exness/connect', async (req, res) => {
           15000
         ).catch(() => null);
         if (!detailRes) {
+          sendStage('retrying');
           await new Promise((r) => setTimeout(r, 2000));
           continue;
         }
+        sendStage('waiting');
         if (detailRes.ok && detailRes.data && !Array.isArray(detailRes.data)) {
           const d = detailRes.data as MetaApiAcc;
           if (d.region) region = d.region;
@@ -3502,7 +3586,10 @@ app.post('/api/exness/connect', async (req, res) => {
         masterToken,
         { method: 'GET' },
         20000
-      );
+      ).catch(() => {
+        sendStage('retrying');
+        return { ok: false, status: 0, text: '', data: null } as MetaApiFetchResult;
+      });
       // Terminal may report CONNECTED slightly before account information
       // is readable; retry briefly while it synchronizes.
       for (
@@ -3519,7 +3606,10 @@ app.post('/api/exness/connect', async (req, res) => {
           masterToken,
           { method: 'GET' },
           10000
-        );
+        ).catch(() => {
+          sendStage('retrying');
+          return { ok: false, status: 0, text: '', data: null } as MetaApiFetchResult;
+        });
       }
 
       if (!infoRes.ok || !infoRes.data || Array.isArray(infoRes.data)) {

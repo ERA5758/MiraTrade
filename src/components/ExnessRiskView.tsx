@@ -2083,7 +2083,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                             ? 'connectStageWaiting'
                             : exnessConnectStage === 'balance'
                               ? 'connectStageBalance'
-                              : 'connectStageContacting'
+                              : exnessConnectStage === 'retrying'
+                                ? 'connectStageRetrying'
+                                : 'connectStageContacting'
                     )}{' '}
                     ({connectElapsedSec}s)
                   </span>
