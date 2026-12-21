@@ -44,9 +44,12 @@ menunggu). Gateway resmi tetap tujuan jangka panjang.
 
 ## Perilaku invoice
 
-- Harga: Basic gratis bulan pertama (coret Rp309.000), Advanced
-  Rp590.000/bln, Pro Rp1.590.000/bln; siklus 12 bulan sesuai harga
-  tahunan di aplikasi.
+- Harga: Basic promo pengguna baru Rp1.000 bulan pertama (coret
+  Rp309.000), Advanced Rp590.000/bln, Pro Rp1.590.000/bln; siklus
+  12 bulan sesuai harga tahunan di aplikasi. Promo Basic hanya sekali:
+  pengguna yang sudah pernah memakai promo atau pernah aktivasi
+  langganan membayar Basic harga reguler Rp309.000/bln. Server yang
+  menentukan kelayakan promo saat checkout.
 - Nominal invoice = harga + kode unik Rp1–999. Pembayaran nominal lain
   tidak terdeteksi otomatis.
 - Invoice berlaku 30 menit. Pembayaran yang terjadi dalam jendela itu

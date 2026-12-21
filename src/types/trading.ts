@@ -347,7 +347,8 @@ export interface PlanQuota {
   id: PlanId;
   name: string;
   popular?: boolean;
-  promoFreeFirstMonth?: boolean;
+  /** Promo pengguna baru: bulan pertama Rp1.000 (coret Rp309.000). */
+  promoFirstMonthIdr?: number;
   price1MIdr: number;
   regularPrice1MIdr: number;
   price12MIdr: number;
@@ -382,6 +383,8 @@ export interface SubscriptionInvoice {
   /** QRIS GoPay Merchant: harga sebelum kode unik + nominal persis. */
   baseAmountIdr?: number;
   uniqueCode?: number;
+  /** Invoice Basic memakai promo pengguna baru Rp1.000. */
+  promoApplied?: boolean;
   expiresAtMs?: number;
   qrSvg?: string;
 }
@@ -397,8 +400,8 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
   BASIC: {
     id: 'BASIC',
     name: 'Basic',
-    promoFreeFirstMonth: true,
-    price1MIdr: 0,
+    promoFirstMonthIdr: 1000,
+    price1MIdr: 1000,
     regularPrice1MIdr: 309000,
     price12MIdr: 249000,
     maxTraderAccounts: 2,

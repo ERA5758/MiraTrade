@@ -54,6 +54,8 @@ export interface CloudUserProfile {
   aiUsageDate: string;
   subscriptionExpiresAtMs?: number;
   firstLiveConnectedAtMs?: number;
+  /** Promo Basic Rp1.000 pengguna baru sudah dipakai pada waktu ini. */
+  basicPromoUsedAtMs?: number;
 }
 
 function getTodayDateStr(): string {
@@ -90,6 +92,11 @@ export async function upsertUserProfile(profile: CloudUserProfile): Promise<void
       profile.firstLiveConnectedAtMs >= 0
         ? { firstLiveConnectedAtMs: Math.round(profile.firstLiveConnectedAtMs) }
         : {}),
+      ...(typeof profile.basicPromoUsedAtMs === 'number' &&
+      Number.isFinite(profile.basicPromoUsedAtMs) &&
+      profile.basicPromoUsedAtMs >= 0
+        ? { basicPromoUsedAtMs: Math.round(profile.basicPromoUsedAtMs) }
+        : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -122,6 +129,9 @@ export async function fetchUserProfile(uid: string): Promise<CloudUserProfile | 
         : {}),
       ...(typeof d.firstLiveConnectedAtMs === 'number' && Number.isFinite(d.firstLiveConnectedAtMs)
         ? { firstLiveConnectedAtMs: Number(d.firstLiveConnectedAtMs) }
+        : {}),
+      ...(typeof d.basicPromoUsedAtMs === 'number' && Number.isFinite(d.basicPromoUsedAtMs)
+        ? { basicPromoUsedAtMs: Number(d.basicPromoUsedAtMs) }
         : {}),
     };
   } catch (error) {

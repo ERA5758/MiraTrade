@@ -49,6 +49,8 @@ export interface QrisInvoiceRecord {
   expiresAtMs: number;
   paidAtMs?: number;
   activeUntilMs?: number;
+  /** Invoice Basic 1M memakai promo pengguna baru Rp1.000. */
+  promoApplied?: boolean;
   /** ID mutasi GoPay Merchant yang melunaskan invoice (anti klaim dobel). */
   mutationId?: string;
   paidVia?: 'GOPAY_MERCHANT_MUTATION' | 'GOBIZ_MUTATION' | 'ADMIN_MANUAL';
@@ -196,11 +198,13 @@ export function normalizeGopayMerchantMutation(raw: unknown): GopayMerchantMutat
   const r = raw as Record<string, unknown>;
   const status = String(r.transaction_status || r.status || '').trim().toUpperCase();
   if (status !== 'SETTLEMENT' && status !== 'CAPTURE') return null;
-  const gross = Number(r.gross_amount ?? r.amount ?? NaN);
+  // gross_amount selalu satuan minor (sen), termasuk nominal kecil promo
+  // Basic Rp1.000+kode unik (mis. 100100 = Rp1.001). Field amount
+  // cadangan sudah dalam rupiah.
+  const hasGross = r.gross_amount !== undefined && r.gross_amount !== null;
+  const gross = Number(hasGross ? r.gross_amount : (r.amount ?? NaN));
   if (!Number.isFinite(gross) || gross <= 0) return null;
-  // Nilai >= 1.000.000 hampir pasti minor units untuk harga paket kita;
-  // nilai kecil yang sudah rupiah diterima apa adanya.
-  const amountIdr = gross >= 1_000_000 ? Math.round(gross / 100) : Math.round(gross);
+  const amountIdr = hasGross ? Math.round(gross / 100) : Math.round(gross);
   const timeRaw = String(r.transaction_time || r.settlement_time || r.time || '');
   const timeMs = Date.parse(timeRaw);
   if (!Number.isFinite(timeMs)) return null;
@@ -301,6 +305,13 @@ export class QrisInvoiceStore {
       }
     }
     return used;
+  }
+
+  /** Pengguna sudah pernah melunasi invoice Basic (promo tidak berlaku lagi). */
+  hasPaidBasicInvoice(uid: string): boolean {
+    return [...this.invoices.values()].some(
+      (inv) => inv.uid === uid && inv.planId === 'BASIC' && inv.status === 'PAID'
+    );
   }
 
   pendingInvoices(nowMs = Date.now()): QrisInvoiceRecord[] {

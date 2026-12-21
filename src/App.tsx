@@ -361,6 +361,7 @@ export default function App() {
     const raw = Number(localStorage.getItem('miratrade_first_live_at') || 0);
     return Number.isFinite(raw) && raw > 0 ? raw : null;
   });
+  const [basicPromoUsedAtMs, setBasicPromoUsedAtMs] = useState<number | null>(null);
   const [subscriptionInvoices, setSubscriptionInvoices] = useState<SubscriptionInvoice[]>([]);
   const [activeInvoice, setActiveInvoice] = useState<SubscriptionInvoice | null>(null);
   const [checkoutLoadingPlan, setCheckoutLoadingPlan] = useState<PlanId | null>(null);
@@ -1205,6 +1206,9 @@ export default function App() {
               const derivedExpiry = computeSubscriptionExpiryMs(cloudFirstLive, profile.billingCycle);
               setSubscriptionExpiresAtMs(derivedExpiry);
               localStorage.setItem('miratrade_sub_expires', String(derivedExpiry));
+            }
+            if (typeof profile.basicPromoUsedAtMs === 'number' && profile.basicPromoUsedAtMs > 0) {
+              setBasicPromoUsedAtMs(profile.basicPromoUsedAtMs);
             }
             setAiAgentUsedCount(profile.aiAgentUsedCount);
             setAiUsageDate(profile.aiUsageDate);
@@ -3646,10 +3650,12 @@ export default function App() {
       demoBalance?: number;
       subscriptionExpiresAtMs?: number;
       firstLiveConnectedAtMs?: number;
+      basicPromoUsedAtMs?: number;
     }) => {
       if (!user) return;
       const nextExpiresAt = overrides?.subscriptionExpiresAtMs ?? subscriptionExpiresAtMs;
       const nextFirstLive = overrides?.firstLiveConnectedAtMs ?? firstLiveConnectedAtMs;
+      const nextBasicPromoUsed = overrides?.basicPromoUsedAtMs ?? basicPromoUsedAtMs;
       const nextMode = overrides?.activeMode ?? activeMode;
       void upsertUserProfile({
         uid: user.uid,
@@ -3668,12 +3674,16 @@ export default function App() {
         ...(typeof nextFirstLive === 'number' && nextFirstLive > 0
           ? { firstLiveConnectedAtMs: nextFirstLive }
           : {}),
+        ...(typeof nextBasicPromoUsed === 'number' && nextBasicPromoUsed > 0
+          ? { basicPromoUsedAtMs: nextBasicPromoUsed }
+          : {}),
       });
     },
     [
       activeMode,
       aiAgentUsedCount,
       aiUsageDate,
+      basicPromoUsedAtMs,
       billingCycle,
       demoBalance,
       firstLiveConnectedAtMs,
@@ -4596,6 +4606,7 @@ export default function App() {
           qrSvg?: string;
           paidAtMs?: number | null;
           activeUntilMs?: number | null;
+          promoApplied?: boolean;
           error?: string;
           message?: string;
         } | null;
@@ -4628,6 +4639,7 @@ export default function App() {
           qrSvg: data.qrSvg || activeInvoice?.qrSvg,
           ...(typeof data.paidAtMs === 'number' ? { paidAtMs: data.paidAtMs } : {}),
           ...(typeof data.activeUntilMs === 'number' ? { activeUntilMs: data.activeUntilMs } : {}),
+          ...(data.promoApplied ? { promoApplied: true } : {}),
         };
 
         setActiveInvoice((prev) =>
@@ -4649,6 +4661,9 @@ export default function App() {
           activeInvoice?.status === 'PAID';
         if (data.paid && data.planId && !alreadyApplied) {
           const nextPlan = data.planId;
+          const promoUsedAtMs =
+            data.promoApplied && nextPlan === 'BASIC' ? Date.now() : undefined;
+          if (promoUsedAtMs) setBasicPromoUsedAtMs(promoUsedAtMs);
           const nextCycle = data.billingCycle || billingCycle;
           const durationDays = getPlanDurationDays(nextCycle);
 
@@ -4676,6 +4691,7 @@ export default function App() {
               billingCycle: nextCycle,
               subscriptionExpiresAtMs: expiresAt,
               firstLiveConnectedAtMs,
+              ...(promoUsedAtMs ? { basicPromoUsedAtMs: promoUsedAtMs } : {}),
             });
             showToast(
               language === 'id'
@@ -4688,6 +4704,7 @@ export default function App() {
             syncUserProfile({
               planId: nextPlan,
               billingCycle: nextCycle,
+              ...(promoUsedAtMs ? { basicPromoUsedAtMs: promoUsedAtMs } : {}),
             });
             showToast(
               language === 'id'
@@ -4750,44 +4767,9 @@ export default function App() {
 
   const handleSelectPlan = async (nextPlan: PlanId) => {
     setPaymentError(null);
-    const isFreeBasic = nextPlan === 'BASIC' && billingCycle === '1M';
-
-    if (isFreeBasic) {
-      setPlanId(nextPlan);
-      setHasSelectedPlan(true);
-      localStorage.setItem('aurum_selected_plan', '1');
-
-      if (firstLiveConnectedAtMs !== null && firstLiveConnectedAtMs > 0) {
-        const nextExpiry =
-          subscriptionExpiresAtMs && subscriptionExpiresAtMs > 0
-            ? subscriptionExpiresAtMs
-            : computeSubscriptionExpiryMs(firstLiveConnectedAtMs, '1M');
-        setSubscriptionExpiresAtMs(nextExpiry);
-        localStorage.setItem('miratrade_sub_expires', String(nextExpiry));
-        syncUserProfile({
-          planId: nextPlan,
-          subscriptionExpiresAtMs: nextExpiry,
-          firstLiveConnectedAtMs,
-        });
-      } else {
-        syncUserProfile({ planId: nextPlan });
-      }
-
-      const nextQuota = PLAN_QUOTAS[nextPlan];
-      if (!nextQuota.canCreateGridBot) {
-        setActiveBots([]);
-      } else if (runningBots.length > nextQuota.maxActiveBots) {
-        setActiveBots((prev) => prev.slice(0, nextQuota.maxActiveBots));
-      }
-      showToast(
-        firstLiveConnectedAtMs
-          ? `${nextQuota.name} ${t(language, 'activePlanBtn')}`
-          : language === 'id'
-            ? `${nextQuota.name} aktif · Masa berlaku 30 hari dihitung saat tersambung ke akun live pertama kali`
-            : `${nextQuota.name} selected · 30-day validity starts on first live connection`
-      );
-      return;
-    }
+    // Basic bulan pertama promo pengguna baru Rp1.000 (reguler Rp309.000),
+    // tetap lewat checkout QRIS seperti paket lain. Server menentukan
+    // kelayakan promo; yang sudah pernah promo membayar harga reguler.
 
     if (!auth.currentUser) {
       showToast(
@@ -4825,6 +4807,7 @@ export default function App() {
         uniqueCode?: number;
         expiresAtMs?: number;
         qrSvg?: string;
+        promoApplied?: boolean;
         error?: string;
         message?: string;
       } | null;
@@ -4858,6 +4841,7 @@ export default function App() {
         uniqueCode: Number(data.uniqueCode ?? 0),
         expiresAtMs: Number(data.expiresAtMs ?? 0) || undefined,
         qrSvg: data.qrSvg,
+        ...(data.promoApplied ? { promoApplied: true } : {}),
       };
 
       setActiveInvoice(invoice);
@@ -6504,6 +6488,13 @@ export default function App() {
                 void handleVerifyInvoice(txId);
               }}
               onClearActiveInvoice={() => setActiveInvoice(null)}
+              basicPromoEligible={
+                !basicPromoUsedAtMs &&
+                !subscriptionExpiresAtMs &&
+                !subscriptionInvoices.some(
+                  (inv) => inv.planId === 'BASIC' && inv.status === 'PAID'
+                )
+              }
               onOpenLiveConnect={() => setActiveTab('exness')}
             />
           )}

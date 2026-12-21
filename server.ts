@@ -82,7 +82,9 @@ const fintarInvoices = new Map<string, FintarInvoiceRecord>();
 const fintarExternalIndex = new Map<string, string>();
 
 const PLAN_BILLING_PRICING: Record<'BASIC' | 'ADVANCED' | 'PRO', Record<'1M' | '12M', number>> = {
-  BASIC: { '1M': 0, '12M': 249000 * 12 },
+  // Basic 1M harga reguler Rp309.000; promo pengguna baru Rp1.000 bulan
+  // pertama diterapkan khusus di checkout QRIS bila belum pernah promo.
+  BASIC: { '1M': 309000, '12M': 249000 * 12 },
   ADVANCED: { '1M': 590000, '12M': 472000 * 12 },
   PRO: { '1M': 1590000, '12M': 1272000 * 12 },
 };
@@ -6294,6 +6296,7 @@ function qrisInvoiceResponse(inv: QrisInvoiceRecord, qrSvg = '') {
     paidAtMs: inv.paidAtMs ?? null,
     activeUntilMs: inv.activeUntilMs ?? null,
     paidVia: inv.paidVia ?? null,
+    promoApplied: inv.promoApplied ?? false,
   };
 }
 
@@ -6338,6 +6341,48 @@ const qrisPollTimer = setInterval(() => {
 }, 20_000);
 qrisPollTimer.unref?.();
 
+const BASIC_PROMO_PRICE_IDR = 1000;
+
+/**
+ * Promo Basic Rp1.000 bulan pertama hanya pengguna baru: belum pernah
+ * melunasi invoice Basic, profil belum menandai promo terpakai, dan
+ * belum pernah aktivasi langganan (subscriptionExpiresAtMs kosong).
+ * Profil tidak terbaca = promo tidak diberikan dari tebakan.
+ */
+async function isBasicPromoEligible(caller: VerifiedFirebaseUser): Promise<boolean> {
+  if (qrisInvoiceStore.hasPaidBasicInvoice(caller.uid)) return false;
+  const { projectId, firestoreDatabaseId } = getFirebaseConfig();
+  if (!projectId || !firestoreDatabaseId) return false;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/users/${encodeURIComponent(caller.uid)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${caller.idToken}`,
+        Accept: 'application/json',
+      },
+    });
+    clearTimeout(timer);
+    if (res.status === 404) return true; // profil belum ada = pengguna baru
+    if (!res.ok) return false;
+    const raw = (await res.json()) as {
+      fields?: Record<string, { integerValue?: string; doubleValue?: number }>;
+    };
+    const f = raw.fields || {};
+    const num = (v?: { integerValue?: string; doubleValue?: number }) =>
+      v?.doubleValue ?? (v?.integerValue !== undefined ? Number(v.integerValue) : undefined);
+    if ((num(f.basicPromoUsedAtMs) ?? 0) > 0) return false;
+    if ((num(f.subscriptionExpiresAtMs) ?? 0) > 0) return false;
+    return true;
+  } catch {
+    clearTimeout(timer);
+    return false;
+  }
+}
+
 app.get('/api/billing/qris/config', (_req, res) => {
   const cfg = readGopayQrisConfig();
   res.json({
@@ -6364,7 +6409,11 @@ app.post('/api/billing/qris/checkout', async (req, res) => {
   }
   const planId = rawPlan as QrisInvoiceRecord['planId'];
   const billingCycle = rawCycle as QrisInvoiceRecord['billingCycle'];
-  const baseAmountIdr = PLAN_BILLING_PRICING[planId][billingCycle];
+  const promoApplied =
+    planId === 'BASIC' && billingCycle === '1M' && (await isBasicPromoEligible(caller));
+  const baseAmountIdr = promoApplied
+    ? BASIC_PROMO_PRICE_IDR
+    : PLAN_BILLING_PRICING[planId][billingCycle];
   if (baseAmountIdr <= 0) {
     return res.status(400).json({ error: 'Selected plan does not require payment' });
   }
@@ -6422,6 +6471,7 @@ app.post('/api/billing/qris/checkout', async (req, res) => {
     amountIdr: picked.amountIdr,
     status: 'PENDING',
     qrisPayload,
+    ...(promoApplied ? { promoApplied: true } : {}),
     createdAtMs: nowMs,
     expiresAtMs: nowMs + QRIS_INVOICE_TTL_MS,
     ...(plannedActiveUntilMs ? { activeUntilMs: plannedActiveUntilMs } : {}),

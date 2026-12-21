@@ -50,7 +50,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
         'uid', 'displayName', 'theme', 'language', 'activeMode', 'demoBalance',
         'planId', 'billingCycle', 'aiAgentUsedCount', 'aiUsageDate', 'subscriptionExpiresAtMs',
-        'firstLiveConnectedAtMs', 'updatedAt'
+        'firstLiveConnectedAtMs', 'basicPromoUsedAtMs', 'updatedAt'
       ])
         && data.uid == userId
         && isValidId(data.uid)
@@ -69,6 +69,7 @@ service cloud.firestore {
         && data.aiUsageDate.matches('^[0-9\\-]+$')
         && (!('subscriptionExpiresAtMs' in data) || (data.subscriptionExpiresAtMs is int && data.subscriptionExpiresAtMs >= 0))
         && (!('firstLiveConnectedAtMs' in data) || (data.firstLiveConnectedAtMs is int && data.firstLiveConnectedAtMs >= 0))
+        && (!('basicPromoUsedAtMs' in data) || (data.basicPromoUsedAtMs is int && data.basicPromoUsedAtMs >= 0))
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -474,10 +475,11 @@ service cloud.firestore {
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && (!('firstLiveConnectedAtMs' in existing()) || incoming().firstLiveConnectedAtMs == existing().firstLiveConnectedAtMs)
+        && (!('basicPromoUsedAtMs' in existing()) || incoming().basicPromoUsedAtMs == existing().basicPromoUsedAtMs)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'theme', 'language', 'activeMode', 'demoBalance',
           'planId', 'billingCycle', 'aiAgentUsedCount', 'aiUsageDate',
-          'subscriptionExpiresAtMs', 'firstLiveConnectedAtMs', 'updatedAt'
+          'subscriptionExpiresAtMs', 'firstLiveConnectedAtMs', 'basicPromoUsedAtMs', 'updatedAt'
         ]);
       allow delete: if false;
 

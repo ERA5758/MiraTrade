@@ -40,6 +40,8 @@ interface UsagePlanViewProps {
   verifyingTransactionId: string | null;
   paymentError: string | null;
   onVerifyInvoice: (transactionId: string) => void;
+  /** Promo Basic Rp1.000 bulan pertama, hanya pengguna baru. */
+  basicPromoEligible?: boolean;
   onClearActiveInvoice: () => void;
   onOpenLiveConnect?: () => void;
 }
@@ -91,6 +93,7 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
   verifyingTransactionId,
   paymentError,
   onVerifyInvoice,
+  basicPromoEligible = true,
   onClearActiveInvoice,
   onOpenLiveConnect,
 }) => {
@@ -377,11 +380,15 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
         {(['BASIC', 'ADVANCED', 'PRO'] as PlanId[]).map((id) => {
           const plan = PLAN_QUOTAS[id];
           const isCurrent = planId === id;
+          const isFreePromo = id === 'BASIC' && billingCycle === '1M' && basicPromoEligible;
           const monthlyRate =
-            billingCycle === '12M' ? plan.price12MIdr : plan.price1MIdr;
+            billingCycle === '12M'
+              ? plan.price12MIdr
+              : id === 'BASIC' && !basicPromoEligible
+                ? plan.regularPrice1MIdr
+                : plan.price1MIdr;
           const totalPayable =
-            billingCycle === '12M' ? plan.price12MIdr * 12 : plan.price1MIdr;
-          const isFreePromo = id === 'BASIC' && billingCycle === '1M';
+            billingCycle === '12M' ? plan.price12MIdr * 12 : monthlyRate;
           const isBusy = checkoutLoadingPlan === id;
 
           const tagline =
@@ -536,11 +543,9 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectPlan(id)}
-                disabled={(isCurrent && isFreePromo) || checkoutLoadingPlan !== null}
+                disabled={checkoutLoadingPlan !== null}
                 className={`mt-6 w-full min-h-[44px] py-2.5 px-4 rounded-lg text-xs font-medium transition-colors inline-flex items-center justify-center gap-2 ${
-                  isCurrent && isFreePromo
-                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 cursor-default'
-                    : isCurrent
+                  isCurrent
                       ? 'border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 cursor-pointer'
                       : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-60'
                 }`}
@@ -551,10 +556,8 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                     ? isId
                       ? 'Membuat Tagihan...'
                       : 'Creating Invoice...'
-                    : isFreePromo
-                      ? isCurrent
-                        ? t(language, 'activePlanBtn')
-                        : t(language, 'getFreeBtn')
+                    : isFreePromo && !isCurrent
+                      ? t(language, 'getFreeBtn')
                       : isCurrent
                         ? isId
                           ? 'Perpanjang via QRIS'
