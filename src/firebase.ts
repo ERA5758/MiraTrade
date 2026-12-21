@@ -52,25 +52,28 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  // Jangan pernah menampilkan JSON mentah berisi uid/email/path akun ke
+  // pengguna. Log hanya kode + jenis operasi (tanpa identitas), pesan yang
+  // dilempar bahasa manusia.
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  console.error('Firestore Error:', { code: code || 'unknown', operationType });
+  void path;
+  if (code === 'permission-denied' || /insufficient permissions/i.test(rawMessage)) {
+    throw new Error(
+      'Data belum bisa disimpan ke cloud karena izin Firestore belum mengizinkan penyimpanan ini. ' +
+        'Admin perlu men-deploy firestore.rules terbaru, lalu coba lagi.'
+    );
+  }
+  if (code === 'unavailable' || /offline|network/i.test(rawMessage)) {
+    throw new Error(
+      'Penyimpanan cloud sedang tidak terjangkau (jaringan). Coba lagi sebentar lagi.'
+    );
+  }
+  throw new Error('Penyimpanan cloud gagal. Coba lagi sebentar lagi.');
 }
 
 async function testConnection() {

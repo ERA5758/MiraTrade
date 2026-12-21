@@ -5179,7 +5179,24 @@ export default function App() {
 
       if (user) {
         saveNonSecretBrokerAccountsCache(user.uid, nextAccounts, nextProfile.id);
-        await saveBrokerProfileToCloud(nextProfile);
+        try {
+          await saveBrokerProfileToCloud(nextProfile);
+        } catch (cloudErr) {
+          // Koneksi broker sebenarnya berhasil; hanya simpan profil ke
+          // cloud yang gagal. Profil sudah tersimpan lokal, jadi keadaan
+          // ini bisa dipulihkan: deploy firestore.rules terbaru lalu
+          // hubungkan ulang, profil akan tersimpan ke cloud.
+          const warning =
+            language === 'id'
+              ? `Akun terhubung, tetapi profilnya belum tersimpan ke cloud: ${
+                  cloudErr instanceof Error ? cloudErr.message : 'penyimpanan cloud gagal.'
+                } Profil tersimpan di perangkat ini; setelah rules diperbarui, klik Reconnect Broker untuk menyimpannya ke cloud.`
+              : `Account connected, but its profile was not saved to the cloud yet: ${
+                  cloudErr instanceof Error ? cloudErr.message : 'cloud save failed.'
+                } The profile is saved on this device; after the rules are updated, click Reconnect Broker to save it to the cloud.`;
+          setExnessError(warning);
+          showToast(warning);
+        }
       }
 
       if (!canActivateRealNow) {
