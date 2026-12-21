@@ -467,6 +467,26 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                     </span>
                   </li>
                   <li className="flex items-center gap-3">
+                    <span className="w-6 font-mono-num font-bold text-slate-900 dark:text-white text-right">
+                      {plan.maxEntryConfirmations}
+                    </span>
+                    <span className="text-slate-700 dark:text-slate-200">
+                      {language === 'id'
+                        ? 'konfirmasi entry bot kustom'
+                        : 'custom bot entry confirmations'}
+                    </span>
+                  </li>
+                  <li className="flex items-center gap-3">
+                    <span className="w-6 font-mono-num font-bold text-slate-900 dark:text-white text-right">
+                      {plan.maxSavedStrategies}
+                    </span>
+                    <span className="text-slate-700 dark:text-slate-200">
+                      {language === 'id'
+                        ? 'strategi kustom tersimpan + riwayat win rate'
+                        : 'saved custom strategies + win-rate history'}
+                    </span>
+                  </li>
+                  <li className="flex items-center gap-3">
                     <span className="w-6 flex justify-end">
                       {plan.canCreateGridBot ? (
                         <Check className="w-4 h-4 text-emerald-500" />

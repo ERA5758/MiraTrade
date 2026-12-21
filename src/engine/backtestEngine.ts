@@ -12,7 +12,7 @@ import { calculatePositionPnl } from './gridEngine';
 import {
   computeEMA,
   computeRSISeries,
-  evaluateCustomSignalAtBar,
+  evaluateCustomEntryAtBar,
   prepareCustomSeries,
 } from './indicators';
 
@@ -178,7 +178,7 @@ function runSinglePass(
     // 3. Trigger New Entries (unless locked by Smart Protection News Blackout or cooldown)
     if (!isBlackoutWindow && i >= 20) {
       if (config.botType === 'CUSTOM' && customSeries) {
-        const signal = evaluateCustomSignalAtBar(customSeries, i, customRule);
+        const signal = evaluateCustomEntryAtBar(closes, customSeries, i, customRule);
         const maxPos = Math.max(1, Math.min(5, customRule.maxPositions || 1));
         if (signal && openPositions.length < maxPos && i - lastTradeBar >= 1) {
           const fillPrice =

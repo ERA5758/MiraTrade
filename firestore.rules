@@ -89,7 +89,7 @@ service cloud.firestore {
         'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
         'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
         'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
-        'dailyTargetUsd', 'dailyTargetPct', 'customRuleJson', 'timeframe', 'createdAt', 'updatedAt'
+        'dailyTargetUsd', 'dailyTargetPct', 'customRuleJson', 'timeframe', 'strategyId', 'strategyName', 'createdAt', 'updatedAt'
       ])
         && data.ownerId == userId
         && isValidId(data.ownerId)
@@ -119,8 +119,10 @@ service cloud.firestore {
         && (!('dailyTargetUnit' in data) || data.dailyTargetUnit in ['USD', 'PCT'])
         && (!('dailyTargetUsd' in data) || (data.dailyTargetUsd is number && data.dailyTargetUsd >= 1 && data.dailyTargetUsd <= 10000000))
         && (!('dailyTargetPct' in data) || (data.dailyTargetPct is number && data.dailyTargetPct >= 0.1 && data.dailyTargetPct <= 1000))
-        && (!('customRuleJson' in data) || (data.customRuleJson is string && data.customRuleJson.size() <= 800))
+        && (!('customRuleJson' in data) || (data.customRuleJson is string && data.customRuleJson.size() <= 2400))
         && (!('timeframe' in data) || data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'])
+        && (!('strategyId' in data) || (data.strategyId is string && data.strategyId.size() <= 80))
+        && (!('strategyName' in data) || (data.strategyName is string && data.strategyName.size() <= 80))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
@@ -204,7 +206,7 @@ service cloud.firestore {
         'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
         'dailyTargetUsd', 'dailyTargetPct', 'customFastIndicator', 'customFastPeriod',
         'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
-        'customRsiOverbought', 'customMaxPositions', 'executionMode', 'brokerAccountId', 'timeframe', 'createdAt', 'updatedAt'
+        'customRsiOverbought', 'customMaxPositions', 'customConfirmationsJson', 'strategyId', 'strategyName', 'executionMode', 'brokerAccountId', 'timeframe', 'createdAt', 'updatedAt'
       ])
         && data.ownerId == userId
         && isValidId(data.ownerId)
@@ -247,6 +249,9 @@ service cloud.firestore {
         && data.customMaxPositions is int && data.customMaxPositions >= 1 && data.customMaxPositions <= 25
         && (!('executionMode' in data) || data.executionMode in ['demo', 'exness_bridge'])
         && (!('brokerAccountId' in data) || (data.brokerAccountId is string && data.brokerAccountId.size() <= 64 && (data.brokerAccountId == '' || isValidId(data.brokerAccountId))))
+        && (!('customConfirmationsJson' in data) || (data.customConfirmationsJson is string && data.customConfirmationsJson.size() <= 1600))
+        && (!('strategyId' in data) || (data.strategyId is string && data.strategyId.size() <= 80))
+        && (!('strategyName' in data) || (data.strategyName is string && data.strategyName.size() <= 80))
         && (!('timeframe' in data) || data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
@@ -260,7 +265,7 @@ service cloud.firestore {
       ])
         && data.keys().hasOnly([
         'ownerId', 'symbol', 'side', 'lot', 'entryPrice', 'takeProfit',
-        'stopLoss', 'gridLevel', 'openedAtMs', 'mode', 'botId', 'createdAt'
+        'stopLoss', 'gridLevel', 'openedAtMs', 'mode', 'botId', 'strategyId', 'createdAt'
       ])
         && data.ownerId == userId
         && isValidId(data.ownerId)
@@ -274,6 +279,7 @@ service cloud.firestore {
         && data.openedAtMs is int && data.openedAtMs >= 0
         && data.mode in ['demo', 'exness_bridge']
         && data.botId is string && data.botId.size() <= 128
+        && (!('strategyId' in data) || (data.strategyId is string && data.strategyId.size() <= 128))
         && data.createdAt is timestamp
         && data.createdAt == request.time;
     }
@@ -285,7 +291,7 @@ service cloud.firestore {
       ])
         && data.keys().hasOnly([
         'ownerId', 'symbol', 'side', 'lot', 'entryPrice', 'exitPrice', 'pnl',
-        'gridLevel', 'openedAtMs', 'closedAtMs', 'reason', 'botId', 'mode', 'createdAt'
+        'gridLevel', 'openedAtMs', 'closedAtMs', 'reason', 'botId', 'strategyId', 'mode', 'createdAt'
       ])
         && data.ownerId == userId
         && isValidId(data.ownerId)
@@ -300,9 +306,33 @@ service cloud.firestore {
         && data.closedAtMs is int && data.closedAtMs >= 0
         && data.reason in ['TP_HIT', 'GRID_CYCLE', 'STOP_LOSS', 'KILL_SWITCH', 'SMART_CLOSE', 'MANUAL_CLOSE', 'UNKNOWN']
         && data.botId is string && data.botId.size() <= 128
+        && (!('strategyId' in data) || (data.strategyId is string && data.strategyId.size() <= 128))
         && (!('mode' in data) || data.mode in ['demo', 'exness_bridge'])
         && data.createdAt is timestamp
         && data.createdAt == request.time;
+    }
+
+    function isValidCustomStrategy(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'name', 'symbol', 'timeframe', 'configJson', 'botIdsJson',
+        'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+        'ownerId', 'name', 'symbol', 'timeframe', 'configJson', 'botIdsJson',
+        'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+      ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 16 && data.symbol.matches('^[A-Z0-9]+$')
+        && data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4']
+        && data.configJson is string && data.configJson.size() >= 2 && data.configJson.size() <= 6000
+        && data.botIdsJson is string && data.botIdsJson.size() <= 2000
+        && data.createdAtMs is int && data.createdAtMs >= 0
+        && data.updatedAtMs is int && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
     }
 
     function isValidSubscriptionInvoice(data, userId) {
@@ -463,7 +493,7 @@ service cloud.firestore {
             'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
             'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
             'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
-            'dailyTargetUsd', 'dailyTargetPct', 'customRuleJson', 'timeframe', 'updatedAt'
+            'dailyTargetUsd', 'dailyTargetPct', 'customRuleJson', 'timeframe', 'strategyId', 'strategyName', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(configId) && isOwner(userId);
       }
@@ -527,7 +557,7 @@ service cloud.firestore {
             'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
             'dailyTargetUsd', 'dailyTargetPct', 'customFastIndicator', 'customFastPeriod',
             'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
-            'customRsiOverbought', 'customMaxPositions', 'executionMode', 'brokerAccountId', 'timeframe', 'updatedAt'
+            'customRsiOverbought', 'customMaxPositions', 'customConfirmationsJson', 'strategyId', 'strategyName', 'executionMode', 'brokerAccountId', 'timeframe', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(botId) && isOwner(userId);
       }
@@ -550,6 +580,25 @@ service cloud.firestore {
           && isValidTradeHistoryItem(incoming(), userId);
         allow update: if false;
         allow delete: if isValidId(userId) && isValidId(tradeId) && isOwner(userId);
+      }
+
+      match /customStrategies/{strategyId} {
+        allow get: if isValidId(userId) && isValidId(strategyId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(strategyId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidCustomStrategy(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(strategyId) && isOwner(userId)
+          && parentUserExists(userId)
+          && isValidCustomStrategy(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'symbol', 'timeframe', 'configJson', 'botIdsJson',
+            'createdAtMs', 'updatedAtMs', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(strategyId) && isOwner(userId);
       }
 
       match /subscriptions/{invoiceId} {

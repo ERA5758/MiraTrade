@@ -1,4 +1,9 @@
-import type { Candle, CustomIndicatorRule, IndicatorKind } from '../types/trading.ts';
+import type {
+  Candle,
+  CustomEntryConfirmation,
+  CustomIndicatorRule,
+  IndicatorKind,
+} from '../types/trading.ts';
 
 export interface TechnicalSnapshot {
   rsi: number;
@@ -177,6 +182,125 @@ export function evaluateCustomSignalAtBar(
   return null;
 }
 
+
+// ---------------------------------------------------------------------------
+// Konfirmasi entry bot CUSTOM (Advanced/Pro)
+// ---------------------------------------------------------------------------
+
+const INDICATOR_KINDS: IndicatorKind[] = [
+  'PRICE',
+  'EMA',
+  'SMA',
+  'MACD_LINE',
+  'MACD_SIGNAL',
+  'RSI',
+  'BB_UPPER',
+  'BB_MIDDLE',
+  'BB_LOWER',
+];
+
+function clampPeriod(raw: unknown, fallback: number): number {
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(500, Math.max(1, n));
+}
+
+/** Bersihkan konfirmasi dari data tersimpan/API; maks 4 (batas Pro). */
+export function normalizeConfirmations(raw: unknown): CustomEntryConfirmation[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CustomEntryConfirmation[] = [];
+  for (const item of raw.slice(0, 4)) {
+    if (!item || typeof item !== 'object') continue;
+    const c = item as Record<string, unknown>;
+    const indicator = INDICATOR_KINDS.includes(c.indicator as IndicatorKind)
+      ? (c.indicator as IndicatorKind)
+      : 'RSI';
+    const compareIndicator = INDICATOR_KINDS.includes(c.compareIndicator as IndicatorKind)
+      ? (c.compareIndicator as IndicatorKind)
+      : 'EMA';
+    const value = Number(c.value);
+    out.push({
+      id: String(c.id || `conf-${out.length + 1}`).slice(0, 64),
+      indicator,
+      period: clampPeriod(c.period, indicator === 'RSI' ? 14 : 200),
+      operator: c.operator === 'BELOW' ? 'BELOW' : 'ABOVE',
+      compareKind: c.compareKind === 'INDICATOR' ? 'INDICATOR' : 'VALUE',
+      value: Number.isFinite(value) ? Math.min(1e9, Math.max(-1e9, value)) : 50,
+      compareIndicator,
+      comparePeriod: clampPeriod(c.comparePeriod, 200),
+      appliesTo: c.appliesTo === 'BUY' || c.appliesTo === 'SELL' ? c.appliesTo : 'BOTH',
+    });
+  }
+  return out;
+}
+
+export interface ConfirmationState {
+  confirmation: CustomEntryConfirmation;
+  /** Berlaku untuk arah entry yang sedang dinilai. */
+  applicable: boolean;
+  satisfied: boolean;
+  leftValue: number;
+  rightValue: number;
+}
+
+/**
+ * Nilai semua konfirmasi pada satu candle. `side` menentukan konfirmasi
+ * mana yang berlaku (BUY/SELL/BOTH); tanpa side semua dianggap berlaku
+ * untuk tampilan keadaan saat ini.
+ */
+export function evaluateConfirmationsAtBar(
+  closes: number[],
+  confirmations: CustomEntryConfirmation[] | undefined,
+  barIndex: number,
+  side?: 'BUY' | 'SELL'
+): ConfirmationState[] {
+  const list = normalizeConfirmations(confirmations);
+  return list.map((confirmation) => {
+    const leftSeries = computeIndicatorSeries(closes, confirmation.indicator, confirmation.period);
+    const leftValue = leftSeries[barIndex] ?? NaN;
+    const rightValue =
+      confirmation.compareKind === 'INDICATOR'
+        ? (computeIndicatorSeries(closes, confirmation.compareIndicator, confirmation.comparePeriod)[
+            barIndex
+          ] ?? NaN)
+        : confirmation.value;
+    const applicable =
+      !side || confirmation.appliesTo === 'BOTH' || confirmation.appliesTo === side;
+    const satisfied =
+      Number.isFinite(leftValue) &&
+      Number.isFinite(rightValue) &&
+      (confirmation.operator === 'ABOVE' ? leftValue > rightValue : leftValue < rightValue);
+    return { confirmation, applicable, satisfied, leftValue, rightValue };
+  });
+}
+
+/**
+ * Sinyal entry lengkap: aturan utama terpicu DAN semua konfirmasi yang
+ * berlaku terpenuhi pada candle tertutup yang sama. Bila konfirmasi belum
+ * terpenuhi saat perpotongan terjadi, entry dilewati (tidak ditunda),
+ * supaya perilaku bot mudah ditebak pengguna.
+ */
+export function evaluateCustomEntryAtBar(
+  closes: number[],
+  series: PreparedCustomSeries,
+  barIndex: number,
+  rule: CustomIndicatorRule
+): 'BUY' | 'SELL' | null {
+  const main = evaluateCustomSignalAtBar(series, barIndex, rule);
+  if (!main) return null;
+  const states = evaluateConfirmationsAtBar(closes, rule.confirmations, barIndex, main);
+  return states.every((st) => !st.applicable || st.satisfied) ? main : null;
+}
+
+export function formatConfirmationLabel(c: CustomEntryConfirmation): string {
+  const left = formatIndicatorLabel(c.indicator, c.period);
+  const right =
+    c.compareKind === 'INDICATOR'
+      ? formatIndicatorLabel(c.compareIndicator, c.comparePeriod)
+      : String(c.value);
+  return `${left} ${c.operator === 'ABOVE' ? '>' : '<'} ${right}`;
+}
+
 export function getLatestCustomIndicatorState(
   candles: Candle[],
   rule: CustomIndicatorRule,
@@ -185,11 +309,23 @@ export function getLatestCustomIndicatorState(
   fastValue: number;
   slowValue: number;
   signal: 'BUY' | 'SELL' | null;
+  /** Sinyal aturan utama sebelum konfirmasi entry. */
+  mainSignal: 'BUY' | 'SELL' | null;
+  /** Keadaan konfirmasi pada candle tertutup terakhir. */
+  confirmations: ConfirmationState[];
   confirmedBarTime: number;
   bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 } {
   if (candles.length < 5) {
-    return { fastValue: 0, slowValue: 0, signal: null, confirmedBarTime: 0, bias: 'NEUTRAL' };
+    return {
+      fastValue: 0,
+      slowValue: 0,
+      signal: null,
+      mainSignal: null,
+      confirmations: [],
+      confirmedBarTime: 0,
+      bias: 'NEUTRAL',
+    };
   }
   const closes = candles.map((c) => c.close);
   const series = prepareCustomSeries(closes, rule);
@@ -198,8 +334,20 @@ export function getLatestCustomIndicatorState(
   const fastRaw = series.fast[lastIdx] ?? 0;
   const slowRaw = series.slow[lastIdx] ?? 0;
 
-  // Evaluate crossover strictly on the most recently CLOSED candle to avoid intra-bar tick noise
-  const signal = evaluateCustomSignalAtBar(series, confirmedIdx, rule);
+  // Evaluate crossover strictly on the most recently CLOSED candle to avoid intra-bar tick noise.
+  // Konfirmasi entry (Advanced/Pro) dinilai pada candle tertutup yang sama:
+  // entry hanya lolos bila semua konfirmasi arah itu terpenuhi.
+  const mainSignal = evaluateCustomSignalAtBar(series, confirmedIdx, rule);
+  const confirmations = evaluateConfirmationsAtBar(
+    closes,
+    rule.confirmations,
+    confirmedIdx,
+    mainSignal ?? undefined
+  );
+  const signal =
+    mainSignal && confirmations.every((st) => !st.applicable || st.satisfied)
+      ? mainSignal
+      : null;
   const confirmedBarTime = candles[confirmedIdx]?.time ?? 0;
 
   const indDecimals =
@@ -222,6 +370,8 @@ export function getLatestCustomIndicatorState(
     fastValue: Number(fastRaw.toFixed(indDecimals)),
     slowValue: Number(slowRaw.toFixed(indDecimals)),
     signal,
+    mainSignal,
+    confirmations,
     confirmedBarTime,
     bias,
   };
@@ -253,13 +403,17 @@ export function formatIndicatorLabel(kind: IndicatorKind, period: number): strin
 }
 
 export function formatCustomRuleSummary(rule: CustomIndicatorRule): string {
+  let base: string;
   if (rule.fastIndicator === 'RSI') {
-    return `RSI(${rule.fastPeriod}) [${rule.rsiOversold}/${rule.rsiOverbought}]`;
+    base = `RSI(${rule.fastPeriod}) [${rule.rsiOversold}/${rule.rsiOverbought}]`;
+  } else if (rule.fastIndicator === 'MACD_LINE') {
+    base = 'MACD(12,26) × Signal(9)';
+  } else {
+    base = `${formatIndicatorLabel(rule.fastIndicator, rule.fastPeriod)} × ${formatIndicatorLabel(rule.slowIndicator, rule.slowPeriod)}`;
   }
-  if (rule.fastIndicator === 'MACD_LINE') {
-    return 'MACD(12,26) × Signal(9)';
-  }
-  return `${formatIndicatorLabel(rule.fastIndicator, rule.fastPeriod)} × ${formatIndicatorLabel(rule.slowIndicator, rule.slowPeriod)}`;
+  const confs = normalizeConfirmations(rule.confirmations);
+  if (confs.length === 0) return base;
+  return `${base} + ${confs.map(formatConfirmationLabel).join(' + ')}`;
 }
 
 export function computeRSI(closes: number[], period = 14): number {

@@ -58,6 +58,28 @@ export type IndicatorKind =
   | 'BB_LOWER';
 export type CustomCrossDirection = 'BOTH' | 'BUY_ONLY' | 'SELL_ONLY';
 
+export type ConfirmationAppliesTo = 'BOTH' | 'BUY' | 'SELL';
+
+/**
+ * Satu syarat konfirmasi entry bot CUSTOM (fitur Advanced/Pro).
+ * Entry hanya dibuka bila aturan utama terpicu DAN semua konfirmasi yang
+ * berlaku untuk arah itu terpenuhi pada candle tertutup yang sama.
+ * Contoh: EMA 20 x EMA 50 dikonfirmasi RSI(14) > 50 untuk BUY, atau
+ * Harga > EMA(200). Perbandingan bisa ke nilai tetap atau indikator lain.
+ */
+export interface CustomEntryConfirmation {
+  id: string;
+  indicator: IndicatorKind;
+  period: number;
+  operator: 'ABOVE' | 'BELOW';
+  compareKind: 'VALUE' | 'INDICATOR';
+  /** Nilai tetap pembanding (dipakai bila compareKind = 'VALUE'). */
+  value: number;
+  compareIndicator: IndicatorKind;
+  comparePeriod: number;
+  appliesTo: ConfirmationAppliesTo;
+}
+
 export interface CustomIndicatorRule {
   fastIndicator: IndicatorKind;
   fastPeriod: number;
@@ -67,6 +89,8 @@ export interface CustomIndicatorRule {
   rsiOversold: number;
   rsiOverbought: number;
   maxPositions: number;
+  /** Konfirmasi entry tambahan (Advanced maks 2, Pro maks 4). */
+  confirmations?: CustomEntryConfirmation[];
 }
 
 export interface SymbolMeta {
@@ -93,6 +117,9 @@ export interface BotConfig {
    */
   timeframe?: Timeframe;
   customRule?: CustomIndicatorRule;
+  /** Id strategi tersimpan asal bot ini (perpustakaan strategi), bila ada. */
+  strategyId?: string;
+  strategyName?: string;
   baseVolumeLot: number; // Default 0.02
   strategyMode: StrategyMode;
   dynamicGridEnabled: boolean; // Default true
@@ -194,6 +221,7 @@ export interface OpenPosition {
   openedAt: number;
   mode: ExecutionMode;
   botId?: string;
+  strategyId?: string;
   brokerPositionId?: string;
   brokerAccountId?: string;
   accountLogin?: string;
@@ -219,6 +247,7 @@ export interface ClosedTrade {
     | 'MANUAL_CLOSE'
     | 'UNKNOWN';
   botId?: string;
+  strategyId?: string;
   mode?: ExecutionMode;
   brokerAccountId?: string;
   accountLogin?: string;
@@ -294,6 +323,10 @@ export interface PlanQuota {
   maxTraderAccounts: number;
   maxActiveBots: number;
   maxAiAgentUses: number;
+  /** Konfirmasi entry bot CUSTOM: Basic 0, Advanced 2, Pro 4. */
+  maxEntryConfirmations: number;
+  /** Strategi kustom tersimpan: Basic 0, Advanced 5, Pro 25. */
+  maxSavedStrategies: number;
   canCreateGridBot: boolean;
   canConnectAnyBroker: boolean;
 }
@@ -331,6 +364,8 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
     maxTraderAccounts: 2,
     maxActiveBots: 2,
     maxAiAgentUses: 2,
+    maxEntryConfirmations: 0,
+    maxSavedStrategies: 0,
     canCreateGridBot: true,
     canConnectAnyBroker: true,
   },
@@ -344,6 +379,8 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
     maxTraderAccounts: 5,
     maxActiveBots: 5,
     maxAiAgentUses: 5,
+    maxEntryConfirmations: 2,
+    maxSavedStrategies: 5,
     canCreateGridBot: true,
     canConnectAnyBroker: true,
   },
@@ -356,10 +393,27 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
     maxTraderAccounts: 10,
     maxActiveBots: 25,
     maxAiAgentUses: 20,
+    maxEntryConfirmations: 4,
+    maxSavedStrategies: 25,
     canCreateGridBot: true,
     canConnectAnyBroker: true,
   },
 };
+
+/** Strategi bot CUSTOM tersimpan di perpustakaan pengguna (Advanced/Pro). */
+export interface SavedCustomStrategy {
+  id: string;
+  name: string;
+  config: BotConfig;
+  /**
+   * Id bot yang pernah menjalankan strategi ini. Riwayat dihitung dari
+   * order tertutup ber-strategyId sama ATAU ber-botId di daftar ini,
+   * supaya order lama bot asal ikut terhitung jujur.
+   */
+  botIds: string[];
+  createdAtMs: number;
+  updatedAtMs: number;
+}
 
 export const EXNESS_PARTNER_REGISTER_URL = 'https://one.exnessonelink.com/a/2ciz2nspcv';
 export const ADMIN_EMAIL = 'de.madjor.ryo@gmail.com';
@@ -1012,6 +1066,7 @@ export const DEFAULT_CUSTOM_RULE: CustomIndicatorRule = {
   rsiOversold: 30,
   rsiOverbought: 70,
   maxPositions: 1,
+  confirmations: [],
 };
 
 export const DEFAULT_BOT_CONFIG: BotConfig = {

@@ -52,6 +52,7 @@ import {
   loadBotConfigsFromCloud,
   loadBrokerProfilesFromCloud,
   loadClosedTradesFromCloud,
+  loadCustomStrategiesFromCloud,
   loadOpenPositionsFromCloud,
   loadRiskLogsFromCloud,
   loadSubscriptionInvoicesFromCloud,
@@ -60,6 +61,7 @@ import {
   saveBotConfigToCloud,
   saveBrokerProfileToCloud,
   saveClosedTradeToCloud,
+  saveCustomStrategyToCloud,
   saveRiskLogToCloud,
   saveSubscriptionInvoiceToCloud,
   submitReferralVerificationRequest,
@@ -2668,6 +2670,39 @@ export default function App() {
         : {}),
     };
     setActiveBots((prev) => [...prev, newBot]);
+    // Bot dari perpustakaan strategi: catat botId ini ke strategi supaya
+    // riwayat win rate-nya berlanjut dari jurnal order bot ini.
+    if (cfg.strategyId && user) {
+      const strategyId = cfg.strategyId;
+      void (async () => {
+        try {
+          const key = `miratrade_custom_strategies_${user.uid}`;
+          const localRaw = localStorage.getItem(key);
+          const localList = localRaw ? JSON.parse(localRaw) : [];
+          let list = Array.isArray(localList) ? localList : [];
+          let strategy = list.find((x: { id?: string }) => x.id === strategyId);
+          if (!strategy) {
+            const cloud = await loadCustomStrategiesFromCloud(user.uid).catch(() => []);
+            strategy = cloud.find((x) => x.id === strategyId);
+            if (strategy) list = [strategy, ...list];
+          }
+          if (strategy && !strategy.botIds?.includes(newBot.id)) {
+            const updated = {
+              ...strategy,
+              botIds: [...(strategy.botIds || []), newBot.id].slice(-50),
+              updatedAtMs: Date.now(),
+            };
+            localStorage.setItem(
+              key,
+              JSON.stringify(list.map((x: { id?: string }) => (x.id === strategyId ? updated : x)))
+            );
+            await saveCustomStrategyToCloud(updated).catch(() => undefined);
+          }
+        } catch {
+          // riwayat tetap terhitung dari strategyId pada order demo
+        }
+      })();
+    }
     setActiveMode(mode);
     if (mode === 'exness_bridge' && targetAcc) {
       setActiveBrokerId(targetAcc.id);
@@ -4906,6 +4941,8 @@ export default function App() {
             openPositions={allOpenPositions.filter((pos) => (pos.mode === 'exness_bridge' ? 'exness_bridge' : 'demo') === (targetBot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo'))}
             closedTrades={closedTrades.filter((tr) => (tr.mode || 'demo') === (targetBot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo'))}
             candles={symCandles}
+            planId={planId}
+            onOpenPlans={() => setActiveTab('plans')}
             currentMid={botQuoteMid}
             baseBalance={baseBalance}
             demoBalance={demoBalance}

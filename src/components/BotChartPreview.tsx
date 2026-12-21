@@ -10,9 +10,13 @@ import {
 } from '../types/trading';
 import { computeProjectedGridLevels } from '../engine/gridEngine';
 import {
-  evaluateCustomSignalAtBar,
+  computeIndicatorSeries,
+  evaluateConfirmationsAtBar,
+  evaluateCustomEntryAtBar,
+  formatConfirmationLabel,
   formatCustomRuleSummary,
   formatIndicatorLabel,
+  normalizeConfirmations,
   prepareCustomSeries,
 } from '../engine/indicators';
 
@@ -42,6 +46,7 @@ const COLOR_SL = '#ef4444';
 const COLOR_ANCHOR = '#94a3b8';
 const COLOR_FAST = '#f59e0b';
 const COLOR_SLOW = '#38bdf8';
+const COLOR_CONF = ['#a78bfa', '#34d399', '#f472b6', '#facc15'];
 
 function isOscillator(kind: IndicatorKind): boolean {
   return kind === 'RSI' || kind === 'MACD_LINE' || kind === 'MACD_SIGNAL';
@@ -99,6 +104,15 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
     let slowOnPrice = false;
     let cross: { index: number; side: 'BUY' | 'SELL'; value: number; onPrice: boolean } | null =
       null;
+    // Garis indikator konfirmasi entry (Advanced/Pro) + keadaannya.
+    const confLines: Array<{
+      label: string;
+      color: string;
+      series: number[];
+      onPrice: boolean;
+      satisfied: boolean;
+      appliesTo: string;
+    }> = [];
 
     if (config.botType === 'GRID') {
       const valid =
@@ -177,10 +191,42 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
       const slowKind: IndicatorKind =
         rule.fastIndicator === 'MACD_LINE' ? 'MACD_SIGNAL' : rule.slowIndicator;
       slowOnPrice = !isOscillator(slowKind);
+      const confirmations = normalizeConfirmations(rule.confirmations);
+      const confStates = evaluateConfirmationsAtBar(
+        closes,
+        confirmations,
+        clean.length - 2
+      );
+      confirmations.forEach((conf, ci) => {
+        const left = computeIndicatorSeries(closes, conf.indicator, conf.period);
+        confLines.push({
+          label: formatConfirmationLabel(conf),
+          color: COLOR_CONF[ci % COLOR_CONF.length],
+          series: left.slice(offset),
+          onPrice: !isOscillator(conf.indicator),
+          satisfied: confStates[ci]?.satisfied ?? false,
+          appliesTo: conf.appliesTo,
+        });
+        if (conf.compareKind === 'INDICATOR') {
+          const right = computeIndicatorSeries(
+            closes,
+            conf.compareIndicator,
+            conf.comparePeriod
+          );
+          confLines.push({
+            label: formatIndicatorLabel(conf.compareIndicator, conf.comparePeriod),
+            color: COLOR_CONF[ci % COLOR_CONF.length],
+            series: right.slice(offset),
+            onPrice: !isOscillator(conf.compareIndicator),
+            satisfied: confStates[ci]?.satisfied ?? false,
+            appliesTo: conf.appliesTo,
+          });
+        }
+      });
       // Perpotongan terakhir yang terlihat, dinilai dengan fungsi sinyal
       // yang sama (candle tertutup), bukan perkiraan gambar.
       for (let i = clean.length - 2; i >= Math.max(2, offset); i--) {
-        const side = evaluateCustomSignalAtBar(series, i, rule);
+        const side = evaluateCustomEntryAtBar(closes, series, i, rule);
         if (side) {
           cross = {
             index: i - offset,
@@ -211,6 +257,7 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
     };
     includeSeries(fastSeries, fastOnPrice);
     includeSeries(slowSeries, slowOnPrice);
+    for (const cl of confLines) includeSeries(cl.series, cl.onPrice);
     if (!(max > min)) {
       max = min + Math.abs(min) * 0.001 + meta.pointSize;
     }
@@ -219,18 +266,24 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
     max += pad;
 
     const hasOscillator = Boolean(
-      rule && (!fastOnPrice || !slowOnPrice) && (fastSeries || slowSeries)
+      rule &&
+        ((!fastOnPrice || !slowOnPrice) && (fastSeries || slowSeries) ||
+          confLines.some((cl) => !cl.onPrice))
     );
     let oscMin = 0;
     let oscMax = 100;
     if (hasOscillator && rule) {
-      if (rule.fastIndicator === 'RSI') {
+      const hasRsiOsc =
+        rule.fastIndicator === 'RSI' ||
+        confLines.some((cl) => !cl.onPrice && cl.label.startsWith('RSI'));
+      if (hasRsiOsc) {
         oscMin = 0;
         oscMax = 100;
       } else {
         const vals = [
           ...(fastOnPrice ? [] : fastSeries ?? []),
           ...(slowOnPrice ? [] : slowSeries ?? []),
+          ...confLines.filter((cl) => !cl.onPrice).flatMap((cl) => cl.series),
         ].filter((v) => Number.isFinite(v));
         oscMin = Math.min(0, ...vals);
         oscMax = Math.max(0, ...vals);
@@ -252,6 +305,7 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
       fastOnPrice,
       slowOnPrice,
       cross,
+      confLines,
       min,
       max,
       hasOscillator,
@@ -279,6 +333,7 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
     rule?.crossDirection,
     rule?.rsiOversold,
     rule?.rsiOverbought,
+    JSON.stringify(rule?.confirmations ?? []),
     id,
   ]);
 
@@ -408,6 +463,21 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
           />
         )}
 
+        {/* garis indikator konfirmasi entry */}
+        {model.confLines
+          .filter((cl) => cl.onPrice)
+          .map((cl, i) => (
+            <path
+              key={`conf-price-${i}`}
+              d={seriesPath(cl.series, yPrice)}
+              fill="none"
+              stroke={cl.color}
+              strokeWidth={1.4}
+              strokeDasharray="6 3"
+              opacity={0.95}
+            />
+          ))}
+
         {/* panel osilator terpisah (RSI/MACD) */}
         {model.hasOscillator && rule && (
           <g>
@@ -459,6 +529,19 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
                 strokeWidth={1.8}
               />
             )}
+            {model.confLines
+              .filter((cl) => !cl.onPrice)
+              .map((cl, i) => (
+                <path
+                  key={`conf-osc-${i}`}
+                  d={seriesPath(cl.series, yOsc)}
+                  fill="none"
+                  stroke={cl.color}
+                  strokeWidth={1.4}
+                  strokeDasharray="6 3"
+                  opacity={0.95}
+                />
+              ))}
             <text x={2} y={oscTop + 11} fontSize={10} fill="#94a3b8">
               {rule.fastIndicator === 'RSI' ? `RSI(${rule.fastPeriod})` : 'MACD'}
             </text>
@@ -535,6 +618,26 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
                 : ''
             }`
         : '';
+  const confExplanation =
+    model && model.confLines.length > 0
+      ? (() => {
+          const seen = new Set<string>();
+          const parts: string[] = [];
+          for (const cl of model.confLines) {
+            if (seen.has(cl.label)) continue;
+            seen.add(cl.label);
+            if (!cl.label.includes('>') && !cl.label.includes('<')) continue;
+            parts.push(
+              id
+                ? `Konfirmasi ${cl.label}: ${cl.satisfied ? 'terpenuhi' : 'belum terpenuhi'} pada candle tertutup terakhir.`
+                : `Confirmation ${cl.label}: ${cl.satisfied ? 'met' : 'not met'} on the last closed candle.`
+            );
+          }
+          return parts.length
+            ? ` ${id ? 'Garis putus-putus berwarna adalah indikator konfirmasi.' : 'Colored dashed lines are confirmation indicators.'} ${parts.join(' ')}`
+            : '';
+        })()
+      : '';
 
   return (
     <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-[#0B0F17]">
@@ -553,6 +656,7 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
       {body}
       <p className="px-3 pb-2.5 text-[10px] leading-snug text-slate-500 dark:text-slate-400">
         {explanation}
+        {confExplanation}
         {model?.gridNote ? ` ${model.gridNote}` : ''}
       </p>
     </div>

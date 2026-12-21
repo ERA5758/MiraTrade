@@ -14,6 +14,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { normalizeConfirmations } from '../engine/indicators';
 import {
   ADMIN_EMAIL,
   DEFAULT_CUSTOM_RULE,
@@ -30,6 +31,7 @@ import {
   type Language,
   type OpenPosition,
   type PlanId,
+  type SavedCustomStrategy,
   type ReferralVerificationRecord,
   type RiskLogEntry,
   type SubscriptionInvoice,
@@ -136,7 +138,7 @@ export async function saveBotConfigToCloud(config: BotConfig): Promise<void> {
     const safeBotType = config.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID';
     const customRuleJson =
       safeBotType === 'CUSTOM'
-        ? JSON.stringify(config.customRule || DEFAULT_CUSTOM_RULE).slice(0, 800)
+        ? JSON.stringify(config.customRule || DEFAULT_CUSTOM_RULE).slice(0, 2400)
         : '';
 
     const payload = {
@@ -169,15 +171,30 @@ export async function saveBotConfigToCloud(config: BotConfig): Promise<void> {
       dailyTargetUsd: Math.max(1, Math.min(10_000_000, Number(config.dailyTargetUsd) || 50)),
       dailyTargetPct: Math.max(0.1, Math.min(1000, Number(config.dailyTargetPct) || 5)),
       customRuleJson,
+      strategyId: String(config.strategyId || '').slice(0, 80),
+      strategyName: String(config.strategyName || '').slice(0, 80),
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
     try {
       await setDoc(doc(db, 'users', uid, 'botConfigs', configId), payload);
     } catch {
-      // Rules lama belum mengenal timeframe: simpan tanpa field itu.
-      const { timeframe: _droppedTimeframe, ...legacyPayload } = payload;
-      await setDoc(doc(db, 'users', uid, 'botConfigs', configId), legacyPayload);
+      // Rules lama belum mengenal timeframe/strategyId, atau membatasi
+      // customRuleJson 800 karakter: simpan tanpa field baru dan tanpa
+      // konfirmasi entry supaya config tetap tersimpan. Field lengkapnya
+      // ikut tersimpan setelah firestore.rules baru dideploy.
+      const {
+        timeframe: _droppedTimeframe,
+        strategyId: _droppedStrategyId,
+        strategyName: _droppedStrategyName,
+        ...legacyPayload
+      } = payload;
+      const legacyRule = { ...(config.customRule || DEFAULT_CUSTOM_RULE), confirmations: [] };
+      await setDoc(doc(db, 'users', uid, 'botConfigs', configId), {
+        ...legacyPayload,
+        customRuleJson:
+          safeBotType === 'CUSTOM' ? JSON.stringify(legacyRule).slice(0, 800) : '',
+      });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -211,7 +228,11 @@ export async function loadBotConfigsFromCloud(uid: string): Promise<BotConfig[]>
         symbol: d.symbol,
         direction: d.direction,
         timeframe: isTimeframe(d.timeframe) ? d.timeframe : 'M15',
-        customRule: parsedCustomRule || DEFAULT_CUSTOM_RULE,
+        customRule: parsedCustomRule
+          ? { ...parsedCustomRule, confirmations: normalizeConfirmations(parsedCustomRule.confirmations) }
+          : DEFAULT_CUSTOM_RULE,
+        strategyId: d.strategyId ? String(d.strategyId) : undefined,
+        strategyName: d.strategyName ? String(d.strategyName) : undefined,
         baseVolumeLot: Number(d.baseVolumeLot),
         strategyMode: d.strategyMode,
         dynamicGridEnabled: Boolean(d.dynamicGridEnabled),
@@ -502,6 +523,9 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
       customRsiOversold: Math.max(1, Math.min(99, Number(rule.rsiOversold) || 30)),
       customRsiOverbought: Math.max(1, Math.min(99, Number(rule.rsiOverbought) || 70)),
       customMaxPositions: Math.max(1, Math.min(25, Math.round(Number(rule.maxPositions) || 1))),
+      customConfirmationsJson: JSON.stringify(normalizeConfirmations(rule.confirmations)).slice(0, 1600),
+      strategyId: String(cfg.strategyId || '').slice(0, 80),
+      strategyName: String(cfg.strategyName || '').slice(0, 80),
       executionMode: bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo',
       brokerAccountId: bot.brokerAccountId ? sanitizeId(bot.brokerAccountId).slice(0, 64) : '',
       createdAt: existingCreatedAt || serverTimestamp(),
@@ -510,10 +534,16 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
     try {
       await setDoc(doc(db, 'users', uid, 'activeBots', botId), payload);
     } catch {
-      // Rules lama yang belum mengenal field timeframe menolak dokumen
-      // ini. Simpan ulang tanpa timeframe supaya bot tetap tersimpan;
-      // timeframe-nya ikut tersimpan setelah rules baru dideploy.
-      const { timeframe: _droppedTimeframe, ...legacyPayload } = payload;
+      // Rules lama yang belum mengenal field timeframe/konfirmasi/strategyId
+      // menolak dokumen ini. Simpan ulang tanpa field baru supaya bot tetap
+      // tersimpan; field lengkapnya ikut setelah rules baru dideploy.
+      const {
+        timeframe: _droppedTimeframe,
+        customConfirmationsJson: _droppedConfirmations,
+        strategyId: _droppedStrategyId,
+        strategyName: _droppedStrategyName,
+        ...legacyPayload
+      } = payload;
       await setDoc(doc(db, 'users', uid, 'activeBots', botId), legacyPayload);
     }
   } catch (error) {
@@ -555,7 +585,16 @@ export async function loadActiveBotsFromCloud(uid: string): Promise<ActiveBot[]>
             rsiOversold: Number(d.customRsiOversold ?? 30),
             rsiOverbought: Number(d.customRsiOverbought ?? 70),
             maxPositions: Number(d.customMaxPositions ?? 1),
+            confirmations: (() => {
+              try {
+                return normalizeConfirmations(JSON.parse(String(d.customConfirmationsJson || '[]')));
+              } catch {
+                return [];
+              }
+            })(),
           },
+          strategyId: d.strategyId ? String(d.strategyId) : undefined,
+          strategyName: d.strategyName ? String(d.strategyName) : undefined,
           baseVolumeLot: Number(d.baseVolumeLot),
           strategyMode: d.strategyMode,
           dynamicGridEnabled: Boolean(d.dynamicGridEnabled),
@@ -619,6 +658,7 @@ export async function saveOpenPositionToCloud(pos: OpenPosition): Promise<void> 
       openedAtMs: Math.max(0, Math.round(Number(pos.openedAt) || Date.now())),
       mode: pos.mode === 'exness_bridge' ? 'exness_bridge' : 'demo',
       botId: String(pos.botId || '').slice(0, 128),
+      strategyId: String(pos.strategyId || '').slice(0, 128),
       createdAt: serverTimestamp(),
     });
   } catch (error) {
@@ -653,6 +693,7 @@ export async function loadOpenPositionsFromCloud(uid: string): Promise<OpenPosit
         openedAt: Number(d.openedAtMs ?? Date.now()),
         mode: d.mode === 'exness_bridge' ? 'exness_bridge' : 'demo',
         botId: d.botId ? String(d.botId) : undefined,
+        strategyId: d.strategyId ? String(d.strategyId) : undefined,
       };
     });
   } catch (error) {
@@ -701,6 +742,7 @@ export async function saveClosedTradeToCloud(trade: ClosedTrade): Promise<void> 
       closedAtMs: Math.max(0, Math.round(Number(trade.closedAt) || Date.now())),
       reason: validReason,
       botId: String(trade.botId || '').slice(0, 128),
+      strategyId: String(trade.strategyId || '').slice(0, 128),
       mode: trade.mode === 'exness_bridge' ? 'exness_bridge' : 'demo',
       createdAt: serverTimestamp(),
     });
@@ -742,6 +784,7 @@ export async function loadClosedTradesFromCloud(uid: string): Promise<ClosedTrad
             ? d.reason
             : 'UNKNOWN',
         botId: d.botId ? String(d.botId) : undefined,
+        strategyId: d.strategyId ? String(d.strategyId) : undefined,
         mode: d.mode === 'exness_bridge' ? 'exness_bridge' : 'demo',
       };
     });
@@ -1083,3 +1126,92 @@ export async function reviewReferralVerificationAsAdmin(input: {
 }
 
 
+
+// ---------------------------------------------------------------------------
+// Perpustakaan strategi bot CUSTOM (Advanced/Pro)
+// ---------------------------------------------------------------------------
+
+export async function saveCustomStrategyToCloud(strategy: SavedCustomStrategy): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Belum masuk');
+  const strategyId = sanitizeId(strategy.id);
+  const path = `users/${uid}/customStrategies/${strategyId}`;
+  try {
+    const existingSnap = await getDoc(doc(db, 'users', uid, 'customStrategies', strategyId));
+    const existingCreatedAt = existingSnap.exists() ? existingSnap.data().createdAt : null;
+    await setDoc(doc(db, 'users', uid, 'customStrategies', strategyId), {
+      ownerId: uid,
+      name: (strategy.name || 'Strategi Kustom').slice(0, 80),
+      symbol: sanitizeSymbolForRules(strategy.config.symbol),
+      timeframe: resolveBotTimeframe(strategy.config),
+      configJson: JSON.stringify(strategy.config).slice(0, 6000),
+      botIdsJson: JSON.stringify(strategy.botIds.slice(0, 50)).slice(0, 2000),
+      createdAtMs: Math.max(0, Math.round(strategy.createdAtMs || Date.now())),
+      updatedAtMs: Math.max(0, Math.round(strategy.updatedAtMs || Date.now())),
+      createdAt: existingCreatedAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadCustomStrategiesFromCloud(
+  uid: string
+): Promise<SavedCustomStrategy[]> {
+  const path = `users/${uid}/customStrategies`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'customStrategies'),
+      where('ownerId', '==', uid),
+      orderBy('updatedAt', 'desc'),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    const out: SavedCustomStrategy[] = [];
+    for (const docSnap of snap.docs) {
+      const d = docSnap.data();
+      try {
+        const config = JSON.parse(String(d.configJson || '{}')) as BotConfig;
+        if (!config || config.botType !== 'CUSTOM') continue;
+        config.customRule = {
+          ...DEFAULT_CUSTOM_RULE,
+          ...(config.customRule || {}),
+          confirmations: normalizeConfirmations(config.customRule?.confirmations),
+        };
+        let botIds: string[] = [];
+        try {
+          const parsed = JSON.parse(String(d.botIdsJson || '[]'));
+          if (Array.isArray(parsed)) botIds = parsed.map(String).slice(0, 50);
+        } catch {
+          botIds = [];
+        }
+        out.push({
+          id: docSnap.id,
+          name: String(d.name || config.name || 'Strategi Kustom'),
+          config,
+          botIds,
+          createdAtMs: Number(d.createdAtMs ?? Date.now()),
+          updatedAtMs: Number(d.updatedAtMs ?? Date.now()),
+        });
+      } catch {
+        // Dokumen rusak dilewati, bukan menggagalkan seluruh daftar.
+      }
+    }
+    return out;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteCustomStrategyFromCloud(strategyId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Belum masuk');
+  const safeId = sanitizeId(strategyId);
+  const path = `users/${uid}/customStrategies/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'customStrategies', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

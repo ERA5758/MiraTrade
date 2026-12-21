@@ -24,6 +24,7 @@ import {
   type GridLevelOrder,
   type Language,
   type OpenPosition,
+  type PlanId,
   type ProtectionStatus,
   type ThemeMode,
   resolveBotTimeframe,
@@ -55,6 +56,8 @@ interface BotProfileViewProps {
   savingCloud: boolean;
   theme: ThemeMode;
   language: Language;
+  planId?: PlanId;
+  onOpenPlans?: () => void;
   onClose: () => void;
   onOpenChart: (symbol: string) => void;
   onOpenAccountSetup: (startAddingNew?: boolean) => void;
@@ -120,6 +123,8 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
   savingCloud,
   theme,
   language,
+  planId = 'BASIC',
+  onOpenPlans,
   onClose,
   onOpenChart,
   onOpenAccountSetup,
@@ -913,6 +918,8 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
               candles={candles}
               dailyRealizedPnl={dailyRealizedPnl}
               accountBalance={botAccountBalance}
+              planId={planId}
+              onOpenPlans={onOpenPlans}
             />
             <div className="px-4 pb-4 space-y-2">
               <button

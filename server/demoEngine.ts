@@ -33,7 +33,10 @@ import {
   computeProjectedGridLevels,
   evaluateSmartProtection,
 } from '../src/engine/gridEngine.ts';
-import { getLatestCustomIndicatorState } from '../src/engine/indicators.ts';
+import {
+  getLatestCustomIndicatorState,
+  normalizeConfirmations,
+} from '../src/engine/indicators.ts';
 import { getMarketSessionStatus } from '../src/utils/marketHours.ts';
 import {
   DEFAULT_CUSTOM_RULE,
@@ -168,7 +171,12 @@ function sanitizeBotConfig(raw: unknown): BotConfig | null {
       rsiOversold: clampNum(ruleRaw.rsiOversold, 0, 100, DEFAULT_CUSTOM_RULE.rsiOversold),
       rsiOverbought: clampNum(ruleRaw.rsiOverbought, 0, 100, DEFAULT_CUSTOM_RULE.rsiOverbought),
       maxPositions: clampNum(ruleRaw.maxPositions, 1, 5, DEFAULT_CUSTOM_RULE.maxPositions),
+      // Konfirmasi entry Advanced/Pro ikut tersimpan di server; sinyal
+      // demo menilai aturan utama + konfirmasi pada candle TF bot.
+      confirmations: normalizeConfirmations(ruleRaw.confirmations),
     } as BotConfig['customRule'],
+    ...(c.strategyId ? { strategyId: String(c.strategyId).slice(0, 80) } : {}),
+    ...(c.strategyName ? { strategyName: String(c.strategyName).slice(0, 80) } : {}),
     baseVolumeLot: clampNum(c.baseVolumeLot, 0.01, 10, 0.02),
     strategyMode,
     dynamicGridEnabled: c.dynamicGridEnabled !== false,
@@ -233,6 +241,7 @@ function sanitizePosition(raw: unknown): OpenPosition | null {
     openedAt: clampNum(p.openedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
     mode: 'demo',
     ...(p.botId ? { botId: String(p.botId).slice(0, 80) } : {}),
+    ...(p.strategyId ? { strategyId: String(p.strategyId).slice(0, 80) } : {}),
   };
 }
 
@@ -265,6 +274,7 @@ function sanitizeClosedTrade(raw: unknown): ClosedTrade | null {
     closedAt: clampNum(t.closedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
     reason,
     ...(t.botId ? { botId: String(t.botId).slice(0, 80) } : {}),
+    ...(t.strategyId ? { strategyId: String(t.strategyId).slice(0, 80) } : {}),
     mode: 'demo',
   };
 }
@@ -784,6 +794,7 @@ export class DemoEngine {
       closedAt: now,
       reason,
       botId: pos.botId,
+      ...(pos.strategyId ? { strategyId: pos.strategyId } : {}),
       mode: 'demo',
     };
     // Idempotent close: a position already recorded as closed (retry /
@@ -1142,6 +1153,7 @@ export class DemoEngine {
       state.openPositions.push({
         id: `pos-${now}-${side}${gridLevel}-${randomUUID().slice(0, 8)}`,
         botId: bot.id,
+        ...(botCfg.strategyId ? { strategyId: botCfg.strategyId } : {}),
         symbol: botCfg.symbol,
         side,
         lot,

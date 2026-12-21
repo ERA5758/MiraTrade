@@ -69,6 +69,8 @@ import { fetchMarketCandlesResilient } from '../engine/marketDataFallback';
 import { buildBeginnerDemoPlan } from '../engine/beginnerMode';
 import { buildBotHumanStatus } from '../engine/botStatus';
 import { BotChartPreview } from './BotChartPreview';
+import { ConfirmationEditor } from './ConfirmationEditor';
+import { StrategyLibrary } from './StrategyLibrary';
 import { formatTimeUntilOpen, getMarketSessionStatus } from '../utils/marketHours';
 
 interface GridConfigPanelProps {
@@ -128,6 +130,8 @@ interface ConfigFieldsProps {
   /** 'draft' = bot baru; 'active' = mengedit bot yang sedang jalan. */
   statusContext?: 'active' | 'draft';
   statusOpenPositions?: Array<{ side: 'BUY' | 'SELL'; unrealizedPnl: number }>;
+  planId?: PlanId;
+  onOpenPlans?: () => void;
 }
 
 const FAST_INDICATORS: Array<{ kind: IndicatorKind; label: string }> = [
@@ -295,6 +299,8 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   accountBalance = 10000,
   statusContext = 'draft',
   statusOpenPositions = [],
+  planId = 'BASIC',
+  onOpenPlans,
 }) => {
   const customRule: CustomIndicatorRule = config.customRule || DEFAULT_CUSTOM_RULE;
   const botTimeframe = resolveBotTimeframe(config);
@@ -1260,6 +1266,16 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               </p>
             </div>
 
+            {/* Konfirmasi entry Advanced/Pro */}
+            <ConfirmationEditor
+              confirmations={customRule.confirmations}
+              onChange={(confirmations) => updateCustomRule({ confirmations })}
+              planId={planId}
+              language={language}
+              liveStates={liveSignal?.confirmations}
+              onOpenPlans={onOpenPlans}
+            />
+
             {/* Live Signal Preview & Equity SL */}
             <div className="grid grid-cols-2 gap-2.5 items-end">
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-2 space-y-0.5">
@@ -1281,7 +1297,13 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                             : 'text-slate-500'
                       }`}
                     >
-                      {liveSignal.signal ? `SIGNAL: ${liveSignal.signal}` : liveSignal.bias}
+                      {liveSignal.signal
+                        ? `SIGNAL: ${liveSignal.signal}`
+                        : liveSignal.mainSignal
+                          ? language === 'id'
+                            ? `Sinyal ${liveSignal.mainSignal} tertahan konfirmasi`
+                            : `${liveSignal.mainSignal} signal held by confirmation`
+                          : liveSignal.bias}
                     </div>
                   </div>
                 )}
@@ -2010,6 +2032,16 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           />
         </div>
 
+        <div className="px-4 pt-3">
+          <StrategyLibrary
+            planId={planId}
+            language={language}
+            closedTrades={closedTrades}
+            draftConfig={draftConfig}
+            onLoadStrategy={onChangeDraft}
+            onOpenPlans={onOpenPlans}
+          />
+        </div>
         <ConfigFields
           config={draftConfig}
           onChange={onChangeDraft}
@@ -2017,6 +2049,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           candles={candles}
           dailyRealizedPnl={dailyRealizedPnl}
           accountBalance={creatorBalance}
+          planId={planId}
+          onOpenPlans={onOpenPlans}
         />
 
         <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F] space-y-2.5">
@@ -2200,6 +2234,18 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           language={language}
           label={t(language, 'viewingAccountLabel')}
           canAddMoreAccounts={canAddMoreAccounts}
+        />
+
+        <StrategyLibrary
+          planId={planId}
+          language={language}
+          closedTrades={closedTrades}
+          draftConfig={draftConfig}
+          onLoadStrategy={(cfg) => {
+            onChangeDraft(cfg);
+            onOpenCreator();
+          }}
+          onOpenPlans={onOpenPlans}
         />
 
         {activeBotsUsed === 0 && (
@@ -2394,6 +2440,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 accountBalance={botAccountBalance}
                 statusContext="active"
                 statusOpenPositions={botOpenPositions}
+                planId={planId}
+                onOpenPlans={onOpenPlans}
               />
 
               <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F]">

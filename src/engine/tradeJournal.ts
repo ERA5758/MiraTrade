@@ -115,3 +115,32 @@ export function formatCloseReasonHuman(
 export function formatSignedMoney(value: number): string {
   return formatMoney(value, { signed: true });
 }
+
+export interface StrategyHistorySummary extends JournalPeriodSummary {
+  /** Persen order menang dari total; 0 bila belum ada order. */
+  winRate: number;
+}
+
+/**
+ * Riwayat satu strategi tersimpan, dihitung dari jurnal order tertutup
+ * DEMO yang benar-benar berasal dari strategi itu: strategyId sama, atau
+ * botId termasuk bot yang pernah menjalankan strategi ini. Salinan ganda
+ * jurnal dideduplikasi dulu. Ini riwayat demo, bukan janji hasil.
+ */
+export function summarizeStrategyHistory(
+  trades: ClosedTrade[],
+  strategyId: string,
+  botIds: string[] = []
+): StrategyHistorySummary {
+  const botIdSet = new Set(botIds);
+  const mine = dedupeClosedTrades(trades).filter(
+    (tr) =>
+      (tr.mode || 'demo') === 'demo' &&
+      (tr.strategyId === strategyId || (tr.botId !== undefined && botIdSet.has(tr.botId)))
+  );
+  const period = summarizePeriod(mine);
+  return {
+    ...period,
+    winRate: period.total > 0 ? Number(((period.wins / period.total) * 100).toFixed(1)) : 0,
+  };
+}
