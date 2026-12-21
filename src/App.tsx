@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { formatMoney } from './utils/money';
+import { formatMoney, maskAccountLogin } from './utils/money';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   Activity,
@@ -933,7 +933,7 @@ export default function App() {
     id: profile.id || (profile.accountLogin ? `exness-${profile.accountLogin}` : 'exness-primary'),
     brokerName: profile.brokerName || 'Exness',
     connectionMethod: profile.connectionMethod || 'metaapi',
-    label: profile.label || (profile.accountLogin ? `Exness #${profile.accountLogin}` : 'Exness'),
+    label: profile.label || (profile.accountLogin ? `Exness #${maskAccountLogin(profile.accountLogin)}` : 'Exness'),
     serverName: profile.serverName || 'Exness-MT5Real10',
     accountLogin: profile.accountLogin || '',
     accountType: profile.accountType || 'REAL',
@@ -2125,8 +2125,11 @@ export default function App() {
         : displayedCandles
       : candlesBySymbolRef.current[`${config.symbol}|${resolveBotTimeframe(config)}`] ||
         (resolveBotTimeframe(config) === timeframe ? candles : []);
+    // Proyeksi pending/chart memakai konfigurasi BOT AKTIF, bukan
+    // formulir: formulir bawaan (TP 350/SL 600, grid dinamis) dulu
+    // tampil sebagai pending bot uji TP $1/SL $3 setelah recentre.
     return computeProjectedGridLevels(
-      config,
+      activeBot?.config ?? config,
       currentMid,
       botTfCandles,
       displayedOpenPositions,
@@ -2526,6 +2529,8 @@ export default function App() {
             stopLoss: params.stopLoss > 0 ? params.stopLoss : undefined,
             riskState: params.riskState,
             botId: bot.id,
+            maxOpenOrders:
+              bot.config.botType === 'GRID' ? maxGridOpenOrders(bot.config) : undefined,
             botSerial: botSerialLabel(bot.id, bot.serial),
             clientSessionId: clientSessionIdRef.current,
           }),
@@ -2549,7 +2554,7 @@ export default function App() {
               ? 'Order Exness ditolak oleh broker.'
               : 'Exness order rejected by broker.');
           showToast(errText);
-          void appendRiskLog('BOT_START', 'WARNING', `${params.symbol} (Exness #${targetAccount.accountLogin}): ${errText}`);
+          void appendRiskLog('BOT_START', 'WARNING', `${params.symbol} (Exness #${maskAccountLogin(targetAccount.accountLogin)}): ${errText}`);
           return;
         }
 
@@ -2575,7 +2580,7 @@ export default function App() {
         }
         const resolvedLabel = data.resolvedSymbol || params.symbol;
         const sourceLabel = `${botSerialLabel(bot.id, bot.serial)} "${bot.config.name}" · sesi ${clientSessionIdRef.current.slice(0, 13)}`;
-        const msg = `${params.logMessage || `${resolvedLabel} ${params.side} ${params.lot} lot eksekusi ke Exness #${targetAccount.accountLogin}`} [sumber: ${sourceLabel}]`;
+        const msg = `${params.logMessage || `${resolvedLabel} ${params.side} ${params.lot} lot eksekusi ke Exness #${maskAccountLogin(targetAccount.accountLogin)}`} [sumber: ${sourceLabel}]`;
         void appendRiskLog('BOT_START', 'INFO', msg);
         if (data?.confirmed) {
           if (data.stopsAdjusted) {
@@ -2590,11 +2595,11 @@ export default function App() {
           showToast(
             language === 'id'
               ? data.confirmedAs === 'pending'
-                ? `Order pending terkonfirmasi di Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
-                : `Order terkonfirmasi terbuka di Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
+                ? `Order pending terkonfirmasi di Exness #${maskAccountLogin(targetAccount.accountLogin)} (${resolvedLabel} ${params.side})`
+                : `Order terkonfirmasi terbuka di Exness #${maskAccountLogin(targetAccount.accountLogin)} (${resolvedLabel} ${params.side})`
               : data.confirmedAs === 'pending'
-                ? `Pending order confirmed on Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
-                : `Order confirmed open on Exness #${targetAccount.accountLogin} (${resolvedLabel} ${params.side})`
+                ? `Pending order confirmed on Exness #${maskAccountLogin(targetAccount.accountLogin)} (${resolvedLabel} ${params.side})`
+                : `Order confirmed open on Exness #${maskAccountLogin(targetAccount.accountLogin)} (${resolvedLabel} ${params.side})`
           );
         } else {
           brokerOrderErrorCooldownRef.current[bot.id] = Date.now();
@@ -2693,6 +2698,13 @@ export default function App() {
       // membuat semua bot mengklaim posisi yang sama dan membuka order
       // bertumpuk di akun yang sama.
       const botPositions = modePool.filter((p) => p.botId === bot.id);
+      // Semua posisi akun+simbol ikut menghitung batas: satu bot real
+      // per akun+simbol yang mengeksekusi, dan posisi tanpa atribusi
+      // dulu tidak terhitung sehingga batas 4 terlampaui jadi 5-6.
+      const scopePositions =
+        botMode === 'exness_bridge'
+          ? modePool.filter((p) => p.symbol === botCfg.symbol)
+          : botPositions;
 
       // Anchor siklus: ditetapkan sekali, terkunci, persisten. Tidak
       // dihapus/digeser tiap tick saat belum ada posisi — level limit
@@ -2716,7 +2728,7 @@ export default function App() {
         botCfg.botType === 'GRID' &&
         gridOrderLimitReached(
           botCfg,
-          botPositions.length + inFlightCount,
+          scopePositions.length + inFlightCount,
           botPendingOrders.length
         )
       ) {
@@ -2726,7 +2738,7 @@ export default function App() {
           void appendRiskLog(
             'BOT_START',
             'WARNING',
-            `${botCfg.symbol}: batas order bot tercapai (${botPositions.length} terbuka + ${botPendingOrders.length} pending + ${inFlightCount} terkirim dari maksimum ${maxGridOpenOrders(botCfg)}); order baru ditahan sampai ada yang tertutup.`
+            `${botCfg.symbol}: batas order bot tercapai (${scopePositions.length} terbuka + ${botPendingOrders.length} pending + ${inFlightCount} terkirim dari maksimum ${maxGridOpenOrders(botCfg)}); order baru ditahan sampai ada yang tertutup.`
           );
         }
         continue;
@@ -2742,7 +2754,11 @@ export default function App() {
           hadOpenPosByBotRef.current[bot.id] = false;
           delete emptyPositionsSinceByBotRef.current[bot.id];
           lastCycleCloseTimeByBotRef.current[bot.id] = now;
-          cycleAnchorByBotRef.current[bot.id] = { anchor: symMid, resetAt: now };
+          cycleAnchorByBotRef.current[bot.id] = {
+            anchor: symMid,
+            step: botCfg.gridStepPoints * botMeta.pointSize,
+            resetAt: now,
+          };
           persistCycleAnchors();
         }
       } else if (botPositions.length > 0) {
@@ -2770,10 +2786,13 @@ export default function App() {
         persistCycleAnchors();
       }
       if (botCfg.botType === 'GRID' && !cycleAnchorByBotRef.current[bot.id] && symMid > 0) {
-        const fresh = computeProjectedGridLevels(botCfg, symMid, [], []);
+        // Langkah siklus = jarak grid konfigurasi bot persis, dibekukan
+        // selama siklus. Langkah dinamis ATR dulu membuat lebar grid
+        // berubah (5.60 lalu 16.00) dan pending recentre memakai
+        // jarak bawaan, bukan jarak formulir.
         cycleAnchorByBotRef.current[bot.id] = {
           anchor: symMid,
-          step: fresh.effectiveStepPrice,
+          step: botCfg.gridStepPoints * botMeta.pointSize,
         };
         persistCycleAnchors();
       }
@@ -2923,8 +2942,10 @@ export default function App() {
         continue;
       }
 
-      // GRID BOT: Wait for genuine multi-factor market setup before starting any new cycle
-      if (botPositions.length === 0) {
+      // GRID BOT: Wait for genuine multi-factor market setup before starting any new cycle.
+      // Entry pertama hanya bila akun+simbol benar-benar kosong:
+      // pending yang masih ada dulu ikut membuka order pertama lagi.
+      if (scopePositions.length === 0 && botPendingOrders.length === 0) {
         const lastCloseAt = lastCycleCloseTimeByBotRef.current[bot.id] || 0;
         if (now - lastCloseAt < CYCLE_COOLDOWN_MS) {
           continue;
@@ -2994,6 +3015,7 @@ export default function App() {
         continue;
       }
 
+      if (scopePositions.length === 0) continue;
       // Subsequent Grid levels: enforce cooldown, volatility check, locked cycle anchor, and minimum price spacing
       const lastOrderAt = lastOrderTimeByBotRef.current[bot.id] || 0;
       if (now - lastOrderAt < GRID_LEVEL_COOLDOWN_MS) {
@@ -3474,7 +3496,7 @@ export default function App() {
     }
     const accLabel =
       mode === 'exness_bridge' && targetAcc
-        ? `Exness #${targetAcc.accountLogin}`
+        ? `Exness #${maskAccountLogin(targetAcc.accountLogin)}`
         : 'Demo';
     const mktStatus = getMarketSessionStatus(cfg.symbol, Date.now());
     if (!mktStatus.isOpen) {
@@ -3555,7 +3577,7 @@ export default function App() {
     applyExecutionMode(nextMode, targetAcc?.id);
     showToast(
       nextMode === 'exness_bridge' && targetAcc
-        ? `${t(language, 'tradingOnLabel')}: Exness #${targetAcc.accountLogin}`
+        ? `${t(language, 'tradingOnLabel')}: Exness #${maskAccountLogin(targetAcc.accountLogin)}`
         : `${t(language, 'tradingOnLabel')}: ${t(language, 'accountDemoOption')}`
     );
   };
@@ -5030,7 +5052,7 @@ export default function App() {
           const focusAcc = toPoll.find((a) => a.id === activeBrokerId) || toPoll[0];
           const upd = focusAcc ? updatesByAccId.get(focusAcc.id) : undefined;
           if (focusAcc && upd) {
-            showToast(`Exness #${focusAcc.accountLogin}: ${formatMoney(upd.equity)}`);
+            showToast(`Exness #${maskAccountLogin(focusAcc.accountLogin)}: ${formatMoney(upd.equity)}`);
           }
         }
       } catch {
@@ -5109,11 +5131,11 @@ export default function App() {
       // bukan diam-diam kembali menampilkan angka demo.
       showToast(
         language === 'id'
-          ? `Exness #${target.accountLogin} terputus`
-          : `Exness #${target.accountLogin} disconnected`
+          ? `Exness #${maskAccountLogin(target.accountLogin)} terputus`
+          : `Exness #${maskAccountLogin(target.accountLogin)} disconnected`
       );
     } else {
-      showToast(`Exness #${target.accountLogin} disconnected`);
+      showToast(`Exness #${maskAccountLogin(target.accountLogin)} disconnected`);
     }
   };
 
@@ -5175,7 +5197,7 @@ export default function App() {
     }
     // Mode aktif tidak diubah diam-diam saat akun dihapus; Real tanpa
     // akun terhubung tampil apa adanya sampai pengguna pindah ke Demo.
-    showToast(`Exness #${target.accountLogin} ${t(language, 'removeAccountBtn')}`);
+    showToast(`Exness #${maskAccountLogin(target.accountLogin)} ${t(language, 'removeAccountBtn')}`);
   };
 
   const navItems: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
@@ -5376,12 +5398,12 @@ export default function App() {
             {isRealMode
               ? brokerConnected && brokerProfile.accountType === 'TRIAL'
                 ? language === 'id'
-                  ? `MODE AKUN TRIAL — UANG VIRTUAL${brokerProfile.accountLogin ? ` · Exness Trial #${brokerProfile.accountLogin}` : ''}. Saldo, bot, posisi, dan jurnal di bawah adalah akun Trial/demo, bukan uang asli.`
-                  : `TRIAL ACCOUNT MODE — VIRTUAL MONEY${brokerProfile.accountLogin ? ` · Exness Trial #${brokerProfile.accountLogin}` : ''}. Balance, bots, positions, and journal below are the Trial/demo account, not real money.`
+                  ? `MODE AKUN TRIAL — UANG VIRTUAL${brokerProfile.accountLogin ? ` · Exness Trial #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Saldo, bot, posisi, dan jurnal di bawah adalah akun Trial/demo, bukan uang asli.`
+                  : `TRIAL ACCOUNT MODE — VIRTUAL MONEY${brokerProfile.accountLogin ? ` · Exness Trial #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Balance, bots, positions, and journal below are the Trial/demo account, not real money.`
                 : brokerConnected
                 ? language === 'id'
-                  ? `MODE REAL — UANG ASLI${brokerProfile.accountLogin ? ` · Exness #${brokerProfile.accountLogin}` : ''}. Saldo, bot, posisi, dan jurnal di bawah adalah akun real.`
-                  : `REAL MODE — REAL MONEY${brokerProfile.accountLogin ? ` · Exness #${brokerProfile.accountLogin}` : ''}. Balance, bots, positions, and journal below are the real account.`
+                  ? `MODE REAL — UANG ASLI${brokerProfile.accountLogin ? ` · Exness #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Saldo, bot, posisi, dan jurnal di bawah adalah akun real.`
+                  : `REAL MODE — REAL MONEY${brokerProfile.accountLogin ? ` · Exness #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Balance, bots, positions, and journal below are the real account.`
                 : language === 'id'
                   ? 'MODE REAL — UANG ASLI · Akun real belum terhubung/offline, saldo tampil $0.00. Hubungkan di Akun → Akun Real & API (Lanjutan).'
                   : 'REAL MODE — REAL MONEY · Real account not connected/offline, balance shows $0.00. Connect it in Account → Real Account & API (Advanced).'

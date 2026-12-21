@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { formatMoney } from '../utils/money';
+import { formatMoney, maskAccountLogin, maskEmail } from '../utils/money';
+import { dedupeClosedTrades } from '../engine/tradeJournal';
 import {
   Link2,
   Shield,
@@ -571,20 +572,28 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   return (
     <div className="space-y-5">
       <section aria-label={isRealMode ? (language === 'id' ? 'Akun Real uang asli' : 'Real account, real money') : language === 'id' ? 'Demo dan Belajar' : 'Demo and Learning'} className="space-y-1">
-        <h2 className={`font-display font-bold text-lg ${isRealMode ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'}`}>
+        <h2 className={`font-display font-bold text-lg ${isRealMode && brokerProfile.accountType !== 'TRIAL' ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'}`}>
           {isRealMode
-            ? language === 'id'
-              ? 'Akun Real — UANG ASLI'
-              : 'Real Account — REAL MONEY'
+            ? brokerProfile.accountType === 'TRIAL'
+              ? language === 'id'
+                ? 'Akun Trial — UANG VIRTUAL'
+                : 'Trial Account — VIRTUAL MONEY'
+              : language === 'id'
+                ? 'Akun Real — UANG ASLI'
+                : 'Real Account — REAL MONEY'
             : language === 'id'
               ? 'Demo & Belajar'
               : 'Demo & Learning'}
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
           {isRealMode
-            ? language === 'id'
-              ? 'Halaman ini mengikuti mode Real: saldo, posisi, dan riwayat di bawah hanya akun real. Angka demo tidak ditampilkan di sini; kembali ke switch Demo untuk belajar dengan uang virtual.'
-              : 'This page follows Real mode: balance, positions, and history below are the real account only. Demo figures are not shown here; use the Demo switch to learn with virtual money.'
+            ? brokerProfile.accountType === 'TRIAL'
+              ? language === 'id'
+                ? 'Akun yang terhubung adalah Trial Exness (uang virtual): saldo, posisi, dan riwayat di bawah adalah akun Trial, bukan uang asli.'
+                : 'The connected account is an Exness Trial (virtual money): balance, positions, and history below are the Trial account, not real money.'
+              : language === 'id'
+                ? 'Halaman ini mengikuti mode Real: saldo, posisi, dan riwayat di bawah hanya akun real. Angka demo tidak ditampilkan di sini; kembali ke switch Demo untuk belajar dengan uang virtual.'
+                : 'This page follows Real mode: balance, positions, and history below are the real account only. Demo figures are not shown here; use the Demo switch to learn with virtual money.'
             : language === 'id'
               ? 'Mulai dari sini: saldo demo uang virtual, panduan langkah, dan paket edukasi. Akun real dan API ada di bagian lanjutan di bawah, terpisah agar tidak tercampur.'
               : 'Start here: virtual demo balance, step guide, and education plan. Real accounts and API are in the advanced section below, kept separate.'}
@@ -722,7 +731,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                           Exness {accTypeTag}
                         </span>
                         <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium font-mono-num">
-                          · #{selectedSlideAcc.accountLogin}
+                          · #{maskAccountLogin(selectedSlideAcc.accountLogin)}
                         </span>
                       </div>
                       <span
@@ -918,7 +927,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                         className="min-w-0 text-left flex-1 cursor-pointer"
                       >
                         <div className="font-semibold text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono-num">#{acc.accountLogin}</span>
+                          <span className="font-mono-num">#{maskAccountLogin(acc.accountLogin)}</span>
                           <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                             {acc.accountType}
                           </span>
@@ -960,7 +969,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            if (window.confirm(language === 'id' ? `Hapus akun Exness #${acc.accountLogin} dari MiraTrade? Bot pada akun ini akan berhenti terhubung.` : `Remove Exness account #${acc.accountLogin} from MiraTrade? Bots on this account will disconnect.`)) void onRemoveBrokerAccount(acc.id);
+                            if (window.confirm(language === 'id' ? `Hapus akun Exness #${maskAccountLogin(acc.accountLogin)} dari MiraTrade? Bot pada akun ini akan berhenti terhubung.` : `Remove Exness account #${maskAccountLogin(acc.accountLogin)} from MiraTrade? Bots on this account will disconnect.`)) void onRemoveBrokerAccount(acc.id);
                           }}
                           title={t(language, 'removeAccountBtn')}
                           className="px-2 py-1 rounded border border-rose-500/30 text-rose-500 text-[11px] font-medium hover:bg-rose-500/10 cursor-pointer"
@@ -1158,7 +1167,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                 [
                   ['OPEN', t(language, 'tabOpen'), openPositions.length],
                   ['PENDING', t(language, 'tabPending'), pendingLevels.length],
-                  ['CLOSED', t(language, 'tabClosed'), closedTrades.length],
+                  ['CLOSED', t(language, 'tabClosed'), dedupeClosedTrades(closedTrades).length],
                 ] as const
               ).map(([tabKey, tabLabel, count]) => {
                 const active = ordersTab === tabKey;
@@ -1219,7 +1228,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                             </div>
                             <div className="flex items-center gap-1.5 mt-1 text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
                               <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">
-                                {ownerLabel(pos.botId)} · L{pos.gridLevel}
+                                {ownerLabel(pos.botId)} · {language === 'id' ? 'Tingkat' : 'Level'} {pos.gridLevel}
                               </span>
                               <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">
                                 TP
@@ -1267,7 +1276,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                           </div>
                           <div>
                             <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-                              {symbol} · Grid L{lvl.level}
+                              {symbol} · Grid {language === 'id' ? 'tingkat' : 'level'} {lvl.level}
                             </div>
                             <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
                               <span
@@ -1515,8 +1524,8 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                 {!isAdminUser && isReferralVerified && (
                   <p className="leading-relaxed opacity-90">
                     {language === 'id'
-                      ? `Akun Exness${accountLogin ? ` #${accountLogin}` : ''} & syarat deposit minimal $100 telah terverifikasi. ID akun terkunci agar selalu sama dengan akun yang login.`
-                      : `Exness account${accountLogin ? ` #${accountLogin}` : ''} & min. $100 deposit verified. Account ID is locked to match your logged-in account.`}
+                      ? `Akun Exness${accountLogin ? ` #${maskAccountLogin(accountLogin)}` : ''} & syarat deposit minimal $100 telah terverifikasi. ID akun terkunci agar selalu sama dengan akun yang login.`
+                      : `Exness account${accountLogin ? ` #${maskAccountLogin(accountLogin)}` : ''} & min. $100 deposit verified. Account ID is locked to match your logged-in account.`}
                   </p>
                 )}
                 {!isAdminUser &&
@@ -1614,7 +1623,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                 </h2>
                 <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
                   Exness · {connectionMethod === 'exness_api' ? 'Official API' : serverName}{' '}
-                  {accountLogin ? `· #${accountLogin}` : ''}
+                  {accountLogin ? `· #${maskAccountLogin(accountLogin)}` : ''}
                 </div>
               </div>
             </div>
@@ -1649,7 +1658,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                         ? language === 'id'
                           ? 'Sebagai Admin, Anda dapat langsung menghubungkan Exness API Resmi atau MT5 di formulir bawah tanpa deposit $100.'
                           : 'As Admin, you can connect Official Exness API or MT5 directly below without a $100 deposit.'
-                        : `${t(language, 'makeDepositPrompt')} ${accountLogin ? `#${accountLogin} ` : ''}(min. $100)`}
+                        : `${t(language, 'makeDepositPrompt')} ${accountLogin ? `#${maskAccountLogin(accountLogin)} ` : ''}(min. $100)`}
                     </div>
                   </div>
                 </div>

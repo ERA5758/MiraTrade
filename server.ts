@@ -4810,6 +4810,7 @@ app.post('/api/exness/order', async (req, res) => {
     botId,
     botSerial,
     clientSessionId,
+    maxOpenOrders,
   } = req.body || {};
 
   if (riskState?.isLocked) {
@@ -5066,6 +5067,55 @@ app.post('/api/exness/order', async (req, res) => {
         point: brokerSpec?.point ?? getServerSymbolMeta(cleanInstrument).point,
         digits: brokerSpec?.digits ?? getServerSymbolMeta(cleanInstrument).decimals,
       });
+      // Batas order bot ditegakkan SEBELUM order terkirim, dari keadaan
+      // broker saat ini: posisi terbuka + pending simbol ini. Hitungan
+      // client saja dulu terlampaui (5-6 terbuka dari maksimum 4)
+      // karena snapshot berkedip dan posisi tanpa atribusi tak terhitung.
+      const cleanMaxOpen =
+        typeof maxOpenOrders === 'number' && Number.isFinite(maxOpenOrders)
+          ? Math.max(1, Math.min(100, Math.round(maxOpenOrders)))
+          : 0;
+      if (cleanMaxOpen > 0) {
+        const base = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}`;
+        const [posRes, ordRes] = await Promise.all([
+          metaApiFetchJson(`${base}/positions`, session.apiToken, { method: 'GET' }, 7000).catch(
+            () => null
+          ),
+          metaApiFetchJson(`${base}/orders`, session.apiToken, { method: 'GET' }, 7000).catch(
+            () => null
+          ),
+        ]);
+        const countSymbol = (data: unknown): number =>
+          Array.isArray(data)
+            ? data.filter(
+                (x: Record<string, unknown>) =>
+                  String(x?.symbol || '').toUpperCase() === resolvedSymbol.toUpperCase()
+              ).length
+            : 0;
+        if (!posRes?.ok || !ordRes?.ok) {
+          return res.status(503).json({
+            executed: false,
+            confirmed: false,
+            blockedBy: 'BOT_ORDER_LIMIT_UNVERIFIED',
+            resolvedSymbol,
+            error:
+              'Order ditahan: jumlah posisi/pending broker belum terbaca, jadi batas order bot tidak bisa dipastikan. Coba lagi sebentar.',
+          });
+        }
+        const brokerOpenCount = countSymbol(posRes.data) + countSymbol(ordRes.data);
+        if (brokerOpenCount >= cleanMaxOpen) {
+          console.log(
+            `[bot-exec-guard] order DITAHAN batas ${cleanBotSerial || cleanBotId}: ${brokerOpenCount} terbuka+pending dari maksimum ${cleanMaxOpen}`
+          );
+          return res.status(409).json({
+            executed: false,
+            confirmed: false,
+            blockedBy: 'BOT_ORDER_LIMIT',
+            resolvedSymbol,
+            error: `Order ditahan: batas order bot tercapai (${brokerOpenCount} terbuka+pending dari maksimum ${cleanMaxOpen}). Order baru jalan lagi setelah ada yang tertutup.`,
+          });
+        }
+      }
       const targetUrl = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/trade`;
       const tradeRes = await metaApiFetchJson(
         targetUrl,

@@ -23,6 +23,8 @@ export interface BotHumanStatusInput {
   symbol: SymbolCode;
   botType: BotType;
   openPositions: Array<{ side: 'BUY' | 'SELL'; unrealizedPnl: number }>;
+  /** Order bot ini yang sudah tertutup; >0 berarti bukan "order pertama". */
+  closedCount?: number;
   marketOpen: boolean;
   marketReason?: MarketSessionReason;
   /**
@@ -198,7 +200,7 @@ export function buildBotHumanStatus(input: BotHumanStatusInput): string {
         ? 'Kondisi beli sedang terpenuhi. Kalau bot dinyalakan, ia bersiap membuka order pertama.' + anchorNote
         : 'Buy conditions are met. If you start the bot, it will prepare to open the first order.' + anchorNote
       : language === 'id'
-        ? 'Sinyal beli muncul. Bot bersiap membuka order pertama. Belum ada order terbuka.' + anchorNote
+        ? (input.closedCount ?? 0) > 0 ? 'Sinyal beli muncul. Bot bersiap membuka order berikutnya. Belum ada order terbuka.' : 'Sinyal beli muncul. Bot bersiap membuka order pertama. Belum ada order terbuka.' + anchorNote
         : 'A buy signal appeared. The bot is preparing to open the first order. No open orders yet.' + anchorNote;
   }
   if (analysis?.signal === 'SELL') {
@@ -207,7 +209,7 @@ export function buildBotHumanStatus(input: BotHumanStatusInput): string {
         ? 'Kondisi jual sedang terpenuhi. Kalau bot dinyalakan, ia bersiap membuka order pertama.' + anchorNote
         : 'Sell conditions are met. If you start the bot, it will prepare to open the first order.' + anchorNote
       : language === 'id'
-        ? 'Sinyal jual muncul. Bot bersiap membuka order pertama. Belum ada order terbuka.' + anchorNote
+        ? (input.closedCount ?? 0) > 0 ? 'Sinyal jual muncul. Bot bersiap membuka order berikutnya. Belum ada order terbuka.' : 'Sinyal jual muncul. Bot bersiap membuka order pertama. Belum ada order terbuka.' + anchorNote
         : 'A sell signal appeared. The bot is preparing to open the first order. No open orders yet.' + anchorNote;
   }
   if (input.botType === 'CUSTOM') {
@@ -224,6 +226,6 @@ export function buildBotHumanStatus(input: BotHumanStatusInput): string {
       ? 'Bot akan memantau harga dan menunggu momen yang lebih aman sebelum membuka order pertama.' + anchorNote
       : 'The bot will watch the price and wait for a safer moment before opening the first order.' + anchorNote
     : language === 'id'
-      ? 'Bot aktif memantau harga dan menunggu momen yang tepat untuk order pertama. Belum ada order terbuka.' + anchorNote
+      ? (input.closedCount ?? 0) > 0 ? `Bot aktif memantau harga dan menunggu momen berikutnya. Sudah ${input.closedCount} order tertutup; belum ada order terbuka.` : 'Bot aktif memantau harga dan menunggu momen yang tepat untuk order pertama. Belum ada order terbuka.' + anchorNote
       : 'The bot is watching the price and waiting for the right moment for the first order. No open orders yet.' + anchorNote;
 }

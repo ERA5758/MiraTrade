@@ -1,5 +1,5 @@
 import React from 'react';
-import { formatMoney, formatMoneyAmount } from '../utils/money';
+import { formatMoney, formatMoneyAmount , maskAccountLogin } from '../utils/money';
 import {
   Play,
   Square,
@@ -1917,11 +1917,11 @@ export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
                 >
                   {hideBalances
                     ? acc.connected
-                      ? `#${acc.accountLogin} · ${language === 'id' ? 'Uang asli' : 'Real money'}`
-                      : `#${acc.accountLogin} · Offline`
+                      ? `#${maskAccountLogin(acc.accountLogin)} · ${language === 'id' ? 'Uang asli' : 'Real money'}`
+                      : `#${maskAccountLogin(acc.accountLogin)} · Offline`
                     : acc.connected
-                      ? `#${acc.accountLogin} · ${formatMoney(accBal)}`
-                      : `#${acc.accountLogin} · Offline`}
+                      ? `#${maskAccountLogin(acc.accountLogin)} · ${formatMoney(accBal)}`
+                      : `#${maskAccountLogin(acc.accountLogin)} · Offline`}
                 </div>
               </button>
             );
@@ -2335,7 +2335,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         const botAccountLabel =
           botMode === 'exness_bridge'
             ? botTargetAccount.accountLogin
-              ? `Exness ${botTargetAccount.accountType === 'TRIAL' ? 'Trial' : 'Real'} #${botTargetAccount.accountLogin}${botTargetAccount.connected ? '' : ' (Offline)'}`
+              ? `Exness ${botTargetAccount.accountType === 'TRIAL' ? 'Trial' : 'Real'} #${maskAccountLogin(botTargetAccount.accountLogin)}${botTargetAccount.connected ? '' : ' (Offline)'}`
               : 'Exness (Disconnected)'
             : t(language, 'accountDemoOption');
 
@@ -2379,6 +2379,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           symbol: bot.config.symbol,
           botType: bot.config.botType,
           openPositions: botOpenPositions,
+          closedCount: botClosedTrades.length,
           marketOpen: botMarketStatus.isOpen,
           marketReason: botMarketStatus.reason,
           protectionReasonCode:
@@ -2775,9 +2776,9 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                   {botOpenCount}
                   {botOpenCount > 0 && (
                     <span className="ml-1.5 text-[11px] font-normal">
-                      (<span className="text-emerald-600 dark:text-emerald-400">{openWinCount}W</span>
+                      (<span className="text-emerald-600 dark:text-emerald-400">{openWinCount} sementara plus</span>
                       {' / '}
-                      <span className="text-rose-500">{openLossCount}L</span>)
+                      <span className="text-rose-500">{openLossCount} sementara minus</span>)
                     </span>
                   )}
                 </span>
@@ -2890,7 +2891,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                                 : 'text-amber-600 dark:text-amber-400'
                           }`}
                         >
-                          {a.signal ? `${a.signal} · skor ${a.score}/100` : `RSI ${a.rsi.toFixed(1)} · skor ${a.score}/${a.minRequiredScore}`}
+                          {a.signal ? `${a.signal} · skor sinyal ${a.score}/100` : `RSI ${a.rsi.toFixed(1)} · skor sinyal ${a.score} dari syarat ${a.minRequiredScore}`}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">

@@ -32,3 +32,18 @@ export function formatRupiah(amount: number): string {
   if (!Number.isFinite(amount)) return 'Rp 0';
   return `Rp ${Math.round(amount).toLocaleString('id-ID')}`;
 }
+
+/** Nomor akun tampil hanya 4 digit terakhir: ••••6782. */
+export function maskAccountLogin(login?: string | number | null): string {
+  const clean = String(login ?? '').replace(/[^0-9A-Za-z]/g, '');
+  if (!clean) return '';
+  return clean.length <= 4 ? clean : `••••${clean.slice(-4)}`;
+}
+
+/** Email tampil termasker: a•••@domain. */
+export function maskEmail(email?: string | null): string {
+  const clean = String(email ?? '').trim();
+  const at = clean.indexOf('@');
+  if (at <= 0) return clean ? '•••' : '';
+  return `${clean[0]}•••${clean.slice(at)}`;
+}

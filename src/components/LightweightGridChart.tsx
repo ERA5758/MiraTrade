@@ -570,8 +570,11 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
   const activeCandle = hoveredCandle || cleanCandles[cleanCandles.length - 1] || null;
   const isBull = activeCandle ? activeCandle.close >= activeCandle.open : true;
 
-  const sourceBadge =
-    dataSource === 'binance_live'
+  const sourceBadge = dataSource?.startsWith('broker:')
+    ? language === 'id'
+      ? 'Harga broker Exness'
+      : 'Exness broker price'
+    : dataSource === 'binance_live'
       ? language === 'id'
         ? 'Binance Live'
         : 'Binance Live'
@@ -582,8 +585,8 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
         : dataSource === 'fx_live'
           ? 'FX Feed'
           : language === 'id'
-            ? 'Fallback'
-            : 'Fallback';
+            ? 'Feed umum — bukan harga broker'
+            : 'General feed — not broker price';
 
   return (
     <div className="relative w-full h-[500px] sm:h-[540px] bg-white dark:bg-[#0F1521]">
@@ -607,6 +610,13 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
           <span className="text-slate-500 dark:text-slate-400">
             C <span className={isBull ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>{activeCandle.close.toFixed(meta.decimals)}</span>
           </span>
+          {activeCandle.open === activeCandle.high &&
+            activeCandle.high === activeCandle.low &&
+            activeCandle.low === activeCandle.close && (
+              <span className="text-amber-600 dark:text-amber-400">
+                {language === 'id' ? 'harga tengah, candle belum lengkap' : 'mid price, candle incomplete'}
+              </span>
+            )}
           {overlays.ema20 && (
             <span className="text-amber-500 font-medium hidden sm:inline">EMA20</span>
           )}

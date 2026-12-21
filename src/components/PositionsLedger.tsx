@@ -218,7 +218,7 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                     <td className={`px-3 py-2 font-semibold ${pos.side === 'BUY' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {pos.side}
                     </td>
-                    <td className="px-3 py-2 text-right text-slate-600 dark:text-slate-300">L{pos.gridLevel}</td>
+                    <td className="px-3 py-2 text-right text-slate-600 dark:text-slate-300">{language === 'id' ? 'Tingkat' : 'Level'} {pos.gridLevel}</td>
                     <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-200">{pos.lot.toFixed(2)}</td>
                     <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-200">
                       {pos.entryPrice.toFixed(getSymbolMeta(pos.symbol).decimals)}
