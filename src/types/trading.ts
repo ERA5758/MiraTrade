@@ -164,7 +164,9 @@ export interface MarketQuote {
   spreadPoints: number;
   change24hPct: number;
   timestamp: number;
-  source: 'binance_live' | 'yahoo_live' | 'fx_live' | 'precision_sim';
+  source: 'binance_live' | 'yahoo_live' | 'fx_live' | 'precision_sim' | 'broker_metaapi';
+  /** Simbol persis di broker, mis. XAUUSDm, bila source broker_metaapi. */
+  brokerSymbol?: string;
   marketOpen?: boolean;
   marketStatus?: 'OPEN' | 'OPEN_24_7' | 'WEEKEND' | 'DAILY_BREAK' | 'AFTER_HOURS';
   nextOpenAtMs?: number | null;

@@ -33,6 +33,8 @@ export interface BotHumanStatusInput {
   dailyTargetHit?: boolean;
   /** Anchor grid digeser mendekati harga berjalan karena terlalu jauh. */
   anchorAdjusted?: boolean;
+  /** Harga broker MT5 belum segar: bot Real menahan order baru. */
+  brokerPriceStale?: boolean;
   analysis?: {
     signal: 'BUY' | 'SELL' | null;
     regime: 'UPTREND' | 'DOWNTREND' | 'RANGING' | 'HIGH_VOLATILITY';
@@ -126,6 +128,15 @@ export function buildBotHumanStatus(input: BotHumanStatusInput): string {
             ? `Pasar ${symbol} sedang tutup, bot lanjut otomatis saat pasar buka.`
             : `The ${symbol} market is closed; the bot resumes automatically when it opens.`;
     return `${closed} ${positionsSentence(input)}`;
+  }
+
+  // 1b) Harga broker belum segar: order baru ditahan, bukan dari harga basi.
+  if (input.brokerPriceStale) {
+    const stale =
+      language === 'id'
+        ? 'Harga broker MT5 belum segar, jadi bot menahan order baru sampai harga broker tampil lagi.'
+        : 'The MT5 broker price is not fresh yet, so the bot is holding new orders until it returns.';
+    return `${stale} ${positionsSentence(input)}`;
   }
 
   // 2) Pengaman / target harian mengunci order baru.

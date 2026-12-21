@@ -788,6 +788,9 @@ type ExnessSession =
       lastBalance: number;
       resolvedSymbols?: Map<string, string>;
       symbolsLoaded?: boolean;
+      brokerSpecCache?: Map<string, BrokerSymbolSpec>;
+      brokerPriceCache?: Map<string, { quote: BrokerQuote; fetchedAt: number }>;
+      brokerCandleCache?: Map<string, { candles: ServerCandle[]; fetchedAt: number }>;
     };
 
 const exnessSessions = new Map<string, ExnessSession>();
@@ -1304,6 +1307,199 @@ async function resolveMetaApiBrokerSymbol(
   }
 
   return session.resolvedSymbols.get(cleanReq) || cleanReq;
+}
+
+
+// ---------------------------------------------------------------------------
+// Harga broker (MT5) untuk mode Real: chart, anchor grid, sinyal, dan
+// order akun terhubung memakai harga simbol broker itu sendiri (mis.
+// XAUUSDm) dari MetaApi, bukan feed umum aplikasi (Yahoo/Binance) yang
+// bisa selisih belasan dolar dari harga Exness dan membuat order ditolak
+// TRADE_RETCODE_INVALID_STOPS. Mode Demo simulasi tetap feed aplikasi.
+// ---------------------------------------------------------------------------
+
+interface BrokerSymbolSpec {
+  symbol: string;
+  digits: number;
+  point: number;
+  stopsLevel: number;
+  freezeLevel: number;
+  minStopDistancePrice: number;
+}
+
+interface BrokerQuote {
+  symbol: string;
+  brokerSymbol: string;
+  bid: number;
+  ask: number;
+  mid: number;
+  spreadPoints: number;
+  timestamp: number;
+  brokerTime?: string;
+  source: 'broker_metaapi';
+}
+
+const BROKER_PRICE_FRESH_MS = 60_000;
+
+function metaApiTimeframe(timeframe: string): string {
+  const map: Record<string, string> = {
+    M1: '1m', M5: '5m', M15: '15m', M30: '30m', H1: '1h', H4: '4h', D1: '1d',
+  };
+  return map[String(timeframe || 'M15').toUpperCase()] || '15m';
+}
+
+async function fetchMetaApiBrokerSpec(
+  session: Extract<ExnessSession, { method: 'metaapi' }>,
+  brokerSymbol: string
+): Promise<BrokerSymbolSpec | null> {
+  if (!session.brokerSpecCache) session.brokerSpecCache = new Map();
+  const cached = session.brokerSpecCache.get(brokerSymbol);
+  if (cached) return cached;
+  const res = await metaApiFetchJson(
+    `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/symbols/${encodeURIComponent(brokerSymbol)}/specification`,
+    session.apiToken,
+    { method: 'GET' },
+    7000
+  ).catch(() => null);
+  if (!res || !res.ok || !res.data || Array.isArray(res.data)) return null;
+  const d = res.data as Record<string, unknown>;
+  const digits = Number(d.digits ?? 2);
+  const point = Number(d.point ?? 10 ** -digits);
+  const stopsLevel = Math.max(0, Number(d.stopsLevel ?? 0));
+  const freezeLevel = Math.max(0, Number(d.freezeLevel ?? 0));
+  const spec: BrokerSymbolSpec = {
+    symbol: brokerSymbol,
+    digits: Number.isFinite(digits) ? digits : 2,
+    point: Number.isFinite(point) && point > 0 ? point : 0.01,
+    stopsLevel: Number.isFinite(stopsLevel) ? stopsLevel : 0,
+    freezeLevel: Number.isFinite(freezeLevel) ? freezeLevel : 0,
+    minStopDistancePrice: (Number.isFinite(stopsLevel) ? stopsLevel : 0) * (Number.isFinite(point) && point > 0 ? point : 0.01),
+  };
+  session.brokerSpecCache.set(brokerSymbol, spec);
+  return spec;
+}
+
+async function fetchMetaApiBrokerQuote(
+  session: Extract<ExnessSession, { method: 'metaapi' }>,
+  requestedSymbol: string,
+  brokerSymbol: string,
+  spec: BrokerSymbolSpec | null
+): Promise<BrokerQuote | null> {
+  if (!session.brokerPriceCache) session.brokerPriceCache = new Map();
+  const cached = session.brokerPriceCache.get(brokerSymbol);
+  if (cached && Date.now() - cached.fetchedAt < 2000) return cached.quote;
+  const res = await metaApiFetchJson(
+    `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/symbols/${encodeURIComponent(brokerSymbol)}/current-price?keepSubscription=true`,
+    session.apiToken,
+    { method: 'GET' },
+    7000
+  ).catch(() => null);
+  if (!res || !res.ok || !res.data || Array.isArray(res.data)) return cached?.quote ?? null;
+  const d = res.data as Record<string, unknown>;
+  const bid = Number(d.bid);
+  const ask = Number(d.ask);
+  if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask <= 0) {
+    return cached?.quote ?? null;
+  }
+  const point = spec?.point || getServerSymbolMeta(requestedSymbol).point;
+  const timeMs = d.time ? Date.parse(String(d.time)) : NaN;
+  const quote: BrokerQuote = {
+    symbol: requestedSymbol,
+    brokerSymbol,
+    bid,
+    ask,
+    mid: (bid + ask) / 2,
+    spreadPoints: Math.max(0, Math.round((ask - bid) / point)),
+    timestamp: Number.isFinite(timeMs) ? timeMs : Date.now(),
+    brokerTime: typeof d.brokerTime === 'string' ? d.brokerTime : undefined,
+    source: 'broker_metaapi',
+  };
+  session.brokerPriceCache.set(brokerSymbol, { quote, fetchedAt: Date.now() });
+  return quote;
+}
+
+async function fetchMetaApiBrokerCandles(
+  session: Extract<ExnessSession, { method: 'metaapi' }>,
+  brokerSymbol: string,
+  timeframe: string,
+  limit: number
+): Promise<ServerCandle[]> {
+  const tf = metaApiTimeframe(timeframe);
+  if (!session.brokerCandleCache) session.brokerCandleCache = new Map();
+  const cacheKey = `${brokerSymbol}|${tf}|${limit}`;
+  const cachedCandles = session.brokerCandleCache.get(cacheKey);
+  if (cachedCandles && Date.now() - cachedCandles.fetchedAt < 20_000) {
+    return cachedCandles.candles;
+  }
+  const res = await metaApiFetchJson(
+    `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/historical-market-data/symbols/${encodeURIComponent(brokerSymbol)}/timeframes/${tf}/candles?limit=${limit}`,
+    session.apiToken,
+    { method: 'GET' },
+    9000
+  ).catch(() => null);
+  if (!res || !res.ok || !Array.isArray(res.data)) return cachedCandles?.candles ?? [];
+  const candles = (res.data as Array<Record<string, unknown>>)
+    .map((c) => {
+      const timeMs = c.time ? Date.parse(String(c.time)) : NaN;
+      return {
+        time: Number.isFinite(timeMs) ? Math.floor(timeMs / 1000) : 0,
+        open: Number(c.open),
+        high: Number(c.high),
+        low: Number(c.low),
+        close: Number(c.close),
+        volume: Number(c.tickVolume ?? c.volume ?? 0),
+      };
+    })
+    .filter(
+      (c) =>
+        c.time > 0 &&
+        [c.open, c.high, c.low, c.close].every((v) => Number.isFinite(v) && v > 0)
+    )
+    .sort((a, b) => a.time - b.time);
+  const sliced = candles.slice(-limit);
+  if (sliced.length > 0) {
+    session.brokerCandleCache.set(cacheKey, { candles: sliced, fetchedAt: Date.now() });
+  }
+  return sliced;
+}
+
+// Lebarkan TP/SL yang terlalu dekat ke harga broker sampai jarak minimum
+// stopsLevel broker (+1 point), supaya tidak INVALID_STOPS. Nilai 0 =
+// nonaktif, tidak diubah.
+export function adjustStopsToBrokerMinimum(args: {
+  side: 'BUY' | 'SELL';
+  bid: number;
+  ask: number;
+  takeProfit?: number;
+  stopLoss?: number;
+  minStopDistancePrice: number;
+  point: number;
+  digits: number;
+}): { takeProfit?: number; stopLoss?: number; adjusted: boolean } {
+  const minDist = Math.max(0, args.minStopDistancePrice) + Math.max(0, args.point);
+  let { takeProfit, stopLoss } = args;
+  let adjusted = false;
+  const round = (v: number) => Number(v.toFixed(args.digits));
+  if (args.side === 'BUY') {
+    if (takeProfit && takeProfit > 0 && takeProfit < args.ask + minDist) {
+      takeProfit = round(args.ask + minDist);
+      adjusted = true;
+    }
+    if (stopLoss && stopLoss > 0 && stopLoss > args.bid - minDist) {
+      stopLoss = round(args.bid - minDist);
+      adjusted = true;
+    }
+  } else {
+    if (takeProfit && takeProfit > 0 && takeProfit > args.bid - minDist) {
+      takeProfit = round(args.bid - minDist);
+      adjusted = true;
+    }
+    if (stopLoss && stopLoss > 0 && stopLoss < args.ask + minDist) {
+      stopLoss = round(args.ask + minDist);
+      adjusted = true;
+    }
+  }
+  return { takeProfit, stopLoss, adjusted };
 }
 
 function formatBrokerOrderError(rawMsg: string, accountBalance = 0): string {
@@ -4260,6 +4456,61 @@ app.get('/api/exness/snapshot', async (req, res) => {
 });
 
 
+
+// Endpoint: harga + candle + spesifikasi simbol broker (MT5) untuk mode
+// Real. Chart dan bot akun terhubung memakai harga ini, bukan feed umum.
+app.get('/api/exness/broker-market', async (req, res) => {
+  const sessionKey = String(req.query.sessionKey || '');
+  const session = sessionKey ? exnessSessions.get(sessionKey) : undefined;
+  if (!session) {
+    return res.status(401).json({ connected: false, error: 'Sesi Exness belum aktif.' });
+  }
+  const symbol =
+    String(req.query.symbol || 'XAUUSD')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '') || 'XAUUSD';
+  const timeframe = String(req.query.timeframe || 'M15').toUpperCase();
+  const limit = Math.min(Math.max(Number(req.query.limit || 200), 50), 500);
+  if (session.method !== 'metaapi') {
+    return res.status(501).json({
+      connected: true,
+      symbol,
+      error: 'Harga broker langsung hanya tersedia untuk koneksi MT5 Cloud (MetaApi).',
+    });
+  }
+  try {
+    const brokerSymbol = await resolveMetaApiBrokerSymbol(session, symbol);
+    const spec = await fetchMetaApiBrokerSpec(session, brokerSymbol);
+    const [quote, candles] = await Promise.all([
+      fetchMetaApiBrokerQuote(session, symbol, brokerSymbol, spec),
+      fetchMetaApiBrokerCandles(session, brokerSymbol, timeframe, limit),
+    ]);
+    const now = Date.now();
+    return res.json({
+      connected: true,
+      symbol,
+      brokerSymbol,
+      timeframe,
+      quote,
+      specification: spec,
+      candles,
+      candleSource: candles.length > 0 ? 'broker_metaapi' : 'unavailable',
+      fetchedAt: now,
+      fresh: Boolean(quote && now - quote.timestamp <= BROKER_PRICE_FRESH_MS),
+      error: quote
+        ? undefined
+        : 'Harga broker tidak terbaca dari MetaApi. Bot Real menahan order baru sampai harga broker segar.',
+    });
+  } catch (err) {
+    return res.status(502).json({
+      connected: true,
+      symbol,
+      error: err instanceof Error ? err.message : 'Harga broker gagal diambil.',
+    });
+  }
+});
+
 // MetaApi trade: HTTP 200 BUKAN berarti order diterima broker. Respons
 // membawa numericCode/stringCode retcode MT5; hanya kode sukses yang
 // berarti order/posisi benar-benar dibuat. Kode lain = penolakan broker
@@ -4484,6 +4735,53 @@ app.post('/api/exness/order', async (req, res) => {
   try {
     if (session.method === 'metaapi') {
       const resolvedSymbol = await resolveMetaApiBrokerSymbol(session, cleanInstrument);
+      // Order Real hanya dari harga broker segar: harga aplikasi (feed
+      // umum) bisa selisih belasan dolar dari MT5 dan membuat TP/SL
+      // ditolak INVALID_STOPS. Bila harga broker basi/tidak terbaca,
+      // tahan order; bila harga klien jauh dari broker, tolak dan minta
+      // segarkan. TP/SL terlalu dekat dilebarkan ke stopsLevel broker.
+      const brokerSpec = await fetchMetaApiBrokerSpec(session, resolvedSymbol);
+      const brokerQuote = await fetchMetaApiBrokerQuote(
+        session,
+        cleanInstrument,
+        resolvedSymbol,
+        brokerSpec
+      );
+      if (!brokerQuote || Date.now() - brokerQuote.timestamp > BROKER_PRICE_FRESH_MS) {
+        return res.status(503).json({
+          executed: false,
+          confirmed: false,
+          blockedBy: 'BROKER_PRICE_STALE',
+          resolvedSymbol,
+          error:
+            'Order ditahan: harga broker MT5 belum segar/terbaca. Bot Real tidak membuka order dari harga basi; coba lagi setelah harga broker tampil.',
+        });
+      }
+      if (
+        typeof price === 'number' &&
+        Number.isFinite(price) &&
+        price > 0 &&
+        Math.abs(price - brokerQuote.mid) / brokerQuote.mid > 0.0025
+      ) {
+        return res.status(409).json({
+          executed: false,
+          confirmed: false,
+          blockedBy: 'BROKER_PRICE_MISMATCH',
+          resolvedSymbol,
+          brokerPrice: brokerQuote.mid,
+          error: `Order ditahan: harga aplikasi (${price}) selisih jauh dari harga broker ${resolvedSymbol} (${brokerQuote.mid}). Segarkan chart mode Real lalu coba lagi.`,
+        });
+      }
+      const adjustedStops = adjustStopsToBrokerMinimum({
+        side: side === 'SELL' ? 'SELL' : 'BUY',
+        bid: brokerQuote.bid,
+        ask: brokerQuote.ask,
+        takeProfit: typeof takeProfit === 'number' ? takeProfit : undefined,
+        stopLoss: typeof stopLoss === 'number' ? stopLoss : undefined,
+        minStopDistancePrice: brokerSpec?.minStopDistancePrice ?? 0,
+        point: brokerSpec?.point ?? getServerSymbolMeta(cleanInstrument).point,
+        digits: brokerSpec?.digits ?? getServerSymbolMeta(cleanInstrument).decimals,
+      });
       const targetUrl = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/trade`;
       const tradeRes = await metaApiFetchJson(
         targetUrl,
@@ -4494,8 +4792,8 @@ app.post('/api/exness/order', async (req, res) => {
             actionType: side === 'SELL' ? 'ORDER_TYPE_SELL' : 'ORDER_TYPE_BUY',
             symbol: resolvedSymbol,
             volume: volumeLot,
-            takeProfit,
-            stopLoss,
+            takeProfit: adjustedStops.takeProfit,
+            stopLoss: adjustedStops.stopLoss,
             comment: 'MiraTrade-AI',
           }),
         },
@@ -4529,6 +4827,10 @@ app.post('/api/exness/order', async (req, res) => {
         positionId,
         resolvedSymbol,
         brokerCode: tradeResult.stringCode,
+        brokerPrice: brokerQuote.mid,
+        stopsAdjusted: adjustedStops.adjusted,
+        adjustedTakeProfit: adjustedStops.takeProfit,
+        adjustedStopLoss: adjustedStops.stopLoss,
         payload: tradeRes.data,
       });
     }

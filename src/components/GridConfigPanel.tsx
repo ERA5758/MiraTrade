@@ -119,6 +119,8 @@ interface GridConfigPanelProps {
   chartTimeframe?: Timeframe;
   dailyRealizedPnl: number;
   accountBalance: number;
+  /** Harga broker MT5 belum segar (mode Real): order baru ditahan. */
+  brokerPriceStale?: boolean;
 }
 
 interface ConfigFieldsProps {
@@ -133,6 +135,9 @@ interface ConfigFieldsProps {
   statusOpenPositions?: Array<{ side: 'BUY' | 'SELL'; unrealizedPnl: number }>;
   planId?: PlanId;
   onOpenPlans?: () => void;
+  brokerPriceStale?: boolean;
+  /** Candle harga broker (mode Real) untuk pratinjau/analisa panel. */
+  brokerCandles?: Candle[];
 }
 
 const FAST_INDICATORS: Array<{ kind: IndicatorKind; label: string }> = [
@@ -302,6 +307,8 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   statusOpenPositions = [],
   planId = 'BASIC',
   onOpenPlans,
+  brokerPriceStale,
+  brokerCandles,
 }) => {
   const customRule: CustomIndicatorRule = config.customRule || DEFAULT_CUSTOM_RULE;
   const botTimeframe = resolveBotTimeframe(config);
@@ -362,7 +369,10 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botCandleKey, candleRetry]);
 
-  const botCandles = botCandleState.key === botCandleKey ? botCandleState.candles : [];
+  const fetchedBotCandles = botCandleState.key === botCandleKey ? botCandleState.candles : [];
+  // Mode Real: pratinjau/analisa memakai candle harga broker, bukan feed umum.
+  const botCandles =
+    brokerCandles && brokerCandles.length >= 30 ? brokerCandles : fetchedBotCandles;
   const botAtr = botCandles.length >= 15 ? computeATR(botCandles, 14) : 0;
   const botAtrPoints =
     botAtr > 0
@@ -834,6 +844,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                     marketOpen: getMarketSessionStatus(config.symbol).isOpen,
                     marketReason: getMarketSessionStatus(config.symbol).reason,
                     analysis: gridAnalysis,
+                    brokerPriceStale,
                     anchorAdjusted:
                       config.botType === 'GRID' && statusOpenPositions.length === 0 && botCandles.length >= 30
                         ? computeProjectedGridLevels(
@@ -1947,6 +1958,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   chartTimeframe,
   dailyRealizedPnl,
   accountBalance,
+  brokerPriceStale,
 }) => {
   const quota = PLAN_QUOTAS[planId];
   const canAddMoreAccounts = 1 + brokerAccounts.length < quota.maxTraderAccounts;
@@ -2061,6 +2073,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           accountBalance={creatorBalance}
           planId={planId}
           onOpenPlans={onOpenPlans}
+          brokerPriceStale={brokerPriceStale}
+          brokerCandles={brokerPriceStale !== undefined ? candles : undefined}
         />
 
         <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F] space-y-2.5">
@@ -2344,6 +2358,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
             protection.isLocked && bot.config.symbol === draftConfig.symbol
               ? protection.reasonCode
               : null,
+          brokerPriceStale: botMode === 'exness_bridge' ? brokerPriceStale : undefined,
           dailyTargetHit:
             Boolean(bot.config.dailyTargetEnabled) &&
             botTargetUsd > 0 &&
@@ -2461,6 +2476,12 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 statusOpenPositions={botOpenPositions}
                 planId={planId}
                 onOpenPlans={onOpenPlans}
+                brokerPriceStale={botMode === 'exness_bridge' ? brokerPriceStale : undefined}
+                brokerCandles={
+                  botMode === 'exness_bridge' && bot.config.symbol === draftConfig.symbol
+                    ? candles
+                    : undefined
+                }
               />
 
               <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F]">

@@ -250,6 +250,21 @@ export default function App() {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [candlesSymbol, setCandlesSymbol] = useState<string>(DEFAULT_BOT_CONFIG.symbol);
   const [candlesSource, setCandlesSource] = useState<string>('');
+  // Harga broker MT5 per akun|simbol|timeframe (mode Real). Chart, anchor,
+  // sinyal, dan order akun terhubung memakai harga ini, bukan feed umum.
+  const [brokerMarket, setBrokerMarket] = useState<
+    Record<
+      string,
+      {
+        quote: MarketQuote | null;
+        candles: Candle[];
+        candleSource: string;
+        fetchedAt: number;
+        error?: string;
+        brokerSymbol?: string;
+      }
+    >
+  >({});
   const [newsEvents, setNewsEvents] = useState<NewsEvent[]>([]);
   const [simulatedNewsActive, setSimulatedNewsActive] = useState(false);
 
@@ -1407,15 +1422,167 @@ export default function App() {
     };
   }, []);
 
+
+  // Poll harga broker MT5 untuk mode Real (chart + bot real yang jalan).
+  const brokerMarketTargetsKey = useMemo(() => {
+    const targets = new Set<string>();
+    if (activeMode === 'exness_bridge' && brokerProfile.connected) {
+      targets.add(`${brokerProfile.id}|${config.symbol}|${timeframe}`);
+      targets.add(`${brokerProfile.id}|${config.symbol}|${resolveBotTimeframe(config)}`);
+    }
+    for (const bot of activeBots) {
+      if (!bot.running || bot.executionMode !== 'exness_bridge') continue;
+      const acc = resolveBrokerAccount(bot.brokerAccountId);
+      if (acc?.connected) {
+        targets.add(`${acc.id}|${bot.config.symbol}|${resolveBotTimeframe(bot.config)}`);
+      }
+    }
+    return Array.from(targets).sort().join(',');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeMode, brokerProfile.id, brokerProfile.connected, config.symbol, timeframe, activeBots, brokerAccounts]);
+
+  useEffect(() => {
+    if (!brokerMarketTargetsKey) return;
+    let cancelled = false;
+    const fetchBrokerMarket = async () => {
+      const targets = brokerMarketTargetsKey.split(',').filter(Boolean);
+      await Promise.all(
+        targets.map(async (key) => {
+          const [accountId, symbol, tf] = key.split('|');
+          const acc = resolveBrokerAccount(accountId);
+          if (!acc?.connected) return;
+          try {
+            const params = new URLSearchParams({
+              sessionKey: resolveAccountSessionKey(acc),
+              symbol,
+              timeframe: tf,
+              limit: '200',
+            });
+            const res = await fetch(`/api/exness/broker-market?${params.toString()}`);
+            const data = await safeParseJson<{
+              quote?: {
+                bid: number;
+                ask: number;
+                mid: number;
+                spreadPoints: number;
+                timestamp: number;
+                brokerSymbol: string;
+              } | null;
+              candles?: Candle[];
+              candleSource?: string;
+              brokerSymbol?: string;
+              error?: string;
+            }>(res);
+            if (cancelled) return;
+            setBrokerMarket((prev) => {
+              const old = prev[key];
+              const quote: MarketQuote | null = data?.quote
+                ? {
+                    symbol: symbol as MarketQuote['symbol'],
+                    bid: data.quote.bid,
+                    ask: data.quote.ask,
+                    mid: data.quote.mid,
+                    spreadPoints: data.quote.spreadPoints,
+                    change24hPct: 0,
+                    timestamp: data.quote.timestamp,
+                    source: 'broker_metaapi',
+                    brokerSymbol: data.quote.brokerSymbol,
+                    marketOpen: getMarketSessionStatus(symbol).isOpen,
+                  }
+                : old?.quote ?? null;
+              return {
+                ...prev,
+                [key]: {
+                  quote,
+                  candles:
+                    data?.candles && data.candles.length > 0
+                      ? data.candles
+                      : old?.candles ?? [],
+                  candleSource: data?.candleSource || old?.candleSource || 'unavailable',
+                  fetchedAt: data?.quote ? Date.now() : old?.fetchedAt ?? 0,
+                  error: data?.error,
+                  brokerSymbol: data?.brokerSymbol || old?.brokerSymbol,
+                },
+              };
+            });
+          } catch {
+            // Keadaan lama dipertahankan; kesegaran dinilai dari fetchedAt.
+          }
+        })
+      );
+    };
+    void fetchBrokerMarket();
+    const id = setInterval(fetchBrokerMarket, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [brokerMarketTargetsKey]);
+
   // Merge live quote into the latest candle smoothly & roll into new timeframe bucket when needed
-  const activeQuote = quotes[config.symbol];
+  const isRealModeEarly = activeMode === 'exness_bridge';
+  const brokerChartEntry = isRealModeEarly
+    ? brokerMarket[`${brokerProfile.id}|${config.symbol}|${timeframe}`]
+    : undefined;
+  const brokerChartQuote = brokerChartEntry?.quote ?? undefined;
+  const brokerPriceStale = Boolean(
+    isRealModeEarly &&
+      brokerProfile.connected &&
+      (!brokerChartQuote ||
+        Date.now() - (brokerChartEntry?.fetchedAt ?? 0) > 60_000 ||
+        Date.now() - brokerChartQuote.timestamp > 120_000)
+  );
+  // Mode Real: harga chart dari broker MT5. Demo: feed aplikasi.
+  const activeQuote = isRealModeEarly ? brokerChartQuote : quotes[config.symbol];
+  // Candle chart Real: candle broker bila tersedia; bila riwayat broker
+  // tidak tersedia, bentuk candle umum digeser ke level harga broker
+  // (offset) supaya levelnya sama dengan MT5, bukan harga feed umum.
+  const displayedCandles = useMemo<Candle[]>(() => {
+    if (!isRealModeEarly) return candles;
+    if (brokerChartEntry && brokerChartEntry.candles.length >= 30) {
+      const brokerCandles = brokerChartEntry.candles;
+      if (brokerChartQuote) {
+        const last = brokerCandles[brokerCandles.length - 1];
+        return [
+          ...brokerCandles.slice(0, -1),
+          {
+            ...last,
+            close: brokerChartQuote.mid,
+            high: Math.max(last.high, brokerChartQuote.mid),
+            low: Math.min(last.low, brokerChartQuote.mid),
+          },
+        ];
+      }
+      return brokerCandles;
+    }
+    if (brokerChartQuote && candles.length > 0) {
+      const offset = brokerChartQuote.mid - candles[candles.length - 1].close;
+      return candles.map((c) => ({
+        ...c,
+        open: c.open + offset,
+        high: c.high + offset,
+        low: c.low + offset,
+        close: c.close + offset,
+      }));
+    }
+    return brokerChartEntry?.candles ?? [];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRealModeEarly, brokerChartEntry, brokerChartQuote?.mid, candles]);
   const meta = getSymbolMeta(config.symbol, activeQuote?.mid);
-  const currentMid = activeQuote?.mid ?? candles[candles.length - 1]?.close ?? meta.basePrice;
+  const currentMid =
+    activeQuote?.mid ??
+    (isRealModeEarly
+      ? displayedCandles[displayedCandles.length - 1]?.close ?? meta.basePrice
+      : candles[candles.length - 1]?.close ?? meta.basePrice);
   const currentBid = activeQuote?.bid ?? Number((currentMid - (meta.typicalSpreadPoints * meta.pointSize) / 2).toFixed(meta.decimals));
   const currentAsk = activeQuote?.ask ?? Number((currentMid + (meta.typicalSpreadPoints * meta.pointSize) / 2).toFixed(meta.decimals));
   const currentSpread = activeQuote?.spreadPoints ?? meta.typicalSpreadPoints;
 
   useEffect(() => {
+    // Mode Real tidak menggabungkan harga broker ke candle feed umum;
+    // displayedCandles yang menyelaraskan levelnya ke broker.
+    if (isRealModeEarly) return;
     if (!activeQuote || candles.length === 0 || candlesSymbol !== config.symbol) return;
     // Never draw fake live candles when the symbol's market is closed
     if (
@@ -1716,11 +1883,16 @@ export default function App() {
         ? (activeBot ? cycleAnchorByBotRef.current[activeBot.id] : undefined) ||
           activeSymPositions[0].entryPrice
         : undefined;
-    const botTfCandles =
-      candlesBySymbolRef.current[`${config.symbol}|${resolveBotTimeframe(config)}`] ||
-      (resolveBotTimeframe(config) === timeframe ? candles : []);
+    const botTfCandles = isRealModeEarly
+      ? brokerMarket[`${brokerProfile.id}|${config.symbol}|${resolveBotTimeframe(config)}`]
+          ?.candles?.length
+        ? brokerMarket[`${brokerProfile.id}|${config.symbol}|${resolveBotTimeframe(config)}`].candles
+        : displayedCandles
+      : candlesBySymbolRef.current[`${config.symbol}|${resolveBotTimeframe(config)}`] ||
+        (resolveBotTimeframe(config) === timeframe ? candles : []);
     return computeProjectedGridLevels(config, currentMid, botTfCandles, displayedOpenPositions, lockedAnchor);
-  }, [activeMode, config, currentMid, candles, displayedOpenPositions, runningBots, timeframe]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeMode, config, currentMid, candles, displayedCandles, brokerMarket, displayedOpenPositions, runningBots, timeframe]);
 
   // Cache candle per simbol+timeframe bot. Sinyal masuk bot membaca
   // candle TF bot itu sendiri; TF chart bebas diganti tanpa mengubah bot.
@@ -2047,6 +2219,7 @@ export default function App() {
           orderId?: string;
           positionId?: string;
           resolvedSymbol?: string;
+          stopsAdjusted?: boolean;
           error?: string;
         }>(res);
 
@@ -2073,6 +2246,15 @@ export default function App() {
           `${resolvedLabel} ${params.side} ${params.lot} lot eksekusi ke Exness #${targetAccount.accountLogin}`;
         void appendRiskLog('BOT_START', 'INFO', msg);
         if (data?.confirmed) {
+          if (data.stopsAdjusted) {
+            void appendRiskLog(
+              'BOT_START',
+              'INFO',
+              language === 'id'
+                ? 'TP/SL dilebarkan ke jarak minimum broker (stops level) agar tidak ditolak.'
+                : 'TP/SL widened to the broker minimum stop distance to avoid rejection.'
+            );
+          }
           showToast(
             language === 'id'
               ? data.confirmedAs === 'pending'
@@ -2115,8 +2297,21 @@ export default function App() {
 
       const botCfg = bot.config;
       if (!getMarketSessionStatus(botCfg.symbol, now).isOpen) continue;
-      const q = quotes[botCfg.symbol];
+      const botTfEarly = resolveBotTimeframe(botCfg);
+      const brokerEntry =
+        botMode === 'exness_bridge' && targetAccount
+          ? brokerMarket[`${targetAccount.id}|${botCfg.symbol}|${botTfEarly}`]
+          : undefined;
+      const q = botMode === 'exness_bridge' ? brokerEntry?.quote ?? undefined : quotes[botCfg.symbol];
       if (q?.marketOpen === false) continue;
+      // Bot Real hanya membuka order dari harga broker segar. Harga basi
+      // atau tidak terbaca = tahan order baru (status tampil di panel).
+      if (
+        botMode === 'exness_bridge' &&
+        (!q || now - (brokerEntry?.fetchedAt ?? 0) > 60_000 || now - q.timestamp > 120_000)
+      ) {
+        continue;
+      }
       const botMeta = getSymbolMeta(botCfg.symbol, q?.mid);
       const symMid =
         q?.mid ??
@@ -2141,6 +2336,11 @@ export default function App() {
 
       // Track cycle completion -> reset anchor and start post-close cooldown
       if (botPositions.length === 0) {
+        // Anchor lama (mis. dari harga feed umum) tidak dipakai lagi;
+        // anchor berikutnya lahir dari harga broker berjalan.
+        if (!hadOpenPosByBotRef.current[bot.id]) {
+          delete cycleAnchorByBotRef.current[bot.id];
+        }
         if (hadOpenPosByBotRef.current[bot.id]) {
           hadOpenPosByBotRef.current[bot.id] = false;
           delete cycleAnchorByBotRef.current[bot.id];
@@ -2219,9 +2419,26 @@ export default function App() {
       if (botProtection.isLocked) continue;
 
       const botTf = resolveBotTimeframe(botCfg);
-      const baseSymCandles =
+      const generalBotCandles =
         candlesBySymbolRef.current[`${botCfg.symbol}|${botTf}`] ||
         (botCfg.symbol === config.symbol && botTf === timeframe ? candles : []);
+      const baseSymCandles =
+        botMode === 'exness_bridge'
+          ? brokerEntry && brokerEntry.candles.length >= 30
+            ? brokerEntry.candles
+            : generalBotCandles.length > 0 && q
+              ? generalBotCandles.map((c) => {
+                  const offset = q.mid - generalBotCandles[generalBotCandles.length - 1].close;
+                  return {
+                    ...c,
+                    open: c.open + offset,
+                    high: c.high + offset,
+                    low: c.low + offset,
+                    close: c.close + offset,
+                  };
+                })
+              : []
+          : generalBotCandles;
       if (baseSymCandles.length < 30) continue;
 
       const lastC = baseSymCandles[baseSymCandles.length - 1];
@@ -2398,6 +2615,7 @@ export default function App() {
     isAccountUnlockedForReal,
     language,
     quotes,
+    brokerMarket,
     resolveAccountSessionKey,
     resolveBrokerAccount,
     runningBots,
@@ -4688,7 +4906,7 @@ export default function App() {
 
                 <div data-tour="chart">
                 <TradingChart
-                  candles={candlesSymbol === config.symbol ? candles : []}
+                  candles={candlesSymbol === config.symbol ? displayedCandles : []}
                   config={config}
                   timeframe={timeframe}
                   onTimeframeChange={setTimeframe}
@@ -4700,7 +4918,13 @@ export default function App() {
                   currentBid={currentBid}
                   currentAsk={currentAsk}
                   onOpenSymbolPicker={() => setShowSymbolPicker(true)}
-                  dataSource={activeQuote?.source || candlesSource}
+                  dataSource={
+                    isRealMode
+                      ? brokerPriceStale
+                        ? `broker:${language === 'id' ? 'Harga broker MT5 belum segar — order Real ditahan' : 'MT5 broker price not fresh — Real orders held'}`
+                        : `broker:${language === 'id' ? 'Harga broker Exness' : 'Exness broker price'} · ${brokerChartQuote?.brokerSymbol || config.symbol} · ${brokerChartQuote ? new Date(brokerChartQuote.timestamp).toLocaleTimeString(language === 'id' ? 'id-ID' : 'en-US') : ''}`
+                      : activeQuote?.source || candlesSource
+                  }
                 />
                 </div>
 
@@ -4813,7 +5037,8 @@ export default function App() {
                   language={language}
                   openPositions={displayedOpenPositions}
                   closedTrades={displayedClosedTrades}
-                  candles={candles}
+                  candles={displayedCandles}
+                  brokerPriceStale={brokerPriceStale}
                   chartTimeframe={timeframe}
                   dailyRealizedPnl={dailyRealizedPnl}
                   accountBalance={baseBalance}
