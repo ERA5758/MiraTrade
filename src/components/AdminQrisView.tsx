@@ -82,9 +82,9 @@ export const AdminQrisView: React.FC<{ language: Language; onNotify?: (msg: stri
 
   if (!isAdmin) return null;
 
-  const requestOtp = async () => {
-    setBusy('otp-request');
-    const { ok, json } = await call('/api/admin/billing/gopay/otp/request', { phoneNumber: phone });
+  const requestOtp = async (channel: 'whatsapp' | 'sms' = 'whatsapp') => {
+    setBusy(`otp-request-${channel}`);
+    const { ok, json } = await call('/api/admin/billing/gopay/otp/request', { phoneNumber: phone, channel });
     setBusy('');
     if (ok) setOtpSent(true);
     onNotify?.(String(json?.message || (ok ? 'OTP terkirim.' : 'Gagal meminta OTP.')));
@@ -172,7 +172,7 @@ export const AdminQrisView: React.FC<{ language: Language; onNotify?: (msg: stri
 
       <div className="flex flex-wrap items-end gap-2">
         <label className="text-xs space-y-1">
-          <span className="block text-slate-500">{isId ? 'Nomor HP GoPay Merchant (OTP via WhatsApp)' : 'GoPay Merchant phone (OTP via WhatsApp)'}</span>
+          <span className="block text-slate-500">{isId ? 'Nomor HP GoPay Merchant' : 'GoPay Merchant phone'}</span>
           <input
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
@@ -183,12 +183,25 @@ export const AdminQrisView: React.FC<{ language: Language; onNotify?: (msg: stri
         </label>
         <button
           type="button"
-          disabled={busy === 'otp-request' || !phone}
-          onClick={() => void requestOtp()}
+          disabled={busy.startsWith('otp-request') || !phone}
+          onClick={() => void requestOtp('whatsapp')}
           className="min-h-[44px] px-4 rounded-lg bg-emerald-600 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
         >
           {isId ? 'Kirim OTP via WhatsApp' : 'Send OTP via WhatsApp'}
         </button>
+        <button
+          type="button"
+          disabled={busy.startsWith('otp-request') || !phone}
+          onClick={() => void requestOtp('sms')}
+          className="min-h-[44px] px-4 rounded-lg border border-slate-300 dark:border-slate-600 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+        >
+          {isId ? 'Kirim OTP via SMS' : 'Send OTP via SMS'}
+        </button>
+        <p className="w-full text-[11px] text-slate-500">
+          {isId
+            ? 'WhatsApp dicoba dulu. API login portal GoPay Merchant tampaknya hanya mendukung OTP SMS, jadi bila WhatsApp ditolak, SMS hanya dikirim bila kamu menekan tombol SMS sendiri.'
+            : 'WhatsApp is tried first. The GoPay Merchant portal login API appears to support SMS OTP only, so if WhatsApp is rejected, SMS is sent only when you press the SMS button yourself.'}
+        </p>
         {otpSent && (
           <>
             <label className="text-xs space-y-1">

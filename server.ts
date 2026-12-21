@@ -6509,7 +6509,7 @@ app.post('/api/admin/billing/qris/invoices/:transactionId/mark-paid', async (req
 app.post('/api/admin/billing/gopay/otp/request', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
-  const result = await gopayMerchantClient.requestOtp(String(req.body?.phoneNumber || ''));
+  const result = await gopayMerchantClient.requestOtp(String(req.body?.phoneNumber || ''), req.body?.channel === 'sms' ? 'sms' : 'whatsapp');
   return res.status(result.ok ? 200 : 502).json(result);
 });
 

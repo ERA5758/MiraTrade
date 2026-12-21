@@ -382,7 +382,10 @@ export function newQrisTransactionId(): string {
 // Klien GoPay Merchant (sesi merchant admin, polling mutasi sopan)
 // ---------------------------------------------------------------------------
 
-const GOPAY_MERCHANT_AUTH_BASE = 'https://api.gobiz.co.id';
+// Auth GoID (/goid/*) dikirim portal resmi ke host portal, bukan api.gobiz.co.id
+// (HAR portal 2026-10-03 di proyek QrisMerchantID). Mengirimnya ke
+// api.gobiz.co.id ditolak HTTP 401; host itu hanya untuk API data merchant.
+const GOPAY_MERCHANT_AUTH_BASE = 'https://portal.gofoodmerchant.co.id';
 const GOPAY_MERCHANT_PORTAL_ORIGIN = 'https://portal.gofoodmerchant.co.id';
 const GOPAY_MERCHANT_ANALYTICS_BASE = 'https://api.gojekapi.com';
 const GOPAY_MERCHANT_CLIENT_ID = 'go-biz-web-new';
@@ -531,38 +534,79 @@ export class GopayMerchantClient {
     } catch { /* fallback tetap dipakai */ }
   }
 
-  private otpErrorMessage(status: number, data: Record<string, unknown> | null, action: string): string {
+  private otpErrorMessage(
+    status: number,
+    data: Record<string, unknown> | null,
+    action: string,
+    channel: 'whatsapp' | 'sms' = 'whatsapp'
+  ): string {
     const raw = JSON.stringify(data || {}).toLowerCase();
-    if (status === 404) return `Endpoint login GoPay Merchant berubah (HTTP 404) saat ${action}. Perlu pembaruan MiraTrade, bukan salah nomor.`;
-    if (status === 429) return `Terlalu banyak permintaan OTP (HTTP 429). Tunggu beberapa menit lalu coba lagi via WhatsApp.`;
-    if (/not (found|registered)|tidak terdaftar|unregistered|no account/.test(raw)) return 'Nomor HP ini tidak terdaftar sebagai GoPay Merchant. Pakai nomor yang terdaftar di aplikasi GoPay Merchant.';
-    if (/whatsapp|wa_|channel/.test(raw) && status >= 400) return `GoPay Merchant menolak OTP via WhatsApp (HTTP ${status}). MiraTrade tidak beralih ke SMS diam-diam.`;
+    // Kode error hulu (tanpa nilai sensitif) membantu membedakan sebab penolakan.
+    const upstream = String(
+      (data as any)?.error_code || (data as any)?.code || (data as any)?.error || ''
+    ).slice(0, 60);
+    const suffix = upstream ? ` Kode hulu: ${upstream}.` : '';
+    if (status === 404) return `Endpoint login GoPay Merchant berubah (HTTP 404) saat ${action}. Perlu pembaruan MiraTrade, bukan salah nomor.${suffix}`;
+    if (status === 429) return `Terlalu banyak permintaan OTP (HTTP 429). Tunggu beberapa menit lalu coba lagi.${suffix}`;
+    if (/not (found|registered)|tidak terdaftar|unregistered|no account|user_not_found/.test(raw)) return 'Nomor HP ini tidak terdaftar sebagai GoPay Merchant. Pakai nomor yang terdaftar di aplikasi GoPay Merchant.';
+    if (/invalid_client|client.*(invalid|unauthorized|not found)|unauthorized_client/.test(raw)) {
+      return `Kredensial aplikasi portal GoPay Merchant ditolak (HTTP ${status}) saat ${action}. Perlu pembaruan MiraTrade, bukan salah nomor.${suffix}`;
+    }
+    if (channel === 'whatsapp' && (status === 400 || status === 401 || status === 403 || /whatsapp|wa_|channel|login_type/.test(raw))) {
+      return `GoPay Merchant menolak OTP via WhatsApp (HTTP ${status}). Kanal WhatsApp tampaknya tidak didukung API login portal ini (portal resmi tidak mengirim login_type; OTP bawaannya SMS). MiraTrade tidak beralih ke SMS diam-diam — pakai tombol "Kirim OTP via SMS" hanya bila kamu setuju.${suffix}`;
+    }
+    if (status === 401 || status === 403) return `GoPay Merchant menolak ${action} (HTTP ${status}): kredensial aplikasi/sesi tidak diterima. Perlu pembaruan MiraTrade, bukan salah nomor.${suffix}`;
     if (status === 0) return 'Server tidak bisa menghubungi GoPay Merchant. Coba lagi sebentar.';
-    return `GoPay Merchant menolak ${action} (HTTP ${status}).`;
+    return `GoPay Merchant menolak ${action} (HTTP ${status}).${suffix}`;
   }
 
-  /** Minta OTP via WhatsApp ke nomor HP GoPay Merchant admin. Tanpa fallback SMS. */
-  async requestOtp(phoneNumber: string): Promise<{ ok: boolean; message: string }> {
+  /**
+   * Minta OTP ke nomor HP GoPay Merchant admin.
+   * Kanal WhatsApp dicoba eksplisit dengan login_type otp_whatsapp; portal
+   * resmi sendiri tidak mengirim login_type dan OTP bawaannya SMS, jadi
+   * penolakan WhatsApp dilaporkan apa adanya. SMS hanya bila admin memilih
+   * kanal sms secara eksplisit — tidak pernah fallback diam-diam.
+   */
+  async requestOtp(
+    phoneNumber: string,
+    channel: 'whatsapp' | 'sms' = 'whatsapp'
+  ): Promise<{ ok: boolean; message: string; channel: 'whatsapp' | 'sms' }> {
     let phone = String(phoneNumber || '').replace(/[\s.\-()]/g, '').replace(/^\+/, '');
     if (phone.startsWith('62') && phone.length > 11) phone = phone.slice(2);
     phone = phone.replace(/^0/, '');
     if (!/^\d{7,15}$/.test(phone)) {
-      return { ok: false, message: 'Nomor HP GoPay Merchant tidak valid.' };
+      return { ok: false, channel, message: 'Nomor HP GoPay Merchant tidak valid.' };
     }
     await this.refreshAppVersion();
     this.deviceId = randomUUID();
+    const body: Record<string, unknown> = {
+      client_id: GOPAY_MERCHANT_CLIENT_ID,
+      phone_number: phone,
+      country_code: '62',
+    };
+    if (channel === 'whatsapp') body.login_type = 'otp_whatsapp';
     const res = await this.requestJson(`${GOPAY_MERCHANT_AUTH_BASE}/goid/login/request`, {
       method: 'POST',
       authCall: true,
-      body: { client_id: GOPAY_MERCHANT_CLIENT_ID, phone_number: phone, country_code: '62', login_type: 'otp_whatsapp' },
+      body,
     });
     const data = (res.data?.data || {}) as Record<string, unknown>;
     const otpToken = String(data.otp_token || '');
     if (!res.ok || !otpToken) {
-      return { ok: false, message: this.otpErrorMessage(res.status, res.data, 'permintaan OTP via WhatsApp') };
+      return {
+        ok: false,
+        channel,
+        message: this.otpErrorMessage(res.status, res.data, `permintaan OTP via ${channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}`, channel),
+      };
     }
     this.pendingOtpToken = otpToken;
-    return { ok: true, message: 'OTP dikirim via WhatsApp ke nomor HP GoPay Merchant. Masukkan kodenya di halaman admin.' };
+    return {
+      ok: true,
+      channel,
+      message: channel === 'whatsapp'
+        ? 'OTP dikirim via WhatsApp ke nomor HP GoPay Merchant. Masukkan kodenya di halaman admin.'
+        : 'OTP dikirim via SMS ke nomor HP GoPay Merchant. Masukkan kodenya di halaman admin.',
+    };
   }
 
   async verifyOtp(otp: string): Promise<{ ok: boolean; message: string }> {

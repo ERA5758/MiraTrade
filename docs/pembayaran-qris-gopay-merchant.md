@@ -30,7 +30,11 @@ menunggu). Gateway resmi tetap tujuan jangka panjang.
    Tanpa volume, invoice/sesi hilang saat redeploy dan OTP harus diulang.
 6. **Login OTP GoPay Merchant**: masuk MiraTrade sebagai admin → tab Admin →
    panel "Admin Pembayaran QRIS GoPay Merchant" → isi nomor HP GoPay Merchant →
-   Kirim OTP → masukkan kode OTP yang masuk ke HP → Verifikasi OTP.
+   Kirim OTP via WhatsApp → masukkan kode OTP yang masuk → Verifikasi OTP.
+   Catatan jujur: API login portal GoPay Merchant tampaknya hanya
+   mendukung OTP SMS (portal resmi tidak mengirim `login_type`); bila
+   WhatsApp ditolak, panel menyediakan tombol "Kirim OTP via SMS" sebagai
+   pilihan eksplisit admin — tidak ada peralihan SMS diam-diam.
    OTP tidak pernah diminta lewat chat.
 7. **Uji**: buat invoice paket dari tab Paket, scan QR dengan aplikasi
    lain, bayar nominal persis termasuk kode unik. Status berubah lunas
