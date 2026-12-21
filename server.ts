@@ -805,9 +805,13 @@ const exnessSessionKeysByUid = new Map<string, Set<string>>();
 interface PushSubscriptionRecord {
   endpoint: string;
   keys: { p256dh: string; auth: string };
+  recordedAtMs?: number;
 }
 
 const pushSubscriptionsByUid = new Map<string, Map<string, PushSubscriptionRecord>>();
+// Endpoints explicitly expired/unsubscribed in this process, so the
+// merge-on-save persistence does not resurrect them from disk.
+const removedPushEndpoints = new Set<string>();
 
 interface StoredVapidKeys {
   publicKey: string;
@@ -936,8 +940,11 @@ async function sendPushToUser(
         const typed = err as { statusCode?: number; body?: string; message?: string };
         const statusCode = typed?.statusCode;
         lastStatusCode = statusCode;
-        if (statusCode === 404 || statusCode === 410) {
+        if (statusCode === 404 || statusCode === 410 || statusCode === 401 || statusCode === 403) {
+          // 404/410: subscription gone. 401/403: VAPID key mismatch —
+          // this subscription can never receive from the current keys.
           subs.delete(sub.endpoint);
+          removedPushEndpoints.add(sub.endpoint);
           expired += 1;
         } else {
           failed += 1;
@@ -951,7 +958,7 @@ async function sendPushToUser(
     })
   );
   if (subs.size === 0) pushSubscriptionsByUid.delete(uid);
-  demoEngine.savePushSubscriptions(pushSubscriptionsByUid);
+  demoEngine.savePushSubscriptions(pushSubscriptionsByUid, removedPushEndpoints);
   return { configured: true, registered, sent, failed, expired, lastStatusCode, lastError };
 }
 
@@ -1099,9 +1106,10 @@ app.post('/api/push/subscribe', async (req, res) => {
     subs = new Map();
     pushSubscriptionsByUid.set(caller.uid, subs);
   }
-  subs.set(endpoint, { endpoint, keys: { p256dh, auth } });
-  demoEngine.savePushSubscriptions(pushSubscriptionsByUid);
-  return res.json({ ok: true, configured: Boolean(getVapidConfig()) });
+  removedPushEndpoints.delete(endpoint);
+  subs.set(endpoint, { endpoint, keys: { p256dh, auth }, recordedAtMs: Date.now() });
+  demoEngine.savePushSubscriptions(pushSubscriptionsByUid, removedPushEndpoints);
+  return res.json({ ok: true, configured: Boolean(getVapidConfig()), registered: subs.size });
 });
 
 app.post('/api/push/test', async (req, res) => {
@@ -1147,10 +1155,11 @@ app.post('/api/push/unsubscribe', async (req, res) => {
   }
   const endpoint = String(req.body?.endpoint || '');
   const subs = pushSubscriptionsByUid.get(caller.uid);
+  if (endpoint) removedPushEndpoints.add(endpoint);
   if (subs && endpoint) {
     subs.delete(endpoint);
     if (subs.size === 0) pushSubscriptionsByUid.delete(caller.uid);
-    demoEngine.savePushSubscriptions(pushSubscriptionsByUid);
+    demoEngine.savePushSubscriptions(pushSubscriptionsByUid, removedPushEndpoints);
   }
   return res.json({ ok: true });
 });

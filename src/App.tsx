@@ -27,7 +27,7 @@ import {
 import { formatTimeUntilOpen, getMarketSessionStatus } from './utils/marketHours';
 import { auth, googleProvider } from './firebase';
 import {
-  subscribeToOrderPush,
+  subscribeToOrderPushDetailed,
   unsubscribeFromOrderPush,
 } from './services/pushNotifications';
 import {
@@ -448,14 +448,35 @@ export default function App() {
   useEffect(() => {
     if (!browserNotifEnabled || !user) return;
     let cancelled = false;
-    void (async () => {
+    let lastAttemptMs = 0;
+    const register = async () => {
+      const now = Date.now();
+      if (now - lastAttemptMs < 30_000) return;
+      lastAttemptMs = now;
       const idToken = await user.getIdToken().catch(() => '');
       if (!cancelled && idToken) {
-        await subscribeToOrderPush(idToken);
+        const result = await subscribeToOrderPushDetailed(idToken);
+        if (!result.ok && !cancelled) {
+          // One retry: right after a deploy the service worker may still
+          // be updating, which is exactly when registration used to fail
+          // silently while the toggle kept showing Aktif.
+          lastAttemptMs = 0;
+          setTimeout(() => {
+            if (!cancelled) void register();
+          }, 10_000);
+        }
       }
-    })();
+    };
+    void register();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void register();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
     };
   }, [browserNotifEnabled, user]);
 
@@ -3186,12 +3207,20 @@ export default function App() {
       return;
     }
     if (Notification.permission === 'granted') {
+      const idToken = auth.currentUser
+        ? await auth.currentUser.getIdToken().catch(() => '')
+        : '';
+      const result = idToken
+        ? await subscribeToOrderPushDetailed(idToken)
+        : { ok: false, error: language === 'id' ? 'Masuk dengan Google dulu.' : 'Sign in with Google first.' };
+      if (!result.ok) {
+        setBrowserNotifEnabled(false);
+        localStorage.setItem('miratrade_browser_notif', '0');
+        showToast(result.error || (language === 'id' ? 'Gagal mendaftarkan notifikasi.' : 'Failed to register notifications.'));
+        return;
+      }
       setBrowserNotifEnabled(true);
       localStorage.setItem('miratrade_browser_notif', '1');
-      if (auth.currentUser) {
-        const idToken = await auth.currentUser.getIdToken().catch(() => '');
-        void subscribeToOrderPush(idToken);
-      }
       showToast(
         language === 'id' ? 'Notifikasi tutup order diaktifkan.' : 'Order close notifications enabled.'
       );
@@ -3206,21 +3235,32 @@ export default function App() {
       return;
     }
     const perm = await Notification.requestPermission();
-    const granted = perm === 'granted';
-    setBrowserNotifEnabled(granted);
-    localStorage.setItem('miratrade_browser_notif', granted ? '1' : '0');
-    if (granted && auth.currentUser) {
-      const idToken = await auth.currentUser.getIdToken().catch(() => '');
-      void subscribeToOrderPush(idToken);
-    }
-    showToast(
-      granted
-        ? language === 'id'
-          ? 'Notifikasi tutup order diaktifkan.'
-          : 'Order close notifications enabled.'
-        : language === 'id'
+    if (perm !== 'granted') {
+      setBrowserNotifEnabled(false);
+      localStorage.setItem('miratrade_browser_notif', '0');
+      showToast(
+        language === 'id'
           ? 'Izin notifikasi tidak diberikan.'
           : 'Notification permission not granted.'
+      );
+      return;
+    }
+    const idToken = auth.currentUser
+      ? await auth.currentUser.getIdToken().catch(() => '')
+      : '';
+    const result = idToken
+      ? await subscribeToOrderPushDetailed(idToken)
+      : { ok: false, error: language === 'id' ? 'Masuk dengan Google dulu.' : 'Sign in with Google first.' };
+    if (!result.ok) {
+      setBrowserNotifEnabled(false);
+      localStorage.setItem('miratrade_browser_notif', '0');
+      showToast(result.error || (language === 'id' ? 'Gagal mendaftarkan notifikasi.' : 'Failed to register notifications.'));
+      return;
+    }
+    setBrowserNotifEnabled(true);
+    localStorage.setItem('miratrade_browser_notif', '1');
+    showToast(
+      language === 'id' ? 'Notifikasi tutup order diaktifkan.' : 'Order close notifications enabled.'
     );
   };
 
