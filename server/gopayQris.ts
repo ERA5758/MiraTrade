@@ -8,15 +8,15 @@
  *    dihitung ulang).
  * 2. Setiap invoice memakai nominal unik (harga paket + kode 1-999) supaya
  *    pembayaran bisa dicocokkan tanpa ambigu.
- * 3. Pembayaran dideteksi dengan polling mutasi GoBiz (merchant-analytics)
+ * 3. Pembayaran dideteksi dengan polling mutasi GoPay Merchant (merchant-analytics)
  *    memakai sesi login merchant milik admin sendiri. Status lunas HANYA
  *    dari mutasi yang nominal + waktunya cocok, atau tanda manual admin
  *    dengan catatan. Klaim dari pengguna tidak pernah melunaskan invoice.
  *
  * Kredensial hanya dari env Railway / file sesi di volume server:
  * - GOPAY_QRIS_STATIC   payload QRIS statis merchant (string EMVCo)
- * - GOPAY_MERCHANT_ID   ID merchant GoBiz (format G...)
- * - GOPAY_ACCESS_TOKEN / GOPAY_REFRESH_TOKEN  sesi GoBiz awal (opsional;
+ * - GOPAY_MERCHANT_ID   ID merchant GoPay Merchant (format G...)
+ * - GOPAY_ACCESS_TOKEN / GOPAY_REFRESH_TOKEN  sesi GoPay Merchant awal (opsional;
  *   bisa juga login OTP dari halaman admin, sesi disimpan di volume)
  * Nilai-nilai itu tidak pernah dikirim ke client atau ditulis ke log.
  */
@@ -49,9 +49,9 @@ export interface QrisInvoiceRecord {
   expiresAtMs: number;
   paidAtMs?: number;
   activeUntilMs?: number;
-  /** ID mutasi GoBiz yang melunaskan invoice (anti klaim dobel). */
+  /** ID mutasi GoPay Merchant yang melunaskan invoice (anti klaim dobel). */
   mutationId?: string;
-  paidVia?: 'GOBIZ_MUTATION' | 'ADMIN_MANUAL';
+  paidVia?: 'GOPAY_MERCHANT_MUTATION' | 'GOBIZ_MUTATION' | 'ADMIN_MANUAL';
   adminNote?: string;
   reviewedByEmail?: string;
 }
@@ -175,10 +175,10 @@ export function pickUniqueAmount(
 }
 
 // ---------------------------------------------------------------------------
-// Mutasi GoBiz
+// Mutasi GoPay Merchant
 // ---------------------------------------------------------------------------
 
-export interface GobizMutation {
+export interface GopayMerchantMutation {
   id: string;
   amountIdr: number;
   timeMs: number;
@@ -187,11 +187,11 @@ export interface GobizMutation {
 }
 
 /**
- * Normalisasi satu baris merchant-analytics GoBiz. gross_amount dalam
+ * Normalisasi satu baris merchant-analytics GoPay Merchant. gross_amount dalam
  * satuan minor (sen): 59012300 = Rp590.123. Hanya status settlement /
  * capture yang dianggap uang masuk.
  */
-export function normalizeGobizMutation(raw: unknown): GobizMutation | null {
+export function normalizeGopayMerchantMutation(raw: unknown): GopayMerchantMutation | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const status = String(r.transaction_status || r.status || '').trim().toUpperCase();
@@ -216,7 +216,7 @@ export function normalizeGobizMutation(raw: unknown): GobizMutation | null {
 }
 
 export function mutationMatchesInvoice(
-  mutation: GobizMutation,
+  mutation: GopayMerchantMutation,
   invoice: Pick<QrisInvoiceRecord, 'amountIdr' | 'createdAtMs' | 'expiresAtMs'>
 ): boolean {
   if (mutation.amountIdr !== invoice.amountIdr) return false;
@@ -323,12 +323,12 @@ export class QrisInvoiceStore {
   }
 
   /**
-   * Lunaskan invoice dari mutasi GoBiz. Sekali saja: invoice yang sudah
+   * Lunaskan invoice dari mutasi GoPay Merchant. Sekali saja: invoice yang sudah
    * PAID dan mutasi yang sudah diklaim invoice lain ditolak.
    */
   markPaidByMutation(
     transactionId: string,
-    mutation: GobizMutation,
+    mutation: GopayMerchantMutation,
     activeUntilMs: number | null
   ): QrisInvoiceRecord | null {
     const inv = this.invoices.get(transactionId);
@@ -338,7 +338,7 @@ export class QrisInvoiceStore {
     inv.status = 'PAID';
     inv.paidAtMs = mutation.timeMs;
     inv.mutationId = mutation.id;
-    inv.paidVia = 'GOBIZ_MUTATION';
+    inv.paidVia = 'GOPAY_MERCHANT_MUTATION';
     if (activeUntilMs) inv.activeUntilMs = activeUntilMs;
     this.claimedMutationIds.add(mutation.id);
     this.persist();
@@ -379,13 +379,14 @@ export function newQrisTransactionId(): string {
 }
 
 // ---------------------------------------------------------------------------
-// Klien GoBiz (sesi merchant admin, polling mutasi sopan)
+// Klien GoPay Merchant (sesi merchant admin, polling mutasi sopan)
 // ---------------------------------------------------------------------------
 
-const GOBIZ_AUTH_BASE = 'https://portal.gofoodmerchant.co.id';
-const GOBIZ_ANALYTICS_BASE = 'https://api.gojekapi.com';
-const GOBIZ_CLIENT_ID = 'go-biz-web-new';
-const GOBIZ_APP_VERSION = 'platform-v3.125.0-e1923971';
+const GOPAY_MERCHANT_AUTH_BASE = 'https://api.gobiz.co.id';
+const GOPAY_MERCHANT_PORTAL_ORIGIN = 'https://portal.gofoodmerchant.co.id';
+const GOPAY_MERCHANT_ANALYTICS_BASE = 'https://api.gojekapi.com';
+const GOPAY_MERCHANT_CLIENT_ID = 'go-biz-web-new';
+const GOPAY_MERCHANT_APP_VERSION_FALLBACK = 'platform-v3.133.0-d6701fe1';
 
 export interface GopayQrisConfig {
   qrisStatic: string;
@@ -404,21 +405,26 @@ export function readGopayQrisConfig(env: NodeJS.ProcessEnv = process.env): Gopay
   return { qrisStatic, merchantId, missing, configured: missing.length === 0 };
 }
 
-interface GobizSession {
+interface GopayMerchantSession {
   accessToken: string;
   refreshToken: string;
   updatedAtMs: number;
 }
 
-export class GobizMerchantClient {
-  private session: GobizSession | null = null;
+export class GopayMerchantClient {
+  private session: GopayMerchantSession | null = null;
   private readonly sessionPath: string;
   private pendingOtpToken = '';
+  private deviceId = randomUUID();
+  private appVersion = GOPAY_MERCHANT_APP_VERSION_FALLBACK;
+  private appVersionFetchedAtMs = 0;
   lastPollAtMs = 0;
   lastPollError = '';
   lastMutationCount = 0;
 
   constructor(dataDir: string, env: NodeJS.ProcessEnv = process.env) {
+    const v = String(env.GOPAY_APP_VERSION || '').trim();
+    if (v) { this.appVersion = v; this.appVersionFetchedAtMs = Date.now(); }
     this.sessionPath = path.join(dataDir, 'gopay-gobiz-session.json');
     this.loadSession();
     if (!this.session) {
@@ -438,7 +444,7 @@ export class GobizMerchantClient {
   private loadSession(): void {
     try {
       if (!fs.existsSync(this.sessionPath)) return;
-      const parsed = JSON.parse(fs.readFileSync(this.sessionPath, 'utf8')) as GobizSession;
+      const parsed = JSON.parse(fs.readFileSync(this.sessionPath, 'utf8')) as GopayMerchantSession;
       if (parsed?.accessToken) this.session = parsed;
     } catch {
       this.session = null;
@@ -466,8 +472,8 @@ export class GobizMerchantClient {
         ? `Bearer ${this.session.accessToken}`
         : 'Bearer',
       'Content-Type': 'application/json',
-      Origin: GOBIZ_AUTH_BASE,
-      Referer: `${GOBIZ_AUTH_BASE}/`,
+      Origin: GOPAY_MERCHANT_PORTAL_ORIGIN,
+      Referer: `${GOPAY_MERCHANT_PORTAL_ORIGIN}/`,
       'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
     };
@@ -476,7 +482,7 @@ export class GobizMerchantClient {
         'Accept-Language': 'id',
         'Gojek-Country-Code': 'ID',
         'Gojek-Timezone': 'Asia/Jakarta',
-        'X-AppVersion': GOBIZ_APP_VERSION,
+        'X-AppVersion': this.appVersion,
         'X-PhoneMake': 'Windows 10 64-bit',
         'X-PhoneModel': 'Chrome 148.0.0.0 on Windows 10 64-bit',
         'X-Platform': 'Web',
@@ -484,7 +490,7 @@ export class GobizMerchantClient {
         'X-User-Type': 'merchant',
         'x-DeviceOS': 'Web',
         'x-appId': 'go-biz-web-dashboard',
-        'x-uniqueid': randomUUID(),
+        'x-uniqueid': this.deviceId,
       });
     }
     return base;
@@ -513,26 +519,50 @@ export class GobizMerchantClient {
     }
   }
 
-  /** Minta OTP ke nomor HP GoBiz admin. OTP tidak pernah lewat chat. */
+  /** Ambil versi build portal terbaru (header X-AppVersion); gagal = fallback. */
+  private async refreshAppVersion(): Promise<void> {
+    if (Date.now() - this.appVersionFetchedAtMs < 6 * 60 * 60 * 1000) return;
+    this.appVersionFetchedAtMs = Date.now();
+    try {
+      const res = await fetch(`${GOPAY_MERCHANT_PORTAL_ORIGIN}/`, { signal: AbortSignal.timeout(8000) });
+      const html = await res.text();
+      const m = html.match(/platform-v[0-9.]+-[a-z0-9]+/);
+      if (m) this.appVersion = m[0];
+    } catch { /* fallback tetap dipakai */ }
+  }
+
+  private otpErrorMessage(status: number, data: Record<string, unknown> | null, action: string): string {
+    const raw = JSON.stringify(data || {}).toLowerCase();
+    if (status === 404) return `Endpoint login GoPay Merchant berubah (HTTP 404) saat ${action}. Perlu pembaruan MiraTrade, bukan salah nomor.`;
+    if (status === 429) return `Terlalu banyak permintaan OTP (HTTP 429). Tunggu beberapa menit lalu coba lagi via WhatsApp.`;
+    if (/not (found|registered)|tidak terdaftar|unregistered|no account/.test(raw)) return 'Nomor HP ini tidak terdaftar sebagai GoPay Merchant. Pakai nomor yang terdaftar di aplikasi GoPay Merchant.';
+    if (/whatsapp|wa_|channel/.test(raw) && status >= 400) return `GoPay Merchant menolak OTP via WhatsApp (HTTP ${status}). MiraTrade tidak beralih ke SMS diam-diam.`;
+    if (status === 0) return 'Server tidak bisa menghubungi GoPay Merchant. Coba lagi sebentar.';
+    return `GoPay Merchant menolak ${action} (HTTP ${status}).`;
+  }
+
+  /** Minta OTP via WhatsApp ke nomor HP GoPay Merchant admin. Tanpa fallback SMS. */
   async requestOtp(phoneNumber: string): Promise<{ ok: boolean; message: string }> {
     let phone = String(phoneNumber || '').replace(/[\s.\-()]/g, '').replace(/^\+/, '');
     if (phone.startsWith('62') && phone.length > 11) phone = phone.slice(2);
     phone = phone.replace(/^0/, '');
     if (!/^\d{7,15}$/.test(phone)) {
-      return { ok: false, message: 'Nomor HP GoBiz tidak valid.' };
+      return { ok: false, message: 'Nomor HP GoPay Merchant tidak valid.' };
     }
-    const res = await this.requestJson(`${GOBIZ_AUTH_BASE}/goid/login/request`, {
+    await this.refreshAppVersion();
+    this.deviceId = randomUUID();
+    const res = await this.requestJson(`${GOPAY_MERCHANT_AUTH_BASE}/goid/login/request`, {
       method: 'POST',
       authCall: true,
-      body: { client_id: GOBIZ_CLIENT_ID, phone_number: phone, country_code: '62' },
+      body: { client_id: GOPAY_MERCHANT_CLIENT_ID, phone_number: phone, country_code: '62', login_type: 'otp_whatsapp' },
     });
     const data = (res.data?.data || {}) as Record<string, unknown>;
     const otpToken = String(data.otp_token || '');
     if (!res.ok || !otpToken) {
-      return { ok: false, message: `GoBiz menolak permintaan OTP (HTTP ${res.status}).` };
+      return { ok: false, message: this.otpErrorMessage(res.status, res.data, 'permintaan OTP via WhatsApp') };
     }
     this.pendingOtpToken = otpToken;
-    return { ok: true, message: 'OTP terkirim ke nomor HP GoBiz. Masukkan kodenya di halaman admin.' };
+    return { ok: true, message: 'OTP dikirim via WhatsApp ke nomor HP GoPay Merchant. Masukkan kodenya di halaman admin.' };
   }
 
   async verifyOtp(otp: string): Promise<{ ok: boolean; message: string }> {
@@ -540,45 +570,47 @@ export class GobizMerchantClient {
     if (!/^\d{4,6}$/.test(code) || !this.pendingOtpToken) {
       return { ok: false, message: 'Minta OTP dulu, lalu masukkan kodenya.' };
     }
-    const res = await this.requestJson(`${GOBIZ_AUTH_BASE}/goid/token`, {
+    const res = await this.requestJson(`${GOPAY_MERCHANT_AUTH_BASE}/goid/token`, {
       method: 'POST',
       authCall: true,
       body: {
-        client_id: GOBIZ_CLIENT_ID,
+        client_id: GOPAY_MERCHANT_CLIENT_ID,
         grant_type: 'otp',
         data: { otp: code, otp_token: this.pendingOtpToken },
       },
     });
-    const accessToken = String(res.data?.access_token || '');
+    const tokenData = (res.data?.data || res.data || {}) as Record<string, unknown>;
+    const accessToken = String(tokenData.access_token || '');
     if (!res.ok || !accessToken) {
-      return { ok: false, message: `OTP ditolak GoBiz (HTTP ${res.status}).` };
+      return { ok: false, message: this.otpErrorMessage(res.status, res.data, 'verifikasi OTP') };
     }
     this.session = {
       accessToken,
-      refreshToken: String(res.data?.refresh_token || ''),
+      refreshToken: String(tokenData.refresh_token || ''),
       updatedAtMs: Date.now(),
     };
     this.pendingOtpToken = '';
     this.persistSession();
-    return { ok: true, message: 'Sesi GoBiz tersimpan di server. Polling mutasi aktif.' };
+    return { ok: true, message: 'Sesi GoPay Merchant tersimpan di server. Polling mutasi aktif.' };
   }
 
   private async refreshSession(): Promise<boolean> {
     if (!this.session?.refreshToken) return false;
-    const res = await this.requestJson(`${GOBIZ_AUTH_BASE}/goid/token`, {
+    const res = await this.requestJson(`${GOPAY_MERCHANT_AUTH_BASE}/goid/token`, {
       method: 'POST',
       authCall: true,
       body: {
-        client_id: GOBIZ_CLIENT_ID,
+        client_id: GOPAY_MERCHANT_CLIENT_ID,
         grant_type: 'refresh_token',
         data: { refresh_token: this.session.refreshToken },
       },
     });
-    const accessToken = String(res.data?.access_token || '');
+    const tokenData = (res.data?.data || res.data || {}) as Record<string, unknown>;
+    const accessToken = String(tokenData.access_token || '');
     if (!res.ok || !accessToken) return false;
     this.session = {
       accessToken,
-      refreshToken: String(res.data?.refresh_token || this.session.refreshToken),
+      refreshToken: String(tokenData.refresh_token || this.session.refreshToken),
       updatedAtMs: Date.now(),
     };
     this.persistSession();
@@ -590,10 +622,10 @@ export class GobizMerchantClient {
    * di-refresh sekali. Kegagalan dicatat jujur di lastPollError tanpa
    * membocorkan token.
    */
-  async fetchMutations(merchantId: string, sinceMs: number): Promise<GobizMutation[]> {
+  async fetchMutations(merchantId: string, sinceMs: number): Promise<GopayMerchantMutation[]> {
     this.lastPollAtMs = Date.now();
     if (!this.hasSession()) {
-      this.lastPollError = 'Sesi GoBiz belum login (OTP admin atau env token).';
+      this.lastPollError = 'Sesi GoPay Merchant belum login (OTP admin atau env token).';
       return [];
     }
     const params = new URLSearchParams({
@@ -605,19 +637,19 @@ export class GobizMerchantClient {
       end_time: new Date(Date.now() + 60_000).toISOString().replace(/\.\d{3}Z$/, '.000Z'),
       merchant_ids: merchantId,
     });
-    const url = `${GOBIZ_ANALYTICS_BASE}/merchant-analytics/v2/merchants/transactions?${params}`;
+    const url = `${GOPAY_MERCHANT_ANALYTICS_BASE}/merchant-analytics/v2/merchants/transactions?${params}`;
     let res = await this.requestJson(url, { method: 'GET' });
     if ((res.status === 401 || res.status === 403) && (await this.refreshSession())) {
       res = await this.requestJson(url, { method: 'GET' });
     }
     if (!res.ok || !res.data) {
-      this.lastPollError = `Mutasi GoBiz tidak terbaca (HTTP ${res.status}). Sesi mungkin kedaluwarsa; login OTP lagi dari halaman admin.`;
+      this.lastPollError = `Mutasi GoPay Merchant tidak terbaca (HTTP ${res.status}). Sesi mungkin kedaluwarsa; login OTP lagi dari halaman admin.`;
       return [];
     }
     const rows = Array.isArray(res.data.transactions) ? res.data.transactions : [];
     const mutations = rows
-      .map((row) => normalizeGobizMutation(row))
-      .filter((m): m is GobizMutation => Boolean(m));
+      .map((row) => normalizeGopayMerchantMutation(row))
+      .filter((m): m is GopayMerchantMutation => Boolean(m));
     this.lastPollError = '';
     this.lastMutationCount = mutations.length;
     return mutations;

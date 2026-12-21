@@ -50,7 +50,7 @@ import {
   pickUniqueAmount,
   readGopayQrisConfig,
   QrisInvoiceStore,
-  GobizMerchantClient,
+  GopayMerchantClient,
   newQrisTransactionId,
   QRIS_INVOICE_TTL_MS,
   type QrisInvoiceRecord,
@@ -6257,14 +6257,14 @@ app.get('/api/billing/fintar/status/:transactionId', async (req, res) => {
 // Pembayaran langganan QRIS GoPay Merchant (jalur tidak resmi, keputusan
 // pengguna 21 Des 2026: pakai GoPay Merchant dulu). QRIS dinamis dibuat
 // dari QRIS statis merchant, nominal unik per invoice, pembayaran
-// dideteksi polling mutasi GoBiz. Konfigurasi hanya env Railway:
-// GOPAY_QRIS_STATIC, GOPAY_MERCHANT_ID, dan sesi GoBiz (login OTP dari
+// dideteksi polling mutasi GoPay Merchant. Konfigurasi hanya env Railway:
+// GOPAY_QRIS_STATIC, GOPAY_MERCHANT_ID, dan sesi GoPay Merchant (login OTP dari
 // halaman admin atau env GOPAY_ACCESS_TOKEN/GOPAY_REFRESH_TOKEN).
 // Tanpa konfigurasi, checkout menolak jujur tanpa QR palsu.
 // ---------------------------------------------------------------------------
 
 const qrisInvoiceStore = new QrisInvoiceStore(demoDataDir);
-const gobizClient = new GobizMerchantClient(demoDataDir);
+const gopayMerchantClient = new GopayMerchantClient(demoDataDir);
 let qrisPollInFlight: Promise<void> | null = null;
 let qrisLastPollStartedMs = 0;
 
@@ -6298,23 +6298,23 @@ function qrisInvoiceResponse(inv: QrisInvoiceRecord, qrSvg = '') {
 }
 
 /**
- * Polling mutasi GoBiz (jeda sopan: maks 1x per 15 detik, hanya saat ada
+ * Polling mutasi GoPay Merchant (jeda sopan: maks 1x per 15 detik, hanya saat ada
  * invoice menunggu). Mutasi cocok nominal unik + jendela waktu melunaskan
  * invoice sekali saja; mutasi yang sudah diklaim tidak bisa dipakai lagi.
  */
-async function pollGobizMutations(force = false): Promise<void> {
+async function pollGopayMerchantMutations(force = false): Promise<void> {
   const now = Date.now();
   qrisInvoiceStore.expireStale(now);
   const pending = qrisInvoiceStore.pendingInvoices(now);
   if (pending.length === 0) return;
   const cfg = readGopayQrisConfig();
-  if (!cfg.configured || !gobizClient.hasSession()) return;
+  if (!cfg.configured || !gopayMerchantClient.hasSession()) return;
   if (qrisPollInFlight) return qrisPollInFlight;
   if (!force && now - qrisLastPollStartedMs < 15_000) return;
   qrisLastPollStartedMs = now;
   qrisPollInFlight = (async () => {
     const sinceMs = Math.min(...pending.map((inv) => inv.createdAtMs)) - 5 * 60_000;
-    const mutations = await gobizClient.fetchMutations(cfg.merchantId, sinceMs);
+    const mutations = await gopayMerchantClient.fetchMutations(cfg.merchantId, sinceMs);
     for (const inv of qrisInvoiceStore.pendingInvoices()) {
       const match = mutations.find(
         (m) =>
@@ -6334,16 +6334,16 @@ async function pollGobizMutations(force = false): Promise<void> {
 }
 
 const qrisPollTimer = setInterval(() => {
-  void pollGobizMutations().catch(() => undefined);
+  void pollGopayMerchantMutations().catch(() => undefined);
 }, 20_000);
 qrisPollTimer.unref?.();
 
 app.get('/api/billing/qris/config', (_req, res) => {
   const cfg = readGopayQrisConfig();
   res.json({
-    configured: cfg.configured && gobizClient.hasSession(),
+    configured: cfg.configured && gopayMerchantClient.hasSession(),
     qrisConfigured: cfg.configured,
-    gobizSession: gobizClient.hasSession(),
+    gopayMerchantSession: gopayMerchantClient.hasSession(),
     missing: cfg.missing,
     provider: 'gopay-merchant-qris',
   });
@@ -6370,13 +6370,13 @@ app.post('/api/billing/qris/checkout', async (req, res) => {
   }
 
   const cfg = readGopayQrisConfig();
-  if (!cfg.configured || !gobizClient.hasSession()) {
+  if (!cfg.configured || !gopayMerchantClient.hasSession()) {
     return res.status(503).json({
       error: 'QRIS_NOT_CONFIGURED',
       message:
-        'Pembayaran QRIS belum aktif. Admin perlu memasang env GOPAY_QRIS_STATIC dan GOPAY_MERCHANT_ID di Railway serta login sesi GoBiz dari halaman admin.',
+        'Pembayaran QRIS belum aktif. Admin perlu memasang env GOPAY_QRIS_STATIC dan GOPAY_MERCHANT_ID di Railway serta login sesi GoPay Merchant dari halaman admin.',
       missing: cfg.missing,
-      gobizSession: gobizClient.hasSession(),
+      gopayMerchantSession: gopayMerchantClient.hasSession(),
     });
   }
 
@@ -6440,7 +6440,7 @@ app.get('/api/billing/qris/status/:transactionId', async (req, res) => {
     return res.status(403).json({ error: 'Forbidden' });
   }
   if (inv.status === 'PENDING') {
-    await pollGobizMutations().catch(() => undefined);
+    await pollGopayMerchantMutations().catch(() => undefined);
     qrisInvoiceStore.expireStale();
     inv = qrisInvoiceStore.get(transactionId) || inv;
   }
@@ -6460,7 +6460,7 @@ app.post('/api/billing/qris/cancel/:transactionId', async (req, res) => {
   return res.json(qrisInvoiceResponse(updated));
 });
 
-// --- Admin: daftar invoice, tanda manual, login OTP GoBiz ---
+// --- Admin: daftar invoice, tanda manual, login OTP GoPay Merchant ---
 app.get('/api/admin/billing/qris/invoices', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
@@ -6469,9 +6469,9 @@ app.get('/api/admin/billing/qris/invoices', async (req, res) => {
   return res.json({
     configured: cfg.configured,
     missing: cfg.missing,
-    gobizSession: gobizClient.hasSession(),
-    lastPollAtMs: gobizClient.lastPollAtMs || null,
-    lastPollError: gobizClient.lastPollError || '',
+    gopayMerchantSession: gopayMerchantClient.hasSession(),
+    lastPollAtMs: gopayMerchantClient.lastPollAtMs || null,
+    lastPollError: gopayMerchantClient.lastPollError || '',
     invoices: qrisInvoiceStore.list(100).map((inv) => ({
       ...qrisInvoiceResponse(inv),
       userEmail: inv.userEmail,
@@ -6509,14 +6509,14 @@ app.post('/api/admin/billing/qris/invoices/:transactionId/mark-paid', async (req
 app.post('/api/admin/billing/gopay/otp/request', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
-  const result = await gobizClient.requestOtp(String(req.body?.phoneNumber || ''));
+  const result = await gopayMerchantClient.requestOtp(String(req.body?.phoneNumber || ''));
   return res.status(result.ok ? 200 : 502).json(result);
 });
 
 app.post('/api/admin/billing/gopay/otp/verify', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
-  const result = await gobizClient.verifyOtp(String(req.body?.otp || ''));
+  const result = await gopayMerchantClient.verifyOtp(String(req.body?.otp || ''));
   return res.status(result.ok ? 200 : 502).json(result);
 });
 

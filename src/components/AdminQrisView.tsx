@@ -23,7 +23,7 @@ interface AdminQrisInvoice {
 interface AdminQrisData {
   configured: boolean;
   missing: string[];
-  gobizSession: boolean;
+  gopayMerchantSession: boolean;
   lastPollAtMs: number | null;
   lastPollError: string;
   invoices: AdminQrisInvoice[];
@@ -31,7 +31,7 @@ interface AdminQrisData {
 
 /**
  * Admin pembayaran QRIS GoPay Merchant: status konfigurasi, login OTP
- * GoBiz (OTP dimasukkan di sini, tidak pernah lewat chat), daftar
+ * GoPay Merchant (OTP dimasukkan di sini, tidak pernah lewat chat), daftar
  * invoice, dan tanda lunas manual dengan catatan bila polling gagal.
  */
 export const AdminQrisView: React.FC<{ language: Language; onNotify?: (msg: string) => void }> = ({
@@ -99,7 +99,7 @@ export const AdminQrisView: React.FC<{ language: Language; onNotify?: (msg: stri
       setOtpSent(false);
       void reload();
     }
-    onNotify?.(String(json?.message || (ok ? 'Sesi GoBiz tersimpan.' : 'OTP ditolak.')));
+    onNotify?.(String(json?.message || (ok ? 'Sesi GoPay Merchant tersimpan.' : 'OTP ditolak.')));
   };
 
   const markPaid = async (inv: AdminQrisInvoice) => {
@@ -158,13 +158,13 @@ export const AdminQrisView: React.FC<{ language: Language; onNotify?: (msg: stri
                 : `Not active. Missing Railway env: ${data.missing.join(', ')}.`}
           </p>
           <p>
-            {data.gobizSession
+            {data.gopayMerchantSession
               ? isId
-                ? 'Sesi GoBiz login. Polling mutasi berjalan saat ada invoice menunggu.'
-                : 'GoBiz session logged in. Mutation polling runs while invoices are pending.'
+                ? 'Sesi GoPay Merchant login. Polling mutasi berjalan saat ada invoice menunggu.'
+                : 'GoPay Merchant session logged in. Mutation polling runs while invoices are pending.'
               : isId
-                ? 'Sesi GoBiz belum login. Login OTP di bawah ini.'
-                : 'GoBiz session not logged in. Use OTP login below.'}
+                ? 'Sesi GoPay Merchant belum login. Login OTP di bawah ini.'
+                : 'GoPay Merchant session not logged in. Use OTP login below.'}
           </p>
           {data.lastPollError && <p className="text-amber-600 dark:text-amber-400">{data.lastPollError}</p>}
         </div>
@@ -172,7 +172,7 @@ export const AdminQrisView: React.FC<{ language: Language; onNotify?: (msg: stri
 
       <div className="flex flex-wrap items-end gap-2">
         <label className="text-xs space-y-1">
-          <span className="block text-slate-500">{isId ? 'Nomor HP GoBiz' : 'GoBiz phone'}</span>
+          <span className="block text-slate-500">{isId ? 'Nomor HP GoPay Merchant (OTP via WhatsApp)' : 'GoPay Merchant phone (OTP via WhatsApp)'}</span>
           <input
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
@@ -187,7 +187,7 @@ export const AdminQrisView: React.FC<{ language: Language; onNotify?: (msg: stri
           onClick={() => void requestOtp()}
           className="min-h-[44px] px-4 rounded-lg bg-emerald-600 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
         >
-          {isId ? 'Kirim OTP' : 'Send OTP'}
+          {isId ? 'Kirim OTP via WhatsApp' : 'Send OTP via WhatsApp'}
         </button>
         {otpSent && (
           <>

@@ -2,34 +2,34 @@
 
 Jalur tidak resmi: GoPay Merchant tidak menyediakan API pembayaran
 publik. MiraTrade membuat QRIS dinamis dari QRIS statis merchant dan
-mendeteksi pembayaran dengan polling mutasi GoBiz memakai sesi merchant
-admin sendiri. Risiko: GoBiz bisa mengubah API privatnya atau membatasi
+mendeteksi pembayaran dengan polling mutasi GoPay Merchant memakai sesi merchant
+admin sendiri. Risiko: GoPay Merchant bisa mengubah API privatnya atau membatasi
 akun; polling dibuat sopan (maks 1x per 15 detik, hanya saat ada invoice
 menunggu). Gateway resmi tetap tujuan jangka panjang.
 
 ## Langkah persis yang dilakukan admin
 
-1. **Daftar GoBiz** bila belum punya: unduh aplikasi GoBiz, daftar
+1. **Daftar GoPay Merchant** bila belum punya: unduh aplikasi GoPay Merchant, daftar
    merchant dengan nomor HP aktif, selesaikan verifikasi sampai QRIS
    merchant aktif.
-2. **Ambil QRIS statis**: di aplikasi GoBiz buka menu QRIS / terima
+2. **Ambil QRIS statis**: di aplikasi GoPay Merchant buka menu QRIS / terima
    pembayaran, unduh gambar QRIS statis merchant. Payload teksnya
    (string EMVCo diawali `000201...`) bisa dibaca dari gambar itu dengan
    aplikasi pemindai QR yang menampilkan isi teks, atau dari portal
-   GoBiz. Jangan kirim payload ini lewat chat.
+   GoPay Merchant. Jangan kirim payload ini lewat chat.
 3. **Ambil Merchant ID**: ID merchant format `G...` tampil di profil
-   merchant GoBiz/portal.
+   merchant GoPay Merchant/portal.
 4. **Pasang env di Railway** (service MiraTrade → Variables):
    - `GOPAY_QRIS_STATIC` = payload QRIS statis dari langkah 2
    - `GOPAY_MERCHANT_ID` = Merchant ID dari langkah 3
    - Opsional `GOPAY_ACCESS_TOKEN` + `GOPAY_REFRESH_TOKEN` bila sudah
-     punya sesi GoBiz; cara yang disarankan login OTP di langkah 6.
+     punya sesi GoPay Merchant; cara yang disarankan login OTP via WhatsApp di langkah 6.
    Lalu redeploy dari main.
 5. **Pastikan volume Railway terpasang** (sudah dipakai engine demo):
-   invoice dan sesi GoBiz disimpan di volume yang sama, mode file 600.
+   invoice dan sesi GoPay Merchant disimpan di volume yang sama, mode file 600.
    Tanpa volume, invoice/sesi hilang saat redeploy dan OTP harus diulang.
-6. **Login OTP GoBiz**: masuk MiraTrade sebagai admin → tab Admin →
-   panel "Admin Pembayaran QRIS GoPay Merchant" → isi nomor HP GoBiz →
+6. **Login OTP GoPay Merchant**: masuk MiraTrade sebagai admin → tab Admin →
+   panel "Admin Pembayaran QRIS GoPay Merchant" → isi nomor HP GoPay Merchant →
    Kirim OTP → masukkan kode OTP yang masuk ke HP → Verifikasi OTP.
    OTP tidak pernah diminta lewat chat.
 7. **Uji**: buat invoice paket dari tab Paket, scan QR dengan aplikasi
@@ -47,7 +47,7 @@ menunggu). Gateway resmi tetap tujuan jangka panjang.
   tidak terdeteksi otomatis.
 - Invoice berlaku 30 menit. Pembayaran yang terjadi dalam jendela itu
   tetap diterima bila terdeteksi sampai 10 menit sesudahnya.
-- Status lunas hanya dari mutasi GoBiz yang cocok nominal + waktu, atau
+- Status lunas hanya dari mutasi GoPay Merchant yang cocok nominal + waktu, atau
   tanda manual admin dengan catatan. Satu mutasi hanya melunaskan satu
   invoice; invoice lunas tidak bisa dilunaskan dua kali.
 - Perpanjangan paket yang sama menumpuk dari tanggal habis berjalan.
