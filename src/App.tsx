@@ -2763,18 +2763,14 @@ export default function App() {
       }
     };
 
-    // Satu bot real per akun+simbol yang boleh mengeksekusi. Bot lama
-    // yang masih jalan di akun+simbol sama dulu membuka order dengan
-    // lot/TP/SL konfigurasinya sendiri sehingga bot uji baru tampak
-    // mengabaikan konfigurasi (lot 0.02/0.05, TP 175-440 poin).
-    const executedScopes = new Set<string>();
+    // Banyak bot boleh aktif di akun+simbol yang sama (keputusan
+    // pengguna 21 Des 2026): tab pemegang lease menjalankan SEMUA bot
+    // aktif di scope itu, bukan hanya bot terbaru/tertua. Atribusi,
+    // anchor, dan batas order tetap per botId+seri.
     for (const bot of [...runningBots].sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))) {
       if (botTombstonesRef.current.has(bot.id)) continue;
       const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
       if (botMode === 'exness_bridge') {
-        const scope = `${bot.brokerAccountId || 'default'}|${bot.config.symbol}`;
-        if (executedScopes.has(scope)) continue;
-        executedScopes.add(scope);
         // Lease eksekutor dipegang sesi/tab lain: jangan eksekusi dari sini.
         const leaseAcc = resolveBrokerAccount(bot.brokerAccountId);
         if (
@@ -2840,13 +2836,10 @@ export default function App() {
       // membuat semua bot mengklaim posisi yang sama dan membuka order
       // bertumpuk di akun yang sama.
       const botPositions = modePool.filter((p) => p.botId === bot.id);
-      // Semua posisi akun+simbol ikut menghitung batas: satu bot real
-      // per akun+simbol yang mengeksekusi, dan posisi tanpa atribusi
-      // dulu tidak terhitung sehingga batas 4 terlampaui jadi 5-6.
-      const scopePositions =
-        botMode === 'exness_bridge'
-          ? modePool.filter((p) => p.symbol === botCfg.symbol)
-          : botPositions;
+      // Batas order dihitung PER BOT: posisi bot lain di akun+simbol
+      // yang sama tidak menahan bot ini, dan posisi tanpa atribusi
+      // bukan milik bot mana pun.
+      const scopePositions = botPositions;
 
       // Anchor siklus: ditetapkan sekali, terkunci, persisten. Tidak
       // dihapus/digeser tiap tick saat belum ada posisi — level limit
@@ -2855,6 +2848,7 @@ export default function App() {
         botMode === 'exness_bridge' && targetAccount
           ? brokerPendingOrders.filter(
               (o) =>
+                o.botId === bot.id &&
                 o.symbol === botCfg.symbol &&
                 (!o.brokerAccountId || o.brokerAccountId === targetAccount.id)
             )
@@ -2862,8 +2856,7 @@ export default function App() {
       // Batas order bot ditegakkan di eksekusi: posisi terbuka +
       // pending bot ini tidak boleh melebihi 2 sisi x tingkat grid
       // (konfigurasi uji 2 tingkat = 4 order, risiko maks ~$12).
-      // Pending akun di simbol sama ikut dihitung karena satu bot real
-      // per akun+simbol yang boleh mengeksekusi. Order baru jalan lagi
+      // Hanya pending bot ini yang ikut dihitung. Order baru jalan lagi
       // otomatis setelah ada yang tertutup.
       const inFlightCount = inFlightOrderCountRef.current[bot.id] || 0;
       if (
@@ -3085,8 +3078,8 @@ export default function App() {
       }
 
       // GRID BOT: Wait for genuine multi-factor market setup before starting any new cycle.
-      // Entry pertama hanya bila akun+simbol benar-benar kosong:
-      // pending yang masih ada dulu ikut membuka order pertama lagi.
+      // Entry pertama siklus bot ini hanya bila posisi+pending BOT INI
+      // kosong; bot lain di simbol sama tidak menghalangi.
       if (scopePositions.length === 0 && botPendingOrders.length === 0) {
         const lastCloseAt = lastCycleCloseTimeByBotRef.current[bot.id] || 0;
         if (now - lastCloseAt < CYCLE_COOLDOWN_MS) {
@@ -3506,24 +3499,46 @@ export default function App() {
       setActiveTab('plans');
       return;
     }
-    // Tolak bot real kedua di akun+simbol yang sama: bot lama yang masih
-    // jalan akan membuka order dengan lot/TP/SL-nya sendiri dan risiko
-    // total tidak sama dengan ringkasan bot baru. Hentikan bot lama dulu.
+    // Keputusan pengguna 21 Des 2026: boleh banyak bot aktif di akun+
+    // simbol yang sama, masing-masing seri sendiri, atribusi dan batas
+    // order per bot. Aktivasi bot tambahan tidak diblokir, tetapi
+    // peringatan risiko gabungan ditampilkan jujur: total lot terbesar
+    // dan perkiraan kerugian maksimum semua bot di simbol itu.
     if (mode === 'exness_bridge' && targetAcc) {
-      const conflict = activeBots.find(
+      const sameScope = activeBots.filter(
         (b) =>
           b.running &&
           b.executionMode === 'exness_bridge' &&
           (b.brokerAccountId || targetAcc.id) === targetAcc.id &&
           b.config.symbol === cfg.symbol
       );
-      if (conflict) {
+      if (sameScope.length > 0) {
+        const botRisk = (c: BotConfig) => {
+          const perOrderLot = c.botType === 'GRID' ? c.orderPerLevelLot : c.baseVolumeLot;
+          const orders = c.botType === 'GRID' ? 2 * Math.max(1, c.gridLevels || 1) : c.customRule?.maxPositions ?? 1;
+          return {
+            maxLot: perOrderLot * orders,
+            maxLoss: c.stopLossPoints > 0
+              ? pointsToAccountMoney(c.symbol, c.stopLossPoints, perOrderLot) * orders
+              : null,
+          };
+        };
+        const risks = [...sameScope.map((b) => botRisk(b.config)), botRisk(cfg)];
+        const totalLot = risks.reduce((sum, r) => sum + r.maxLot, 0);
+        const totalLoss = risks.some((r) => r.maxLoss === null)
+          ? null
+          : risks.reduce((sum, r) => sum + (r.maxLoss || 0), 0);
+        const names = sameScope.map((b) => `"${b.config.name}"`).join(', ');
         showToast(
           language === 'id'
-            ? `Bot "${conflict.config.name}" masih jalan di akun dan simbol yang sama (${cfg.symbol}). Hentikan bot itu dulu sebelum mengaktifkan bot baru, supaya lot/TP/SL dan risiko tidak tercampur.`
-            : `Bot "${conflict.config.name}" is still running on the same account and symbol (${cfg.symbol}). Stop it before activating a new bot so lot/TP/SL and risk do not mix.`
+            ? `Peringatan risiko: ${sameScope.length} bot lain (${names}) sudah jalan di akun dan simbol yang sama (${cfg.symbol}). Bot baru tetap diaktifkan dengan seri sendiri. Gabungan ${sameScope.length + 1} bot: lot terbesar yang bisa terbuka ${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? `, perkiraan kerugian maksimum sekitar $${totalLoss.toFixed(2)} bila semua kena batas rugi` : ', ada bot tanpa batas rugi per order jadi kerugian maksimum tidak terbatas oleh SL order'}.`
+            : `Risk warning: ${sameScope.length} other bot(s) (${names}) already run on the same account and symbol (${cfg.symbol}). The new bot still activates with its own serial. Combined ${sameScope.length + 1} bots: maximum open lot ${Number(totalLot.toFixed(2))}${totalLoss !== null ? `, estimated maximum loss about $${totalLoss.toFixed(2)} if all hit their loss limits` : ', at least one bot has no per-order loss limit so maximum loss is not capped by order SL'}.`
         );
-        return;
+        void appendRiskLog(
+          'BOT_START',
+          'WARNING',
+          `${cfg.symbol}: bot tambahan diaktifkan di akun+simbol yang sama dengan ${sameScope.length} bot lain (${names}); gabungan lot maks ${Number(totalLot.toFixed(2))}${totalLoss !== null ? `, perkiraan rugi maks $${totalLoss.toFixed(2)}` : ', rugi maks tidak terbatas SL order'}.`
+        );
       }
     }
     if (mode !== activeMode) {
@@ -5783,6 +5798,33 @@ export default function App() {
 
               {/* Right 4/3 Columns: Multi-Bot Add / Active Bot Summary / Rincian Bot Panel */}
               <div data-tour="bot-panel" className="order-1 xl:order-2 xl:col-span-4 2xl:col-span-3">
+                {(() => {
+                  const modeRunning = runningBots.filter(
+                    (b) => (b.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo') === activeMode
+                  );
+                  if (modeRunning.length < 2) return null;
+                  let totalLot = 0;
+                  let totalLoss: number | null = 0;
+                  for (const b of modeRunning) {
+                    const c = b.config;
+                    const perOrderLot = c.botType === 'GRID' ? c.orderPerLevelLot : c.baseVolumeLot;
+                    const orders = c.botType === 'GRID' ? 2 * Math.max(1, c.gridLevels || 1) : c.customRule?.maxPositions ?? 1;
+                    totalLot += perOrderLot * orders;
+                    if (totalLoss !== null) {
+                      totalLoss = c.stopLossPoints > 0
+                        ? totalLoss + pointsToAccountMoney(c.symbol, c.stopLossPoints, perOrderLot) * orders
+                        : null;
+                    }
+                  }
+                  return (
+                    <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+                      <strong>{language === 'id' ? `Total risiko ${modeRunning.length} bot aktif: ` : `Total risk of ${modeRunning.length} active bots: `}</strong>
+                      {language === 'id'
+                        ? `lot terbesar gabungan ${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? `, perkiraan kerugian maksimum sekitar $${totalLoss.toFixed(2)} bila semua kena batas rugi` : ', ada bot tanpa batas rugi per order'}. Batas order dan atribusi tetap per bot.`
+                        : `combined maximum lot ${Number(totalLot.toFixed(2))}${totalLoss !== null ? `, estimated maximum loss about $${totalLoss.toFixed(2)} if all hit their loss limits` : ', at least one bot has no per-order loss limit'}. Order limits and attribution stay per bot.`}
+                    </div>
+                  );
+                })()}
                 <GridConfigPanel
                   draftConfig={config}
                   onChangeDraft={setConfig}

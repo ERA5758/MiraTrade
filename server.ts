@@ -3276,45 +3276,65 @@ type MetaApiFetchResult = Awaited<ReturnType<typeof metaApiFetchJson>>;
 type BrokerOpenCache = {
   posAt: number;
   posSymbols: string[];
+  // Komentar order broker per posisi/pending, sejajar dengan simbolnya:
+  // order bot membawa komentar MiraTrade-BOT-xxx sehingga batas order
+  // bisa dihitung PER BOT saat banyak bot aktif di akun+simbol sama.
+  posComments: string[];
   ordAt: number;
   ordSymbols: string[];
+  ordComments: string[];
 };
 function brokerOpenCache(session: object): BrokerOpenCache | undefined {
   return (session as { brokerOpenCache?: BrokerOpenCache }).brokerOpenCache;
 }
 function setBrokerOpenCache(session: object, positions: unknown, orders: unknown): void {
   const sym = (x: Record<string, unknown>) => String(x?.symbol || '').toUpperCase();
+  const cmt = (x: Record<string, unknown>) => String(x?.comment || '');
   const prev = brokerOpenCache(session);
   const next: BrokerOpenCache = {
     posAt: prev?.posAt || 0,
     posSymbols: prev?.posSymbols || [],
+    posComments: prev?.posComments || [],
     ordAt: prev?.ordAt || 0,
     ordSymbols: prev?.ordSymbols || [],
+    ordComments: prev?.ordComments || [],
   };
   // Posisi dan pending dicache terpisah: snapshot yang hanya berhasil
   // membaca salah satunya tetap memperbarui bagian itu, bukan membuang
   // keduanya sehingga pemeriksaan batas menganggap belum terbaca.
   if (Array.isArray(positions)) {
     next.posAt = Date.now();
-    next.posSymbols = positions.map(sym).filter(Boolean);
+    const rows = positions.filter((x) => sym(x as Record<string, unknown>));
+    next.posSymbols = rows.map((x) => sym(x as Record<string, unknown>));
+    next.posComments = rows.map((x) => cmt(x as Record<string, unknown>));
   }
   if (Array.isArray(orders)) {
     next.ordAt = Date.now();
-    next.ordSymbols = orders.map(sym).filter(Boolean);
+    const rows = orders.filter((x) => sym(x as Record<string, unknown>));
+    next.ordSymbols = rows.map((x) => sym(x as Record<string, unknown>));
+    next.ordComments = rows.map((x) => cmt(x as Record<string, unknown>));
   }
   (session as { brokerOpenCache?: BrokerOpenCache }).brokerOpenCache = next;
 }
 function cachedBrokerOpenCount(
   session: object,
-  resolvedSymbol: string
+  resolvedSymbol: string,
+  botSerial = ''
 ): { count: number; ageMs: number } | null {
   const cached = brokerOpenCache(session);
   if (!cached || !cached.posAt || !cached.ordAt) return null;
   const wanted = resolvedSymbol.toUpperCase();
+  // Batas order per bot: hanya posisi/pending berkomentar seri bot ini
+  // yang dihitung. Tanpa seri (klien lama) hitung semua simbol.
+  const wantedComment = botSerial ? `MiraTrade-${botSerial}` : '';
+  const match = (symbols: string[], comments: string[]) =>
+    symbols.filter(
+      (x, i) => x === wanted && (!wantedComment || (comments[i] || '') === wantedComment)
+    ).length;
   return {
     count:
-      cached.posSymbols.filter((x) => x === wanted).length +
-      cached.ordSymbols.filter((x) => x === wanted).length,
+      match(cached.posSymbols, cached.posComments || []) +
+      match(cached.ordSymbols, cached.ordComments || []),
     ageMs: Date.now() - Math.min(cached.posAt, cached.ordAt),
   };
 }
@@ -3326,9 +3346,10 @@ async function fetchBrokerOpenCount(
     region?: string;
   },
   resolvedSymbol: string,
-  maxOpenOrders = 0
+  maxOpenOrders = 0,
+  botSerial = ''
 ): Promise<{ count: number; source: 'cache' | 'broker'; ageMs: number } | null> {
-  const cached = cachedBrokerOpenCount(session, resolvedSymbol);
+  const cached = cachedBrokerOpenCount(session, resolvedSymbol, botSerial);
   if (cached && cached.ageMs < 15_000) {
     return { ...cached, source: 'cache' };
   }
@@ -3364,14 +3385,14 @@ async function fetchBrokerOpenCount(
     }
     if (posRes?.ok && ordRes?.ok && Array.isArray(posRes.data) && Array.isArray(ordRes.data)) {
       session.bridgeEndpoint = base;
-      const fresh = cachedBrokerOpenCount(session, resolvedSymbol)!;
+      const fresh = cachedBrokerOpenCount(session, resolvedSymbol, botSerial)!;
       return { count: fresh.count, source: 'broker', ageMs: 0 };
     }
     if (posRes?.status === 401 || posRes?.status === 403 || ordRes?.status === 401 || ordRes?.status === 403) {
       break;
     }
   }
-  const after = cachedBrokerOpenCount(session, resolvedSymbol);
+  const after = cachedBrokerOpenCount(session, resolvedSymbol, botSerial);
   if (after && after.ageMs < 60_000) {
     return { ...after, source: 'cache' };
   }
@@ -5287,15 +5308,17 @@ app.post('/api/exness/order', async (req, res) => {
         digits: brokerSpec?.digits ?? getServerSymbolMeta(cleanInstrument).decimals,
       });
       // Batas order bot ditegakkan SEBELUM order terkirim, dari keadaan
-      // broker saat ini: posisi terbuka + pending simbol ini. Hitungan
-      // client saja dulu terlampaui (5-6 terbuka dari maksimum 4)
-      // karena snapshot berkedip dan posisi tanpa atribusi tak terhitung.
+      // broker saat ini: posisi terbuka + pending BOT INI (komentar
+      // MiraTrade-BOT-xxx). Banyak bot boleh aktif di akun+simbol sama,
+      // jadi order bot lain tidak menahan bot ini. Hitungan client saja
+      // dulu terlampaui (5-6 terbuka dari maksimum 4) karena snapshot
+      // berkedip dan posisi tanpa atribusi tak terhitung.
       const cleanMaxOpen =
         typeof maxOpenOrders === 'number' && Number.isFinite(maxOpenOrders)
           ? Math.max(1, Math.min(100, Math.round(maxOpenOrders)))
           : 0;
       if (cleanMaxOpen > 0) {
-        const openState = await fetchBrokerOpenCount(session, resolvedSymbol, cleanMaxOpen);
+        const openState = await fetchBrokerOpenCount(session, resolvedSymbol, cleanMaxOpen, cleanBotSerial);
         if (!openState) {
           return res.status(503).json({
             executed: false,
