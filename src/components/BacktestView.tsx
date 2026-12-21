@@ -194,6 +194,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             >
               <option value="M5">M5</option>
               <option value="M15">M15</option>
+              <option value="M30">M30</option>
               <option value="H1">H1</option>
               <option value="H4">H4</option>
             </select>

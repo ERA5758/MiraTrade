@@ -159,7 +159,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           </div>
 
           <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-            {(['M5', 'M15', 'H1', 'H4'] as Timeframe[]).map((tf) => (
+            {(['M5', 'M15', 'M30', 'H1', 'H4'] as Timeframe[]).map((tf) => (
               <button
                 type="button"
                 key={tf}

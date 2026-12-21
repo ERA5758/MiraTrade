@@ -38,7 +38,9 @@ import { getMarketSessionStatus } from '../src/utils/marketHours.ts';
 import {
   DEFAULT_CUSTOM_RULE,
   getSymbolMeta,
+  isTimeframe,
   normalizeSymbolCode,
+  resolveBotTimeframe,
   type ActiveBot,
   type BotConfig,
   type Candle,
@@ -76,7 +78,6 @@ export interface DemoUserState {
 export interface PushSubscriptionRecord {
   endpoint: string;
   keys: { p256dh: string; auth: string };
-  recordedAtMs?: number;
 }
 
 interface DemoStoreFile {
@@ -155,6 +156,9 @@ function sanitizeBotConfig(raw: unknown): BotConfig | null {
     botType: c.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
     symbol,
     direction,
+    // Timeframe bot ini sendiri. Bot lama tanpa field ini dibiarkan kosong
+    // di sini supaya pemanggil bisa memakai runtime lama, lalu M15.
+    ...(isTimeframe(c.timeframe) ? { timeframe: c.timeframe } : {}),
     customRule: {
       ...DEFAULT_CUSTOM_RULE,
       ...(typeof ruleRaw === 'object' ? ruleRaw : {}),
@@ -275,7 +279,7 @@ export function sanitizeGlobalDailyTarget(raw: unknown): GlobalDailyTargetConfig
 }
 
 function sanitizeTimeframe(raw: unknown): Timeframe {
-  return raw === 'M5' || raw === 'H1' || raw === 'H4' ? raw : 'M15';
+  return isTimeframe(raw) ? raw : 'M15';
 }
 
 export class DemoEngine {
@@ -414,6 +418,19 @@ export class DemoEngine {
           users: parsed.users,
           pushSubscriptions: parsed.pushSubscriptions || {},
         };
+        // Bot lama yang tersimpan sebelum TF per bot: TF yang selama ini
+        // benar-benar dipakai engine ada di runtime — pindahkan ke config
+        // supaya tampilan kartu bot sama dengan yang dijalankan server.
+        // Tanpa runtime tercatat, bawaan M15.
+        for (const userState of Object.values(this.store.users)) {
+          for (const bot of userState.bots || []) {
+            if (!isTimeframe(bot.config?.timeframe)) {
+              bot.config.timeframe = sanitizeTimeframe(
+                userState.botRuntime?.[bot.id]?.timeframe
+              );
+            }
+          }
+        }
         this.lastLoadedMtimeMs = stat.mtimeMs;
       }
     } catch (err) {
@@ -433,92 +450,22 @@ export class DemoEngine {
     }
   }
 
-  // --- push subscription persistence (own file on the same volume) -------
-  // Deliberately NOT gated on leader and NOT inside the demo store file:
-  // during a redeploy overlap the new instance is not leader yet, and a
-  // subscription registered then used to be memory-only and vanished on
-  // the next restart. A separate file also means engine persist() can
-  // never clobber subscriptions with a stale store snapshot.
-
-  private pushSubsPath(): string {
-    return path.join(this.deps.dataDir, 'push-subscriptions.json');
-  }
-
-  private readPushSubsFile(): Record<string, PushSubscriptionRecord[]> {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.pushSubsPath(), 'utf8')) as {
-        subscriptions?: Record<string, PushSubscriptionRecord[]>;
-      };
-      return parsed?.subscriptions && typeof parsed.subscriptions === 'object'
-        ? parsed.subscriptions
-        : {};
-    } catch {
-      return {};
-    }
-  }
+  // --- push subscription persistence (shared store file) -------------------
 
   loadPushSubscriptions(): Record<string, PushSubscriptionRecord[]> {
     this.loadStore(false);
-    // Merge legacy subscriptions from the demo store with the dedicated
-    // file (dedicated file wins per endpoint).
-    const merged: Record<string, Map<string, PushSubscriptionRecord>> = {};
-    for (const source of [this.store.pushSubscriptions || {}, this.readPushSubsFile()]) {
-      for (const [uid, subs] of Object.entries(source)) {
-        if (!Array.isArray(subs)) continue;
-        const map = merged[uid] || new Map<string, PushSubscriptionRecord>();
-        for (const sub of subs) {
-          if (sub?.endpoint && sub?.keys?.p256dh && sub?.keys?.auth) map.set(sub.endpoint, sub);
-        }
-        if (map.size > 0) merged[uid] = map;
-      }
-    }
-    const out: Record<string, PushSubscriptionRecord[]> = {};
-    for (const [uid, map] of Object.entries(merged)) out[uid] = Array.from(map.values());
-    return out;
+    return this.store.pushSubscriptions;
   }
 
-  savePushSubscriptions(
-    map: Map<string, Map<string, PushSubscriptionRecord>>,
-    removedEndpoints?: Set<string>
-  ): void {
-    // Merge with what is already on disk so a non-leader instance (or one
-    // that started before another registered a device) cannot erase
-    // subscriptions it has not seen. Endpoints the caller removed are
-    // only dropped when the caller still tracks that user with fewer
-    // endpoints than disk AND the removal is explicit via
-    // removePushSubscription; here we union and prune to the newest 10.
-    const merged: Record<string, Map<string, PushSubscriptionRecord>> = {};
-    for (const [uid, subs] of Object.entries(this.readPushSubsFile())) {
-      const m = new Map<string, PushSubscriptionRecord>();
-      for (const sub of subs || []) if (sub?.endpoint) m.set(sub.endpoint, sub);
-      if (m.size > 0) merged[uid] = m;
-    }
-    for (const [uid, subs] of map.entries()) {
-      const m = merged[uid] || new Map<string, PushSubscriptionRecord>();
-      for (const sub of subs.values()) m.set(sub.endpoint, sub);
-      for (const endpoint of Array.from(m.keys())) {
-        if (removedEndpoints?.has(endpoint)) m.delete(endpoint);
-      }
-      if (m.size > 0) merged[uid] = m;
-      else delete merged[uid];
-    }
-    if (removedEndpoints?.size) {
-      for (const [uid, m] of Object.entries(merged)) {
-        for (const endpoint of removedEndpoints) m.delete(endpoint);
-        if (m.size === 0) delete merged[uid];
-      }
-    }
+  savePushSubscriptions(map: Map<string, Map<string, PushSubscriptionRecord>>): void {
+    if (!this.leader) return;
     const out: Record<string, PushSubscriptionRecord[]> = {};
-    for (const [uid, m] of Object.entries(merged)) {
-      out[uid] = Array.from(m.values())
-        .sort((a, b) => (b.recordedAtMs || 0) - (a.recordedAtMs || 0))
-        .slice(0, 10);
+    for (const [uid, subs] of map.entries()) {
+      if (subs.size > 0) out[uid] = Array.from(subs.values());
     }
+    this.store.pushSubscriptions = out;
     try {
-      fs.mkdirSync(this.deps.dataDir, { recursive: true });
-      const tmp = `${this.pushSubsPath()}.tmp-${this.instanceId}`;
-      fs.writeFileSync(tmp, JSON.stringify({ schema: 1, subscriptions: out }));
-      fs.renameSync(tmp, this.pushSubsPath());
+      this.persist();
     } catch (err) {
       this.log(`push subscription persist error: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -568,13 +515,16 @@ export class DemoEngine {
     const state = this.ensureState(uid);
     const balance = Number(payload.balance);
     if (Number.isFinite(balance) && balance >= 0) state.balance = Number(balance.toFixed(2));
-    const timeframe = sanitizeTimeframe(payload.timeframe);
+    const legacyTimeframe = sanitizeTimeframe(payload.timeframe);
     const bots = Array.isArray(payload.bots) ? payload.bots : [];
     for (const raw of bots.slice(0, MAX_BOTS_PER_USER)) {
       const bot = sanitizeBot(raw);
       if (bot && !state.bots.some((b) => b.id === bot.id)) {
+        // TF bot dari config-nya sendiri; bot lama memakai TF yang dulu
+        // tercatat saat migrasi (TF chart waktu itu), bukan ditebak ulang.
+        bot.config.timeframe = bot.config.timeframe ?? legacyTimeframe;
         state.bots.push(bot);
-        state.botRuntime[bot.id] = { timeframe, hadOpenPos: false };
+        state.botRuntime[bot.id] = { timeframe: bot.config.timeframe, hadOpenPos: false };
       }
     }
     const positions = Array.isArray(payload.openPositions) ? payload.openPositions : [];
@@ -634,7 +584,11 @@ export class DemoEngine {
       state.bots.push(bot);
     }
     const runtime = state.botRuntime[bot.id] || {};
-    runtime.timeframe = sanitizeTimeframe(rawTimeframe ?? runtime.timeframe);
+    // TF bot berasal dari config bot itu sendiri. rawTimeframe hanya
+    // fallback untuk klien lama yang belum mengirim config.timeframe.
+    bot.config.timeframe =
+      bot.config.timeframe ?? sanitizeTimeframe(rawTimeframe ?? runtime.timeframe);
+    runtime.timeframe = bot.config.timeframe;
     state.botRuntime[bot.id] = runtime;
     this.touch(state);
     this.persist();
@@ -652,12 +606,15 @@ export class DemoEngine {
     const state = this.ensureState(uid);
     const bot = state.bots.find((b) => b.id === botId);
     if (!bot) throw new Error('Bot demo tidak ditemukan di server.');
+    const runtime = state.botRuntime[botId] || {};
+    config.timeframe =
+      config.timeframe ??
+      (rawTimeframe !== undefined
+        ? sanitizeTimeframe(rawTimeframe)
+        : sanitizeTimeframe(runtime.timeframe));
     bot.config = config;
-    if (rawTimeframe !== undefined) {
-      const runtime = state.botRuntime[botId] || {};
-      runtime.timeframe = sanitizeTimeframe(rawTimeframe);
-      state.botRuntime[botId] = runtime;
-    }
+    runtime.timeframe = config.timeframe;
+    state.botRuntime[botId] = runtime;
     this.touch(state);
     this.persist();
     return state;
@@ -1070,7 +1027,10 @@ export class DemoEngine {
     );
     if (botProtection.isLocked) return false;
 
-    const timeframe = runtime.timeframe || 'M15';
+    // Sinyal masuk memakai candle timeframe bot ini, bukan TF chart.
+    // Grid/TP/SL tetap berbasis harga tiap tick (3 detik). Bot lama yang
+    // config-nya belum punya TF memakai runtime tercatat, lalu M15.
+    const timeframe = botCfg.timeframe ?? runtime.timeframe ?? resolveBotTimeframe(botCfg);
     const baseCandles = await this.getCandlesCached(botCfg.symbol, timeframe);
     if (baseCandles.length < 30) return false;
     const lastC = baseCandles[baseCandles.length - 1];

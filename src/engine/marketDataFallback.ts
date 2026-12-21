@@ -62,6 +62,7 @@ const SYMBOL_BASE: Record<string, FallbackSymbolMeta> = {
 export const TF_SECONDS: Record<Timeframe, number> = {
   M5: 300,
   M15: 900,
+  M30: 1800,
   H1: 3600,
   H4: 14400,
 };
@@ -133,7 +134,7 @@ async function getFxAnchorRates(): Promise<Record<string, number> | null> {
 }
 
 async function fetchBinanceKlinesClient(symbol: string, timeframe: string, limit: number): Promise<Candle[] | null> {
-  const intervalMap: Record<string, string> = { M5: '5m', M15: '15m', H1: '1h', H4: '4h' };
+  const intervalMap: Record<string, string> = { M5: '5m', M15: '15m', M30: '30m', H1: '1h', H4: '4h' };
   const interval = intervalMap[timeframe] || '15m';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);

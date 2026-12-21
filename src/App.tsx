@@ -27,7 +27,7 @@ import {
 import { formatTimeUntilOpen, getMarketSessionStatus } from './utils/marketHours';
 import { auth, googleProvider } from './firebase';
 import {
-  subscribeToOrderPushDetailed,
+  subscribeToOrderPush,
   unsubscribeFromOrderPush,
 } from './services/pushNotifications';
 import {
@@ -99,6 +99,7 @@ import {
   type SubscriptionInvoice,
   type ThemeMode,
   type Timeframe,
+  resolveBotTimeframe,
 } from './types/trading';
 import {
   analyzeMarketForEntry,
@@ -447,35 +448,14 @@ export default function App() {
   useEffect(() => {
     if (!browserNotifEnabled || !user) return;
     let cancelled = false;
-    let lastAttemptMs = 0;
-    const register = async () => {
-      const now = Date.now();
-      if (now - lastAttemptMs < 30_000) return;
-      lastAttemptMs = now;
+    void (async () => {
       const idToken = await user.getIdToken().catch(() => '');
       if (!cancelled && idToken) {
-        const result = await subscribeToOrderPushDetailed(idToken);
-        if (!result.ok && !cancelled) {
-          // One retry: right after a deploy the service worker may still
-          // be updating, which is exactly when registration used to fail
-          // silently while the toggle kept showing Aktif.
-          lastAttemptMs = 0;
-          setTimeout(() => {
-            if (!cancelled) void register();
-          }, 10_000);
-        }
+        await subscribeToOrderPush(idToken);
       }
-    };
-    void register();
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void register();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('focus', onVisible);
+    })();
     return () => {
       cancelled = true;
-      document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('focus', onVisible);
     };
   }, [browserNotifEnabled, user]);
 
@@ -1325,7 +1305,7 @@ export default function App() {
       try {
         const data = await fetchMarketCandlesResilient(config.symbol, timeframe, 200);
         if (!cancelled && data.candles.length > 0) {
-          candlesBySymbolRef.current[config.symbol] = data.candles;
+          candlesBySymbolRef.current[`${config.symbol}|${timeframe}`] = data.candles;
           setCandles(data.candles);
           setCandlesSymbol(config.symbol);
           setCandlesSource(data.source || '');
@@ -1699,38 +1679,43 @@ export default function App() {
         ? (activeBot ? cycleAnchorByBotRef.current[activeBot.id] : undefined) ||
           activeSymPositions[0].entryPrice
         : undefined;
-    return computeProjectedGridLevels(config, currentMid, candles, displayedOpenPositions, lockedAnchor);
-  }, [activeMode, config, currentMid, candles, displayedOpenPositions, runningBots]);
+    const botTfCandles =
+      candlesBySymbolRef.current[`${config.symbol}|${resolveBotTimeframe(config)}`] ||
+      (resolveBotTimeframe(config) === timeframe ? candles : []);
+    return computeProjectedGridLevels(config, currentMid, botTfCandles, displayedOpenPositions, lockedAnchor);
+  }, [activeMode, config, currentMid, candles, displayedOpenPositions, runningBots, timeframe]);
 
-  // Keep candles cache updated for active symbol & fetch candles for all symbols used by running bots
+  // Cache candle per simbol+timeframe bot. Sinyal masuk bot membaca
+  // candle TF bot itu sendiri; TF chart bebas diganti tanpa mengubah bot.
   useEffect(() => {
     if (candles.length > 0) {
-      candlesBySymbolRef.current[config.symbol] = candles;
+      candlesBySymbolRef.current[`${config.symbol}|${timeframe}`] = candles;
     }
-  }, [candles, config.symbol]);
+  }, [candles, config.symbol, timeframe]);
 
-  const extraBotSymbolsKey = useMemo(() => {
-    const syms = new Set<string>();
+  const extraBotCandleKeys = useMemo(() => {
+    const keys = new Set<string>();
     for (const bot of runningBots) {
-      if (bot.config.symbol !== config.symbol) {
-        syms.add(bot.config.symbol);
-      }
+      keys.add(`${bot.config.symbol}|${resolveBotTimeframe(bot.config)}`);
     }
-    return Array.from(syms).sort().join(',');
-  }, [config.symbol, runningBots]);
+    keys.add(`${config.symbol}|${resolveBotTimeframe(config)}`);
+    keys.delete(`${config.symbol}|${timeframe}`);
+    return Array.from(keys).sort().join(',');
+  }, [config, runningBots, timeframe]);
 
   useEffect(() => {
-    if (!extraBotSymbolsKey) return;
+    if (!extraBotCandleKeys) return;
     let cancelled = false;
-    const symbolsToFetch = extraBotSymbolsKey.split(',').filter(Boolean);
+    const keysToFetch = extraBotCandleKeys.split(',').filter(Boolean);
 
     const fetchAll = async () => {
       await Promise.all(
-        symbolsToFetch.map(async (sym) => {
+        keysToFetch.map(async (key) => {
+          const [sym, tf] = key.split('|');
           try {
-            const data = await fetchMarketCandlesResilient(sym, timeframe, 200);
+            const data = await fetchMarketCandlesResilient(sym, tf as Timeframe, 200);
             if (!cancelled && data.candles.length > 0) {
-              candlesBySymbolRef.current[sym] = data.candles;
+              candlesBySymbolRef.current[key] = data.candles;
             }
           } catch {
             // retry on next interval
@@ -1745,7 +1730,7 @@ export default function App() {
       cancelled = true;
       clearInterval(id);
     };
-  }, [extraBotSymbolsKey, timeframe]);
+  }, [extraBotCandleKeys]);
   const isAdminUser = Boolean(
     user?.emailVerified && user.email?.trim().toLowerCase() === ADMIN_EMAIL
   );
@@ -2181,8 +2166,10 @@ export default function App() {
       );
       if (botProtection.isLocked) continue;
 
+      const botTf = resolveBotTimeframe(botCfg);
       const baseSymCandles =
-        botCfg.symbol === config.symbol ? candles : candlesBySymbolRef.current[botCfg.symbol] || [];
+        candlesBySymbolRef.current[`${botCfg.symbol}|${botTf}`] ||
+        (botCfg.symbol === config.symbol && botTf === timeframe ? candles : []);
       if (baseSymCandles.length < 30) continue;
 
       const lastC = baseSymCandles[baseSymCandles.length - 1];
@@ -2671,7 +2658,7 @@ export default function App() {
       }
       syncUserProfile({ activeMode: 'demo' });
       if (mode === 'demo') {
-        void demoCommand((token) => upsertDemoBot(token, newBot, timeframe)).catch((err) =>
+        void demoCommand((token) => upsertDemoBot(token, newBot, resolveBotTimeframe(newBot.config))).catch((err) =>
           showToast(err instanceof Error ? err.message : 'Gagal memulai bot demo di server.')
         );
       } else {
@@ -2762,7 +2749,7 @@ export default function App() {
           upsertDemoBot(
             token,
             { ...existingBot, executionMode: 'demo', brokerAccountId: undefined },
-            timeframe
+            resolveBotTimeframe(existingBot.config)
           )
         ).catch((err) =>
           showToast(err instanceof Error ? err.message : 'Gagal memindahkan bot ke demo server.')
@@ -2852,7 +2839,7 @@ export default function App() {
     if (user && targetBot) {
       if (targetBot.executionMode !== 'exness_bridge') {
         void demoCommand((token) =>
-          updateDemoBotConfig(token, botId, normalizedCfg, timeframe)
+          updateDemoBotConfig(token, botId, normalizedCfg, resolveBotTimeframe(normalizedCfg))
         ).catch((err) =>
           showToast(err instanceof Error ? err.message : 'Gagal mengubah bot demo di server.')
         );
@@ -3199,20 +3186,12 @@ export default function App() {
       return;
     }
     if (Notification.permission === 'granted') {
-      const idToken = auth.currentUser
-        ? await auth.currentUser.getIdToken().catch(() => '')
-        : '';
-      const result = idToken
-        ? await subscribeToOrderPushDetailed(idToken)
-        : { ok: false, error: language === 'id' ? 'Masuk dengan Google dulu.' : 'Sign in with Google first.' };
-      if (!result.ok) {
-        setBrowserNotifEnabled(false);
-        localStorage.setItem('miratrade_browser_notif', '0');
-        showToast(result.error || (language === 'id' ? 'Gagal mendaftarkan notifikasi.' : 'Failed to register notifications.'));
-        return;
-      }
       setBrowserNotifEnabled(true);
       localStorage.setItem('miratrade_browser_notif', '1');
+      if (auth.currentUser) {
+        const idToken = await auth.currentUser.getIdToken().catch(() => '');
+        void subscribeToOrderPush(idToken);
+      }
       showToast(
         language === 'id' ? 'Notifikasi tutup order diaktifkan.' : 'Order close notifications enabled.'
       );
@@ -3227,32 +3206,21 @@ export default function App() {
       return;
     }
     const perm = await Notification.requestPermission();
-    if (perm !== 'granted') {
-      setBrowserNotifEnabled(false);
-      localStorage.setItem('miratrade_browser_notif', '0');
-      showToast(
-        language === 'id'
+    const granted = perm === 'granted';
+    setBrowserNotifEnabled(granted);
+    localStorage.setItem('miratrade_browser_notif', granted ? '1' : '0');
+    if (granted && auth.currentUser) {
+      const idToken = await auth.currentUser.getIdToken().catch(() => '');
+      void subscribeToOrderPush(idToken);
+    }
+    showToast(
+      granted
+        ? language === 'id'
+          ? 'Notifikasi tutup order diaktifkan.'
+          : 'Order close notifications enabled.'
+        : language === 'id'
           ? 'Izin notifikasi tidak diberikan.'
           : 'Notification permission not granted.'
-      );
-      return;
-    }
-    const idToken = auth.currentUser
-      ? await auth.currentUser.getIdToken().catch(() => '')
-      : '';
-    const result = idToken
-      ? await subscribeToOrderPushDetailed(idToken)
-      : { ok: false, error: language === 'id' ? 'Masuk dengan Google dulu.' : 'Sign in with Google first.' };
-    if (!result.ok) {
-      setBrowserNotifEnabled(false);
-      localStorage.setItem('miratrade_browser_notif', '0');
-      showToast(result.error || (language === 'id' ? 'Gagal mendaftarkan notifikasi.' : 'Failed to register notifications.'));
-      return;
-    }
-    setBrowserNotifEnabled(true);
-    localStorage.setItem('miratrade_browser_notif', '1');
-    showToast(
-      language === 'id' ? 'Notifikasi tutup order diaktifkan.' : 'Order close notifications enabled.'
     );
   };
 
@@ -4226,7 +4194,7 @@ export default function App() {
     );
     if (user) {
       for (const bot of convertedBots) {
-        void demoCommand((token) => upsertDemoBot(token, bot, timeframe)).catch(() => undefined);
+        void demoCommand((token) => upsertDemoBot(token, bot, resolveBotTimeframe(bot.config))).catch(() => undefined);
       }
     }
 
@@ -4684,6 +4652,7 @@ export default function App() {
                   openPositions={displayedOpenPositions}
                   closedTrades={displayedClosedTrades}
                   candles={candles}
+                  chartTimeframe={timeframe}
                   dailyRealizedPnl={dailyRealizedPnl}
                   accountBalance={baseBalance}
                 />
@@ -4881,7 +4850,10 @@ export default function App() {
         const idx = profileBotId ? runningBots.findIndex((b) => b.id === profileBotId) : -1;
         const targetBot = idx >= 0 ? runningBots[idx] : null;
         if (!targetBot) return null;
-        const symCandles = candlesBySymbolRef.current[targetBot.config.symbol] || candles;
+        const symCandles =
+          candlesBySymbolRef.current[
+            `${targetBot.config.symbol}|${resolveBotTimeframe(targetBot.config)}`
+          ] || candles;
         const botQuoteMid =
           quotes[targetBot.config.symbol]?.mid ??
           symCandles[symCandles.length - 1]?.close ??

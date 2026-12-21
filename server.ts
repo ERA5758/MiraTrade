@@ -805,13 +805,9 @@ const exnessSessionKeysByUid = new Map<string, Set<string>>();
 interface PushSubscriptionRecord {
   endpoint: string;
   keys: { p256dh: string; auth: string };
-  recordedAtMs?: number;
 }
 
 const pushSubscriptionsByUid = new Map<string, Map<string, PushSubscriptionRecord>>();
-// Endpoints explicitly expired/unsubscribed in this process, so the
-// merge-on-save persistence does not resurrect them from disk.
-const removedPushEndpoints = new Set<string>();
 
 interface StoredVapidKeys {
   publicKey: string;
@@ -940,11 +936,8 @@ async function sendPushToUser(
         const typed = err as { statusCode?: number; body?: string; message?: string };
         const statusCode = typed?.statusCode;
         lastStatusCode = statusCode;
-        if (statusCode === 404 || statusCode === 410 || statusCode === 401 || statusCode === 403) {
-          // 404/410: subscription gone. 401/403: VAPID key mismatch —
-          // this subscription can never receive from the current keys.
+        if (statusCode === 404 || statusCode === 410) {
           subs.delete(sub.endpoint);
-          removedPushEndpoints.add(sub.endpoint);
           expired += 1;
         } else {
           failed += 1;
@@ -958,7 +951,7 @@ async function sendPushToUser(
     })
   );
   if (subs.size === 0) pushSubscriptionsByUid.delete(uid);
-  demoEngine.savePushSubscriptions(pushSubscriptionsByUid, removedPushEndpoints);
+  demoEngine.savePushSubscriptions(pushSubscriptionsByUid);
   return { configured: true, registered, sent, failed, expired, lastStatusCode, lastError };
 }
 
@@ -1106,10 +1099,9 @@ app.post('/api/push/subscribe', async (req, res) => {
     subs = new Map();
     pushSubscriptionsByUid.set(caller.uid, subs);
   }
-  removedPushEndpoints.delete(endpoint);
-  subs.set(endpoint, { endpoint, keys: { p256dh, auth }, recordedAtMs: Date.now() });
-  demoEngine.savePushSubscriptions(pushSubscriptionsByUid, removedPushEndpoints);
-  return res.json({ ok: true, configured: Boolean(getVapidConfig()), registered: subs.size });
+  subs.set(endpoint, { endpoint, keys: { p256dh, auth } });
+  demoEngine.savePushSubscriptions(pushSubscriptionsByUid);
+  return res.json({ ok: true, configured: Boolean(getVapidConfig()) });
 });
 
 app.post('/api/push/test', async (req, res) => {
@@ -1155,11 +1147,10 @@ app.post('/api/push/unsubscribe', async (req, res) => {
   }
   const endpoint = String(req.body?.endpoint || '');
   const subs = pushSubscriptionsByUid.get(caller.uid);
-  if (endpoint) removedPushEndpoints.add(endpoint);
   if (subs && endpoint) {
     subs.delete(endpoint);
     if (subs.size === 0) pushSubscriptionsByUid.delete(caller.uid);
-    demoEngine.savePushSubscriptions(pushSubscriptionsByUid, removedPushEndpoints);
+    demoEngine.savePushSubscriptions(pushSubscriptionsByUid);
   }
   return res.json({ ok: true });
 });
@@ -1420,6 +1411,7 @@ function deriveFxRate(symbol: string, rates: Record<string, number> | null): num
 const TF_SECONDS: Record<string, number> = {
   M5: 300,
   M15: 900,
+  M30: 1800,
   H1: 3600,
   H4: 14400,
 };
@@ -1601,7 +1593,7 @@ async function getFxAnchorRates(): Promise<Record<string, number> | null> {
 }
 
 async function fetchBinanceKlines(symbol: string, timeframe: string, limit: number) {
-  const intervalMap: Record<string, string> = { M5: '5m', M15: '15m', H1: '1h', H4: '4h' };
+  const intervalMap: Record<string, string> = { M5: '5m', M15: '15m', M30: '30m', H1: '1h', H4: '4h' };
   const interval = intervalMap[timeframe] || '15m';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
@@ -1835,6 +1827,7 @@ async function fetchYahooCandles(symbol: string, timeframe: string, limit: numbe
   const tfCfg: Record<string, { interval: string; range: string; aggregateSec?: number }> = {
     M5: { interval: '5m', range: '5d' },
     M15: { interval: '15m', range: '10d' },
+    M30: { interval: '30m', range: '15d' },
     H1: { interval: '1h', range: '30d' },
     H4: { interval: '1h', range: '60d', aggregateSec: 14400 },
   };

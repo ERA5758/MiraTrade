@@ -255,12 +255,121 @@ export function accountMoneyToPoints(
   return Math.max(minPoints, Math.round(money / perPoint));
 }
 
+/**
+ * Pengali preset yang sudah ada sejak lama, relatif terhadap jarak dasar
+ * pair (SYMBOL_POINT_DEFAULTS). Tidak diubah oleh fitur timeframe:
+ * Konservatif grid x1,35 / TP x1,25 / SL x1,15; Optimal x1; Agresif
+ * grid x0,7 / TP x0,75 / SL x0,85. CUSTOM memakai pengali Optimal (x1)
+ * hanya sebagai acuan hitung ulang saat timeframe/pair diganti.
+ */
+export const PRESET_POINT_MULTIPLIERS: Record<
+  StrategyMode,
+  { grid: number; takeProfit: number; stopLoss: number }
+> = {
+  CONSERVATIVE: { grid: 1.35, takeProfit: 1.25, stopLoss: 1.15 },
+  OPTIMAL: { grid: 1, takeProfit: 1, stopLoss: 1 },
+  AGGRESSIVE: { grid: 0.7, takeProfit: 0.75, stopLoss: 0.85 },
+  CUSTOM: { grid: 1, takeProfit: 1, stopLoss: 1 },
+};
+
+export interface TimeframeGridPoints extends InstrumentPointDefaults {
+  /** ATR(14) timeframe bot dalam poin. */
+  atrPoints: number;
+  /** Batas bawah/atas yang dipakai (poin), per jarak. */
+  bounds: {
+    gridStep: { min: number; max: number };
+    takeProfit: { min: number; max: number };
+    stopLoss: { min: number; max: number };
+  };
+  /** True bila hasil ATR mentah kena batas min/max. */
+  clamped: { gridStep: boolean; takeProfit: boolean; stopLoss: boolean };
+}
+
+/**
+ * Jarak grid/TP/SL dari volatilitas timeframe bot (ATR 14 candle TF itu).
+ *
+ * Rumus (poin; ATRpoin = ATR harga / pointSize):
+ *   grid = 0,85 x ATRpoin x pengaliPreset.grid
+ *   TP   = 0,85 x ATRpoin x (TPdasar/gridDasar) x pengaliPreset.takeProfit
+ *   SL   = 0,85 x ATRpoin x (SLdasar/gridDasar) x pengaliPreset.stopLoss
+ * 0,85 adalah faktor yang sama dengan grid dinamis yang sudah berjalan
+ * (effectiveStep = clamp(ATR x 0,85, ...)), dan rasio TP/SL terhadap grid
+ * diambil dari jarak dasar pair itu sendiri, jadi karakter tiap pair
+ * (mis. XAUUSD TP 1,4x grid, SL 2,4x grid) tidak berubah.
+ *
+ * Batas per pair (dari jarak dasar pair, bukan angka global):
+ *   min = 0,5 x jarak dasar, max = 3 x jarak dasar, untuk grid/TP/SL.
+ * TF kecil (M5) tidak bisa membuat grid lebih rapat dari separuh jarak
+ * dasar pair sehingga order tidak menumpuk risiko; TF besar (H4) tidak
+ * bisa membuat jarak lebih lebar dari 3x dasar. Hasil dibulatkan bersih
+ * (roundCleanPoints) lalu dijepit lagi ke [min, max].
+ *
+ * Mengembalikan null bila ATR tidak tersedia (<= 0 / bukan angka) supaya
+ * pemanggil mempertahankan nilai yang ada, bukan menimpanya dengan tebakan.
+ */
+export function getTimeframeGridPoints(
+  symbol: BotConfig['symbol'],
+  atrPrice: number,
+  mode: StrategyMode,
+  livePrice?: number
+): TimeframeGridPoints | null {
+  if (!Number.isFinite(atrPrice) || atrPrice <= 0) return null;
+  const meta = getSymbolMeta(symbol, livePrice);
+  const base = getDefaultPointsForSymbol(symbol, livePrice);
+  const mult = PRESET_POINT_MULTIPLIERS[mode] || PRESET_POINT_MULTIPLIERS.CUSTOM;
+  const atrPoints = atrPrice / meta.pointSize;
+  const tpRatio = base.gridStepPoints > 0 ? base.takeProfitPoints / base.gridStepPoints : 1.4;
+  const slRatio = base.gridStepPoints > 0 ? base.stopLossPoints / base.gridStepPoints : 2.4;
+
+  const bound = (basePoints: number) => ({
+    min: Math.max(5, Math.round(basePoints * 0.5)),
+    max: Math.round(basePoints * 3),
+  });
+  const bounds = {
+    gridStep: bound(base.gridStepPoints),
+    takeProfit: bound(base.takeProfitPoints),
+    stopLoss: bound(base.stopLossPoints),
+  };
+  const fit = (raw: number, b: { min: number; max: number }) => ({
+    points: Math.min(b.max, Math.max(b.min, roundCleanPoints(raw))),
+    clamped: raw < b.min || raw > b.max,
+  });
+
+  const grid = fit(0.85 * atrPoints * mult.grid, bounds.gridStep);
+  const tp = fit(0.85 * atrPoints * tpRatio * mult.takeProfit, bounds.takeProfit);
+  const sl = fit(0.85 * atrPoints * slRatio * mult.stopLoss, bounds.stopLoss);
+
+  return {
+    gridStepPoints: grid.points,
+    takeProfitPoints: tp.points,
+    stopLossPoints: sl.points,
+    maxSpreadPoints: base.maxSpreadPoints,
+    atrPoints: Math.round(atrPoints),
+    bounds,
+    clamped: { gridStep: grid.clamped, takeProfit: tp.clamped, stopLoss: sl.clamped },
+  };
+}
+
 export function getPresetOverrides(
   mode: StrategyMode,
   symbol: BotConfig['symbol'],
-  livePrice?: number
+  livePrice?: number,
+  atrPrice?: number
 ): Partial<BotConfig> {
   const base = getDefaultPointsForSymbol(symbol, livePrice);
+  // Bila ATR timeframe bot tersedia, jarak preset dihitung dari volatilitas
+  // TF itu; tanpa ATR perilakunya persis seperti sebelumnya (jarak dasar
+  // pair x pengali preset).
+  const tfPoints =
+    atrPrice && atrPrice > 0 ? getTimeframeGridPoints(symbol, atrPrice, mode, livePrice) : null;
+  const points = tfPoints ?? {
+    gridStepPoints: roundCleanPoints(base.gridStepPoints * PRESET_POINT_MULTIPLIERS[mode].grid),
+    takeProfitPoints: roundCleanPoints(
+      base.takeProfitPoints * PRESET_POINT_MULTIPLIERS[mode].takeProfit
+    ),
+    stopLossPoints: roundCleanPoints(base.stopLossPoints * PRESET_POINT_MULTIPLIERS[mode].stopLoss),
+    maxSpreadPoints: base.maxSpreadPoints,
+  };
 
   switch (mode) {
     case 'CONSERVATIVE':
@@ -271,10 +380,10 @@ export function getPresetOverrides(
         orderPerLevelLot: 0.01,
         gridLevels: 2,
         dynamicGridEnabled: true,
-        gridStepPoints: roundCleanPoints(base.gridStepPoints * 1.35),
-        takeProfitPoints: roundCleanPoints(base.takeProfitPoints * 1.25),
-        stopLossPoints: roundCleanPoints(base.stopLossPoints * 1.15),
-        maxSpreadPoints: base.maxSpreadPoints,
+        gridStepPoints: points.gridStepPoints,
+        takeProfitPoints: points.takeProfitPoints,
+        stopLossPoints: points.stopLossPoints,
+        maxSpreadPoints: points.maxSpreadPoints,
         stopLossPercent: 4.0,
         maxDailyDrawdownPct: 3.0,
         smartProtectionEnabled: true,
@@ -287,10 +396,10 @@ export function getPresetOverrides(
         orderPerLevelLot: 0.01,
         gridLevels: 3,
         dynamicGridEnabled: true,
-        gridStepPoints: base.gridStepPoints,
-        takeProfitPoints: base.takeProfitPoints,
-        stopLossPoints: base.stopLossPoints,
-        maxSpreadPoints: base.maxSpreadPoints,
+        gridStepPoints: points.gridStepPoints,
+        takeProfitPoints: points.takeProfitPoints,
+        stopLossPoints: points.stopLossPoints,
+        maxSpreadPoints: points.maxSpreadPoints,
         stopLossPercent: 7.5,
         maxDailyDrawdownPct: 5.0,
         smartProtectionEnabled: true,
@@ -303,10 +412,10 @@ export function getPresetOverrides(
         orderPerLevelLot: 0.02,
         gridLevels: 5,
         dynamicGridEnabled: true,
-        gridStepPoints: roundCleanPoints(base.gridStepPoints * 0.7),
-        takeProfitPoints: roundCleanPoints(base.takeProfitPoints * 0.75),
-        stopLossPoints: roundCleanPoints(base.stopLossPoints * 0.85),
-        maxSpreadPoints: base.maxSpreadPoints,
+        gridStepPoints: points.gridStepPoints,
+        takeProfitPoints: points.takeProfitPoints,
+        stopLossPoints: points.stopLossPoints,
+        maxSpreadPoints: points.maxSpreadPoints,
         stopLossPercent: 12.0,
         maxDailyDrawdownPct: 8.0,
         smartProtectionEnabled: true,

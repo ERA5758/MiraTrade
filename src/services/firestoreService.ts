@@ -17,6 +17,8 @@ import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
   ADMIN_EMAIL,
   DEFAULT_CUSTOM_RULE,
+  isTimeframe,
+  resolveBotTimeframe,
   type ActiveBot,
   type BacktestResult,
   type BillingCycle,
@@ -137,12 +139,13 @@ export async function saveBotConfigToCloud(config: BotConfig): Promise<void> {
         ? JSON.stringify(config.customRule || DEFAULT_CUSTOM_RULE).slice(0, 800)
         : '';
 
-    await setDoc(doc(db, 'users', uid, 'botConfigs', configId), {
+    const payload = {
       ownerId: uid,
       name: (config.name || `${config.symbol} ${safeBotType}`).slice(0, 80),
       botType: safeBotType,
       symbol: config.symbol,
       direction: config.direction,
+      timeframe: resolveBotTimeframe(config),
       baseVolumeLot: Math.max(0.01, Math.min(100, Number(config.baseVolumeLot))),
       strategyMode: config.strategyMode,
       dynamicGridEnabled: Boolean(config.dynamicGridEnabled),
@@ -168,7 +171,14 @@ export async function saveBotConfigToCloud(config: BotConfig): Promise<void> {
       customRuleJson,
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    try {
+      await setDoc(doc(db, 'users', uid, 'botConfigs', configId), payload);
+    } catch {
+      // Rules lama belum mengenal timeframe: simpan tanpa field itu.
+      const { timeframe: _droppedTimeframe, ...legacyPayload } = payload;
+      await setDoc(doc(db, 'users', uid, 'botConfigs', configId), legacyPayload);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -200,6 +210,7 @@ export async function loadBotConfigsFromCloud(uid: string): Promise<BotConfig[]>
         botType: d.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
         symbol: d.symbol,
         direction: d.direction,
+        timeframe: isTimeframe(d.timeframe) ? d.timeframe : 'M15',
         customRule: parsedCustomRule || DEFAULT_CUSTOM_RULE,
         baseVolumeLot: Number(d.baseVolumeLot),
         strategyMode: d.strategyMode,
@@ -442,7 +453,7 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
     const existingSnap = await getDoc(doc(db, 'users', uid, 'activeBots', botId));
     const existingCreatedAt = existingSnap.exists() ? existingSnap.data().createdAt : null;
 
-    await setDoc(doc(db, 'users', uid, 'activeBots', botId), {
+    const payload = {
       ownerId: uid,
       configId: sanitizeId(cfg.id || botId),
       running: Boolean(bot.running),
@@ -450,6 +461,7 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
       name: (cfg.name || `${cfg.symbol} ${cfg.botType}`).slice(0, 80),
       botType: cfg.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
       symbol: sanitizeSymbolForRules(cfg.symbol),
+      timeframe: resolveBotTimeframe(cfg),
       direction:
         cfg.direction === 'TREND' || cfg.direction === 'NEUTRAL' ? cfg.direction : 'REVERSAL',
       strategyMode:
@@ -494,7 +506,16 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
       brokerAccountId: bot.brokerAccountId ? sanitizeId(bot.brokerAccountId).slice(0, 64) : '',
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    try {
+      await setDoc(doc(db, 'users', uid, 'activeBots', botId), payload);
+    } catch {
+      // Rules lama yang belum mengenal field timeframe menolak dokumen
+      // ini. Simpan ulang tanpa timeframe supaya bot tetap tersimpan;
+      // timeframe-nya ikut tersimpan setelah rules baru dideploy.
+      const { timeframe: _droppedTimeframe, ...legacyPayload } = payload;
+      await setDoc(doc(db, 'users', uid, 'activeBots', botId), legacyPayload);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -524,6 +545,7 @@ export async function loadActiveBotsFromCloud(uid: string): Promise<ActiveBot[]>
           botType: d.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
           symbol: String(d.symbol),
           direction: d.direction,
+          timeframe: isTimeframe(d.timeframe) ? d.timeframe : 'M15',
           customRule: {
             fastIndicator: d.customFastIndicator || DEFAULT_CUSTOM_RULE.fastIndicator,
             fastPeriod: Number(d.customFastPeriod ?? DEFAULT_CUSTOM_RULE.fastPeriod),

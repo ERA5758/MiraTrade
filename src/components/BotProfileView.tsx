@@ -26,6 +26,7 @@ import {
   type OpenPosition,
   type ProtectionStatus,
   type ThemeMode,
+  resolveBotTimeframe,
 } from '../types/trading';
 import { computeProjectedGridLevels } from '../engine/gridEngine';
 import { t } from '../i18n/translations';
@@ -359,7 +360,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
               {bot.config.name || `My Bot #${botIndex + 1}`}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              Bot {bot.config.botType} · {bot.config.symbol}
+              Bot {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)}
             </p>
           </div>
           <span

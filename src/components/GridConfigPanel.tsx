@@ -19,8 +19,10 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  BOT_TIMEFRAMES,
   DEFAULT_CUSTOM_RULE,
   getSymbolMeta,
+  resolveBotTimeframe,
   PLAN_QUOTAS,
   SYMBOL_CATALOG,
   type ActiveBot,
@@ -40,6 +42,7 @@ import {
   type ProtectionStatus,
   type StrategyMode,
   type SymbolCode,
+  type Timeframe,
   type TradeDirection,
 } from '../types/trading';
 import {
@@ -49,17 +52,20 @@ import {
   formatPointsUnitDetail,
   getDefaultPointsForSymbol,
   getPresetOverrides,
+  getTimeframeGridPoints,
   isStaleOrAutoBotName,
   pointsToAccountMoney,
   resolveDailyTargetUsd,
   resolveDisplayBotName,
 } from '../engine/gridEngine';
 import {
+  computeATR,
   formatCustomRuleSummary,
   formatIndicatorLabel,
   getLatestCustomIndicatorState,
 } from '../engine/indicators';
 import { t } from '../i18n/translations';
+import { fetchMarketCandlesResilient } from '../engine/marketDataFallback';
 import { buildBeginnerDemoPlan } from '../engine/beginnerMode';
 import { buildBotHumanStatus } from '../engine/botStatus';
 import { formatTimeUntilOpen, getMarketSessionStatus } from '../utils/marketHours';
@@ -104,6 +110,9 @@ interface GridConfigPanelProps {
   openPositions: OpenPosition[];
   closedTrades: ClosedTrade[];
   candles: Candle[];
+  /** Timeframe chart (bukan TF bot); analisa kartu hanya memakai candle
+   * chart bila TF-nya sama dengan TF bot itu. */
+  chartTimeframe?: Timeframe;
   dailyRealizedPnl: number;
   accountBalance: number;
 }
@@ -287,6 +296,104 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   statusOpenPositions = [],
 }) => {
   const customRule: CustomIndicatorRule = config.customRule || DEFAULT_CUSTOM_RULE;
+  const botTimeframe = resolveBotTimeframe(config);
+
+  // Candle timeframe bot ini sendiri (bukan TF chart): dipakai analisa
+  // sinyal, pratinjau indikator kustom, dan ATR untuk jarak grid/TP/SL.
+  const botCandleKey = `${config.symbol}|${botTimeframe}`;
+  const [botCandleState, setBotCandleState] = React.useState<{
+    key: string;
+    candles: Candle[];
+  }>({ key: '', candles: [] });
+  const [tfNote, setTfNote] = React.useState<string | null>(null);
+  const configRef = React.useRef(config);
+  configRef.current = config;
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void fetchMarketCandlesResilient(config.symbol, botTimeframe, 200)
+      .then((data) => {
+        if (!cancelled && data.candles.length > 0) {
+          setBotCandleState({ key: botCandleKey, candles: data.candles });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [botCandleKey]);
+
+  const botCandles = botCandleState.key === botCandleKey ? botCandleState.candles : [];
+  const botAtr = botCandles.length >= 15 ? computeATR(botCandles, 14) : 0;
+  const botAtrPoints =
+    botAtr > 0
+      ? getTimeframeGridPoints(config.symbol, botAtr, config.strategyMode, botCandles[botCandles.length - 1]?.close)
+      : null;
+
+  /**
+   * Hitung ulang jarak grid/TP/SL dari ATR timeframe bot (aksi eksplisit:
+   * ganti TF, ganti pair, preset, atau tombol Sesuaikan Pair). Nilai
+   * manual tidak ditimpa diam-diam: bila pengguna mengubah jarak/pair/TF
+   * selama candle diambil, hasil hitung ulang dibatalkan. SL nonaktif
+   * ($0) tetap nonaktif.
+   */
+  const recalcPointsFromTimeframeAtr = async (
+    baseCfg: BotConfig,
+    snapshotPoints: { gridStepPoints: number; takeProfitPoints: number; stopLossPoints: number }
+  ) => {
+    const tf = resolveBotTimeframe(baseCfg);
+    try {
+      const data = await fetchMarketCandlesResilient(baseCfg.symbol, tf, 200);
+      const atr = data.candles.length >= 15 ? computeATR(data.candles, 14) : 0;
+      const fitted = getTimeframeGridPoints(
+        baseCfg.symbol,
+        atr,
+        baseCfg.strategyMode,
+        data.candles[data.candles.length - 1]?.close
+      );
+      const current = configRef.current;
+      const untouched =
+        current.symbol === baseCfg.symbol &&
+        resolveBotTimeframe(current) === tf &&
+        current.gridStepPoints === snapshotPoints.gridStepPoints &&
+        current.takeProfitPoints === snapshotPoints.takeProfitPoints &&
+        current.stopLossPoints === snapshotPoints.stopLossPoints;
+      if (!fitted) {
+        if (untouched) {
+          setTfNote(
+            language === 'id'
+              ? `Data candle ${tf} belum cukup untuk menghitung ATR, jadi jarak grid/TP/SL tidak diubah.`
+              : `Not enough ${tf} candles to compute ATR, so grid/TP/SL distances were left unchanged.`
+          );
+        }
+        return;
+      }
+      if (!untouched) return;
+      setTfNote(null);
+      onChange({
+        ...current,
+        gridStepPoints: fitted.gridStepPoints,
+        takeProfitPoints: fitted.takeProfitPoints,
+        stopLossPoints: current.stopLossPoints > 0 ? fitted.stopLossPoints : 0,
+        maxSpreadPoints: fitted.maxSpreadPoints,
+      });
+    } catch {
+      // Ambil candle gagal: nilai yang ada dipertahankan apa adanya.
+    }
+  };
+
+  const handleTimeframeChange = (tf: Timeframe) => {
+    if (tf === botTimeframe) return;
+    setTfNote(null);
+    const nextCfg: BotConfig = { ...config, timeframe: tf };
+    onChange(nextCfg);
+    void recalcPointsFromTimeframeAtr(nextCfg, {
+      gridStepPoints: config.gridStepPoints,
+      takeProfitPoints: config.takeProfitPoints,
+      stopLossPoints: config.stopLossPoints,
+    });
+  };
 
   const updateField = <K extends keyof BotConfig>(key: K, value: BotConfig[K]) => {
     const nextCfg: BotConfig = {
@@ -353,8 +460,8 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
       onChange(nextCfg);
       return;
     }
-    const latestPrice = candles[candles.length - 1]?.close;
-    const overrides = getPresetOverrides(mode, config.symbol, latestPrice);
+    const latestPrice = botCandles[botCandles.length - 1]?.close;
+    const overrides = getPresetOverrides(mode, config.symbol, latestPrice, botAtr || undefined);
     const nextCfg: BotConfig = { ...config, ...overrides, strategyMode: mode };
     if (isStaleOrAutoBotName(config.name, config)) {
       nextCfg.name = buildDefaultBotName(nextCfg);
@@ -377,21 +484,36 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
       nextCfg.name = buildDefaultBotName(nextCfg);
     }
     onChange(nextCfg);
-  };
-
-  const handleAutoFitPoints = () => {
-    const latestPrice = candles[candles.length - 1]?.close;
-    const defaults = getDefaultPointsForSymbol(config.symbol, latestPrice);
-    onChange({
-      ...config,
-      gridStepPoints: defaults.gridStepPoints,
-      takeProfitPoints: defaults.takeProfitPoints,
-      stopLossPoints: defaults.stopLossPoints,
-      maxSpreadPoints: defaults.maxSpreadPoints,
+    void recalcPointsFromTimeframeAtr(nextCfg, {
+      gridStepPoints: nextCfg.gridStepPoints,
+      takeProfitPoints: nextCfg.takeProfitPoints,
+      stopLossPoints: nextCfg.stopLossPoints,
     });
   };
 
-  const latestClose = candles[candles.length - 1]?.close;
+  const handleAutoFitPoints = () => {
+    // Sesuaikan Pair + timeframe bot: jarak dari ATR TF bot; bila candle
+    // TF bot belum termuat, ambil dulu lalu hitung (nilai manual yang
+    // diubah selama menunggu tidak ditimpa).
+    if (botAtrPoints) {
+      setTfNote(null);
+      onChange({
+        ...config,
+        gridStepPoints: botAtrPoints.gridStepPoints,
+        takeProfitPoints: botAtrPoints.takeProfitPoints,
+        stopLossPoints: config.stopLossPoints > 0 ? botAtrPoints.stopLossPoints : 0,
+        maxSpreadPoints: botAtrPoints.maxSpreadPoints,
+      });
+      return;
+    }
+    void recalcPointsFromTimeframeAtr(config, {
+      gridStepPoints: config.gridStepPoints,
+      takeProfitPoints: config.takeProfitPoints,
+      stopLossPoints: config.stopLossPoints,
+    });
+  };
+
+  const latestClose = botCandles[botCandles.length - 1]?.close;
   const activeMeta = getSymbolMeta(config.symbol, latestClose);
   const tpOffsetDetail = formatPointsUnitDetail(config.symbol, config.takeProfitPoints, latestClose);
   const slOffsetDetail = formatPointsUnitDetail(config.symbol, config.stopLossPoints || 0, latestClose);
@@ -418,11 +540,11 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   const estimatedMaxLoss = config.stopLossPoints > 0 ? slMoney * maxOrders : null;
   const liveSignal =
     config.botType === 'CUSTOM'
-      ? getLatestCustomIndicatorState(candles, customRule, activeMeta.decimals)
+      ? getLatestCustomIndicatorState(botCandles, customRule, activeMeta.decimals)
       : null;
   const gridAnalysis =
     config.botType === 'GRID'
-      ? analyzeMarketForEntry(config, candles, latestClose ?? activeMeta.basePrice)
+      ? analyzeMarketForEntry(config, botCandles, latestClose ?? activeMeta.basePrice)
       : null;
 
   const inputBase =
@@ -498,6 +620,46 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             }}
             className={inputBase}
           />
+        </div>
+
+        <div>
+          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+            {language === 'id' ? 'Timeframe Bot' : 'Bot Timeframe'} ({botTimeframe})
+            <TermHelp title={language === 'id' ? 'Timeframe Bot' : 'Bot Timeframe'}>
+              {language === 'id'
+                ? 'Bot memeriksa harga tiap beberapa detik untuk membuka/menutup order. Timeframe bot menentukan dua hal: jarak grid/TP/SL (dihitung dari volatilitas/ATR timeframe ini) dan candle yang dibaca untuk sinyal masuk — termasuk indikator kustom Anda, jadi Anda tahu bot bekerja di timeframe berapa. TF kecil (M5): grid rapat, order lebih sering. TF besar (H4): grid lebar, order lebih jarang. Timeframe chart bebas diganti dan tidak mengubah bot ini.'
+                : 'The bot checks price every few seconds to open/close orders. The bot timeframe decides two things: grid/TP/SL distances (computed from this timeframe volatility/ATR) and the candles read for entry signals — including your custom indicators, so you know which timeframe the bot works on. Small TF (M5): tight grid, more frequent orders. Large TF (H4): wide grid, less frequent orders. The chart timeframe can be changed freely and does not change this bot.'}
+            </TermHelp>
+          </label>
+          <div className="grid grid-cols-5 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+            {BOT_TIMEFRAMES.map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => handleTimeframeChange(tf)}
+                aria-pressed={botTimeframe === tf}
+                className={`py-1.5 px-1 rounded-md text-xs font-mono-num font-semibold transition-colors ${
+                  botTimeframe === tf
+                    ? 'bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
+          </div>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+            {botAtrPoints
+              ? language === 'id'
+                ? `ATR ${botTimeframe} ${config.symbol}: ${botAtrPoints.atrPoints.toLocaleString('id-ID')} poin. Ganti timeframe menghitung ulang jarak grid/TP/SL dari ATR timeframe baru (dibatasi per pair).`
+                : `${botTimeframe} ATR ${config.symbol}: ${botAtrPoints.atrPoints.toLocaleString('en-US')} points. Changing timeframe recomputes grid/TP/SL distances from the new timeframe ATR (bounded per pair).`
+              : language === 'id'
+                ? `Sinyal masuk bot ini membaca candle ${botTimeframe}, terpisah dari timeframe chart.`
+                : `This bot entry signal reads ${botTimeframe} candles, separate from the chart timeframe.`}
+          </p>
+          {tfNote && (
+            <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-1 leading-snug">{tfNote}</p>
+          )}
         </div>
 
         {config.botType === 'GRID' ? (
@@ -585,7 +747,9 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span className="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1">
                     <Activity className="w-3.5 h-3.5 text-emerald-500" />
-                    <span>{t(language, 'botAnalysisTitle')}</span>
+                    <span>
+                      {t(language, 'botAnalysisTitle')} · {botTimeframe}
+                    </span>
                   </span>
                   <span
                     className={`font-mono-num font-semibold ${
@@ -1052,7 +1216,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             <div className="grid grid-cols-2 gap-2.5 items-end">
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-2 space-y-0.5">
                 <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                  {t(language, 'liveSignalPreviewLabel')}
+                  {t(language, 'liveSignalPreviewLabel')} · {botTimeframe}
                 </div>
                 {liveSignal && (
                   <div className="font-mono-num text-[11px] text-slate-800 dark:text-slate-200">
@@ -1115,6 +1279,11 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
           </div>
           <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
             {t(language, 'tpSlMoneyNote')} (lot {moneyLot})
+            {botAtrPoints
+              ? language === 'id'
+                ? ` Tombol Sesuaikan Pair menghitung jarak dari ATR ${botTimeframe} (${botAtrPoints.atrPoints.toLocaleString('id-ID')} poin), dibatasi minimum/maksimum per pair.`
+                : ` The Auto-Fit button computes distances from ${botTimeframe} ATR (${botAtrPoints.atrPoints.toLocaleString('en-US')} points), bounded per pair.`
+              : ''}
           </p>
           <div className="grid grid-cols-2 gap-2.5">
             <div>
@@ -1695,6 +1864,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   openPositions,
   closedTrades,
   candles,
+  chartTimeframe,
   dailyRealizedPnl,
   accountBalance,
 }) => {
@@ -2077,6 +2247,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           analysis:
             bot.config.botType === 'GRID' &&
             bot.config.symbol === draftConfig.symbol &&
+            resolveBotTimeframe(bot.config) === chartTimeframe &&
             candles.length >= 30
               ? analyzeMarketForEntry(
                   bot.config,
@@ -2099,7 +2270,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     {t(language, 'botDetailsBtn')} #{idx + 1}
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {bot.config.botType} · {bot.config.symbol} ·{' '}
+                    {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
                     {(() => {
                       const expMarket = getMarketSessionStatus(bot.config.symbol);
                       const expNonMarketLock =
@@ -2224,7 +2395,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                   {resolveDisplayBotName(bot.config) || `${t(language, 'activeBotSummary')} #${idx + 1}`}
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {bot.config.botType} · {bot.config.symbol} ·{' '}
+                  {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
                   {(() => {
                     const botMarket = getMarketSessionStatus(bot.config.symbol);
                     const nonMarketLock =
@@ -2369,6 +2540,14 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 </span>
               </div>
               <div className="py-2 flex items-center justify-between">
+                <span className="text-slate-500 dark:text-slate-400">
+                  {language === 'id' ? 'Timeframe Bot' : 'Bot Timeframe'}
+                </span>
+                <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
+                  {resolveBotTimeframe(bot.config)}
+                </span>
+              </div>
+              <div className="py-2 flex items-center justify-between">
                 <span className="text-slate-500 dark:text-slate-400">{t(language, 'tradeVolumeLabel')}</span>
                 <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
                   {bot.config.botType === 'CUSTOM'
@@ -2486,6 +2665,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               </div>
               {bot.config.botType === 'GRID' &&
                 bot.config.symbol === draftConfig.symbol &&
+                resolveBotTimeframe(bot.config) === chartTimeframe &&
                 candles.length >= 30 &&
                 (() => {
                   const botMarket = getMarketSessionStatus(bot.config.symbol);

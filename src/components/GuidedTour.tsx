@@ -51,20 +51,20 @@ const STEPS: TourStep[] = [
     tab: 'terminal',
     titleId: 'Mengatur dan menyalakan bot demo',
     bodyId:
-      'Di panel ini: ketuk "Tambah Bot", pilih Instrumen (mis. XAUUSD atau BTCUSDT), pilih Strategi/preset (Konservatif, Optimal, atau Agresif), atur lot kecil dulu, lalu ketuk "Aktifkan Bot Grid". Untuk mematikan, buka kartu bot yang aktif lalu pilih berhenti/matikan. Bot demo berjalan di server, jadi tetap jalan walau aplikasi ditutup.',
+      'Di panel ini: ketuk "Tambah Bot", pilih Instrumen (mis. XAUUSD atau BTCUSDT), pilih Strategi/preset (Konservatif, Optimal, atau Agresif), pilih Timeframe Bot (M5 sampai H4 — menentukan jarak grid dan sinyal masuk bot itu), atur lot kecil dulu, lalu ketuk "Aktifkan Bot Grid". Untuk mematikan, buka kartu bot yang aktif lalu pilih berhenti/matikan. Bot demo berjalan di server, jadi tetap jalan walau aplikasi ditutup.',
     titleEn: 'Setting up and starting a demo bot',
     bodyEn:
-      'In this panel: tap "Add Bot", pick an Instrument (e.g. XAUUSD or BTCUSDT), choose a Strategy preset (Conservative, Optimal, or Aggressive), start with a small lot, then tap "Activate Grid Bot". To stop it, open the active bot card and choose stop. The demo bot runs on the server, so it keeps going even when the app is closed.',
+      'In this panel: tap "Add Bot", pick an Instrument (e.g. XAUUSD or BTCUSDT), choose a Strategy preset (Conservative, Optimal, or Aggressive), pick the Bot Timeframe (M5 to H4 — it sets that bot grid spacing and entry signal), start with a small lot, then tap "Activate Grid Bot". To stop it, open the active bot card and choose stop. The demo bot runs on the server, so it keeps going even when the app is closed.',
   },
   {
     target: 'chart',
     tab: 'terminal',
     titleId: 'Chart dan simbol',
     bodyId:
-      'Chart ini menampilkan pergerakan harga simbol yang dipilih beserta level grid bot Anda. Ketuk nama simbol di atas chart untuk mengganti instrumen, dan pilih timeframe (M5, M15, H1, dst.) sesuai gaya belajar Anda.',
+      'Chart ini menampilkan pergerakan harga simbol yang dipilih beserta level grid bot Anda. Ketuk nama simbol di atas chart untuk mengganti instrumen, dan pilih timeframe chart (M5, M15, M30, H1, H4) sesuai gaya belajar Anda. Timeframe chart hanya untuk tampilan; bot punya timeframe sendiri di panel bot dan tidak berubah saat chart diganti.',
     titleEn: 'Chart and symbol',
     bodyEn:
-      'This chart shows the selected symbol price movement plus your bot grid levels. Tap the symbol name above the chart to switch instruments, and pick a timeframe (M5, M15, H1, etc.) that suits your learning style.',
+      'This chart shows the selected symbol price movement plus your bot grid levels. Tap the symbol name above the chart to switch instruments, and pick a chart timeframe (M5, M15, M30, H1, H4) that suits your learning style. The chart timeframe is display-only; each bot has its own timeframe in the bot panel and does not change when the chart does.',
   },
   {
     target: 'positions-ledger',

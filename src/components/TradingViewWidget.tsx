@@ -4,6 +4,7 @@ import { resolveTradingViewSymbol, type Language, type SymbolCode, type ThemeMod
 const TV_INTERVAL_MAP: Record<Timeframe, string> = {
   M5: '5',
   M15: '15',
+  M30: '30',
   H1: '60',
   H4: '240',
 };
