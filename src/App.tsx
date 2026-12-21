@@ -109,6 +109,8 @@ import {
   calculatePositionPnl,
   computeOrderStops,
   computeProjectedGridLevels,
+  gridOrderLimitReached,
+  maxGridOpenOrders,
   evaluateSmartProtection,
   getDefaultPointsForSymbol,
   pointsToAccountMoney,
@@ -489,9 +491,11 @@ export default function App() {
   // yang simbol+arah+lotnya sama dalam 5 menit, supaya order bot
   // sendiri terhitung statistik bot itu, bukan hilang.
   const pendingAttributionRef = useRef<
-    Array<{ accountId: string; symbol: string; side: string; lot: number; botId: string; at: number }>
+    Array<{ accountId: string; symbol: string; side: string; lot: number; botId: string; gridLevel: number; at: number }>
   >([]);
   const seenBrokerJournalIdsRef = useRef<Set<string> | null>(null);
+  // Kunci log batas order bot agar peringatan tidak spam tiap tick.
+  const gridLimitLoggedRef = useRef<Record<string, string>>({});
   const [brokerJournalError, setBrokerJournalError] = useState<string | null>(null);
 
   const [orderNotifications, setOrderNotifications] = useState<OrderNotificationItem[]>([]);
@@ -2340,11 +2344,17 @@ export default function App() {
           side: params.side,
           lot: params.lot,
           botId: bot.id,
+          gridLevel: params.gridLevel,
           at: Date.now(),
         });
         if (brokerPosId) {
-          brokerPosBotMapRef.current[`${targetAccount.id}:${brokerPosId}`] = bot.id;
-          brokerPosBotMapRef.current[brokerPosId] = bot.id;
+          // Simpan tingkat grid asli bersama botId ("botId|level"):
+          // tanpa ini posisi broker diberi gridLevel nomor urut daftar
+          // sehingga penanda FILLED tingkat grid tidak pernah cocok dan
+          // level yang sama membuka order berulang.
+          const ownerValue = `${bot.id}|${params.gridLevel}`;
+          brokerPosBotMapRef.current[`${targetAccount.id}:${brokerPosId}`] = ownerValue;
+          brokerPosBotMapRef.current[brokerPosId] = ownerValue;
           persistBrokerPosBotMap();
         }
         const resolvedLabel = data.resolvedSymbol || params.symbol;
@@ -2467,6 +2477,27 @@ export default function App() {
                 (!o.brokerAccountId || o.brokerAccountId === targetAccount.id)
             )
           : [];
+      // Batas order bot ditegakkan di eksekusi: posisi terbuka +
+      // pending bot ini tidak boleh melebihi 2 sisi x tingkat grid
+      // (konfigurasi uji 2 tingkat = 4 order, risiko maks ~$12).
+      // Pending akun di simbol sama ikut dihitung karena satu bot real
+      // per akun+simbol yang boleh mengeksekusi. Order baru jalan lagi
+      // otomatis setelah ada yang tertutup.
+      if (
+        botCfg.botType === 'GRID' &&
+        gridOrderLimitReached(botCfg, botPositions.length, botPendingOrders.length)
+      ) {
+        const limitLogKey = `${bot.id}|${botPositions.length}|${botPendingOrders.length}`;
+        if (gridLimitLoggedRef.current[bot.id] !== limitLogKey) {
+          gridLimitLoggedRef.current[bot.id] = limitLogKey;
+          void appendRiskLog(
+            'BOT_START',
+            'WARNING',
+            `${botCfg.symbol}: batas order bot tercapai (${botPositions.length} terbuka + ${botPendingOrders.length} pending dari maksimum ${maxGridOpenOrders(botCfg)}); order baru ditahan sampai ada yang tertutup.`
+          );
+        }
+        continue;
+      }
       if (botPositions.length === 0 && botPendingOrders.length === 0 && hadOpenPosByBotRef.current[bot.id]) {
         // Siklus selesai hanya bila posisi bot ini benar-benar kosong
         // terus-menerus >= 20 detik. Snapshot broker yang berkedip
@@ -4536,9 +4567,13 @@ export default function App() {
                 // Tanpa fallback "bot pertama simbol sama": posisi tanpa
                 // catatan pemilik adalah posisi akun, bukan milik bot
                 // mana pun, dan tidak masuk statistik bot.
-                let matchedBotId =
+                const ownerRaw =
                   brokerPosBotMapRef.current[keyWithAcc] ||
-                  brokerPosBotMapRef.current[p.positionId];
+                  brokerPosBotMapRef.current[p.positionId] ||
+                  '';
+                // Nilai peta "botId|gridLevel" (format lama: botId saja).
+                let matchedBotId = ownerRaw.split('|')[0] || undefined;
+                let matchedGridLevel = Number(ownerRaw.split('|')[1]) || 0;
                 if (!matchedBotId) {
                   const nowMs = Date.now();
                   pendingAttributionRef.current = pendingAttributionRef.current.filter(
@@ -4553,9 +4588,11 @@ export default function App() {
                   );
                   if (idx >= 0) {
                     matchedBotId = pendingAttributionRef.current[idx].botId;
+                    matchedGridLevel = pendingAttributionRef.current[idx].gridLevel || 0;
                     pendingAttributionRef.current.splice(idx, 1);
-                    brokerPosBotMapRef.current[keyWithAcc] = matchedBotId;
-                    brokerPosBotMapRef.current[p.positionId] = matchedBotId;
+                    const ownerValue = `${matchedBotId}|${matchedGridLevel}`;
+                    brokerPosBotMapRef.current[keyWithAcc] = ownerValue;
+                    brokerPosBotMapRef.current[p.positionId] = ownerValue;
                     persistBrokerPosBotMap();
                   }
                 }
@@ -4571,7 +4608,10 @@ export default function App() {
                   currentPrice: Number(p.currentPrice || p.entryPrice || 0),
                   takeProfit: Number(p.takeProfit || 0),
                   stopLoss: Number(p.stopLoss || 0),
-                  gridLevel: i + 1,
+                  // Tingkat grid asli bot; 0 = tidak diketahui (bukan
+                  // nomor urut daftar, yang dulu membuat penanda FILLED
+                  // tingkat grid tidak pernah cocok).
+                  gridLevel: matchedGridLevel,
                   unrealizedPnl: Number(p.unrealizedPnl || 0),
                   openedAt: Number(p.openedAt || Date.now()),
                   mode: 'exness_bridge',
@@ -4602,11 +4642,13 @@ export default function App() {
                 mode: 'exness_bridge' as const,
                 brokerAccountId: acc.id,
                 accountLogin: acc.accountLogin,
-                botId:
+                botId: (
                   brokerPosBotMapRef.current[`${acc.id}:${tr.brokerPositionId}`] ||
                   (tr.brokerPositionId
                     ? brokerPosBotMapRef.current[tr.brokerPositionId]
-                    : undefined),
+                    : undefined) ||
+                  ''
+                ).split('|')[0] || undefined,
               }))
             );
           }

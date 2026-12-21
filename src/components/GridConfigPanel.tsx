@@ -53,6 +53,7 @@ import {
   getDefaultPointsForSymbol,
   getPresetOverrides,
   computeProjectedGridLevels,
+  maxGridOpenOrders,
   getTimeframeGridPoints,
   isStaleOrAutoBotName,
   pointsToAccountMoney,
@@ -2385,6 +2386,10 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           })(),
           maxSpreadPoints: bot.config.maxSpreadPoints,
           brokerPriceStale: botMode === 'exness_bridge' ? brokerPriceStale : undefined,
+          openOrderLimit:
+            bot.config.botType === 'GRID'
+              ? { current: botOpenCount, max: maxGridOpenOrders(bot.config) }
+              : null,
           dailyTargetHit:
             Boolean(bot.config.dailyTargetEnabled) &&
             botTargetUsd > 0 &&

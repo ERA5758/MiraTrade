@@ -33,6 +33,7 @@ import {
   computeOrderStops,
   computeProjectedGridLevels,
   gridAnchorResetNeeded,
+  gridOrderLimitReached,
   evaluateSmartProtection,
 } from '../src/engine/gridEngine.ts';
 import {
@@ -1165,6 +1166,18 @@ export class DemoEngine {
           p.gridLevel === gridLevel
       );
       if (duplicate || state.openPositions.length >= MAX_OPEN_POSITIONS) return false;
+      // Batas order bot GRID: 2 sisi x tingkat (demo tanpa pending).
+      // Sama seperti client real, supaya eksposur tidak melebihi
+      // ringkasan risiko kartu bot.
+      if (
+        botCfg.botType === 'GRID' &&
+        gridOrderLimitReached(
+          botCfg,
+          state.openPositions.filter((p) => p.botId === bot.id).length
+        )
+      ) {
+        return false;
+      }
       const { takeProfit, stopLoss } = computeOrderStops(botCfg, side, entry, lot);
       state.openPositions.push({
         id: `pos-${now}-${side}${gridLevel}-${randomUUID().slice(0, 8)}`,

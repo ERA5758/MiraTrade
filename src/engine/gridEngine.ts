@@ -877,6 +877,24 @@ export function isPlausiblePriceAnchor(anchor: number, midPrice: number): boolea
   );
 }
 
+/** Batas order terbuka+pending satu bot GRID: dua sisi x tingkat.
+ * Konfigurasi 2 tingkat = maksimum 4 order, sesuai ringkasan risiko
+ * kartu bot. Batas ini ditegakkan di eksekusi, bukan hanya tampilan:
+ * bukti uji 21 Des bot 2 tingkat membuka 9 order SELL sekaligus
+ * (eksposur SL ~$27 vs janji ~$12) karena jalur level lanjutan tidak
+ * pernah menghitung jumlah order bot yang sudah terbuka. */
+export function maxGridOpenOrders(config: BotConfig): number {
+  return 2 * Math.max(1, Math.round(config.gridLevels || 1));
+}
+
+export function gridOrderLimitReached(
+  config: BotConfig,
+  openCount: number,
+  pendingCount = 0
+): boolean {
+  return openCount + pendingCount >= maxGridOpenOrders(config);
+}
+
 export function computeProjectedGridLevels(
   config: BotConfig,
   midPrice: number,

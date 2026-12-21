@@ -37,6 +37,8 @@ export interface BotHumanStatusInput {
   anchorAdjusted?: boolean;
   /** Harga broker MT5 belum segar: bot Real menahan order baru. */
   brokerPriceStale?: boolean;
+  /** Batas order terbuka bot tercapai: order baru ditahan. */
+  openOrderLimit?: { current: number; max: number } | null;
   analysis?: {
     signal: 'BUY' | 'SELL' | null;
     regime: 'UPTREND' | 'DOWNTREND' | 'RANGING' | 'HIGH_VOLATILITY';
@@ -156,6 +158,21 @@ export function buildBotHumanStatus(input: BotHumanStatusInput): string {
         ? 'Target hasil hari ini tercapai, bot berhenti membuka order baru.'
         : "Today's profit target is reached, so the bot stopped opening new orders.";
     return `${target} ${positionsSentence(input)}`;
+  }
+
+  // 2b) Batas order terbuka bot tercapai (2 sisi x tingkat grid):
+  // order baru ditahan sampai ada yang tertutup, supaya eksposur
+  // tidak melebihi ringkasan risiko kartu bot.
+  if (
+    input.openOrderLimit &&
+    input.openOrderLimit.max > 0 &&
+    input.openOrderLimit.current >= input.openOrderLimit.max
+  ) {
+    const limit =
+      language === 'id'
+        ? `Batas order bot tercapai (${input.openOrderLimit.current} dari maksimum ${input.openOrderLimit.max} order), jadi bot menahan order baru sampai ada order yang tertutup.`
+        : `The bot order limit is reached (${input.openOrderLimit.current} of max ${input.openOrderLimit.max} orders), so the bot holds new orders until one closes.`;
+    return `${limit} ${positionsSentence(input)}`;
   }
 
   // 3) Ada order terbuka: itu yang sedang dikerjakan bot.
