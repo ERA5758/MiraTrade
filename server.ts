@@ -4596,7 +4596,10 @@ function parseMetaApiTradeResult(data: unknown): {
 async function verifyMetaApiOrderExists(
   session: { bridgeEndpoint: string; metaApiAccountId?: string; apiToken: string },
   ids: Array<string | undefined>
-): Promise<'position' | 'pending' | null> {
+): Promise<{
+  kind: 'position' | 'pending';
+  position?: { id: string; openPrice: number; takeProfit: number; stopLoss: number };
+} | null> {
   const wanted = new Set(ids.filter(Boolean) as string[]);
   if (wanted.size === 0) return null;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -4611,18 +4614,25 @@ async function verifyMetaApiOrderExists(
       ),
     ]);
     const positions = Array.isArray(posRes.data) ? posRes.data : [];
-    if (
-      positions.some((x: Record<string, unknown>) =>
-        wanted.has(String(x.id ?? x.positionId ?? ''))
-      )
-    ) {
-      return 'position';
+    const found = positions.find((x: Record<string, unknown>) =>
+      wanted.has(String(x.id ?? x.positionId ?? ''))
+    ) as Record<string, unknown> | undefined;
+    if (found) {
+      return {
+        kind: 'position',
+        position: {
+          id: String(found.id ?? found.positionId ?? ''),
+          openPrice: Number(found.openPrice ?? 0),
+          takeProfit: Number(found.takeProfit ?? 0),
+          stopLoss: Number(found.stopLoss ?? 0),
+        },
+      };
     }
     const orders = Array.isArray(ordRes.data) ? ordRes.data : [];
     if (
       orders.some((x: Record<string, unknown>) => wanted.has(String(x.id ?? x.orderId ?? '')))
     ) {
-      return 'pending';
+      return { kind: 'pending' };
     }
   }
   return null;
@@ -4862,19 +4872,98 @@ app.post('/api/exness/order', async (req, res) => {
 
       const orderId = tradeResult.orderId || '';
       const positionId = tradeResult.positionId || orderId;
-      const confirmedAs = await verifyMetaApiOrderExists(session, [positionId, orderId]);
+      const verified = await verifyMetaApiOrderExists(session, [positionId, orderId]);
+      const confirmedAs = verified?.kind ?? null;
+      // TP/SL klien dihitung dari harga quote sebelum order dikirim; harga
+      // fill aktual broker bisa bergeser (latensi/slippage) sehingga jarak
+      // TP dari entry berubah-ubah dan tidak sesuai pengaturan. Selaraskan
+      // TP/SL ke entry fill aktual dengan jarak yang sama persis seperti
+      // yang diminta klien (|TP - hargaKlien|), lalu jaga jarak minimum
+      // stopsLevel broker. Kegagalan modify tidak membatalkan order yang
+      // sudah terkonfirmasi; dilaporkan apa adanya lewat stopsAligned.
+      let stopsAligned = false;
+      let finalTakeProfit = adjustedStops.takeProfit;
+      let finalStopLoss = adjustedStops.stopLoss;
+      const fill = verified?.position;
+      if (
+        confirmedAs === 'position' &&
+        fill &&
+        fill.openPrice > 0 &&
+        typeof price === 'number' &&
+        price > 0
+      ) {
+        const digits = brokerSpec?.digits ?? getServerSymbolMeta(cleanInstrument).decimals;
+        const point = brokerSpec?.point ?? getServerSymbolMeta(cleanInstrument).point;
+        const minDist = (brokerSpec?.minStopDistancePrice ?? 0) + point;
+        const intendedTpDist =
+          typeof takeProfit === 'number' && takeProfit > 0
+            ? Math.max(Math.abs(takeProfit - price), adjustedStops.adjusted ? minDist : 0)
+            : 0;
+        const intendedSlDist =
+          typeof stopLoss === 'number' && stopLoss > 0
+            ? Math.max(Math.abs(stopLoss - price), adjustedStops.adjusted ? minDist : 0)
+            : 0;
+        const isBuy = side !== 'SELL';
+        const target = adjustStopsToBrokerMinimum({
+          side: isBuy ? 'BUY' : 'SELL',
+          bid: brokerQuote.bid,
+          ask: brokerQuote.ask,
+          takeProfit:
+            intendedTpDist > 0
+              ? fill.openPrice + (isBuy ? intendedTpDist : -intendedTpDist)
+              : undefined,
+          stopLoss:
+            intendedSlDist > 0
+              ? fill.openPrice + (isBuy ? -intendedSlDist : intendedSlDist)
+              : undefined,
+          minStopDistancePrice: brokerSpec?.minStopDistancePrice ?? 0,
+          point,
+          digits,
+        });
+        const differs =
+          Math.abs((target.takeProfit ?? 0) - fill.takeProfit) > point / 2 ||
+          Math.abs((target.stopLoss ?? 0) - fill.stopLoss) > point / 2;
+        if (!differs) {
+          stopsAligned = true;
+          finalTakeProfit = fill.takeProfit || finalTakeProfit;
+          finalStopLoss = fill.stopLoss || finalStopLoss;
+        } else {
+          const modRes = await metaApiFetchJson(
+            targetUrl,
+            session.apiToken,
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                actionType: 'POSITION_MODIFY',
+                positionId: fill.id || positionId,
+                takeProfit: target.takeProfit,
+                stopLoss: target.stopLoss,
+              }),
+            },
+            7000
+          ).catch(() => ({ ok: false, status: 500, data: null }));
+          const modResult = parseMetaApiTradeResult(modRes.data);
+          stopsAligned = Boolean(modRes.ok && modResult.success);
+          if (stopsAligned) {
+            finalTakeProfit = target.takeProfit;
+            finalStopLoss = target.stopLoss;
+          }
+        }
+      }
       return res.json({
         executed: true,
         confirmed: confirmedAs !== null,
         confirmedAs,
+        stopsAligned,
+        fillPrice: fill?.openPrice,
         orderId,
         positionId,
         resolvedSymbol,
         brokerCode: tradeResult.stringCode,
         brokerPrice: brokerQuote.mid,
         stopsAdjusted: adjustedStops.adjusted,
-        adjustedTakeProfit: adjustedStops.takeProfit,
-        adjustedStopLoss: adjustedStops.stopLoss,
+        adjustedTakeProfit: finalTakeProfit,
+        adjustedStopLoss: finalStopLoss,
         payload: tradeRes.data,
       });
     }

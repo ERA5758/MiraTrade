@@ -107,6 +107,7 @@ import {
   analyzeMarketForEntry,
   buildDefaultBotName,
   calculatePositionPnl,
+  computeOrderStops,
   computeProjectedGridLevels,
   gridAnchorResetNeeded,
   evaluateSmartProtection,
@@ -2554,9 +2555,6 @@ export default function App() {
         },
       ];
 
-      const tpDist = botCfg.takeProfitPoints * botMeta.pointSize;
-      const slDist = (botCfg.stopLossPoints || 0) * botMeta.pointSize;
-
       if (botCfg.botType === 'CUSTOM') {
         const rule = botCfg.customRule || DEFAULT_CUSTOM_RULE;
         const customState = getLatestCustomIndicatorState(liveCandles, rule, botMeta.decimals);
@@ -2574,15 +2572,12 @@ export default function App() {
           lastOrderTimeByBotRef.current[bot.id] = now;
           const entry = customState.signal === 'BUY' ? symAsk : symBid;
           const nextLevel = botPositions.length + 1;
-          const takeProfit = Number(
-            (customState.signal === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
+          const { takeProfit, stopLoss } = computeOrderStops(
+            botCfg,
+            customState.signal,
+            entry,
+            botCfg.baseVolumeLot
           );
-          const stopLoss =
-            slDist > 0
-              ? Number(
-                  (customState.signal === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals)
-                )
-              : 0;
 
           if (botMode === 'exness_bridge' && targetAccount) {
             void submitBrokerOrder(bot, targetAccount, {
@@ -2634,15 +2629,12 @@ export default function App() {
 
         const entry = entrySignal === 'BUY' ? symAsk : symBid;
         lastOrderTimeByBotRef.current[bot.id] = now;
-        const takeProfit = Number(
-          (entrySignal === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
+        const { takeProfit, stopLoss } = computeOrderStops(
+          botCfg,
+          entrySignal,
+          entry,
+          botCfg.baseVolumeLot
         );
-        const stopLoss =
-          slDist > 0
-            ? Number(
-                (analysis.signal === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals)
-              )
-            : 0;
         const entryReason = `${botCfg.symbol} ${entrySignal} (${analysis.score}%) — ${
           language === 'id' ? analysis.reasonId : analysis.reasonEn
         }`;
@@ -2699,13 +2691,7 @@ export default function App() {
         if (tooCloseToExisting) continue;
 
         lastOrderTimeByBotRef.current[bot.id] = now;
-        const takeProfit = Number(
-          (lvl.side === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
-        );
-        const stopLoss =
-          slDist > 0
-            ? Number((lvl.side === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals))
-            : 0;
+        const { takeProfit, stopLoss } = computeOrderStops(botCfg, lvl.side, entry, lvl.lot);
 
         if (botMode === 'exness_bridge' && targetAccount) {
           void submitBrokerOrder(bot, targetAccount, {

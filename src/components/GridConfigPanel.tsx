@@ -1370,6 +1370,9 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
           </div>
           <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
             {t(language, 'tpSlMoneyNote')} (lot {moneyLot})
+            {language === 'id'
+              ? ' Nilai $ ini sama untuk setiap order: jarak harga TP/SL disesuaikan lot order itu dan dihitung dari harga entry aktual di broker.'
+              : ' This $ value is the same for every order: the TP/SL price distance adjusts to that order lot and is measured from the actual broker entry price.'}
             {botAtrPoints
               ? language === 'id'
                 ? ` Tombol Sesuaikan Pair menghitung jarak dari ATR ${botTimeframe} (${botAtrPoints.atrPoints.toLocaleString('id-ID')} poin), dibatasi minimum/maksimum per pair.`

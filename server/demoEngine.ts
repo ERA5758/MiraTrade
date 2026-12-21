@@ -30,6 +30,7 @@ import { randomUUID } from 'node:crypto';
 import {
   analyzeMarketForEntry,
   calculatePositionPnl,
+  computeOrderStops,
   computeProjectedGridLevels,
   gridAnchorResetNeeded,
   evaluateSmartProtection,
@@ -1150,9 +1151,6 @@ export class DemoEngine {
       },
     ];
 
-    const tpDist = botCfg.takeProfitPoints * botMeta.pointSize;
-    const slDist = (botCfg.stopLossPoints || 0) * botMeta.pointSize;
-
     const openDemoPosition = (
       side: 'BUY' | 'SELL',
       lot: number,
@@ -1167,13 +1165,7 @@ export class DemoEngine {
           p.gridLevel === gridLevel
       );
       if (duplicate || state.openPositions.length >= MAX_OPEN_POSITIONS) return false;
-      const takeProfit = Number(
-        (side === 'BUY' ? entry + tpDist : entry - tpDist).toFixed(botMeta.decimals)
-      );
-      const stopLoss =
-        slDist > 0
-          ? Number((side === 'BUY' ? entry - slDist : entry + slDist).toFixed(botMeta.decimals))
-          : 0;
+      const { takeProfit, stopLoss } = computeOrderStops(botCfg, side, entry, lot);
       state.openPositions.push({
         id: `pos-${now}-${side}${gridLevel}-${randomUUID().slice(0, 8)}`,
         botId: bot.id,

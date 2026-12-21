@@ -9,6 +9,7 @@ import {
   type SymbolCode,
 } from '../types/trading';
 import { t } from '../i18n/translations';
+import { calculatePositionPnl } from '../engine/gridEngine';
 import { getMarketSessionStatus } from '../utils/marketHours';
 import {
   dedupeClosedTrades,
@@ -58,6 +59,20 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
   const duplicateCount = closedTrades.length - uniqueClosed.length;
   const journal = summarizeTradeJournal(uniqueClosed);
   const sortedClosed = [...uniqueClosed].sort((a, b) => b.closedAt - a.closedAt);
+  // Jarak TP/SL terpasang dari entry, dalam $ per order dan poin, supaya
+  // bisa dicocokkan langsung dengan MT5 dan pengaturan formulir.
+  const stopDistanceLabel = (
+    pos: OpenPosition,
+    stopPrice: number
+  ): string | null => {
+    if (!(stopPrice > 0) || !(pos.entryPrice > 0)) return null;
+    const meta = getSymbolMeta(pos.symbol);
+    const points = Math.round(Math.abs(stopPrice - pos.entryPrice) / meta.pointSize);
+    const money = Math.abs(
+      calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, stopPrice)
+    );
+    return `${formatMoney(money)} · ${points} ${language === 'id' ? 'poin' : 'pts'}`;
+  };
 
   const periodLine = (label: string, s: JournalPeriodSummary) => (
     <div className="rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 px-3 py-2">
@@ -191,10 +206,20 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                       {pos.currentPrice.toFixed(getSymbolMeta(pos.symbol).decimals)}
                     </td>
                     <td className="px-3 py-2 text-right text-sky-600 dark:text-sky-400">
-                      {pos.takeProfit.toFixed(getSymbolMeta(pos.symbol).decimals)}
+                      <div>{pos.takeProfit > 0 ? pos.takeProfit.toFixed(getSymbolMeta(pos.symbol).decimals) : '—'}</div>
+                      {stopDistanceLabel(pos, pos.takeProfit) && (
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {stopDistanceLabel(pos, pos.takeProfit)}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-right text-rose-500">
-                      {pos.stopLoss > 0 ? pos.stopLoss.toFixed(getSymbolMeta(pos.symbol).decimals) : '—'}
+                      <div>{pos.stopLoss > 0 ? pos.stopLoss.toFixed(getSymbolMeta(pos.symbol).decimals) : '—'}</div>
+                      {stopDistanceLabel(pos, pos.stopLoss) && (
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {stopDistanceLabel(pos, pos.stopLoss)}
+                        </div>
+                      )}
                     </td>
                     <td className={`px-3 py-2 text-right font-semibold ${pos.unrealizedPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {formatMoney(pos.unrealizedPnl, { signed: true })}

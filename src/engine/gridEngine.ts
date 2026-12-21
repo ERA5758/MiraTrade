@@ -255,6 +255,69 @@ export function accountMoneyToPoints(
   return Math.max(minPoints, Math.round(money / perPoint));
 }
 
+
+/**
+ * TP/SL diatur pengguna dalam mata uang per order di formulir. Formulir
+ * mengonversi $ -> poin memakai lot referensi (GRID: lot per tingkat,
+ * CUSTOM: lot dasar), jadi poin tersimpan hanya persis untuk lot referensi
+ * itu. Order dengan lot lain (mis. order pertama GRID memakai lot dasar)
+ * harus diskalakan jaraknya supaya nilai $ per order tetap sama persis:
+ *   jarakHarga = TP$ / (lotOrder x nilaiPoin)
+ *              = poinTersimpan x pointSize x lotReferensi / lotOrder
+ * Tanpa skala ini TP order lot dasar berbeda $ dari yang ditampilkan
+ * formulir, dan jarak TP antarorder terlihat tidak tetap.
+ */
+export function tpSlReferenceLot(
+  config: Pick<BotConfig, 'botType' | 'baseVolumeLot' | 'orderPerLevelLot'>
+): number {
+  const lot = config.botType === 'GRID' ? config.orderPerLevelLot : config.baseVolumeLot;
+  return lot > 0 ? lot : 0.01;
+}
+
+export function orderStopDistances(
+  config: Pick<
+    BotConfig,
+    'symbol' | 'botType' | 'baseVolumeLot' | 'orderPerLevelLot' | 'takeProfitPoints' | 'stopLossPoints'
+  >,
+  orderLot: number
+): { tpDistancePrice: number; slDistancePrice: number; tpPoints: number; slPoints: number } {
+  const meta = getSymbolMeta(config.symbol);
+  const lot = orderLot > 0 ? orderLot : tpSlReferenceLot(config);
+  const scale = tpSlReferenceLot(config) / lot;
+  const tpPoints = config.takeProfitPoints * scale;
+  const slPoints = (config.stopLossPoints || 0) * scale;
+  return {
+    tpDistancePrice: tpPoints * meta.pointSize,
+    slDistancePrice: slPoints * meta.pointSize,
+    tpPoints,
+    slPoints,
+  };
+}
+
+/** Harga TP/SL persis dari harga entry order ini, sesuai $ per order. */
+export function computeOrderStops(
+  config: Pick<
+    BotConfig,
+    'symbol' | 'botType' | 'baseVolumeLot' | 'orderPerLevelLot' | 'takeProfitPoints' | 'stopLossPoints'
+  >,
+  side: 'BUY' | 'SELL',
+  entryPrice: number,
+  orderLot: number
+): { takeProfit: number; stopLoss: number; tpDistancePrice: number; slDistancePrice: number } {
+  const meta = getSymbolMeta(config.symbol, entryPrice);
+  const { tpDistancePrice, slDistancePrice } = orderStopDistances(config, orderLot);
+  const round = (v: number) => Number(v.toFixed(meta.decimals));
+  return {
+    takeProfit: round(side === 'BUY' ? entryPrice + tpDistancePrice : entryPrice - tpDistancePrice),
+    stopLoss:
+      slDistancePrice > 0
+        ? round(side === 'BUY' ? entryPrice - slDistancePrice : entryPrice + slDistancePrice)
+        : 0,
+    tpDistancePrice,
+    slDistancePrice,
+  };
+}
+
 /**
  * Pengali preset yang sudah ada sejak lama, relatif terhadap jarak dasar
  * pair (SYMBOL_POINT_DEFAULTS). Tidak diubah oleh fitur timeframe:
@@ -848,12 +911,14 @@ export function computeProjectedGridLevels(
   const anchorAdjusted = Math.abs(clampedAnchor - rawAnchor) > meta.pointSize / 2;
   const anchorPrice = Number(clampedAnchor.toFixed(meta.decimals));
 
-  const tpDistance = config.takeProfitPoints * meta.pointSize;
-  const slDistance = (config.stopLossPoints || 0) * meta.pointSize;
   const levels: GridLevelOrder[] = [];
 
   for (let lvl = 1; lvl <= config.gridLevels; lvl++) {
     const lot = lvl === 1 ? config.baseVolumeLot : config.orderPerLevelLot;
+    // Jarak TP/SL per tingkat diskalakan lot tingkat itu supaya nilai $
+    // per order sama dengan formulir (lot referensi = lot per tingkat).
+    const { tpDistancePrice: tpDistance, slDistancePrice: slDistance } =
+      orderStopDistances(config, lot);
     const buyPrice = Number((anchorPrice - lvl * effectiveStepPrice).toFixed(meta.decimals));
     const sellPrice = Number((anchorPrice + lvl * effectiveStepPrice).toFixed(meta.decimals));
 
