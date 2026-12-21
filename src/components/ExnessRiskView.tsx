@@ -1324,7 +1324,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   pendingLevels.map((lvl) => {
                     const decimals = getSymbolMeta(symbol).decimals;
                     return (
-                      <div key={`${lvl.side}-${lvl.level}`} className="p-4 flex items-center justify-between gap-3">
+                      <div key={`${lvl.botId || projectedBotId || 'bot'}-${lvl.side}-${lvl.level}`} className="p-4 flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
                             <Coins className="w-4 h-4 text-slate-500" />
@@ -1346,7 +1346,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                               {lvl.lot.toFixed(2)} lot @ {lvl.price.toFixed(decimals)}
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
-                              {ownerLabel(projectedBotId)}
+                              {ownerLabel(lvl.botId ?? projectedBotId)}
                             </div>
                           </div>
                         </div>

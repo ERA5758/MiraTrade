@@ -221,6 +221,8 @@ export interface ProtectionStatus {
 }
 
 export interface GridLevelOrder {
+  /** Bot pemilik level proyeksi (multi-bot satu akun+simbol). */
+  botId?: string;
   level: number;
   side: 'BUY' | 'SELL';
   price: number;

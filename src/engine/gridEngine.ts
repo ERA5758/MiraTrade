@@ -896,6 +896,29 @@ export function analyzeMarketForEntry(
  * pending. Di dalam rentang itu anchor TIDAK bergerak mengikuti harga,
  * supaya level limit diam dan benar-benar bisa tersentuh.
  */
+/** Recentering anchor HANYA bila harga keluar melewati batas luar grid
+ * satu langkah lagi DAN bot tidak punya posisi maupun pending. Selama
+ * harga masih di dalam rentang itu anchor/level pending diam terkunci
+ * menunggu disentuh — tidak trailing mengikuti harga (bukti 21 Des
+ * 14.42: BUY L1 ikut bergerak 3650.61 -> 3649.28 -> 3649.48, jarak
+ * terdekat dipertahankan ~1.13, order tidak pernah masuk). */
+export function shouldRecenterGridAnchor(args: {
+  anchorPrice: number;
+  midPrice: number;
+  effectiveStepPrice: number;
+  gridLevels: number;
+  openCount: number;
+  pendingCount: number;
+}): boolean {
+  if (args.openCount > 0 || args.pendingCount > 0) return false;
+  return gridAnchorResetNeeded(
+    args.anchorPrice,
+    args.midPrice,
+    args.effectiveStepPrice,
+    args.gridLevels
+  );
+}
+
 export function gridAnchorResetNeeded(
   anchorPrice: number,
   midPrice: number,

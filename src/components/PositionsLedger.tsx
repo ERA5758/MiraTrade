@@ -270,7 +270,7 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
           <>
           <p className="px-4 pt-3 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
             {language === 'id'
-              ? 'Ini proyeksi rencana tingkat grid dari pengaturan bot, bukan order yang sudah terkirim ke pasar.'
+              ? 'Level grid tiap bot terkunci di anchor siklusnya dan diam menunggu harga menyentuh — tidak mengikuti harga berjalan. Ini rencana tingkat grid; order pending broker sungguhan tampil terpisah di tab Posisi Terbuka dan harganya tidak diubah diam-diam.'
               : 'This is a projection of planned grid levels from the bot settings, not orders already sent to the market.'}
           </p>
           <table className="w-full text-xs">
@@ -287,8 +287,10 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 font-mono-num">
               {projectedLevels.map((lvl) => (
-                <tr key={`${lvl.side}-${lvl.level}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                  <td className="px-4 py-2 text-slate-900 dark:text-slate-100">Level {lvl.level}</td>
+                <tr key={`${lvl.botId || 'bot'}-${lvl.side}-${lvl.level}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                  <td className="px-4 py-2 text-slate-900 dark:text-slate-100">Level {lvl.level}
+                    <div className="font-sans text-[10px] font-normal text-slate-500 dark:text-slate-400">{ownerLabel(lvl.botId)}</div>
+                  </td>
                   <td className={`px-3 py-2 font-semibold ${lvl.side === 'BUY' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                     {lvl.side} LIMIT
                   </td>

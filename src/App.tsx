@@ -115,6 +115,7 @@ import {
   computeOrderStops,
   computeProjectedGridLevels,
   gridOrderLimitReached,
+  shouldRecenterGridAnchor,
   maxGridOpenOrders,
   evaluateSmartProtection,
   getDefaultPointsForSymbol,
@@ -456,7 +457,13 @@ export default function App() {
       return {};
     }
   })());
+  // Anchor disimpan di ref; tick ini membuat proyeksi/chart membaca
+  // ulang anchor terkunci begitu terpasang. Tanpa ini proyeksi jatuh
+  // ke harga berjalan (anchor = mid tiap render) sehingga level
+  // pending terlihat trailing mengejar harga dan tidak pernah tersentuh.
+  const [cycleAnchorsTick, setCycleAnchorsTick] = useState(0);
   const persistCycleAnchors = () => {
+    setCycleAnchorsTick((v) => v + 1);
     try {
       localStorage.setItem(
         'miratrade_cycle_anchors_v1',
@@ -2278,7 +2285,70 @@ export default function App() {
       storedCycle?.step
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeMode, config, currentMid, candles, displayedCandles, brokerMarket, displayedOpenPositions, runningBots, timeframe]);
+  }, [activeMode, config, currentMid, candles, displayedCandles, brokerMarket, displayedOpenPositions, runningBots, timeframe, cycleAnchorsTick]);
+
+  // Anchor terkunci dipasang untuk SETIAP bot GRID broker yang aktif
+  // begitu harga dikenal, sebelum gerbang eksekusi apa pun (lease,
+  // proteksi, candle, batas order). Dulu anchor hanya terpasang di
+  // dalam loop eksekusi setelah beberapa `continue`, jadi bot yang
+  // terhalang gerbang tidak punya anchor dan proyeksi pending-nya
+  // trailing mengikuti harga berjalan. Anchor yang sudah ada tidak
+  // pernah digeser di sini.
+  useEffect(() => {
+    let changed = false;
+    for (const bot of runningBots) {
+      if (bot.config.botType !== 'GRID') continue;
+      if (bot.executionMode !== 'exness_bridge') continue;
+      if (cycleAnchorByBotRef.current[bot.id]?.anchor) continue;
+      const acc = resolveBrokerAccount(bot.brokerAccountId);
+      const entry = acc
+        ? brokerMarket[`${acc.id}|${bot.config.symbol}|${resolveBotTimeframe(bot.config)}`]
+        : undefined;
+      // Hanya harga broker: anchor yang terkunci di level feed umum
+      // bisa selisih belasan dolar dari MT5. Bila quote broker belum
+      // datang, tunggu tick berikutnya daripada mengunci level salah.
+      const price = entry?.quote?.mid ?? 0;
+      if (!(price > 0)) continue;
+      const meta = getSymbolMeta(bot.config.symbol, price);
+      cycleAnchorByBotRef.current[bot.id] = {
+        anchor: price,
+        step: bot.config.gridStepPoints * meta.pointSize,
+      };
+      changed = true;
+    }
+    if (changed) persistCycleAnchors();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runningBots, brokerMarket, quotes, currentMid, config.symbol]);
+
+  // Proyeksi level pending SEMUA bot aktif di mode+simbol tampil, bukan
+  // hanya bot pertama: 3 bot GRID 2 tingkat = sampai 12 level pending
+  // berlabel seri masing-masing (bukti 21 Des 14.44: 3 bot aktif tetapi
+  // pending tampil cuma 4 milik satu bot). Level tiap bot dihitung dari
+  // anchor terkunci bot itu sendiri.
+  const projectedLevelsAllBots = useMemo(() => {
+    const bots = runningBots.filter(
+      (b) =>
+        b.config.botType === 'GRID' &&
+        b.config.symbol === config.symbol &&
+        (b.executionMode || 'demo') === activeMode
+    );
+    if (bots.length === 0) return gridProjection.levels;
+    const levels = bots.flatMap((bot) => {
+      const stored = cycleAnchorByBotRef.current[bot.id];
+      const botPositions = displayedOpenPositions.filter((pos) => pos.botId === bot.id);
+      const proj = computeProjectedGridLevels(
+        bot.config,
+        currentMid,
+        candles,
+        botPositions,
+        stored?.anchor,
+        stored?.step
+      );
+      return proj.levels.map((lvl) => ({ ...lvl, botId: bot.id }));
+    });
+    return levels;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runningBots, activeMode, config.symbol, currentMid, candles, displayedOpenPositions, gridProjection.levels, cycleAnchorsTick]);
 
   // Cache candle per simbol+timeframe bot. Sinyal masuk bot membaca
   // candle TF bot itu sendiri; TF chart bebas diganti tanpa mengubah bot.
@@ -2871,6 +2941,38 @@ export default function App() {
                 (!o.brokerAccountId || o.brokerAccountId === targetAccount.id)
             )
           : [];
+      // Recentering HANYA bila harga keluar melewati batas luar grid
+      // satu langkah lagi dan bot tanpa posisi maupun pending broker.
+      // Di dalam rentang itu anchor diam terkunci: level pending
+      // menunggu disentuh harga, tidak trailing. Pending broker lama
+      // yang sudah terpasang tidak diubah harganya diam-diam; siklus
+      // berikutnya memakai anchor terkunci ini.
+      const anchorNow = cycleAnchorByBotRef.current[bot.id];
+      if (
+        botCfg.botType === 'GRID' &&
+        anchorNow?.anchor &&
+        shouldRecenterGridAnchor({
+          anchorPrice: anchorNow.anchor,
+          midPrice: symMid,
+          effectiveStepPrice:
+            anchorNow.step || botCfg.gridStepPoints * botMeta.pointSize,
+          gridLevels: botCfg.gridLevels,
+          openCount: botPositions.length,
+          pendingCount: botPendingOrders.length,
+        })
+      ) {
+        cycleAnchorByBotRef.current[bot.id] = {
+          anchor: symMid,
+          step: botCfg.gridStepPoints * botMeta.pointSize,
+          resetAt: now,
+        };
+        persistCycleAnchors();
+        void appendRiskLog(
+          'BOT_START',
+          'INFO',
+          `${botSerialLabel(bot.id, bot.serial)} ${botCfg.symbol}: harga keluar batas luar grid tanpa posisi/pending; anchor siklus dipindah sekali ke ${symMid} dan terkunci di sana.`
+        );
+      }
       // Batas order bot ditegakkan di eksekusi: posisi terbuka +
       // pending bot ini tidak boleh melebihi 2 sisi x tingkat grid
       // (konfigurasi uji 2 tingkat = 4 order, risiko maks ~$12).
@@ -3130,17 +3232,9 @@ export default function App() {
         }
 
         const entry = entrySignal === 'BUY' ? symAsk : symBid;
-        // Entry pertama siklus baru: bila anchor lama sudah di luar
-        // rentang grid, tetapkan anchor baru sekali dari harga entry.
-        const cycleStep =
-          cycle?.step || botCfg.gridStepPoints * botMeta.pointSize;
-        if (
-          cycle?.anchor &&
-          Math.abs(entry - cycle.anchor) > botCfg.gridLevels * cycleStep
-        ) {
-          cycleAnchorByBotRef.current[bot.id] = { anchor: entry, step: cycleStep, resetAt: now };
-          persistCycleAnchors();
-        }
+        // Anchor tidak digeser di entry pertama: recentering hanya
+        // lewat aturan batas luar + 1 langkah tanpa posisi/pending
+        // di atas, supaya level pending tidak trailing.
         lastOrderTimeByBotRef.current[bot.id] = now;
         const { takeProfit, stopLoss } = computeOrderStops(
           botCfg,
@@ -5893,7 +5987,7 @@ export default function App() {
                   symbol={config.symbol}
                   openPositions={displayedOpenPositions}
                   closedTrades={displayedClosedTrades}
-                  projectedLevels={gridProjection.levels}
+                  projectedLevels={projectedLevelsAllBots}
                   pendingOrders={activeMode === 'exness_bridge' ? brokerPendingOrders : []}
                   botLabels={botLabels}
                   onClosePosition={handleClosePosition}
@@ -6097,7 +6191,7 @@ export default function App() {
               isAccountUnlockedForReal={isAccountUnlockedForReal}
               openPositions={displayedOpenPositions}
               closedTrades={displayedClosedTrades}
-              projectedLevels={gridProjection.levels}
+              projectedLevels={projectedLevelsAllBots}
               symbol={config.symbol}
               botLabels={botLabels}
               projectedBotId={
