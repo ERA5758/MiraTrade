@@ -5790,7 +5790,14 @@ app.post('/api/exness/restore', async (req, res) => {
   ) {
     try {
       const policy = await resolveAccountVerificationPolicy(caller, cleanAccountId, false);
-      let isAuthorizedReattach = Boolean(caller.isAdmin || policy.isManualApprovedAccount);
+      // Akun Trial (uang virtual) boleh re-attach otomatis setelah
+      // muat ulang/restart tanpa cek partner: server Trial adalah
+      // buktinya, dan sesi hanya didaftarkan bila akun benar-benar
+      // terdaftar DEPLOYED+CONNECTED di MetaApi di bawah.
+      const isTrialServer = cleanServer.toLowerCase().includes('trial');
+      let isAuthorizedReattach = Boolean(
+        caller.isAdmin || policy.isManualApprovedAccount || isTrialServer
+      );
 
       if (!isAuthorizedReattach && !policy.isAdditionalAccount) {
         const partnerCheck = await verifyExnessPartnerReferral({

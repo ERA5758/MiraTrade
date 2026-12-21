@@ -1487,13 +1487,18 @@ export default function App() {
               setActiveBrokerId(chosenActive);
               saveNonSecretBrokerAccountsCache(fbUser.uid, finalAccounts, chosenActive);
 
-              // Setiap masuk aplikasi selalu mulai di Demo, apa pun mode
-              // terakhir. Pindah ke Real hanya lewat switch + konfirmasi.
-              void savedLocalMode;
-              void profile?.activeMode;
+              // Mode terakhir dipertahankan setelah muat ulang: bila
+              // pengguna terakhir di Real/Trial dan akun broker dikenal,
+              // kembali ke mode itu (sesi di-re-attach di atas), bukan
+              // jatuh ke Demo. Akun Trial konsisten mode Real/Trial.
+              const restoredMode: ExecutionMode =
+                (savedLocalMode === 'exness_bridge' || profile?.activeMode === 'exness_bridge') &&
+                finalAccounts.length > 0
+                  ? 'exness_bridge'
+                  : 'demo';
               if (anyRestored) setExnessError(null);
-              setActiveMode('demo');
-              setDraftExecutionMode('demo');
+              setActiveMode(restoredMode);
+              setDraftExecutionMode(restoredMode);
             } catch {
               // ignore transient restore failure; preserve local non-secret fields
             }
@@ -2063,9 +2068,12 @@ export default function App() {
   // Angka header mengikuti mode secara tegas: Real offline = $0, tidak
   // pernah jatuh ke saldo demo; Demo tidak pernah menampilkan saldo real.
   const floatingPnl = isRealMode ? brokerFloatingPnl : demoFloatingPnl;
-  const baseBalance = isRealMode ? (brokerConnected ? brokerBalance : 0) : demoBalance;
+  // Offline sesaat setelah muat ulang: tampilkan saldo terakhir yang
+  // diketahui dengan penanda sinkronisasi di banner, bukan $0.00,
+  // selama akun broker dikenal. Tidak pernah jatuh ke saldo demo.
+  const baseBalance = isRealMode ? brokerBalance : demoBalance;
   const totalEquity = isRealMode
-    ? Number((brokerConnected ? brokerEquity : 0).toFixed(2))
+    ? Number(brokerEquity.toFixed(2))
     : Number((demoBalance + demoFloatingPnl).toFixed(2));
   const dailyDrawdownPct =
     floatingPnl < 0 && baseBalance > 0
@@ -3425,10 +3433,10 @@ export default function App() {
       setActiveMode(mode);
       setDraftExecutionMode(mode);
       if (user) {
-        // Mode tidak dipulihkan saat masuk lagi: selalu Demo. Simpan
-        // demo saja agar data lama tidak menarik pengguna ke Real.
-        localStorage.setItem(`miratrade_active_mode_${user.uid}`, 'demo');
-        syncUserProfile({ activeMode: 'demo' });
+        // Mode terakhir dipertahankan setelah muat ulang (keputusan
+        // 21 Des 2026): switch Real/Trial tidak jatuh lagi ke Demo.
+        localStorage.setItem(`miratrade_active_mode_${user.uid}`, mode);
+        syncUserProfile({ activeMode: mode });
       }
     },
     [resolveBrokerAccount, syncUserProfile, user]
@@ -3468,7 +3476,12 @@ export default function App() {
     }
     const defaultTargetAcc =
       brokerAccounts.find((a) => a.id === activeBrokerId && a.connected && isAccountUnlockedForReal(a)) ||
-      brokerAccounts.find((a) => a.connected && isAccountUnlockedForReal(a));
+      brokerAccounts.find((a) => a.connected && isAccountUnlockedForReal(a)) ||
+      // Akun sedang dipulihkan/offline sesaat setelah muat ulang:
+      // konteks formulir tetap mengikuti switch Real/Trial dan akun
+      // terpilih, bukan jatuh ke Demo.
+      brokerAccounts.find((a) => a.id === activeBrokerId) ||
+      brokerAccounts[0];
     const canDefaultExness = activeMode === 'exness_bridge' && Boolean(defaultTargetAcc);
     setDraftExecutionMode(canDefaultExness ? 'exness_bridge' : 'demo');
     setDraftBrokerAccountId(defaultTargetAcc?.id || activeBrokerId || brokerAccounts[0]?.id || '');
@@ -3476,11 +3489,19 @@ export default function App() {
     setShowBotCreator(true);
   };
 
-  const launchBot = (cfg: BotConfig, mode: ExecutionMode) => {
+  const launchBot = (cfg: BotConfig, requestedMode: ExecutionMode) => {
+    // Konteks mode mengikuti switch Demo|Real aktif dan jenis akun
+    // terpilih: akun broker (Trial/Real) yang terpilih di formulir
+    // saat switch Real aktif selalu mode exness_bridge, walau draft
+    // sempat tertinggal Demo sesudah muat ulang.
+    const draftAcc = resolveBrokerAccount(draftBrokerAccountId);
+    const mode: ExecutionMode =
+      requestedMode === 'exness_bridge' ||
+      (activeMode === 'exness_bridge' && draftAcc)
+        ? 'exness_bridge'
+        : 'demo';
     const targetAcc =
-      mode === 'exness_bridge'
-        ? resolveBrokerAccount(draftBrokerAccountId)
-        : undefined;
+      mode === 'exness_bridge' ? draftAcc : undefined;
     if (
       mode === 'exness_bridge' &&
       (!targetAcc || !targetAcc.connected || !isAccountUnlockedForReal(targetAcc))
@@ -3541,14 +3562,9 @@ export default function App() {
         );
       }
     }
-    if (mode !== activeMode) {
-      showToast(
-        language === 'id'
-          ? 'Bot hanya bisa dibuat di mode yang sedang aktif. Gunakan switch Demo | Real di atas terlebih dahulu.'
-          : 'Bots can only be created in the active mode. Use the Demo | Real switch above first.'
-      );
-      return;
-    }
+    // Tidak ada penolakan konteks mode: aktivasi menyelaraskan switch
+    // ke mode bot (setActiveMode di bawah), jadi bot kedua di akun+
+    // simbol sama lolos dengan peringatan risiko gabungan di atas.
     const nextSerial = (() => {
       try {
         const used = new Set(
@@ -3621,11 +3637,11 @@ export default function App() {
       setActiveBrokerId(targetAcc.id);
     }
     if (user) {
-      localStorage.setItem(`miratrade_active_mode_${user.uid}`, 'demo');
+      localStorage.setItem(`miratrade_active_mode_${user.uid}`, mode);
       if (mode === 'exness_bridge' && targetAcc) {
         localStorage.setItem(`miratrade_active_broker_${user.uid}`, targetAcc.id);
       }
-      syncUserProfile({ activeMode: 'demo' });
+      syncUserProfile({ activeMode: mode });
       if (mode === 'demo') {
         void demoCommand((token) => upsertDemoBot(token, newBot, resolveBotTimeframe(newBot.config))).catch((err) =>
           showToast(err instanceof Error ? err.message : 'Gagal memulai bot demo di server.')
@@ -4918,11 +4934,8 @@ export default function App() {
         return true;
       }
 
-      // Menghubungkan akun tidak otomatis pindah mode: pengguna tetap
-      // di mode saat ini dan memakai switch + konfirmasi untuk Real.
-      if (user) {
-        localStorage.setItem(`miratrade_active_mode_${user.uid}`, 'demo');
-      }
+      // Menghubungkan akun tidak otomatis pindah mode dan tidak
+      // menimpa mode terakhir yang disimpan untuk muat ulang.
 
       let activatedValidityMsg = '';
       if (nextProfile.accountType === 'REAL' && !firstLiveConnectedAtMs) {
@@ -4936,7 +4949,6 @@ export default function App() {
         localStorage.setItem('miratrade_first_live_at', String(connectedAt));
         localStorage.setItem('miratrade_sub_expires', String(computedExpiry));
         syncUserProfile({
-          activeMode: 'demo',
           firstLiveConnectedAtMs: connectedAt,
           subscriptionExpiresAtMs: computedExpiry,
         });
@@ -4944,8 +4956,6 @@ export default function App() {
           language === 'id'
             ? ` · Masa berlaku ${PLAN_QUOTAS[planId].name} aktif s.d. ${formatValidityDate(computedExpiry, language)}`
             : ` · ${PLAN_QUOTAS[planId].name} valid until ${formatValidityDate(computedExpiry, language)}`;
-      } else if (user) {
-        syncUserProfile({ activeMode: 'demo' });
       }
 
       showToast(
@@ -5265,6 +5275,78 @@ export default function App() {
     return () => clearInterval(id);
   }, [anyExnessConnected, syncExnessSnapshot]);
 
+  // Re-attach otomatis berkala: akun broker dikenal tetapi offline
+  // (mis. restore pertama sesudah muat ulang gagal sesaat) dicoba
+  // dipulihkan lagi tanpa pengguna menekan Hubungkan/Reconnect.
+  useEffect(() => {
+    if (!user || !authReady) return;
+    const offlineKnown = brokerAccounts.filter(
+      (a) => !a.connected && a.accountLogin && a.connectionMethod !== 'exness_api'
+    );
+    if (offlineKnown.length === 0) return;
+    let cancelled = false;
+    const attempt = async () => {
+      if (cancelled) return;
+      const token = await user.getIdToken().catch(() => '');
+      if (!token || cancelled) return;
+      for (const acc of offlineKnown) {
+        try {
+          const res = await fetch('/api/exness/restore', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              sessionKey: acc.sessionKey || sessionKeyRef.current,
+              accountLogin: acc.accountLogin || '',
+              serverName: acc.serverName || 'Exness-MT5Real10',
+              connectionMethod: 'metaapi',
+              accountType: acc.accountType || 'REAL',
+              lastKnownBalance: acc.balance ?? 0,
+              lastKnownEquity: acc.equity ?? acc.balance ?? 0,
+            }),
+          });
+          const data = await safeParseJson<Record<string, any>>(res);
+          if (!cancelled && res.ok && data?.connected) {
+            setBrokerAccounts((prev) =>
+              prev.map((a) =>
+                a.id === acc.id
+                  ? {
+                      ...a,
+                      connected: true,
+                      activated: true,
+                      accountType: data.accountType === 'TRIAL' ? 'TRIAL' : a.accountType,
+                      serverName: data.serverName || a.serverName,
+                      sessionKey: data.sessionKey || a.sessionKey,
+                      metaApiAccountId: data.metaApiAccountId || a.metaApiAccountId,
+                      region: data.region || a.region,
+                      bridgeEndpoint: data.bridgeEndpoint || a.bridgeEndpoint,
+                      balance: Number(data.balance ?? a.balance ?? 0),
+                      equity: Number(data.equity ?? a.equity ?? data.balance ?? 0),
+                      margin: Number(data.margin ?? a.margin ?? 0),
+                      freeMargin: Number(data.freeMargin ?? a.freeMargin ?? data.equity ?? 0),
+                    }
+                  : a
+              )
+            );
+            setExnessError(null);
+          }
+        } catch {
+          // coba lagi pada interval berikutnya
+        }
+      }
+    };
+    const first = window.setTimeout(() => void attempt(), 4000);
+    const timer = window.setInterval(() => void attempt(), 30000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, authReady, brokerAccounts.map((a) => `${a.id}:${a.connected}`).join(',')]);
+
   const handleRefreshExnessSnapshot = async (accountId?: string) => {
     await syncExnessSnapshot(true, accountId);
   };
@@ -5467,7 +5549,7 @@ export default function App() {
                 }`}
               >
                 {isRealMode
-                  ? brokerProfile.accountType === 'TRIAL' && brokerConnected
+                  ? brokerProfile.accountType === 'TRIAL'
                     ? 'TRIAL'
                     : language === 'id'
                       ? 'REAL · UANG ASLI'
@@ -5579,17 +5661,17 @@ export default function App() {
           </div>
           <p className={`text-[11px] font-semibold leading-snug ${isRealMode ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
             {isRealMode
-              ? brokerConnected && brokerProfile.accountType === 'TRIAL'
+              ? brokerProfile.accountType === 'TRIAL'
                 ? language === 'id'
-                  ? `MODE AKUN TRIAL — UANG VIRTUAL${brokerProfile.accountLogin ? ` · Exness Trial #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Saldo, bot, posisi, dan jurnal di bawah adalah akun Trial/demo, bukan uang asli.`
-                  : `TRIAL ACCOUNT MODE — VIRTUAL MONEY${brokerProfile.accountLogin ? ` · Exness Trial #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Balance, bots, positions, and journal below are the Trial/demo account, not real money.`
+                  ? `MODE AKUN TRIAL — UANG VIRTUAL${brokerProfile.accountLogin ? ` · Exness Trial #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Saldo, bot, posisi, dan jurnal di bawah adalah akun Trial/demo, bukan uang asli.${brokerConnected ? '' : ' Koneksi sedang dipulihkan; saldo yang tampil adalah saldo terakhir yang diketahui.'}`
+                  : `TRIAL ACCOUNT MODE — VIRTUAL MONEY${brokerProfile.accountLogin ? ` · Exness Trial #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Balance, bots, positions, and journal below are the Trial/demo account, not real money.${brokerConnected ? '' : ' Connection is being restored; the balance shown is the last known balance.'}`
                 : brokerConnected
                 ? language === 'id'
                   ? `MODE REAL — UANG ASLI${brokerProfile.accountLogin ? ` · Exness #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Saldo, bot, posisi, dan jurnal di bawah adalah akun real.`
                   : `REAL MODE — REAL MONEY${brokerProfile.accountLogin ? ` · Exness #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Balance, bots, positions, and journal below are the real account.`
                 : language === 'id'
-                  ? 'MODE REAL — UANG ASLI · Akun real belum terhubung/offline, saldo tampil $0.00. Hubungkan di Akun → Akun Real & API (Lanjutan).'
-                  : 'REAL MODE — REAL MONEY · Real account not connected/offline, balance shows $0.00. Connect it in Account → Real Account & API (Advanced).'
+                  ? `MODE REAL — UANG ASLI · Akun belum terhubung/offline${brokerBalance > 0 ? ', saldo yang tampil adalah saldo terakhir yang diketahui' : ', saldo tampil $0.00'}. Hubungkan di Akun → Akun Real & API (Lanjutan).`
+                  : `REAL MODE — REAL MONEY · Account not connected/offline${brokerBalance > 0 ? ', the balance shown is the last known balance' : ', balance shows $0.00'}. Connect it in Account → Real Account & API (Advanced).'`
               : language === 'id'
                 ? 'Mode Demo — uang virtual untuk belajar. Saldo, bot, posisi, dan jurnal di bawah hanya demo.'
                 : 'Demo mode — virtual money for learning. Balance, bots, positions, and journal below are demo only.'}
