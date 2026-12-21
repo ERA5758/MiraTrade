@@ -199,9 +199,10 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   const [realSectionOpen, setRealSectionOpen] = useState(false);
   const [ordersTab, setOrdersTab] = useState<'OPEN' | 'PENDING' | 'CLOSED'>('OPEN');
 
-  const [connectionMethod, setConnectionMethod] = useState<'metaapi' | 'exness_api'>(
-    brokerProfile.connectionMethod ||
-      (brokerProfile.serverName === 'Exness-Official-API' ? 'exness_api' : 'metaapi')
+  const [connectionMethod, setConnectionMethod] = useState<'tickerall' | 'exness_api'>(
+    brokerProfile.connectionMethod === 'exness_api' || brokerProfile.serverName === 'Exness-Official-API'
+      ? 'exness_api'
+      : 'tickerall'
   );
   const [serverName, setServerName] = useState(
     brokerProfile.serverName && brokerProfile.serverName !== 'Exness-Official-API'
@@ -215,7 +216,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   const [showMt5Password, setShowMt5Password] = useState(false);
 
   const [gatewayUrl, setGatewayUrl] = useState(
-    brokerProfile.bridgeEndpoint && !brokerProfile.bridgeEndpoint.includes('agiliumtrade')
+    brokerProfile.bridgeEndpoint && !brokerProfile.bridgeEndpoint.includes('tickerall.com') && !brokerProfile.bridgeEndpoint.includes('agiliumtrade')
       ? brokerProfile.bridgeEndpoint
       : 'https://api.exness.com'
   );
@@ -298,7 +299,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     setAccountSlide(acc.id);
     onSelectActiveBrokerAccount(acc.id);
     setConnectionMethod(
-      acc.connectionMethod || (acc.serverName === 'Exness-Official-API' ? 'exness_api' : 'metaapi')
+      acc.connectionMethod === 'exness_api' || acc.serverName === 'Exness-Official-API' ? 'exness_api' : 'tickerall'
     );
     if (acc.serverName && acc.serverName !== 'Exness-Official-API') {
       setServerName(acc.serverName);
@@ -308,7 +309,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     setRegWarning(null);
   };
 
-  // Akun yang sudah terdaftar di MetaApi cukup satu klik Reconnect
+  // Akun yang sudah terdaftar di TickerAll cukup satu klik Reconnect
   // Broker, tanpa mengisi password lagi.
   const handleReconnectBroker = async (acc: BrokerProfile) => {
     if (exnessConnecting) return;
@@ -317,10 +318,10 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     const ok = await onConnectExness(
       {
         ...acc,
-        connectionMethod: 'metaapi',
+        connectionMethod: 'tickerall',
         label: `Exness #${acc.accountLogin}`,
       },
-      { method: 'metaapi', mt5Password: '' }
+      { method: 'tickerall', mt5Password: '' }
     );
     if (ok !== false) {
       onSelectMode('exness_bridge');
@@ -480,7 +481,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       (a) => a.id === targetId || a.accountLogin === cleanLogin
     );
 
-    if (connectionMethod === 'metaapi') {
+    if (connectionMethod === 'tickerall') {
       const cleanServer = serverName.trim();
       if (!cleanServer.toLowerCase().includes('exness')) {
         setRegWarning('Gunakan nama server resmi Exness.');
@@ -506,7 +507,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         {
           id: targetId,
           brokerName: 'Exness',
-          connectionMethod: 'metaapi',
+          connectionMethod: 'tickerall',
           label: `Exness #${cleanLogin}`,
           bridgeEndpoint: existingTarget?.bridgeEndpoint || '',
           serverName: cleanServer,
@@ -517,7 +518,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
           firstDeposit100Confirmed: isTargetPreApproved,
         },
         {
-          method: 'metaapi',
+          method: 'tickerall',
           mt5Password: mt5Password.trim(),
         }
       );
@@ -1833,11 +1834,11 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                setConnectionMethod('metaapi');
+                setConnectionMethod('tickerall');
                 setRegWarning(null);
               }}
               className={`px-2.5 py-2 rounded-lg text-[11px] font-semibold transition-colors text-center ${
-                connectionMethod === 'metaapi'
+                connectionMethod === 'tickerall'
                   ? 'bg-emerald-600 text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
@@ -1860,7 +1861,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             </button>
           </div>
 
-          {connectionMethod === 'metaapi' ? (
+          {connectionMethod === 'tickerall' ? (
             <>
               <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                 {t(language, 'easyMt5Desc')}

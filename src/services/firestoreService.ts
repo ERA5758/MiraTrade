@@ -394,7 +394,7 @@ export async function saveBrokerProfileToCloud(profile: BrokerProfile): Promise<
   const path = `users/${uid}/brokerProfiles/${profileId}`;
   const safeEndpoint = (
     profile.bridgeEndpoint ||
-    (profile.connectionMethod === 'exness_api' ? 'https://api.exness.com' : 'metaapi')
+    (profile.connectionMethod === 'exness_api' ? 'https://api.exness.com' : 'tickerall')
   ).slice(0, 200);
   try {
     const existingSnap = await getDoc(doc(db, 'users', uid, 'brokerProfiles', profileId));
@@ -407,6 +407,7 @@ export async function saveBrokerProfileToCloud(profile: BrokerProfile): Promise<
       accountLogin: String(profile.accountLogin || '').slice(0, 32),
       accountType: profile.accountType,
       bridgeEndpoint: safeEndpoint,
+      tickerAllAccountId: String(profile.tickerAllAccountId || '').slice(0, 64),
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -443,12 +444,13 @@ export async function loadBrokerProfilesFromCloud(uid: string): Promise<BrokerPr
       return {
         id: docSnap.id,
         brokerName: 'Exness',
-        connectionMethod: srv === 'Exness-Official-API' ? 'exness_api' : 'metaapi',
+        connectionMethod: srv === 'Exness-Official-API' ? 'exness_api' : 'tickerall',
         label: String(d.label),
         serverName: srv,
         accountLogin: String(d.accountLogin),
         accountType: d.accountType === 'TRIAL' ? 'TRIAL' : 'REAL',
         bridgeEndpoint: String(d.bridgeEndpoint || ''),
+        tickerAllAccountId: String(d.tickerAllAccountId || '') || undefined,
         activated: true,
       };
     });

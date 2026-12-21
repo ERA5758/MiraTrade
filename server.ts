@@ -20,6 +20,20 @@ import { DemoEngine } from './server/demoEngine.ts';
 import { rateLimit } from './server/rateLimit.ts';
 import { authProxy } from './server/authProxy.ts';
 import { buildBrokerJournal, type BrokerDeal } from './server/brokerJournal.ts';
+import {
+  TICKERALL_BASE,
+  getTickerAllApiKey,
+  tickerAllFetchJson,
+  tickerAllReadJson,
+  describeTickerAllError,
+  normalizeTickerAllAccount,
+  normalizeTickerAllPositions,
+  normalizeTickerAllOrders,
+  normalizeTickerAllDeals,
+  buildTickerAllOrderBody,
+  TickerAllNetworkError,
+  type TickerAllFetchResult,
+} from './server/tickerall.ts';
 
 dotenv.config();
 
@@ -773,13 +787,12 @@ type ExnessSession =
       instrumentConditions: Map<string, ExnessInstrumentCondition>;
     }
   | {
-      method: 'metaapi';
+      method: 'tickerall';
       uid?: string;
       isAdmin?: boolean;
       exnessEmail?: string;
       bridgeEndpoint: string;
-      metaApiAccountId: string;
-      region: string;
+      tickerAllAccountId: string;
       accountLogin: string;
       serverName: string;
       accountType: 'REAL' | 'TRIAL';
@@ -978,26 +991,25 @@ interface WatchedPosition {
 // the broker read fails so a transient error never looks like "all closed".
 async function fetchSessionPositions(session: ExnessSession): Promise<WatchedPosition[] | null> {
   try {
-    if (session.method === 'metaapi') {
-      const posRes = await metaApiFetchJson(
-        `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/positions`,
+    if (session.method === 'tickerall') {
+      const posRes = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/positions`,
         session.apiToken,
         { method: 'GET' },
         7000
       ).catch(() => null);
-      if (!posRes || !posRes.ok || !Array.isArray(posRes.data)) return null;
-      return (posRes.data as Array<Record<string, unknown>>)
-        .map((p) => {
-          const rawSym = String(p.symbol || 'XAUUSD');
-          return {
-            positionId: String(p.id || p.positionId || ''),
-            symbol: canonicalizeBrokerSymbol(rawSym) || rawSym,
-            side: String(p.type || '').toUpperCase().includes('SELL') ? ('SELL' as const) : ('BUY' as const),
-            lot: Number(p.volume ?? 0.01),
-            unrealizedPnl: Number(p.unrealizedProfit ?? p.profit ?? 0),
-          };
-        })
-        .filter((p) => p.positionId);
+      const rows =
+        posRes && posRes.ok && posRes.data && !Array.isArray(posRes.data)
+          ? (posRes.data as Record<string, unknown>).positions
+          : null;
+      if (!Array.isArray(rows)) return null;
+      return normalizeTickerAllPositions(rows).map((pos) => ({
+        positionId: pos.id,
+        symbol: canonicalizeBrokerSymbol(pos.symbol) || pos.symbol,
+        side: pos.type.includes('SELL') ? ('SELL' as const) : ('BUY' as const),
+        lot: pos.volume,
+        unrealizedPnl: pos.unrealizedProfit,
+      }));
     }
 
     const snapRes = await exnessSignedFetchJson<{
@@ -1170,7 +1182,7 @@ app.post('/api/push/unsubscribe', async (req, res) => {
 
 
 function getExnessSessionAccountId(session: ExnessSession): string {
-  return session.method === 'metaapi' ? session.accountLogin : session.accountId;
+  return session.method === 'tickerall' ? session.accountLogin : session.accountId;
 }
 
 function registerExnessSession(
@@ -1262,8 +1274,8 @@ function canonicalizeBrokerSymbol(rawSym: string): string {
     .replace(/[^A-Z0-9]/g, '');
 }
 
-async function resolveMetaApiBrokerSymbol(
-  session: Extract<ExnessSession, { method: 'metaapi' }>,
+async function resolveTickerAllBrokerSymbol(
+  session: Extract<ExnessSession, { method: 'tickerall' }>,
   requestedSymbol: string
 ): Promise<string> {
   const cleanReq = String(requestedSymbol || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -1277,17 +1289,23 @@ async function resolveMetaApiBrokerSymbol(
   if (!session.symbolsLoaded) {
     session.symbolsLoaded = true;
     try {
-      const symRes = await metaApiFetchJson(
-        `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/symbols`,
+      // Nama simbol TickerAll adalah nama asli broker (mis. XAUUSDm);
+      // jangan mengasumsikan bentuk tanpa akhiran ada.
+      const symRes = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/symbols`,
         session.apiToken,
         { method: 'GET' },
-        6000
+        8000
       );
-      if (symRes.ok && Array.isArray(symRes.data)) {
-        const rawList = (symRes.data as unknown[]).filter(
+      const rawList =
+        symRes.ok && symRes.data && !Array.isArray(symRes.data)
+          ? ((symRes.data as Record<string, unknown>).symbols as unknown[])
+          : null;
+      if (Array.isArray(rawList)) {
+        const names = rawList.filter(
           (item): item is string => typeof item === 'string'
         );
-        for (const rawSym of rawList) {
+        for (const rawSym of names) {
           const upper = rawSym.toUpperCase();
           if (!session.resolvedSymbols.has(upper)) {
             session.resolvedSymbols.set(upper, rawSym);
@@ -1297,13 +1315,14 @@ async function resolveMetaApiBrokerSymbol(
             session.resolvedSymbols.set(stripped, rawSym);
           }
         }
-        // Prefer exact match if broker supports un-suffixed symbol
-        for (const rawSym of rawList) {
+        for (const rawSym of names) {
           session.resolvedSymbols.set(rawSym.toUpperCase(), rawSym);
         }
+      } else {
+        session.symbolsLoaded = false;
       }
     } catch {
-      // ignore symbol lookup failure; fall back to cleanReq
+      session.symbolsLoaded = false;
     }
   }
 
@@ -1314,7 +1333,7 @@ async function resolveMetaApiBrokerSymbol(
 // ---------------------------------------------------------------------------
 // Harga broker (MT5) untuk mode Real: chart, anchor grid, sinyal, dan
 // order akun terhubung memakai harga simbol broker itu sendiri (mis.
-// XAUUSDm) dari MetaApi, bukan feed umum aplikasi (Yahoo/Binance) yang
+// XAUUSDm) dari TickerAll, bukan feed umum aplikasi (Yahoo/Binance) yang
 // bisa selisih belasan dolar dari harga Exness dan membuat order ditolak
 // TRADE_RETCODE_INVALID_STOPS. Mode Demo simulasi tetap feed aplikasi.
 // ---------------------------------------------------------------------------
@@ -1337,63 +1356,63 @@ interface BrokerQuote {
   spreadPoints: number;
   timestamp: number;
   brokerTime?: string;
-  source: 'broker_metaapi';
+  source: 'broker_tickerall';
 }
 
 const BROKER_PRICE_FRESH_MS = 60_000;
 
-function metaApiTimeframe(timeframe: string): string {
-  const map: Record<string, string> = {
-    M1: '1m', M5: '5m', M15: '15m', M30: '30m', H1: '1h', H4: '4h', D1: '1d',
-  };
-  return map[String(timeframe || 'M15').toUpperCase()] || '15m';
+function tickerAllTimeframe(timeframe: string): string {
+  const tf = String(timeframe || 'M15').toUpperCase();
+  return ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN1'].includes(tf) ? tf : 'M15';
 }
 
-async function fetchMetaApiBrokerSpec(
-  session: Extract<ExnessSession, { method: 'metaapi' }>,
+async function fetchTickerAllBrokerSpec(
+  session: Extract<ExnessSession, { method: 'tickerall' }>,
   brokerSymbol: string
 ): Promise<BrokerSymbolSpec | null> {
   if (!session.brokerSpecCache) session.brokerSpecCache = new Map();
   const cached = session.brokerSpecCache.get(brokerSymbol);
   if (cached) return cached;
-  const res = await metaApiFetchJson(
-    `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/symbols/${encodeURIComponent(brokerSymbol)}/specification`,
+  const res = await tickerAllFetchJson(
+    `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/symbols/${encodeURIComponent(brokerSymbol)}/spec`,
     session.apiToken,
     { method: 'GET' },
     7000
   ).catch(() => null);
   if (!res || !res.ok || !res.data || Array.isArray(res.data)) return null;
-  const d = res.data as Record<string, unknown>;
+  const d = ((res.data as Record<string, unknown>).spec || {}) as Record<string, unknown>;
   const digits = Number(d.digits ?? 2);
   const point = Number(d.point ?? 10 ** -digits);
-  const stopsLevel = Math.max(0, Number(d.stopsLevel ?? 0));
+  const stopsLevel = Math.max(0, Number(d.stopLevel ?? 0));
   const freezeLevel = Math.max(0, Number(d.freezeLevel ?? 0));
+  const safePoint = Number.isFinite(point) && point > 0 ? point : 0.01;
   const spec: BrokerSymbolSpec = {
     symbol: brokerSymbol,
     digits: Number.isFinite(digits) ? digits : 2,
-    point: Number.isFinite(point) && point > 0 ? point : 0.01,
+    point: safePoint,
     stopsLevel: Number.isFinite(stopsLevel) ? stopsLevel : 0,
     freezeLevel: Number.isFinite(freezeLevel) ? freezeLevel : 0,
-    minStopDistancePrice: (Number.isFinite(stopsLevel) ? stopsLevel : 0) * (Number.isFinite(point) && point > 0 ? point : 0.01),
+    minStopDistancePrice: (Number.isFinite(stopsLevel) ? stopsLevel : 0) * safePoint,
   };
   session.brokerSpecCache.set(brokerSymbol, spec);
   return spec;
 }
 
-async function fetchMetaApiBrokerQuote(
-  session: Extract<ExnessSession, { method: 'metaapi' }>,
+async function fetchTickerAllBrokerQuote(
+  session: Extract<ExnessSession, { method: 'tickerall' }>,
   requestedSymbol: string,
   brokerSymbol: string,
   spec: BrokerSymbolSpec | null
 ): Promise<BrokerQuote | null> {
+  void spec;
   if (!session.brokerPriceCache) session.brokerPriceCache = new Map();
   const cached = session.brokerPriceCache.get(brokerSymbol);
   if (cached && Date.now() - cached.fetchedAt < 2000) return cached.quote;
-  const res = await metaApiFetchJson(
-    `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/symbols/${encodeURIComponent(brokerSymbol)}/current-price?keepSubscription=true`,
+  const res = await tickerAllFetchJson(
+    `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/symbols/${encodeURIComponent(brokerSymbol)}/quote`,
     session.apiToken,
     { method: 'GET' },
-    7000
+    9000
   ).catch(() => null);
   if (!res || !res.ok || !res.data || Array.isArray(res.data)) return cached?.quote ?? null;
   const d = res.data as Record<string, unknown>;
@@ -1406,7 +1425,6 @@ async function fetchMetaApiBrokerQuote(
   // (XAUUSDm 3 digit = 0.001): spread 0.20 harus terbaca 20 poin,
   // bukan 200, supaya penjaga spread sama dengan yang tampil.
   const point = getServerSymbolMeta(requestedSymbol).point;
-  const timeMs = d.time ? Date.parse(String(d.time)) : NaN;
   const quote: BrokerQuote = {
     symbol: requestedSymbol,
     brokerSymbol,
@@ -1414,46 +1432,51 @@ async function fetchMetaApiBrokerQuote(
     ask,
     mid: (bid + ask) / 2,
     spreadPoints: Math.max(0, Math.round((ask - bid) / point)),
-    timestamp: Number.isFinite(timeMs) ? timeMs : Date.now(),
-    brokerTime: typeof d.brokerTime === 'string' ? d.brokerTime : undefined,
-    source: 'broker_metaapi',
+    // Respons quote TickerAll tanpa timestamp tick: pakai waktu terima.
+    timestamp: Date.now(),
+    source: 'broker_tickerall',
   };
   session.brokerPriceCache.set(brokerSymbol, { quote, fetchedAt: Date.now() });
   return quote;
 }
 
-async function fetchMetaApiBrokerCandles(
-  session: Extract<ExnessSession, { method: 'metaapi' }>,
+async function fetchTickerAllBrokerCandles(
+  session: Extract<ExnessSession, { method: 'tickerall' }>,
   brokerSymbol: string,
   timeframe: string,
   limit: number
 ): Promise<ServerCandle[]> {
-  const tf = metaApiTimeframe(timeframe);
+  const tf = tickerAllTimeframe(timeframe);
   if (!session.brokerCandleCache) session.brokerCandleCache = new Map();
   const cacheKey = `${brokerSymbol}|${tf}|${limit}`;
   const cachedCandles = session.brokerCandleCache.get(cacheKey);
   if (cachedCandles && Date.now() - cachedCandles.fetchedAt < 20_000) {
     return cachedCandles.candles;
   }
-  const res = await metaApiFetchJson(
-    `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/historical-market-data/symbols/${encodeURIComponent(brokerSymbol)}/timeframes/${tf}/candles?limit=${limit}`,
+  const tfMinutes: Record<string, number> = {
+    M1: 1, M5: 5, M15: 15, M30: 30, H1: 60, H4: 240, D1: 1440, W1: 10080, MN1: 43200,
+  };
+  const hours = Math.max(1, Math.ceil(((tfMinutes[tf] || 15) * limit * 2) / 60));
+  const res = await tickerAllFetchJson(
+    `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/candles?symbol=${encodeURIComponent(brokerSymbol)}&timeframe=${tf}&hours=${hours}`,
     session.apiToken,
     { method: 'GET' },
-    9000
+    12000
   ).catch(() => null);
-  if (!res || !res.ok || !Array.isArray(res.data)) return cachedCandles?.candles ?? [];
-  const candles = (res.data as Array<Record<string, unknown>>)
-    .map((c) => {
-      const timeMs = c.time ? Date.parse(String(c.time)) : NaN;
-      return {
-        time: Number.isFinite(timeMs) ? Math.floor(timeMs / 1000) : 0,
-        open: Number(c.open),
-        high: Number(c.high),
-        low: Number(c.low),
-        close: Number(c.close),
-        volume: Number(c.tickVolume ?? c.volume ?? 0),
-      };
-    })
+  const rows =
+    res && res.ok && res.data && !Array.isArray(res.data)
+      ? ((res.data as Record<string, unknown>).candles as unknown[])
+      : null;
+  if (!Array.isArray(rows)) return cachedCandles?.candles ?? [];
+  const candles = (rows as Array<Record<string, unknown>>)
+    .map((c) => ({
+      time: Number(c.timestamp ?? 0),
+      open: Number(c.open),
+      high: Number(c.high),
+      low: Number(c.low),
+      close: Number(c.close),
+      volume: Number(c.tickVolume ?? c.volume ?? 0),
+    }))
     .filter(
       (c) =>
         c.time > 0 &&
@@ -3101,177 +3124,103 @@ async function exnessSignedFetchJson<T = Record<string, unknown>>(
   return { ok: res.ok, status: res.status, data, errorText };
 }
 
-// MetaApi provisioning host has a doubled agiliumtrade subdomain
-// (mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai). The single-domain
-// variant resolves but drops the connection, which surfaced to users as
-// Node's bare "fetch failed". Client API hosts are single-domain per region:
-// mt-client-api-v1.<region>.agiliumtrade.ai. Env overrides exist for tests.
-const METAAPI_PROVISIONING_BASE = (
-  process.env.METAAPI_PROVISIONING_BASE_URL ||
-  'https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai'
-).replace(/\/$/, '');
-
-function metaApiClientBase(region: string): string {
-  const override = process.env.METAAPI_CLIENT_BASE_URL?.trim();
-  if (override) return override.replace(/\/$/, '');
-  return `https://mt-client-api-v1.${region || 'london'}.agiliumtrade.ai`;
+// ---------------------------------------------------------------------------
+// TickerAll: detail akun (saldo+posisi+pending satu panggilan) dan
+// pencarian akun terdaftar untuk Reconnect Broker satu klik.
+// ---------------------------------------------------------------------------
+interface TickerAllAccountDetail {
+  info: ReturnType<typeof normalizeTickerAllAccount>;
+  positions: ReturnType<typeof normalizeTickerAllPositions>;
+  orders: ReturnType<typeof normalizeTickerAllOrders>;
+  isDemo: boolean | null;
+  status: number;
+  code: string;
+  message: string;
 }
 
-type MetaApiAccountInfo = {
-  balance?: number;
-  equity?: number;
-  margin?: number;
-  freeMargin?: number;
-  marginLevel?: number;
-  currency?: string;
-  leverage?: number;
-};
-
-// Terminal MetaApi bisa pindah region setelah redeploy/full redundancy.
-// Membaca account-information dari satu region saja membuat akun yang
-// sebenarnya CONNECTED/DEPLOYED terlihat belum sinkron dan sesi server
-// tidak pernah didaftarkan. Coba region detail akun dulu, lalu region
-// umum lain; region yang berhasil menjadi bridgeEndpoint sesi.
-const METAAPI_FALLBACK_REGIONS = ['london', 'new-york', 'singapore'];
-
-async function fetchMetaApiAccountInfoCrossRegion(
-  metaApiAccountId: string,
-  masterToken: string,
-  preferredRegion: string,
-  options: { rounds?: number; timeoutMs?: number; onRetry?: () => void } = {}
-): Promise<{
-  info: MetaApiAccountInfo | null;
-  region: string;
-  clientBase: string;
-  status: number;
-  data: unknown;
-}> {
-  const override = process.env.METAAPI_CLIENT_BASE_URL?.trim();
-  const regions = override
-    ? [preferredRegion || 'london']
-    : Array.from(
-        new Set(
-          [preferredRegion, ...METAAPI_FALLBACK_REGIONS]
-            .map((r) => String(r || '').trim().toLowerCase())
-            .filter(Boolean)
-        )
-      );
-  const rounds = Math.max(1, options.rounds ?? 1);
-  let lastStatus = 0;
-  let lastData: unknown = null;
-  for (let round = 0; round < rounds; round++) {
-    for (const region of regions) {
-      const clientBase = metaApiClientBase(region);
-      const res = await metaApiFetchJson(
-        `${clientBase}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/account-information`,
-        masterToken,
-        { method: 'GET' },
-        options.timeoutMs ?? 10000
-      ).catch(() => {
-        options.onRetry?.();
-        return { ok: false, status: 0, text: '', data: null } as MetaApiFetchResult;
-      });
-      lastStatus = res.status;
-      lastData = res.data;
-      if (res.ok && res.data && !Array.isArray(res.data)) {
-        return {
-          info: res.data as MetaApiAccountInfo,
-          region,
-          clientBase,
-          status: res.status,
-          data: res.data,
-        };
-      }
-      // Token ditolak: region lain akan menolak juga, berhenti.
-      if (res.status === 401 || res.status === 403) {
-        return { info: null, region, clientBase, status: res.status, data: res.data };
-      }
-    }
-    if (round + 1 < rounds) {
-      options.onRetry?.();
-      await new Promise((r) => setTimeout(r, 2000));
-    }
-  }
-  const region = regions[0] || 'london';
+async function fetchTickerAllAccountDetail(
+  tickerAllAccountId: string,
+  apiKey: string,
+  timeoutMs = 12000
+): Promise<TickerAllAccountDetail> {
+  const res = await tickerAllFetchJson(
+    `/v1/accounts/${encodeURIComponent(tickerAllAccountId)}`,
+    apiKey,
+    { method: 'GET' },
+    timeoutMs
+  );
+  const data =
+    res.ok && res.data && !Array.isArray(res.data)
+      ? (res.data as Record<string, unknown>)
+      : null;
   return {
-    info: null,
-    region,
-    clientBase: metaApiClientBase(region),
-    status: lastStatus,
-    data: lastData,
+    info: data ? normalizeTickerAllAccount(data) : null,
+    positions: data ? normalizeTickerAllPositions(data.positions) : [],
+    orders: data ? normalizeTickerAllOrders(data.orders) : [],
+    isDemo: data && typeof data.isDemo === 'boolean' ? data.isDemo : null,
+    status: res.status,
+    code: res.code,
+    message: res.message,
   };
 }
 
-class MetaApiNetworkError extends Error {
-  code: string;
-  constructor(message: string, code: string) {
-    super(message);
-    this.name = 'MetaApiNetworkError';
-    this.code = code;
-  }
+interface TickerAllRosterAccount {
+  id: string;
+  server: string;
+  isDemo: boolean | null;
+  hot: boolean;
+  accountNumber: string;
 }
 
-async function metaApiFetchJson(
-  url: string,
-  masterToken: string,
-  options: RequestInit = {},
-  timeoutMs = 8000
-) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      ...options,
-      headers: {
-        'auth-token': masterToken,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...(options.headers || {}),
-      },
-      signal: controller.signal,
-    });
-    const text = await res.text().catch(() => '');
-    let data: Record<string, unknown> | Array<Record<string, unknown>> | null = null;
-    try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = null;
-    }
-    return { ok: res.ok, status: res.status, text, data };
-  } catch (err) {
-    // Translate Node's opaque "fetch failed" into an honest, specific cause.
-    // Never include the token, password, or full URL query in the message.
-    const cause = (err as { cause?: { code?: string } })?.cause;
-    const code = String(cause?.code || (err as Error)?.name || 'NETWORK');
-    let host = 'MetaApi';
-    try {
-      host = new URL(url).host;
-    } catch {
-      /* keep generic */
-    }
-    if ((err as Error)?.name === 'AbortError' || code === 'ABORT_ERR') {
-      throw new MetaApiNetworkError(
-        `MetaApi tidak merespons dalam ${Math.round(timeoutMs / 1000)} detik (${host}). Coba lagi sebentar lagi.`,
-        'TIMEOUT'
-      );
-    }
-    throw new MetaApiNetworkError(
-      `Tidak dapat menjangkau server MetaApi (${host}, ${code}). Ini gangguan jaringan, bukan password Anda. Coba lagi sebentar lagi.`,
-      code
-    );
-  } finally {
-    clearTimeout(timer);
-  }
+async function listTickerAllAccounts(apiKey: string): Promise<TickerAllRosterAccount[] | null> {
+  const res = await tickerAllReadJson('/v1/accounts', apiKey, {
+    timeoutMs: 20000,
+    attempts: 2,
+  }).catch(() => null);
+  if (!res || !res.ok) return null;
+  const rows = Array.isArray(res.data)
+    ? res.data
+    : res.data && Array.isArray((res.data as Record<string, unknown>).accounts)
+      ? ((res.data as Record<string, unknown>).accounts as Array<Record<string, unknown>>)
+      : null;
+  if (!rows) return null;
+  return rows.map((a) => ({
+    id: String(a.id || ''),
+    server: String(a.server || ''),
+    isDemo: typeof a.isDemo === 'boolean' ? a.isDemo : null,
+    hot: Boolean(a.hot),
+    accountNumber: String(a.accountNumber || ''),
+  })).filter((a) => a.id);
 }
 
-type MetaApiFetchResult = Awaited<ReturnType<typeof metaApiFetchJson>>;
+/** Cari akun yang sudah terdaftar di TickerAll untuk login+server ini.
+ * ID tersimpan di profil pengguna didahulukan; tanpa itu cocokkan
+ * server + 4 digit terakhir login (nomor akun di daftar tersamar). */
+function findTickerAllRosterAccount(
+  roster: TickerAllRosterAccount[],
+  login: string,
+  serverName: string,
+  knownId = ''
+): TickerAllRosterAccount | undefined {
+  if (knownId) {
+    const byId = roster.find((a) => a.id === knownId);
+    if (byId) return byId;
+  }
+  const last4 = login.slice(-4);
+  const matches = roster.filter(
+    (a) =>
+      a.server.toLowerCase() === serverName.toLowerCase() &&
+      a.accountNumber.replace(/[^0-9]/g, '').endsWith(last4)
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
 
 // Cache posisi+pending broker per sesi, dipakai BERSAMA oleh snapshot UI
 // dan pemeriksaan batas order. Bukti 21 Des 13.41: pending tampil terbaca
 // di UI tetapi order ditahan "belum terbaca" karena pemeriksaan batas
-// mengambil ulang ke MetaApi dan gagal sesaat. Satu sumber: snapshot yang
+// mengambil ulang ke TickerAll dan gagal sesaat. Satu sumber: snapshot yang
 // berhasil mengisi cache; pemeriksaan batas memakai cache segar (<15 dtk)
-// atau mengambil ulang dengan retry singkat ke endpoint region sesi yang
+// atau mengambil ulang dengan retry singkat ke endpoint TickerAll yang
 // sama, lalu memperbarui cache.
 type BrokerOpenCache = {
   posAt: number;
@@ -3284,7 +3233,7 @@ type BrokerOpenCache = {
   ordSymbols: string[];
   ordComments: string[];
 };
-// Cache dikunci per akun MetaApi, BUKAN per objek sesi: reconnect /
+// Cache dikunci per akun TickerAll, BUKAN per objek sesi: reconnect /
 // re-attach mengganti objek sesi di exnessSessions, dan snapshot UI
 // serta order bisa datang lewat sessionKey berbeda untuk akun yang
 // sama. Cache per objek sesi hilang tiap penggantian itu, sehingga
@@ -3294,7 +3243,7 @@ type BrokerOpenCache = {
 const brokerOpenCacheByAccount = new Map<string, BrokerOpenCache>();
 function brokerOpenCacheKey(session: object): string {
   return String(
-    (session as { metaApiAccountId?: string }).metaApiAccountId || ''
+    (session as { tickerAllAccountId?: string }).tickerAllAccountId || ''
   );
 }
 function brokerOpenCache(session: object): BrokerOpenCache | undefined {
@@ -3373,12 +3322,7 @@ function cachedBrokerOpenCount(
   };
 }
 async function fetchBrokerOpenCount(
-  session: {
-    bridgeEndpoint: string;
-    metaApiAccountId: string;
-    apiToken: string;
-    region?: string;
-  },
+  session: { tickerAllAccountId: string; apiToken: string },
   resolvedSymbol: string,
   maxOpenOrders = 0,
   botSerial = ''
@@ -3388,11 +3332,8 @@ async function fetchBrokerOpenCount(
     return { ...cached, source: 'cache' };
   }
   // Cache yang sudah mencapai batas aman dipakai untuk MENAHAN order
-  // walau umurnya lewat 60 detik: pending 4 dari maksimum 4 harus
-  // dilaporkan sebagai batas tercapai, bukan "belum terbaca". Cache
-  // lama tidak pernah dipakai untuk MELOLOSKAN order di bawah batas.
-  // Sisi yang segar saja cukup: pending bot ini terbaca 4/4 di
-  // snapshot UI walau sisi posisi gagal dibaca sesaat.
+  // walau umurnya lewat 60 detik; cache lama tidak pernah dipakai
+  // untuk MELOLOSKAN order di bawah batas.
   const atLimitReadable = (
     c: ReturnType<typeof cachedBrokerOpenCount>
   ): boolean =>
@@ -3405,49 +3346,15 @@ async function fetchBrokerOpenCount(
   if (atLimitReadable(cached)) {
     return { ...cached!, ageMs: Math.min(cached!.posAgeMs, cached!.ordAgeMs), source: 'cache' };
   }
-  // Ambil ulang lintas region seperti account-information: terminal
-  // bisa pindah region, dan endpoint region lama gagal membaca
-  // posisi/pending padahal snapshot UI baru saja menampilkannya.
-  const bases = Array.from(
-    new Set(
-      [
-        session.bridgeEndpoint,
-        ...METAAPI_FALLBACK_REGIONS.map((r) => metaApiClientBase(r)),
-      ].filter(Boolean)
-    )
+  // Satu panggilan detail akun TickerAll membawa posisi + pending
+  // sekaligus; keduanya memperbarui cache bersama snapshot UI.
+  const detail = await fetchTickerAllAccountDetail(session.tickerAllAccountId, session.apiToken).catch(
+    () => null
   );
-  for (const base of bases) {
-    const accountBase = `${base}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}`;
-    const [posRes, ordRes] = await Promise.all([
-      metaApiFetchJson(`${accountBase}/positions`, session.apiToken, { method: 'GET' }, 7000).catch(() => null),
-      metaApiFetchJson(`${accountBase}/orders`, session.apiToken, { method: 'GET' }, 7000).catch(() => null),
-    ]);
-    if (posRes?.ok && Array.isArray(posRes.data)) {
-      setBrokerOpenCache(session, posRes.data, undefined);
-    }
-    if (ordRes?.ok && Array.isArray(ordRes.data)) {
-      setBrokerOpenCache(session, undefined, ordRes.data);
-    }
-    if (posRes?.ok && ordRes?.ok && Array.isArray(posRes.data) && Array.isArray(ordRes.data)) {
-      session.bridgeEndpoint = base;
-      const fresh = cachedBrokerOpenCount(session, resolvedSymbol, botSerial)!;
-      return { count: fresh.count, source: 'broker', ageMs: 0 };
-    }
-    // Keberhasilan parsial di region ini digabung dengan cache sisi
-    // lain dari snapshot UI: pending terbaca 12 (4 per bot) berarti
-    // batas bot ini penuh, bukan "belum terbaca", walau endpoint
-    // posisi region ini gagal. Region berikutnya tetap dicoba untuk
-    // melengkapi sisi yang hilang sebelum menyerah.
-    const partial = cachedBrokerOpenCount(session, resolvedSymbol, botSerial);
-    if (partial && partial.complete && partial.ageMs < 60_000) {
-      return { ...partial, source: 'broker' };
-    }
-    if (atLimitReadable(partial)) {
-      return { ...partial!, ageMs: Math.min(partial!.posAgeMs, partial!.ordAgeMs), source: 'broker' };
-    }
-    if (posRes?.status === 401 || posRes?.status === 403 || ordRes?.status === 401 || ordRes?.status === 403) {
-      break;
-    }
+  if (detail && detail.info?.online) {
+    setBrokerOpenCache(session, detail.positions, detail.orders);
+    const fresh = cachedBrokerOpenCount(session, resolvedSymbol, botSerial)!;
+    return { count: fresh.count, source: 'broker', ageMs: 0 };
   }
   const after = cachedBrokerOpenCount(session, resolvedSymbol, botSerial);
   if (after && after.complete && after.ageMs < 60_000) {
@@ -3459,293 +3366,88 @@ async function fetchBrokerOpenCount(
   return null;
 }
 
-
 /** Pending broker milik satu seri bot (komentar MiraTrade-BOT-xxx),
  * untuk anti-dobel pemasangan pending antar tab/sesi. */
 async function fetchBrokerPendingForSerial(
-  session: { bridgeEndpoint: string; metaApiAccountId: string; apiToken: string },
+  session: { tickerAllAccountId: string; apiToken: string },
   resolvedSymbol: string,
   botSerial: string
 ): Promise<Array<{ side: 'BUY' | 'SELL'; openPrice: number }>> {
-  const base = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}`;
-  const ordRes = await metaApiFetchJson(`${base}/orders`, session.apiToken, { method: 'GET' }, 7000).catch(
-    () => null
-  );
-  if (!ordRes?.ok || !Array.isArray(ordRes.data)) return [];
-  setBrokerOpenCache(session, undefined, ordRes.data);
+  const ordRes = await tickerAllFetchJson(
+    `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders`,
+    session.apiToken,
+    { method: 'GET' },
+    7000
+  ).catch(() => null);
+  const rows =
+    ordRes && ordRes.ok && ordRes.data && !Array.isArray(ordRes.data)
+      ? ((ordRes.data as Record<string, unknown>).orders as unknown[])
+      : Array.isArray(ordRes?.data)
+        ? ordRes.data
+        : null;
+  if (!Array.isArray(rows)) return [];
+  const orders = normalizeTickerAllOrders(rows);
+  setBrokerOpenCache(session, undefined, orders);
   const wantedComment = `MiraTrade-${botSerial}`;
-  return (ordRes.data as Array<Record<string, unknown>>)
+  return orders
     .filter(
       (o) =>
-        String(o.symbol || '').toUpperCase() === resolvedSymbol.toUpperCase() &&
-        String(o.comment || '') === wantedComment
+        o.symbol.toUpperCase() === resolvedSymbol.toUpperCase() &&
+        o.comment === wantedComment
     )
     .map((o) => ({
-      side: String(o.type || '').toUpperCase().includes('SELL') ? ('SELL' as const) : ('BUY' as const),
-      openPrice: Number(o.openPrice ?? o.price ?? 0),
+      side: o.type.includes('SELL') ? ('SELL' as const) : ('BUY' as const),
+      openPrice: o.openPrice,
     }))
     .filter((o) => o.openPrice > 0);
 }
 
-
-// Read-only MetaApi calls (account list, profile list, account detail) are
-// safe to repeat, and MetaApi's provisioning API can be slow to answer them
-// (the account-list check alone timed out at 30s in production, aborting the
-// connect before registration even started). Retry network/timeout/5xx with
-// a short backoff; HTTP answers like 401 are returned immediately so real
-// errors (bad token) are never masked. Writes never go through here.
-async function metaApiReadJson(
-  url: string,
-  masterToken: string,
-  options: {
-    timeoutMs?: number;
-    attempts?: number;
-    onRetry?: () => void;
-  } = {}
-): Promise<MetaApiFetchResult> {
-  const timeoutMs = options.timeoutMs ?? 45000;
-  const attempts = Math.max(1, options.attempts ?? 3);
-  let lastError: unknown = null;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      const res = await metaApiFetchJson(url, masterToken, {}, timeoutMs);
-      if (res.status < 500 || attempt === attempts) return res;
-      lastError = new MetaApiNetworkError(
-        `Server MetaApi sedang bermasalah (HTTP ${res.status}). Coba lagi sebentar lagi.`,
-        `HTTP_${res.status}`
-      );
-    } catch (err) {
-      lastError = err;
-      if (attempt === attempts) throw err;
-    }
-    options.onRetry?.();
-    await new Promise((r) => setTimeout(r, 2000 * attempt));
-  }
-  throw lastError;
-}
-
-function metaApiErrorCode(data: unknown): string {
-  const details = (data as { details?: unknown } | null)?.details;
-  if (typeof details === 'string') return details.trim().toUpperCase();
-  if (details && typeof details === 'object') {
-    return String((details as { code?: string }).code || '').trim().toUpperCase();
-  }
-  return '';
-}
-
-// Automatic broker-settings detection can fail for a broker server MetaApi
-// has no server file for yet (e.g. a newer Exness Trial/Real server), even
-// when login, password and server name are exactly right. MetaApi documents
-// the remedy: retry creating the account with a provisioning profile whose
-// servers.dat (from the MT5 terminal config folder) contains that server.
-// This is NOT a credentials problem, so it must not be reported as one.
-function isMetaApiServerProfileError(status: number, data: unknown): boolean {
-  const code = metaApiErrorCode(data);
-  if (code === 'E_SRV_NOT_FOUND' || code === 'E_SERVER_TIMEZONE') return true;
-  const message = String((data as { message?: string } | null)?.message || '');
-  return (
-    status === 400 &&
-    (/servers\.dat/i.test(message) ||
-      /provisioning profile/i.test(message) ||
-      /\.dat file for server/i.test(message) ||
-      /server file/i.test(message) ||
-      /retrieve server settings/i.test(message))
-  );
-}
-
-function describeMetaApiHttpError(
-  status: number,
-  data: unknown,
-  fallback: string,
-  serverName = ''
-): string {
-  const message = String(
-    (data as { message?: string } | null)?.message || ''
-  ).trim();
-  const code = metaApiErrorCode(data);
-  if (status === 401 || status === 403) {
-    return 'Token MetaApi production ditolak (401/403). Admin perlu memeriksa METAAPI_MASTER_TOKEN dan izin Trading account management read-write.';
-  }
-  if (code === 'E_AUTH' || /failed to authenticate|invalid account|account disabled/i.test(message)) {
-    return 'Broker menolak kredensial MT5 (login/password/server tidak cocok). Periksa ID login, password trading (bukan password Personal Area), dan nama server persis seperti di aplikasi Exness, lalu coba lagi.';
-  }
-  if (isMetaApiServerProfileError(status, data)) {
-    const serverLabel = serverName ? ` ${serverName}` : '';
-    return `Server Exness${serverLabel} belum dikenal MetaApi (file server/provisioning profile belum memuat server ini) — ini bukan salah password Anda. Admin perlu mengunggah servers.dat terbaru dari folder config terminal MT5 ke provisioning profile MetaApi (app.metaapi.cloud/provisioning-profiles) atau memasang env METAAPI_SERVERS_DAT_BASE64 / METAAPI_PROVISIONING_PROFILE_ID di server, lalu Anda cukup klik Hubungkan lagi.`;
-  }
-  if (status === 404) {
-    return message || 'Akun/server tidak ditemukan di MetaApi. Periksa nama server Exness persis seperti di MT5.';
-  }
-  if (status >= 500) {
-    return `Server MetaApi sedang bermasalah (HTTP ${status})${message ? `: ${message}` : ''}. Coba lagi sebentar lagi.`;
-  }
-  return message ? `${fallback}: ${message}` : `${fallback} (HTTP ${status}).`;
-}
-
-// Provisioning-profile fallback for Exness servers automatic detection does
-// not know yet. Resolution order:
-// 1. METAAPI_PROVISIONING_PROFILE_ID env (admin-configured profile).
-// 2. An existing active MT5 profile in the MetaApi account (prefer one named
-//    for Exness/MiraTrade; the profile that already hosts a connected Exness
-//    account is found this way, so one manual servers.dat upload in the
-//    MetaApi UI makes every later account automatic).
-// 3. METAAPI_SERVERS_DAT_BASE64 env: base64 of a genuine servers.dat taken
-//    from an MT5 terminal config folder. The server creates/reuses the
-//    "MiraTrade Exness MT5" profile and uploads the file itself.
-// Returns '' when no profile is available; the caller then reports the exact
-// one-time admin step instead of blaming the user's credentials.
-let cachedExnessProfileId = '';
-async function ensureExnessProvisioningProfile(
-  masterToken: string,
-  onRetry?: () => void
-): Promise<string> {
-  const envProfileId = process.env.METAAPI_PROVISIONING_PROFILE_ID?.trim();
-  if (envProfileId) return envProfileId;
-  if (cachedExnessProfileId) return cachedExnessProfileId;
-
-  type MetaApiProfile = {
-    _id?: string;
-    id?: string;
-    name?: string;
-    version?: number;
-    status?: string;
-  };
-  const listProfiles = async (): Promise<MetaApiProfile[]> => {
-    const res = await metaApiReadJson(
-      `${METAAPI_PROVISIONING_BASE}/users/current/provisioning-profiles`,
-      masterToken,
-      { timeoutMs: 45000, attempts: 2, onRetry }
-    ).catch(() => null);
-    return res && res.ok && Array.isArray(res.data) ? (res.data as MetaApiProfile[]) : [];
-  };
-
-  const profiles = await listProfiles();
-  const activeMt5 = profiles.filter(
-    (pr) => Number(pr.version) === 5 && String(pr.status || '').toLowerCase() === 'active'
-  );
-  const named = activeMt5.find((pr) => /exness|miratrade/i.test(String(pr.name || '')));
-  const existing = named || activeMt5[0];
-  if (existing) {
-    cachedExnessProfileId = String(existing._id || existing.id || '');
-    if (cachedExnessProfileId) return cachedExnessProfileId;
-  }
-
-  const serversDatB64 = process.env.METAAPI_SERVERS_DAT_BASE64?.trim();
-  if (!serversDatB64) return '';
-
-  let profileId = String(
-    profiles.find((pr) => /miratrade exness/i.test(String(pr.name || '')))?._id || ''
-  );
-  if (!profileId) {
-    const createProfileRes = await metaApiFetchJson(
-      `${METAAPI_PROVISIONING_BASE}/users/current/provisioning-profiles`,
-      masterToken,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          name: 'MiraTrade Exness MT5',
-          version: 5,
-          brokerTimezone: 'EET',
-          brokerDSTSwitchTimezone: 'EET',
-        }),
-      },
-      30000
-    ).catch(() => null);
-    if (createProfileRes && createProfileRes.ok && createProfileRes.data && !Array.isArray(createProfileRes.data)) {
-      profileId = String(
-        (createProfileRes.data as MetaApiProfile)._id ||
-          (createProfileRes.data as MetaApiProfile).id ||
-          ''
-      );
-    }
-  }
-  if (!profileId) return '';
-
-  const uploadRes = await metaApiFetchJson(
-    `${METAAPI_PROVISIONING_BASE}/users/current/provisioning-profiles/${encodeURIComponent(profileId)}/servers.dat`,
-    masterToken,
-    {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: Buffer.from(serversDatB64, 'base64'),
-    },
-    60000
-  ).catch(() => null);
-  if (!uploadRes || !uploadRes.ok) return '';
-  cachedExnessProfileId = profileId;
-  return profileId;
-}
-
-// Endpoint: MetaApi production token status (authenticated, read-only).
-// Verifies METAAPI_MASTER_TOKEN is configured and accepted by MetaApi by
-// listing provisioned accounts. Returns counts only — never the token,
-// account logins, or balances — and never places or closes orders.
-app.get('/api/exness/metaapi-status', async (req, res) => {
+// Endpoint: status kunci TickerAll (login diperlukan, hanya baca).
+// Memastikan TICKERALL_API_KEY terpasang dan diterima TickerAll.
+// Hanya hitungan — tidak pernah key, login akun, atau saldo.
+async function handleTickerAllStatus(req: express.Request, res: express.Response) {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
     return res.status(401).json({ configured: false, error: 'Login diperlukan.' });
   }
-  const masterToken = process.env.METAAPI_MASTER_TOKEN?.trim();
-  if (!masterToken || masterToken === 'MY_METAAPI_MASTER_TOKEN') {
-    return res.json({ configured: false, tokenAccepted: false, accounts: 0, deployed: 0, connected: 0 });
+  const apiKey = getTickerAllApiKey();
+  if (!apiKey) {
+    return res.json({
+      configured: false,
+      keyAccepted: false,
+      accounts: 0,
+      hot: 0,
+      message: 'Admin perlu memasang env TICKERALL_API_KEY di server.',
+    });
   }
   try {
-    const listRes = await metaApiReadJson(
-      `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-      masterToken,
-      { timeoutMs: 20000, attempts: 2 }
-    );
-    if (!listRes.ok || !Array.isArray(listRes.data)) {
-      return res.json({
-        configured: true,
-        tokenAccepted: false,
-        accounts: 0,
-        deployed: 0,
-        connected: 0,
-        upstreamStatus: listRes.status,
-      });
+    const roster = await listTickerAllAccounts(apiKey);
+    if (!roster) {
+      return res.json({ configured: true, keyAccepted: false, accounts: 0, hot: 0 });
     }
-    const accounts = listRes.data as Array<{ state?: string; connectionStatus?: string }>;
-    const profilesRes = await metaApiFetchJson(
-      `${METAAPI_PROVISIONING_BASE}/users/current/provisioning-profiles`,
-      masterToken,
-      {},
-      15000
-    ).catch(() => null);
-    const profiles =
-      profilesRes && profilesRes.ok && Array.isArray(profilesRes.data)
-        ? (profilesRes.data as Array<{ version?: number; status?: string }>)
-        : [];
     return res.json({
       configured: true,
-      tokenAccepted: true,
-      provisioningProfiles: profiles.length,
-      activeMt5Profiles: profiles.filter(
-        (pr) => Number(pr.version) === 5 && String(pr.status || '').toLowerCase() === 'active'
-      ).length,
-      profileFallbackConfigured: Boolean(
-        process.env.METAAPI_PROVISIONING_PROFILE_ID?.trim() ||
-          process.env.METAAPI_SERVERS_DAT_BASE64?.trim()
-      ),
-      accounts: accounts.length,
-      deployed: accounts.filter((a) => String(a.state || '').toUpperCase() === 'DEPLOYED').length,
-      connected: accounts.filter(
-        (a) => String(a.connectionStatus || '').toUpperCase() === 'CONNECTED'
-      ).length,
+      keyAccepted: true,
+      accounts: roster.length,
+      hot: roster.filter((a) => a.hot).length,
+      demoAccounts: roster.filter((a) => a.isDemo).length,
+      liveAccounts: roster.filter((a) => a.isDemo === false).length,
     });
   } catch (err) {
     return res.json({
       configured: true,
-      tokenAccepted: false,
+      keyAccepted: false,
       accounts: 0,
-      deployed: 0,
-      connected: 0,
-      reason: err instanceof MetaApiNetworkError ? 'network' : 'unknown',
+      hot: 0,
+      reason: err instanceof TickerAllNetworkError ? 'network' : 'unknown',
     });
   }
-});
+}
+app.get('/api/exness/tickerall-status', handleTickerAllStatus);
+// Alias lama supaya klien yang belum diperbarui tetap dapat status jujur.
+app.get('/api/exness/metaapi-status', handleTickerAllStatus);
 
-// Endpoint: Dual-Mode Exness Connect (Easy MT5 Cloud SaaS via MetaApi OR Official Exness Ed25519 API)
+// Endpoint: Dual-Mode Exness Connect (Easy MT5 Cloud via TickerAll OR Official Exness Ed25519 API)
 app.post('/api/exness/connect', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   const {
@@ -3764,16 +3466,19 @@ app.post('/api/exness/connect', async (req, res) => {
     lastKnownEquity,
   } = req.body || {};
 
-  const resolvedMethod: 'metaapi' | 'exness_api' =
-    connectionMethod === 'exness_api' || (apiKey && privateKey) ? 'exness_api' : 'metaapi';
+  // Profil lama menyimpan connectionMethod 'metaapi': jalur MT5 cloud
+  // kini TickerAll, nilai lama diterima dan dinormalkan ke sini.
+  const resolvedMethod: 'tickerall' | 'exness_api' =
+    connectionMethod === 'exness_api' || (apiKey && privateKey) ? 'exness_api' : 'tickerall';
 
   const cleanAccountId = String(accountLogin || '').trim().replace(/^#/, '');
   const cleanExnessEmail = String(exnessEmail || caller?.email || '').trim().toLowerCase();
 
-  if (resolvedMethod === 'metaapi') {
-    const masterToken = process.env.METAAPI_MASTER_TOKEN?.trim();
+  if (resolvedMethod === 'tickerall') {
+    const tickerAllKey = getTickerAllApiKey();
     const cleanPassword = String(mt5Password || '').trim();
     const cleanServer = String(serverName || '').trim();
+    const knownTickerAllId = String(req.body?.tickerAllAccountId || '').trim();
 
     if (!sessionKey || !cleanAccountId || !cleanServer) {
       return res.status(400).json({
@@ -3781,27 +3486,27 @@ app.post('/api/exness/connect', async (req, res) => {
         error: 'Harap lengkapi ID Login MT5 dan Nama Server Exness.',
       });
     }
-
+    if (!/^[1-9][0-9]*$/.test(cleanAccountId)) {
+      return res.status(400).json({
+        connected: false,
+        error: 'ID Login MT5 harus berupa angka ID akun trading yang valid.',
+      });
+    }
     if (!cleanServer.toLowerCase().includes('exness')) {
       return res.status(400).json({
         connected: false,
         error: 'Platform ini khusus broker Exness. Gunakan server resmi seperti Exness-MT5Real10 atau Exness-MT5Trial.',
       });
     }
-
-    if (!masterToken || masterToken === 'MY_METAAPI_MASTER_TOKEN') {
+    if (!tickerAllKey) {
       return res.status(503).json({
         connected: false,
         error:
-          'Layanan Login MT5 Mudah sedang tidak tersedia. Silakan gunakan tab "Exness API Resmi ($0)" atau Mode Demo.',
+          'Koneksi MT5 Cloud belum aktif: admin perlu memasang env TICKERALL_API_KEY di server. Sementara itu gunakan tab "Exness API Resmi ($0)" atau Mode Demo.',
       });
     }
 
-    // Optional NDJSON progress stream: the client asks for it so the connect
-    // button can show the real step (contacting/registering/deploying/
-    // waiting/balance) with a running timer instead of looking stuck.
-    // Account creation on MetaApi can take well over 20s, so each step gets
-    // its own generous timeout below and the whole flow may run ~3 minutes.
+    // NDJSON progress: tombol hubungkan menunjukkan tahap nyata.
     const wantProgress = req.headers['x-connect-progress'] === '1';
     let progressStarted = false;
     const sendStage = (stage: string) => {
@@ -3834,303 +3539,128 @@ app.post('/api/exness/connect', async (req, res) => {
 
     try {
       sendStage('contacting');
-      // The account-list check is only an optimization (adopt an existing
-      // account instead of re-registering). MetaApi can take >30s to answer
-      // it, so give it 45s and one retry, and if it still fails on the
-      // network/5xx side, do NOT abort the connect: fall through to
-      // registration with a transaction-id and let the anti-duplicate
-      // re-check after create adopt any account that already exists.
-      // A real HTTP answer (401 bad token etc.) still stops here.
-      const listRes = await metaApiReadJson(
-        `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-        masterToken,
-        { timeoutMs: 45000, attempts: 2, onRetry: () => sendStage('retrying') }
-      ).catch(() => null);
+      let tickerAllAccountId = '';
+      let isDemo: boolean | null = null;
 
-      if (listRes && !listRes.ok && listRes.status < 500) {
-        return respond(listRes.status === 401 || listRes.status === 403 ? 503 : 502, {
-          connected: false,
-          error: describeMetaApiHttpError(
-            listRes.status,
-            listRes.data,
-            'Gagal memeriksa daftar akun cloud'
-          ),
-        });
-      }
-      const accountListChecked = Boolean(listRes && listRes.ok && Array.isArray(listRes.data));
-      if (!accountListChecked) sendStage('retrying');
-
-      type MetaApiAcc = {
-        _id?: string;
-        id?: string;
-        login?: string | number;
-        server?: string;
-        state?: string;
-        connectionStatus?: string;
-        region?: string;
-      };
-
-      const existing = (accountListChecked ? (listRes!.data as MetaApiAcc[]) : []).find(
-        (a) =>
-          String(a.login || '').trim() === cleanAccountId &&
-          String(a.server || '').trim().toLowerCase() === cleanServer.toLowerCase()
-      );
-
-      let metaApiAccountId = existing ? String(existing._id || existing.id || '') : '';
-      let region = existing?.region || 'london';
-      let accState = existing?.state || 'CREATED';
-
-      if (!metaApiAccountId) {
-        if (!cleanPassword) {
+      if (cleanPassword) {
+        // Hubungkan akun baru / hubungkan ulang dengan password trading.
+        // TickerAll menyimpan password hanya di memori selama terhubung.
+        sendStage('registering');
+        let sessionRes: TickerAllFetchResult | null = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          sessionRes = await tickerAllFetchJson(
+            '/v1/sessions',
+            tickerAllKey,
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                broker: 'mt5',
+                server: cleanServer,
+                account: Number(cleanAccountId),
+                password: cleanPassword,
+              }),
+            },
+            60000
+          );
+          const details = ((sessionRes.data || {}) as Record<string, unknown>).details as
+            | Record<string, unknown>
+            | undefined;
+          if (
+            sessionRes.code === 'BROKER_AUTH_FAILED' &&
+            String(details?.reason || '') === 'ACCOUNT_NOT_READY' &&
+            attempt < 2
+          ) {
+            sendStage('retrying');
+            const waitSec = Math.min(15, Math.max(3, Number(details?.retryAfterSeconds ?? 5)));
+            await new Promise((r) => setTimeout(r, waitSec * 1000));
+            continue;
+          }
+          break;
+        }
+        if (!sessionRes || !sessionRes.ok || !sessionRes.data || Array.isArray(sessionRes.data)) {
+          return respond(
+            sessionRes && (sessionRes.status === 401 || sessionRes.status === 403) && sessionRes.code !== 'BROKER_AUTH_FAILED'
+              ? 503
+              : sessionRes && sessionRes.status >= 400
+                ? sessionRes.status
+                : 502,
+            {
+              connected: false,
+              error: sessionRes
+                ? describeTickerAllError(sessionRes, 'Gagal menghubungkan akun MT5 ke TickerAll', cleanServer)
+                : 'Gagal menghubungkan akun MT5 ke TickerAll.',
+            }
+          );
+        }
+        const sd = sessionRes.data as Record<string, unknown>;
+        tickerAllAccountId = String(sd.accountId || sd.id || '');
+        isDemo = typeof sd.isDemo === 'boolean' ? sd.isDemo : null;
+      } else {
+        // Reconnect Broker satu klik untuk akun yang sudah terdaftar:
+        // tanpa password hanya bisa bila koneksi TickerAll masih panas
+        // (password tidak disimpan TickerAll pada paket ini).
+        const roster = await listTickerAllAccounts(tickerAllKey);
+        const existing = roster
+          ? findTickerAllRosterAccount(roster, cleanAccountId, cleanServer, knownTickerAllId)
+          : undefined;
+        if (!existing) {
           return respond(400, {
             connected: false,
-            error: 'Masukkan Password Trading MT5 Exness Anda untuk menghubungkan akun pertama kali.',
+            error:
+              'Masukkan Password Trading MT5 Exness Anda untuk menghubungkan akun ini pertama kali lewat TickerAll.',
           });
         }
-
-        // First attempt: automatic broker-settings detection (no
-        // provisioningProfileId, per MetaApi docs), with the exact broker
-        // company name as search keyword so newer Exness servers resolve.
-        // If MetaApi has no server file for this server yet, retry ONCE
-        // with a provisioning profile (existing profile, env profile id, or
-        // a profile the server builds from METAAPI_SERVERS_DAT_BASE64).
-        // Credentials errors (E_AUTH) are never retried.
-        const attemptCreate = async (provisioningProfileId: string) => {
-          const txId = randomUUID().replace(/-/g, '');
-          const createBody = JSON.stringify({
-            login: cleanAccountId,
-            password: cleanPassword,
-            server: cleanServer,
-            platform: 'mt5',
-            name: `MiraTrade-Exness-${cleanAccountId}`,
-            type: 'cloud-g2',
-            magic: 882026,
-            keywords: ['Exness Technologies Ltd', 'Exness'],
-            ...(provisioningProfileId ? { provisioningProfileId } : {}),
-          });
-          let res: Awaited<ReturnType<typeof metaApiFetchJson>> | null = null;
-          try {
-            res = await metaApiFetchJson(
-              `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-              masterToken,
-              {
-                method: 'POST',
-                headers: { 'transaction-id': txId },
-                body: createBody,
-              },
-              90000
-            );
-          } catch (createErr) {
-            // A slow create may still have registered the account before our
-            // timeout. Re-list and adopt that account instead of failing or
-            // creating a duplicate on the next attempt.
-            if (createErr instanceof MetaApiNetworkError && createErr.code === 'TIMEOUT') {
-              const relist = await metaApiReadJson(
-                `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-                masterToken,
-                { timeoutMs: 45000, attempts: 2, onRetry: () => sendStage('retrying') }
-              ).catch(() => null);
-              const adopted =
-                relist && relist.ok && Array.isArray(relist.data)
-                  ? (relist.data as MetaApiAcc[]).find(
-                      (a) =>
-                        String(a.login || '').trim() === cleanAccountId &&
-                        String(a.server || '').trim().toLowerCase() === cleanServer.toLowerCase()
-                    )
-                  : undefined;
-              if (adopted) {
-                metaApiAccountId = String(adopted._id || adopted.id || '');
-                region = adopted.region || region;
-                accState = adopted.state || 'DEPLOYING';
-                return null;
-              }
-            }
-            throw createErr;
-          }
-          // MetaApi may answer 202 while provisioning; poll with the SAME
-          // transaction-id until the create settles (per MetaApi docs).
-          for (let poll = 0; res && res.status === 202 && poll < 40; poll++) {
-            await new Promise((r) => setTimeout(r, 3000));
-            // Same transaction-id makes this poll idempotent, so a network
-            // hiccup mid-poll just retries instead of failing the connect.
-            res = await metaApiFetchJson(
-              `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-              masterToken,
-              {
-                method: 'POST',
-                headers: { 'transaction-id': txId },
-                body: createBody,
-              },
-              45000
-            ).catch(() => {
-              sendStage('retrying');
-              return res;
+        tickerAllAccountId = existing.id;
+        isDemo = existing.isDemo;
+        if (!existing.hot) {
+          sendStage('waiting');
+          const reconnectRes = await tickerAllFetchJson(
+            `/v1/accounts/${encodeURIComponent(tickerAllAccountId)}/reconnect`,
+            tickerAllKey,
+            { method: 'POST', body: JSON.stringify({}) },
+            45000
+          ).catch(() => null);
+          if (!reconnectRes || !reconnectRes.ok) {
+            return respond(409, {
+              connected: false,
+              error:
+                'Koneksi akun MT5 di TickerAll sudah dingin dan password tidak disimpan di sana. Masukkan Password Trading sekali lagi untuk menghubungkan ulang; setelah itu Reconnect Broker satu klik selama koneksi masih aktif.',
             });
           }
-          return res;
-        };
-
-        sendStage('registering');
-        let createRes = await attemptCreate('');
-        if (
-          !metaApiAccountId &&
-          createRes &&
-          !createRes.ok &&
-          isMetaApiServerProfileError(createRes.status, createRes.data)
-        ) {
-          const profileId = await ensureExnessProvisioningProfile(masterToken, () =>
-            sendStage('retrying')
-          );
-          if (profileId) {
-            sendStage('registering');
-            createRes = await attemptCreate(profileId);
-          }
-        }
-
-        if (!metaApiAccountId && createRes && !createRes.ok && !accountListChecked) {
-          // We registered blind because the account list never answered; if
-          // this login+server was already provisioned, adopt it now instead
-          // of reporting the create error.
-          const relist = await metaApiReadJson(
-            `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-            masterToken,
-            { timeoutMs: 45000, attempts: 2, onRetry: () => sendStage('retrying') }
-          ).catch(() => null);
-          const adopted =
-            relist && relist.ok && Array.isArray(relist.data)
-              ? (relist.data as MetaApiAcc[]).find(
-                  (a) =>
-                    String(a.login || '').trim() === cleanAccountId &&
-                    String(a.server || '').trim().toLowerCase() === cleanServer.toLowerCase()
-                )
-              : undefined;
-          if (adopted) {
-            metaApiAccountId = String(adopted._id || adopted.id || '');
-            region = adopted.region || region;
-            accState = adopted.state || 'DEPLOYING';
-          }
-        }
-
-        if (!metaApiAccountId && createRes && !createRes.ok) {
-          return respond(createRes.status >= 400 ? createRes.status : 502, {
-            connected: false,
-            error: describeMetaApiHttpError(
-              createRes.status,
-              createRes.data,
-              'Gagal mendaftarkan akun MT5 ke cloud',
-              cleanServer
-            ),
-          });
-        }
-
-        if (!metaApiAccountId && createRes) {
-          const created = (createRes.data || {}) as { id?: string; _id?: string; state?: string };
-          metaApiAccountId = String(created.id || created._id || '');
-          accState = String(created.state || 'DEPLOYING');
         }
       }
 
-      if (!metaApiAccountId) {
+      if (!tickerAllAccountId) {
         return respond(502, {
           connected: false,
-          error: 'Cloud tidak mengembalikan ID akun untuk akun MT5 Exness tersebut.',
+          error: 'TickerAll tidak mengembalikan ID akun untuk akun MT5 Exness tersebut.',
         });
-      }
-
-      if (accState !== 'DEPLOYED') {
-        sendStage('deploying');
-        const deployRes = await metaApiFetchJson(
-          `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/deploy`,
-          masterToken,
-          { method: 'POST' },
-          60000
-        ).catch(() => null);
-        // A network failure here does not prove deploy failed; the waiting
-        // loop below reads the real state and decides.
-        if (!deployRes) sendStage('retrying');
-        if (deployRes && !deployRes.ok && deployRes.status !== 409) {
-          return respond(502, {
-            connected: false,
-            error: describeMetaApiHttpError(
-              deployRes.status,
-              deployRes.data,
-              'Gagal mengaktifkan terminal cloud akun MT5'
-            ),
-          });
-        }
-      }
-
-      // New cloud terminals can take tens of seconds to connect to the
-      // broker. Wait with a clear deadline instead of failing after ~7s.
-      // Detail akun selalu disegarkan minimal sekali, termasuk bila akun
-      // sudah CONNECTED sejak awal: region/state bisa berubah setelah
-      // redeploy/full redundancy di MetaApi.
-      let connectionStatus = existing?.connectionStatus || 'DISCONNECTED';
-      sendStage('waiting');
-      const connectDeadline = Date.now() + 120000;
-      let detailChecked = false;
-      while (!detailChecked || (connectionStatus !== 'CONNECTED' && Date.now() < connectDeadline)) {
-        detailChecked = true;
-        const detailRes = await metaApiFetchJson(
-          `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}`,
-          masterToken,
-          {},
-          15000
-        ).catch(() => null);
-        if (!detailRes) {
-          sendStage('retrying');
-          if (connectionStatus === 'CONNECTED') break;
-          await new Promise((r) => setTimeout(r, 2000));
-          continue;
-        }
-        sendStage('waiting');
-        if (detailRes.ok && detailRes.data && !Array.isArray(detailRes.data)) {
-          const d = detailRes.data as MetaApiAcc;
-          if (d.region) region = d.region;
-          if (d.state) accState = d.state;
-          if (d.connectionStatus) connectionStatus = d.connectionStatus;
-          if (connectionStatus === 'CONNECTED') break;
-        }
-        if (Date.now() >= connectDeadline) break;
-        await new Promise((r) => setTimeout(r, 2000));
       }
 
       sendStage('balance');
-      // Baca saldo lintas region: terminal bisa pindah region, satu
-      // region yang gagal bukan bukti akun belum sinkron.
-      const infoAttempt = await fetchMetaApiAccountInfoCrossRegion(
-        metaApiAccountId,
-        masterToken,
-        region,
-        { rounds: 3, timeoutMs: 10000, onRetry: () => sendStage('retrying') }
+      const detail = await fetchTickerAllAccountDetail(tickerAllAccountId, tickerAllKey, 20000).catch(
+        () => null
       );
-      region = infoAttempt.region;
-      const clientBase = infoAttempt.clientBase;
-      const info = infoAttempt.info;
-      const balanceSyncPending = !info;
-      if (!info && (infoAttempt.status === 401 || infoAttempt.status === 403)) {
+      if (detail && (detail.status === 401 || detail.status === 403)) {
         return respond(503, {
           connected: false,
-          error: describeMetaApiHttpError(infoAttempt.status, infoAttempt.data, 'Gagal membaca akun'),
+          error: describeTickerAllError(detail, 'Gagal membaca akun TickerAll'),
         });
       }
-      if (!info && !(accState === 'DEPLOYED' && connectionStatus === 'CONNECTED')) {
-        return respond(502, {
-          connected: false,
-          error: `Akun MT5 #${cleanAccountId} terdaftar di cloud tetapi belum selesai sinkronisasi ke broker Exness (status ${connectionStatus}). Tunggu sekitar 1 menit lalu klik Reconnect Broker — password tidak perlu diganti.`,
-        });
-      }
-      // DEPLOYED + CONNECTED tetapi saldo belum terbaca dari region mana
-      // pun: sesi tetap didaftarkan dengan saldo terakhir yang diketahui
-      // dan penanda sinkronisasi tertunda, bukan ditolak sebagai offline.
+      const info = detail?.info?.online ? detail.info : null;
+      if (detail?.isDemo !== null && detail?.isDemo !== undefined) isDemo = detail.isDemo;
+      const balanceSyncPending = !info;
       const knownBalance = Number(lastKnownBalance);
       const knownEquity = Number(lastKnownEquity);
       const fallbackBalance = Number.isFinite(knownBalance) && knownBalance > 0 ? knownBalance : 0;
       const fallbackEquity =
         Number.isFinite(knownEquity) && knownEquity > 0 ? knownEquity : fallbackBalance;
 
+      // Label Trial dari isDemo broker; server Trial tetap bukti cadangan.
       const resolvedAccType: 'REAL' | 'TRIAL' =
-        accountType === 'TRIAL' || cleanServer.toLowerCase().includes('trial') ? 'TRIAL' : 'REAL';
+        isDemo === true || accountType === 'TRIAL' || cleanServer.toLowerCase().includes('trial')
+          ? 'TRIAL'
+          : 'REAL';
 
       const balance = Number(info?.balance ?? fallbackBalance);
       const equity = Number(info?.equity ?? (info ? balance : fallbackEquity));
@@ -4148,23 +3678,29 @@ app.post('/api/exness/connect', async (req, res) => {
       registerExnessSession(
         accountSessionKey,
         {
-          method: 'metaapi',
+          method: 'tickerall',
           uid: caller?.uid,
           isAdmin: Boolean(caller?.isAdmin),
           exnessEmail: cleanExnessEmail,
-          bridgeEndpoint: clientBase,
-          metaApiAccountId,
-          region,
+          bridgeEndpoint: TICKERALL_BASE,
+          tickerAllAccountId,
           accountLogin: cleanAccountId,
           serverName: cleanServer,
           accountType: resolvedAccType,
-          apiToken: masterToken,
+          apiToken: tickerAllKey,
           connectedAt: Date.now(),
           lastBalance: balance,
           lastEquity: equity,
         },
         caller?.uid
       );
+      if (detail && detail.info?.online) {
+        setBrokerOpenCache(
+          { tickerAllAccountId } as object,
+          detail.positions,
+          detail.orders
+        );
+      }
 
       let partnerVerification: PartnerVerificationResult | null = null;
       if (resolvedAccType === 'REAL' && caller?.isAdmin) {
@@ -4256,11 +3792,10 @@ app.post('/api/exness/connect', async (req, res) => {
       return respond(200, {
         connected: true,
         sessionKey: accountSessionKey,
-        connectionMethod: 'metaapi',
+        connectionMethod: 'tickerall',
         accountLogin: cleanAccountId,
-        metaApiAccountId,
-        region,
-        bridgeEndpoint: clientBase,
+        tickerAllAccountId,
+        bridgeEndpoint: TICKERALL_BASE,
         serverName: cleanServer,
         accountType: resolvedAccType,
         balance,
@@ -4275,11 +3810,11 @@ app.post('/api/exness/connect', async (req, res) => {
       });
     } catch (err) {
       const message =
-        err instanceof MetaApiNetworkError
+        err instanceof TickerAllNetworkError
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Gagal menghubungi server MT5 Cloud.';
+            : 'Gagal menghubungi server TickerAll.';
       return respond(502, {
         connected: false,
         error: message,
@@ -4565,28 +4100,14 @@ app.post('/api/exness/connect', async (req, res) => {
   }
 });
 
-// Endpoint: Auto-Deploy / Undeploy lifecycle for MetaApi MT5 containers (skipped for direct Exness API)
+// Endpoint: lifecycle lama (deploy/undeploy container) — TickerAll
+// tidak punya konsep itu; koneksi hidup selama sesi panas. No-op jujur
+// supaya klien lama tidak error.
 app.post('/api/exness/lifecycle', async (req, res) => {
-  const { sessionKey, action } = req.body || {};
-  const session = sessionKey ? exnessSessions.get(sessionKey) : undefined;
-  if (!session || !['deploy', 'undeploy'].includes(action)) {
-    return res.json({ ok: false });
-  }
-  if (session.method !== 'metaapi') {
-    return res.json({ ok: true, skipped: true });
-  }
-
-  const lifecycleRes = await metaApiFetchJson(
-    `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/${action}`,
-    session.apiToken,
-    { method: 'POST' },
-    6000
-  ).catch(() => null);
-
-  return res.json({ ok: Boolean(lifecycleRes?.ok), action });
+  return res.json({ ok: true, skipped: true });
 });
 
-// Endpoint: Refresh live Exness account snapshot & open positions (works for BOTH Official Exness API & MetaApi MT5)
+// Endpoint: Refresh live Exness account snapshot & open positions (Official Exness API & TickerAll MT5)
 app.get('/api/exness/snapshot', async (req, res) => {
   const sessionKey = String(req.query.sessionKey || '');
   const session = sessionKey ? exnessSessions.get(sessionKey) : undefined;
@@ -4595,28 +4116,32 @@ app.get('/api/exness/snapshot', async (req, res) => {
   }
 
   try {
-    if (session.method === 'metaapi') {
-      const [infoRes, posRes, ordRes] = await Promise.all([
-        metaApiFetchJson(
-          `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/account-information`,
-          session.apiToken,
-          { method: 'GET' },
-          7000
-        ),
-        metaApiFetchJson(
-          `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/positions`,
-          session.apiToken,
-          { method: 'GET' },
-          7000
-        ).catch(() => ({ ok: false, status: 500, data: null })),
-        metaApiFetchJson(
-          `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/orders`,
-          session.apiToken,
-          { method: 'GET' },
-          7000
-        ).catch(() => ({ ok: false, status: 500, data: null })),
-      ]);
-      // Jurnal hasil real dari history deals broker (riwayat MT5), cache 30 dtk.
+    if (session.method === 'tickerall') {
+      const detail = await fetchTickerAllAccountDetail(
+        session.tickerAllAccountId,
+        session.apiToken,
+        12000
+      ).catch(() => null);
+      if (!detail || !detail.info?.online) {
+        return res.status(502).json({
+          connected: true,
+          error:
+            detail && (detail.status === 401 || detail.status === 403)
+              ? describeTickerAllError(detail, 'Gagal membaca snapshot TickerAll')
+              : 'Koneksi akun MT5 di TickerAll sedang dingin/terputus. Klik Reconnect Broker; bila diminta, masukkan password trading sekali lagi.',
+        });
+      }
+      const info = detail.info;
+      const balance = info.balance;
+      const equity = info.equity;
+      const margin = info.margin;
+      const freeMargin = info.freeMargin;
+      const marginLevel = info.marginLevel;
+      session.lastBalance = balance;
+      session.lastEquity = equity;
+      setBrokerOpenCache(session, detail.positions, detail.orders);
+
+      // Jurnal hasil real dari deals-history broker, cache 30 dtk.
       const journalCache = (session as { journalCache?: { at: number; trades: unknown[] } })
         .journalCache;
       let journalTrades: unknown[] | null =
@@ -4624,27 +4149,23 @@ app.get('/api/exness/snapshot', async (req, res) => {
       let journalError: string | null = null;
       if (!journalTrades) {
         try {
-          const end = new Date(Date.now() + 24 * 3600_000).toISOString();
-          const start = new Date(Date.now() - 180 * 24 * 3600_000).toISOString();
-          const deals: BrokerDeal[] = [];
-          for (let page = 0; page < 5; page++) {
-            const dealsRes = await metaApiFetchJson(
-              `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/history-deals/time/${start}/${end}?offset=${page * 1000}&limit=1000`,
-              session.apiToken,
-              { method: 'GET' },
-              15000
-            );
-            if (!dealsRes.ok || !Array.isArray(dealsRes.data)) {
-              throw new Error(`history-deals HTTP ${dealsRes.status}`);
-            }
-            deals.push(...(dealsRes.data as BrokerDeal[]));
-            if (dealsRes.data.length < 1000) break;
-          }
-          const openIds = new Set(
-            (Array.isArray(posRes.data) ? posRes.data : []).map((p: Record<string, unknown>) =>
-              String(p.id || p.positionId || '')
-            )
+          const dealsRes = await tickerAllFetchJson(
+            `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/deals-history?limit=1000`,
+            session.apiToken,
+            { method: 'GET' },
+            20000
           );
+          const rows =
+            dealsRes.ok && dealsRes.data && !Array.isArray(dealsRes.data)
+              ? ((dealsRes.data as Record<string, unknown>).deals as unknown[])
+              : Array.isArray(dealsRes.data)
+                ? dealsRes.data
+                : null;
+          if (!Array.isArray(rows)) {
+            throw new Error(`deals-history HTTP ${dealsRes.status}`);
+          }
+          const deals = normalizeTickerAllDeals(rows) as BrokerDeal[];
+          const openIds = new Set(detail.positions.map((pos) => pos.id));
           journalTrades = buildBrokerJournal(deals, openIds, canonicalizeBrokerSymbol);
           (session as { journalCache?: { at: number; trades: unknown[] } }).journalCache = {
             at: Date.now(),
@@ -4652,67 +4173,38 @@ app.get('/api/exness/snapshot', async (req, res) => {
           };
         } catch {
           journalError =
-            'Riwayat broker (history deals MT5) gagal diambil; jurnal real tidak ditampilkan dari tebakan client.';
+            'Riwayat broker (deals MT5) gagal diambil; jurnal real tidak ditampilkan dari tebakan client.';
           journalTrades = journalCache?.trades ?? null;
         }
       }
-      if (!infoRes.ok || !infoRes.data || Array.isArray(infoRes.data)) {
-        return res.status(502).json({ connected: true, error: 'Gagal membaca snapshot MT5 Cloud.' });
-      }
-      const info = infoRes.data as {
-        balance?: number;
-        equity?: number;
-        margin?: number;
-        freeMargin?: number;
-        marginLevel?: number;
-      };
-      const balance = Number(info.balance ?? session.lastBalance);
-      const equity = Number(info.equity ?? balance);
-      const margin = Number(info.margin ?? 0);
-      const freeMargin = Number(info.freeMargin ?? Math.max(0, equity - margin));
-      const marginLevel = Number(info.marginLevel ?? 1000);
-      session.lastBalance = balance;
-      session.lastEquity = equity;
 
-      setBrokerOpenCache(session, posRes.ok ? posRes.data : undefined, ordRes.ok ? ordRes.data : undefined);
-      const rawPositions = Array.isArray(posRes.data) ? posRes.data : [];
-      const positions = rawPositions.map((p: Record<string, unknown>) => {
-        const rawSym = String(p.symbol || 'XAUUSD');
-        const sideRaw = String(p.type || '').toUpperCase();
-        return {
-          positionId: String(p.id || p.positionId || ''),
-          symbol: canonicalizeBrokerSymbol(rawSym) || rawSym,
-          rawSymbol: rawSym,
-          side: sideRaw.includes('SELL') ? 'SELL' : 'BUY',
-          lot: Number(p.volume ?? 0.01),
-          entryPrice: Number(p.openPrice ?? 0),
-          currentPrice: Number(p.currentPrice ?? p.openPrice ?? 0),
-          takeProfit: Number(p.takeProfit ?? 0),
-          stopLoss: Number(p.stopLoss ?? 0),
-          unrealizedPnl: Number(p.unrealizedProfit ?? p.profit ?? 0),
-          openedAt: p.time ? Date.parse(String(p.time)) || Date.now() : Date.now(),
-          comment: typeof p.comment === 'string' ? p.comment : '',
-        };
-      });
-
-      const rawOrders = Array.isArray(ordRes.data) ? ordRes.data : [];
-      const pendingOrders = rawOrders.map((o: Record<string, unknown>) => {
-        const rawSym = String(o.symbol || 'XAUUSD');
-        const typeRaw = String(o.type || '').toUpperCase();
-        return {
-          orderId: String(o.id || o.orderId || ''),
-          symbol: canonicalizeBrokerSymbol(rawSym) || rawSym,
-          rawSymbol: rawSym,
-          side: typeRaw.includes('SELL') ? 'SELL' : 'BUY',
-          type: typeRaw,
-          lot: Number(o.volume ?? 0.01),
-          openPrice: Number(o.openPrice ?? o.price ?? 0),
-          takeProfit: Number(o.takeProfit ?? 0),
-          stopLoss: Number(o.stopLoss ?? 0),
-          openedAt: o.time ? Date.parse(String(o.time)) || Date.now() : Date.now(),
-          comment: typeof o.comment === 'string' ? o.comment : '',
-        };
-      });
+      const positions = detail.positions.map((pos) => ({
+        positionId: pos.id,
+        symbol: canonicalizeBrokerSymbol(pos.symbol) || pos.symbol,
+        rawSymbol: pos.symbol,
+        side: pos.type.includes('SELL') ? 'SELL' : 'BUY',
+        lot: pos.volume,
+        entryPrice: pos.openPrice,
+        currentPrice: pos.currentPrice,
+        takeProfit: pos.takeProfit,
+        stopLoss: pos.stopLoss,
+        unrealizedPnl: pos.unrealizedProfit,
+        openedAt: pos.time ? Date.parse(pos.time) || Date.now() : Date.now(),
+        comment: pos.comment,
+      }));
+      const pendingOrders = detail.orders.map((o) => ({
+        orderId: o.id,
+        symbol: canonicalizeBrokerSymbol(o.symbol) || o.symbol,
+        rawSymbol: o.symbol,
+        side: o.type.includes('SELL') ? 'SELL' : 'BUY',
+        type: o.type,
+        lot: o.volume,
+        openPrice: o.openPrice,
+        takeProfit: o.takeProfit,
+        stopLoss: o.stopLoss,
+        openedAt: o.time ? Date.parse(o.time) || Date.now() : Date.now(),
+        comment: o.comment,
+      }));
 
       return res.json({
         connected: true,
@@ -4815,19 +4307,19 @@ app.get('/api/exness/broker-market', async (req, res) => {
       .replace(/[^A-Z0-9]/g, '') || 'XAUUSD';
   const timeframe = String(req.query.timeframe || 'M15').toUpperCase();
   const limit = Math.min(Math.max(Number(req.query.limit || 200), 50), 500);
-  if (session.method !== 'metaapi') {
+  if (session.method !== 'tickerall') {
     return res.status(501).json({
       connected: true,
       symbol,
-      error: 'Harga broker langsung hanya tersedia untuk koneksi MT5 Cloud (MetaApi).',
+      error: 'Harga broker langsung hanya tersedia untuk koneksi MT5 Cloud (TickerAll).',
     });
   }
   try {
-    const brokerSymbol = await resolveMetaApiBrokerSymbol(session, symbol);
-    const spec = await fetchMetaApiBrokerSpec(session, brokerSymbol);
+    const brokerSymbol = await resolveTickerAllBrokerSymbol(session, symbol);
+    const spec = await fetchTickerAllBrokerSpec(session, brokerSymbol);
     const [quote, candles] = await Promise.all([
-      fetchMetaApiBrokerQuote(session, symbol, brokerSymbol, spec),
-      fetchMetaApiBrokerCandles(session, brokerSymbol, timeframe, limit),
+      fetchTickerAllBrokerQuote(session, symbol, brokerSymbol, spec),
+      fetchTickerAllBrokerCandles(session, brokerSymbol, timeframe, limit),
     ]);
     const now = Date.now();
     return res.json({
@@ -4838,12 +4330,12 @@ app.get('/api/exness/broker-market', async (req, res) => {
       quote,
       specification: spec,
       candles,
-      candleSource: candles.length > 0 ? 'broker_metaapi' : 'unavailable',
+      candleSource: candles.length > 0 ? 'broker_tickerall' : 'unavailable',
       fetchedAt: now,
       fresh: Boolean(quote && now - quote.timestamp <= BROKER_PRICE_FRESH_MS),
       error: quote
         ? undefined
-        : 'Harga broker tidak terbaca dari MetaApi. Bot Real menahan order baru sampai harga broker segar.',
+        : 'Harga broker tidak terbaca dari TickerAll. Bot Real menahan order baru sampai harga broker segar.',
     });
   } catch (err) {
     return res.status(502).json({
@@ -4854,46 +4346,36 @@ app.get('/api/exness/broker-market', async (req, res) => {
   }
 });
 
-// MetaApi trade: HTTP 200 BUKAN berarti order diterima broker. Respons
-// membawa numericCode/stringCode retcode MT5; hanya kode sukses yang
-// berarti order/posisi benar-benar dibuat. Kode lain = penolakan broker
-// (simbol, harga, volume, margin, dll) dan harus diteruskan apa adanya.
-const METAAPI_TRADE_SUCCESS_CODES = new Set([
-  'ERR_NO_ERROR',
-  'TRADE_RETCODE_PLACED',
-  'TRADE_RETCODE_DONE',
-  'TRADE_RETCODE_DONE_PARTIAL',
-  'TRADE_RETCODE_NO_CHANGES',
-]);
-function parseMetaApiTradeResult(data: unknown): {
+// TickerAll trade: sukses = HTTP 201 + ticket + status open/pending.
+// Penolakan broker = HTTP 422 dengan code/message spesifik.
+// 409 TRADE_UNCONFIRMED berarti order mungkin tereksekusi: buktikan
+// dari posisi/pending sebelum memutuskan, jangan kirim ulang membabi buta.
+function parseTickerAllTradeResult(res: TickerAllFetchResult): {
   success: boolean;
-  numericCode?: number;
+  unconfirmed: boolean;
   stringCode?: string;
   message?: string;
   orderId?: string;
   positionId?: string;
 } {
-  const obj = (data || {}) as Record<string, unknown>;
-  const numericCode = typeof obj.numericCode === 'number' ? obj.numericCode : undefined;
-  const stringCode = typeof obj.stringCode === 'string' ? obj.stringCode : undefined;
-  const success =
-    (stringCode ? METAAPI_TRADE_SUCCESS_CODES.has(stringCode) : false) ||
-    (numericCode !== undefined && [0, 10008, 10009, 10010, 10025].includes(numericCode));
+  const obj = (res.data && !Array.isArray(res.data) ? res.data : {}) as Record<string, unknown>;
+  const ticket = obj.ticket != null ? String(obj.ticket) : undefined;
+  const status = String(obj.status || '').toLowerCase();
   return {
-    success,
-    numericCode,
-    stringCode,
-    message: typeof obj.message === 'string' ? obj.message : undefined,
-    orderId: obj.orderId != null ? String(obj.orderId) : undefined,
-    positionId: obj.positionId != null ? String(obj.positionId) : undefined,
+    success: Boolean(res.ok && ticket && (status === 'open' || status === 'pending' || status === '')),
+    unconfirmed: res.code === 'TRADE_UNCONFIRMED',
+    stringCode: res.code || undefined,
+    message: res.message || undefined,
+    orderId: ticket,
+    positionId: ticket,
   };
 }
 
 // Setelah broker menyatakan sukses, buktikan order/posisi itu ada di
 // terminal (posisi terbuka atau order pending). Tanpa bukti ini UI tidak
 // boleh menampilkan toast sukses.
-async function verifyMetaApiOrderExists(
-  session: { bridgeEndpoint: string; metaApiAccountId?: string; apiToken: string },
+async function verifyTickerAllOrderExists(
+  session: { tickerAllAccountId: string; apiToken: string },
   ids: Array<string | undefined>
 ): Promise<{
   kind: 'position' | 'pending';
@@ -4903,34 +4385,26 @@ async function verifyMetaApiOrderExists(
   if (wanted.size === 0) return null;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, 1200));
-    const base = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId || '')}`;
-    const [posRes, ordRes] = await Promise.all([
-      metaApiFetchJson(`${base}/positions`, session.apiToken, { method: 'GET' }, 7000).catch(
-        () => ({ ok: false, status: 500, data: null })
-      ),
-      metaApiFetchJson(`${base}/orders`, session.apiToken, { method: 'GET' }, 7000).catch(
-        () => ({ ok: false, status: 500, data: null })
-      ),
-    ]);
-    const positions = Array.isArray(posRes.data) ? posRes.data : [];
-    const found = positions.find((x: Record<string, unknown>) =>
-      wanted.has(String(x.id ?? x.positionId ?? ''))
-    ) as Record<string, unknown> | undefined;
+    const detail = await fetchTickerAllAccountDetail(
+      session.tickerAllAccountId,
+      session.apiToken,
+      8000
+    ).catch(() => null);
+    if (!detail || !detail.info?.online) continue;
+    setBrokerOpenCache(session as object, detail.positions, detail.orders);
+    const found = detail.positions.find((pos) => wanted.has(pos.id));
     if (found) {
       return {
         kind: 'position',
         position: {
-          id: String(found.id ?? found.positionId ?? ''),
-          openPrice: Number(found.openPrice ?? 0),
-          takeProfit: Number(found.takeProfit ?? 0),
-          stopLoss: Number(found.stopLoss ?? 0),
+          id: found.id,
+          openPrice: found.openPrice,
+          takeProfit: found.takeProfit,
+          stopLoss: found.stopLoss,
         },
       };
     }
-    const orders = Array.isArray(ordRes.data) ? ordRes.data : [];
-    if (
-      orders.some((x: Record<string, unknown>) => wanted.has(String(x.id ?? x.orderId ?? '')))
-    ) {
+    if (detail.orders.some((o) => wanted.has(o.id))) {
       return { kind: 'pending' };
     }
   }
@@ -5240,7 +4714,7 @@ app.post('/api/exness/order', async (req, res) => {
     const caller = await verifyFirebaseCaller(req);
     const uid = caller?.uid || session.uid || '';
     const sessionAccountLogin =
-      session.method === 'metaapi' ? session.accountLogin : session.accountId;
+      session.method === 'tickerall' ? session.accountLogin : session.accountId;
     const cacheKey = uid ? getReferralCacheKey(uid, sessionAccountLogin) : '';
     const liveBalance = Math.max(session.lastBalance, session.lastEquity);
     let realAuthorized = Boolean(caller?.isAdmin || session.isAdmin);
@@ -5357,15 +4831,15 @@ app.post('/api/exness/order', async (req, res) => {
   }
 
   try {
-    if (session.method === 'metaapi') {
-      const resolvedSymbol = await resolveMetaApiBrokerSymbol(session, cleanInstrument);
+    if (session.method === 'tickerall') {
+      const resolvedSymbol = await resolveTickerAllBrokerSymbol(session, cleanInstrument);
       // Order Real hanya dari harga broker segar: harga aplikasi (feed
       // umum) bisa selisih belasan dolar dari MT5 dan membuat TP/SL
       // ditolak INVALID_STOPS. Bila harga broker basi/tidak terbaca,
       // tahan order; bila harga klien jauh dari broker, tolak dan minta
       // segarkan. TP/SL terlalu dekat dilebarkan ke stopsLevel broker.
-      const brokerSpec = await fetchMetaApiBrokerSpec(session, resolvedSymbol);
-      const brokerQuote = await fetchMetaApiBrokerQuote(
+      const brokerSpec = await fetchTickerAllBrokerSpec(session, resolvedSymbol);
+      const brokerQuote = await fetchTickerAllBrokerQuote(
         session,
         cleanInstrument,
         resolvedSymbol,
@@ -5508,49 +4982,77 @@ app.post('/api/exness/order', async (req, res) => {
           });
         }
       }
-      const targetUrl = `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/trade`;
-      const tradeRes = await metaApiFetchJson(
-        targetUrl,
+      const tradeRes = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders`,
         session.apiToken,
         {
           method: 'POST',
-          body: JSON.stringify({
-            actionType:
-              cleanOrderKind === 'limit'
-                ? side === 'SELL'
-                  ? 'ORDER_TYPE_SELL_LIMIT'
-                  : 'ORDER_TYPE_BUY_LIMIT'
-                : cleanOrderKind === 'stop'
-                  ? side === 'SELL'
-                    ? 'ORDER_TYPE_SELL_STOP'
-                    : 'ORDER_TYPE_BUY_STOP'
-                  : side === 'SELL'
-                    ? 'ORDER_TYPE_SELL'
-                    : 'ORDER_TYPE_BUY',
-            symbol: resolvedSymbol,
-            volume: volumeLot,
-            ...(cleanOrderKind !== 'market' && cleanLimitPrice > 0
-              ? { openPrice: cleanLimitPrice }
-              : {}),
-            takeProfit: adjustedStops.takeProfit,
-            stopLoss: adjustedStops.stopLoss,
-            comment: cleanBotSerial ? `MiraTrade-${cleanBotSerial}` : 'MiraTrade-AI',
-          }),
+          body: JSON.stringify(
+            buildTickerAllOrderBody({
+              kind: cleanOrderKind,
+              side: side === 'SELL' ? 'SELL' : 'BUY',
+              symbol: resolvedSymbol,
+              volume: volumeLot,
+              price: cleanOrderKind !== 'market' ? cleanLimitPrice : undefined,
+              takeProfit: adjustedStops.takeProfit,
+              stopLoss: adjustedStops.stopLoss,
+              comment: cleanBotSerial ? `MiraTrade-${cleanBotSerial}` : 'MiraTrade-AI',
+            })
+          ),
         },
-        7000
+        15000
       );
 
-      const tradeResult = parseMetaApiTradeResult(tradeRes.data);
-      if (!tradeRes.ok || !tradeResult.success) {
-        const rawMsg =
-          tradeResult.message ||
-          tradeResult.stringCode ||
-          'Order MT5 Exness ditolak';
-        return res.status(tradeRes.ok ? 422 : tradeRes.status >= 400 ? tradeRes.status : 502).json({
+      const tradeResult = parseTickerAllTradeResult(tradeRes);
+      if (!tradeResult.success) {
+        if (tradeResult.unconfirmed) {
+          // Mungkin tereksekusi: cari posisi/pending berkomentar seri
+          // bot ini pada simbol sama sebelum menyatakan gagal.
+          const detail = await fetchTickerAllAccountDetail(
+            session.tickerAllAccountId,
+            session.apiToken,
+            8000
+          ).catch(() => null);
+          const wantedComment = cleanBotSerial ? `MiraTrade-${cleanBotSerial}` : 'MiraTrade-AI';
+          const foundPos = detail?.positions.find(
+            (pos) => pos.symbol.toUpperCase() === resolvedSymbol.toUpperCase() && pos.comment === wantedComment
+          );
+          const foundOrd = detail?.orders.find(
+            (o) => o.symbol.toUpperCase() === resolvedSymbol.toUpperCase() && o.comment === wantedComment
+          );
+          if (foundPos || foundOrd) {
+            return res.json({
+              executed: true,
+              confirmed: true,
+              confirmedAs: foundPos ? 'position' : 'pending',
+              stopsAligned: false,
+              fillPrice: foundPos?.openPrice,
+              orderId: foundPos?.id || foundOrd?.id || '',
+              positionId: foundPos?.id || foundOrd?.id || '',
+              resolvedSymbol,
+              brokerCode: tradeResult.stringCode,
+              brokerPrice: brokerQuote.mid,
+              stopsAdjusted: adjustedStops.adjusted,
+              adjustedTakeProfit: adjustedStops.takeProfit,
+              adjustedStopLoss: adjustedStops.stopLoss,
+              executionSource,
+            });
+          }
+          return res.status(409).json({
+            executed: false,
+            confirmed: false,
+            blockedBy: 'TRADE_UNCONFIRMED',
+            brokerCode: tradeResult.stringCode,
+            resolvedSymbol,
+            error:
+              'Order terkirim ke broker tetapi jawabannya tidak sampai dan belum terbukti di posisi/pending. Periksa Posisi Aktif/Pending sebelum mencoba lagi supaya tidak dobel.',
+          });
+        }
+        const rawMsg = tradeResult.message || tradeResult.stringCode || 'Order MT5 Exness ditolak';
+        return res.status(tradeRes.status >= 400 ? tradeRes.status : 502).json({
           executed: false,
           confirmed: false,
           brokerCode: tradeResult.stringCode,
-          brokerNumericCode: tradeResult.numericCode,
           resolvedSymbol,
           error: `Order ditolak broker (${resolvedSymbol}): ${formatBrokerOrderError(rawMsg, session.lastBalance)}${tradeResult.stringCode ? ` [${tradeResult.stringCode}]` : ''}`,
         });
@@ -5558,7 +5060,7 @@ app.post('/api/exness/order', async (req, res) => {
 
       const orderId = tradeResult.orderId || '';
       const positionId = tradeResult.positionId || orderId;
-      const verified = await verifyMetaApiOrderExists(session, [positionId, orderId]);
+      const verified = await verifyTickerAllOrderExists(session, [positionId, orderId]);
       const confirmedAs = verified?.kind ?? null;
       // TP/SL klien dihitung dari harga quote sebelum order dikirim; harga
       // fill aktual broker bisa bergeser (latensi/slippage) sehingga jarak
@@ -5614,21 +5116,19 @@ app.post('/api/exness/order', async (req, res) => {
           finalTakeProfit = fill.takeProfit || finalTakeProfit;
           finalStopLoss = fill.stopLoss || finalStopLoss;
         } else {
-          const modRes = await metaApiFetchJson(
-            targetUrl,
+          const modRes = await tickerAllFetchJson(
+            `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/positions/${encodeURIComponent(fill.id || positionId)}`,
             session.apiToken,
             {
-              method: 'POST',
+              method: 'PATCH',
               body: JSON.stringify({
-                actionType: 'POSITION_MODIFY',
-                positionId: fill.id || positionId,
-                takeProfit: target.takeProfit,
-                stopLoss: target.stopLoss,
+                ...(target.takeProfit !== undefined ? { takeProfit: target.takeProfit } : {}),
+                ...(target.stopLoss !== undefined ? { stopLoss: target.stopLoss } : {}),
               }),
             },
-            7000
-          ).catch(() => ({ ok: false, status: 500, data: null }));
-          const modResult = parseMetaApiTradeResult(modRes.data);
+            10000
+          ).catch(() => ({ ok: false, status: 500, text: '', data: null, code: '', message: '' }) as TickerAllFetchResult);
+          const modResult = { success: modRes.ok };
           stopsAligned = Boolean(modRes.ok && modResult.success);
           if (stopsAligned) {
             finalTakeProfit = target.takeProfit;
@@ -5662,7 +5162,7 @@ app.post('/api/exness/order', async (req, res) => {
         confirmed: false,
         blockedBy: 'PENDING_UNSUPPORTED_ROUTE',
         error:
-          'Pending limit/stop hanya didukung jalur MetaApi; jalur Exness API resmi belum mendukungnya, order tidak dikirim sebagai market diam-diam.',
+          'Pending limit/stop hanya didukung jalur TickerAll (MT5 Cloud); jalur Exness API resmi belum mendukungnya, order tidak dikirim sebagai market diam-diam.',
       });
     }
     let cond = session.instrumentConditions.get(cleanInstrument);
@@ -5763,7 +5263,7 @@ app.post('/api/exness/order', async (req, res) => {
   }
 });
 
-// Endpoint: Close Position (Official Exness API & MetaApi)
+// Endpoint: Close Position (Official Exness API & TickerAll)
 app.post('/api/exness/close', async (req, res) => {
   const { sessionKey, positionId, symbol } = req.body || {};
   const session = sessionKey ? exnessSessions.get(sessionKey) : undefined;
@@ -5784,27 +5284,19 @@ app.post('/api/exness/close', async (req, res) => {
   }
 
   try {
-    if (session.method === 'metaapi') {
-      const closeRes = await metaApiFetchJson(
-        `${session.bridgeEndpoint}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/trade`,
+    if (session.method === 'tickerall') {
+      const closeRes = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/positions/${encodeURIComponent(cleanPosId)}`,
         session.apiToken,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            actionType: 'POSITION_CLOSE_ID',
-            positionId: cleanPosId,
-          }),
-        },
-        7000
+        { method: 'DELETE' },
+        15000
       );
-      const closeResult = parseMetaApiTradeResult(closeRes.data);
       return res.json({
-        closed: closeRes.ok && closeResult.success,
-        brokerCode: closeResult.stringCode,
-        error:
-          closeRes.ok && closeResult.success
-            ? undefined
-            : `Penutupan ditolak broker: ${closeResult.message || closeResult.stringCode || 'tidak diketahui'}`,
+        closed: closeRes.ok,
+        brokerCode: closeRes.code || undefined,
+        error: closeRes.ok
+          ? undefined
+          : `Penutupan ditolak broker: ${describeTickerAllError(closeRes, 'penutupan gagal')}`,
         payload: closeRes.data,
       });
     }
@@ -5846,63 +5338,36 @@ app.post('/api/exness/restore', async (req, res) => {
     registerExnessSession(activeKey, session, caller.uid);
 
     try {
-      if (session.method === 'metaapi') {
-        const infoAttempt = await fetchMetaApiAccountInfoCrossRegion(
-          session.metaApiAccountId,
+      if (session.method === 'tickerall') {
+        const detail = await fetchTickerAllAccountDetail(
+          session.tickerAllAccountId,
           session.apiToken,
-          session.region || 'london',
-          { rounds: 1, timeoutMs: 7000 }
-        );
-        if (infoAttempt.info) {
-          const info = infoAttempt.info;
-          session.region = infoAttempt.region;
-          session.bridgeEndpoint = infoAttempt.clientBase;
-          session.lastBalance = Number(info.balance ?? session.lastBalance);
-          session.lastEquity = Number(info.equity ?? session.lastBalance);
-          const margin = Number(info.margin ?? 0);
-          const freeMargin = Number(info.freeMargin ?? Math.max(0, session.lastEquity - margin));
-          const marginLevel = Number(info.marginLevel ?? 1000);
-          return res.json({
-            connected: true,
-            restored: true,
-            sessionKey: activeKey,
-            connectionMethod: 'metaapi',
-            accountLogin: session.accountLogin,
-            metaApiAccountId: session.metaApiAccountId,
-            region: session.region,
-            bridgeEndpoint: session.bridgeEndpoint,
-            serverName: session.serverName,
-            accountType: session.accountType,
-            balance: session.lastBalance,
-            equity: session.lastEquity,
-            margin,
-            freeMargin,
-            marginLevel,
-            leverage: info.leverage ? `1:${info.leverage}` : '1:200',
-            currency: info.currency || 'USD',
-            balanceSyncPending: false,
-            realTradeAllowed: Boolean(caller.isAdmin || session.accountType === 'TRIAL'),
-          });
+          8000
+        ).catch(() => null);
+        const info = detail?.info?.online ? detail.info : null;
+        if (info) {
+          session.lastBalance = info.balance;
+          session.lastEquity = info.equity;
+          setBrokerOpenCache(session, detail!.positions, detail!.orders);
         }
         return res.json({
           connected: true,
           restored: true,
           sessionKey: activeKey,
-          connectionMethod: 'metaapi',
+          connectionMethod: 'tickerall',
           accountLogin: session.accountLogin,
-          metaApiAccountId: session.metaApiAccountId,
-          region: session.region,
-          bridgeEndpoint: session.bridgeEndpoint,
+          tickerAllAccountId: session.tickerAllAccountId,
+          bridgeEndpoint: TICKERALL_BASE,
           serverName: session.serverName,
           accountType: session.accountType,
           balance: session.lastBalance,
           equity: session.lastEquity,
-          margin: 0,
-          freeMargin: session.lastEquity,
-          marginLevel: 1000,
-          leverage: '1:200',
-          currency: 'USD',
-          balanceSyncPending: true,
+          margin: info?.margin ?? 0,
+          freeMargin: info?.freeMargin ?? session.lastEquity,
+          marginLevel: info?.marginLevel ?? 1000,
+          leverage: info?.leverage ? `1:${info.leverage}` : '1:200',
+          currency: info?.currency || 'USD',
+          balanceSyncPending: !info,
           realTradeAllowed: Boolean(caller.isAdmin || session.accountType === 'TRIAL'),
         });
       }
@@ -5952,8 +5417,8 @@ app.post('/api/exness/restore', async (req, res) => {
         restored: true,
         sessionKey: activeKey,
         connectionMethod: session.method,
-        accountLogin: session.method === 'metaapi' ? session.accountLogin : session.accountId,
-        serverName: session.method === 'metaapi' ? session.serverName : 'Exness-Official-API',
+        accountLogin: session.method === 'tickerall' ? session.accountLogin : session.accountId,
+        serverName: session.method === 'tickerall' ? session.serverName : 'Exness-Official-API',
         accountType: session.accountType,
         balance: session.lastBalance,
         equity: session.lastEquity,
@@ -5967,26 +5432,23 @@ app.post('/api/exness/restore', async (req, res) => {
     }
   }
 
-  // 2) Secure MetaApi cloud re-attach (survives backend restart & cross-device open)
-  const masterToken = process.env.METAAPI_MASTER_TOKEN?.trim();
+  // 2) Re-attach TickerAll (bertahan setelah restart backend / ganti
+  // perangkat): akun yang sudah terdaftar dan koneksinya masih panas
+  // dipasang lagi tanpa password. Koneksi dingin butuh password sekali
+  // lewat Reconnect Broker — restore tidak mengarang sesi.
+  const tickerAllKey = getTickerAllApiKey();
   if (
     requestedMethod !== 'exness_api' &&
     /^[1-9][0-9]*$/.test(cleanAccountId) &&
     cleanServer.toLowerCase().includes('exness') &&
-    masterToken &&
-    masterToken !== 'MY_METAAPI_MASTER_TOKEN'
+    tickerAllKey
   ) {
     try {
       const policy = await resolveAccountVerificationPolicy(caller, cleanAccountId, false);
-      // Akun Trial (uang virtual) boleh re-attach otomatis setelah
-      // muat ulang/restart tanpa cek partner: server Trial adalah
-      // buktinya, dan sesi hanya didaftarkan bila akun benar-benar
-      // terdaftar DEPLOYED+CONNECTED di MetaApi di bawah.
       const isTrialServer = cleanServer.toLowerCase().includes('trial');
       let isAuthorizedReattach = Boolean(
         caller.isAdmin || policy.isManualApprovedAccount || isTrialServer
       );
-
       if (!isAuthorizedReattach && !policy.isAdditionalAccount) {
         const partnerCheck = await verifyExnessPartnerReferral({
           exnessEmail: caller.email,
@@ -5996,130 +5458,84 @@ app.post('/api/exness/restore', async (req, res) => {
           partnerCheck.partnershipMatched &&
           partnerCheck.matchedAccounts.includes(cleanAccountId);
       }
-
       if (isAuthorizedReattach) {
-        const listRes = await metaApiFetchJson(
-          `${METAAPI_PROVISIONING_BASE}/users/current/accounts`,
-          masterToken
-        );
-        if (listRes.ok && Array.isArray(listRes.data)) {
-          type MetaApiAcc = {
-            _id?: string;
-            id?: string;
-            login?: string | number;
-            server?: string;
-            state?: string;
-            connectionStatus?: string;
-            region?: string;
-          };
-          const matched = (listRes.data as MetaApiAcc[]).find(
-            (a) =>
-              String(a.login || '').trim() === cleanAccountId &&
-              String(a.server || '').trim().toLowerCase() === cleanServer.toLowerCase()
-          );
-          const metaApiAccountId = matched ? String(matched._id || matched.id || '') : '';
-          if (metaApiAccountId) {
-            let accState = matched?.state || 'CREATED';
-            let connectionStatus = matched?.connectionStatus || 'DISCONNECTED';
-            let region = matched?.region || 'london';
-            if (accState !== 'DEPLOYED') {
-              await metaApiFetchJson(
-                `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}/deploy`,
-                masterToken,
-                { method: 'POST' },
-                7000
-              ).catch(() => null);
-            }
-            // Segarkan detail meski sudah CONNECTED: region/state bisa
-            // berubah setelah redeploy/full redundancy.
-            const detailRes = await metaApiFetchJson(
-              `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(metaApiAccountId)}`,
-              masterToken,
-              {},
-              15000
+        const roster = await listTickerAllAccounts(tickerAllKey);
+        const knownId = String(req.body?.tickerAllAccountId || '').trim();
+        const matched = roster
+          ? findTickerAllRosterAccount(roster, cleanAccountId, cleanServer, knownId)
+          : undefined;
+        if (matched) {
+          let hot = matched.hot;
+          if (!hot) {
+            const reconnectRes = await tickerAllFetchJson(
+              `/v1/accounts/${encodeURIComponent(matched.id)}/reconnect`,
+              tickerAllKey,
+              { method: 'POST', body: JSON.stringify({}) },
+              30000
             ).catch(() => null);
-            if (detailRes?.ok && detailRes.data && !Array.isArray(detailRes.data)) {
-              const d = detailRes.data as {
-                state?: string;
-                connectionStatus?: string;
-                region?: string;
-              };
-              if (d.state) accState = d.state;
-              if (d.connectionStatus) connectionStatus = d.connectionStatus;
-              if (d.region) region = d.region;
-            }
-            const infoAttempt = await fetchMetaApiAccountInfoCrossRegion(
-              metaApiAccountId,
-              masterToken,
-              region,
-              { rounds: 2, timeoutMs: 7000 }
+            hot = Boolean(reconnectRes?.ok);
+          }
+          if (hot) {
+            const detail = await fetchTickerAllAccountDetail(matched.id, tickerAllKey, 12000).catch(
+              () => null
             );
-            region = infoAttempt.region;
-            const clientBase = infoAttempt.clientBase;
-            const info = infoAttempt.info;
-            const balanceSyncPending = !info;
-            if (info || (accState === 'DEPLOYED' && connectionStatus === 'CONNECTED')) {
-              const resolvedAccType: 'REAL' | 'TRIAL' =
-                cleanServer.toLowerCase().includes('trial') ? 'TRIAL' : 'REAL';
-              const knownBalance = Number(req.body?.lastKnownBalance);
-              const knownEquity = Number(req.body?.lastKnownEquity);
-              const fallbackBalance =
-                Number.isFinite(knownBalance) && knownBalance > 0 ? knownBalance : 0;
-              const balance = Number(info?.balance ?? fallbackBalance);
-              const equity = Number(
-                info?.equity ??
-                  (Number.isFinite(knownEquity) && knownEquity > 0 ? knownEquity : balance)
-              );
-              const margin = Number(info?.margin ?? 0);
-              const freeMargin = Number(info?.freeMargin ?? Math.max(0, equity - margin));
-              const marginLevel = Number(info?.marginLevel ?? 1000);
-              const activeKey = `sess-${caller.uid}-${cleanAccountId}`;
-
-              registerExnessSession(
-                activeKey,
-                {
-                  method: 'metaapi',
-                  uid: caller.uid,
-                  isAdmin: Boolean(caller.isAdmin),
-                  exnessEmail: caller.email,
-                  bridgeEndpoint: clientBase,
-                  metaApiAccountId,
-                  region,
-                  accountLogin: cleanAccountId,
-                  serverName: cleanServer,
-                  accountType: resolvedAccType,
-                  apiToken: masterToken,
-                  connectedAt: Date.now(),
-                  lastBalance: balance,
-                  lastEquity: equity,
-                },
-                caller.uid
-              );
-
-              return res.json({
-                connected: true,
-                restored: true,
-                sessionKey: activeKey,
-                connectionMethod: 'metaapi',
+            const info = detail?.info?.online ? detail.info : null;
+            const resolvedAccType: 'REAL' | 'TRIAL' =
+              matched.isDemo === true || isTrialServer ? 'TRIAL' : 'REAL';
+            const knownBalance = Number(req.body?.lastKnownBalance);
+            const knownEquity = Number(req.body?.lastKnownEquity);
+            const fallbackBalance =
+              Number.isFinite(knownBalance) && knownBalance > 0 ? knownBalance : 0;
+            const balance = Number(info?.balance ?? fallbackBalance);
+            const equity = Number(
+              info?.equity ??
+                (Number.isFinite(knownEquity) && knownEquity > 0 ? knownEquity : balance)
+            );
+            const activeKey = `sess-${caller.uid}-${cleanAccountId}`;
+            registerExnessSession(
+              activeKey,
+              {
+                method: 'tickerall',
+                uid: caller.uid,
+                isAdmin: Boolean(caller.isAdmin),
+                exnessEmail: caller.email,
+                bridgeEndpoint: TICKERALL_BASE,
+                tickerAllAccountId: matched.id,
                 accountLogin: cleanAccountId,
-                metaApiAccountId,
-                region,
-                bridgeEndpoint: clientBase,
                 serverName: cleanServer,
                 accountType: resolvedAccType,
-                balance,
-                equity,
-                margin,
-                freeMargin,
-                marginLevel,
-                leverage: info?.leverage ? `1:${info.leverage}` : '1:200',
-                currency: info?.currency || 'USD',
-                balanceSyncPending,
-                realTradeAllowed: Boolean(
-                  caller.isAdmin || policy.isManualApprovedAccount || resolvedAccType === 'TRIAL'
-                ),
-              });
+                apiToken: tickerAllKey,
+                connectedAt: Date.now(),
+                lastBalance: balance,
+                lastEquity: equity,
+              },
+              caller.uid
+            );
+            if (detail && info) {
+              setBrokerOpenCache({ tickerAllAccountId: matched.id } as object, detail.positions, detail.orders);
             }
+            return res.json({
+              connected: true,
+              restored: true,
+              sessionKey: activeKey,
+              connectionMethod: 'tickerall',
+              accountLogin: cleanAccountId,
+              tickerAllAccountId: matched.id,
+              bridgeEndpoint: TICKERALL_BASE,
+              serverName: cleanServer,
+              accountType: resolvedAccType,
+              balance,
+              equity,
+              margin: info?.margin ?? 0,
+              freeMargin: info?.freeMargin ?? Math.max(0, equity - (info?.margin ?? 0)),
+              marginLevel: info?.marginLevel ?? 1000,
+              leverage: info?.leverage ? `1:${info.leverage}` : '1:200',
+              currency: info?.currency || 'USD',
+              balanceSyncPending: !info,
+              realTradeAllowed: Boolean(
+                caller.isAdmin || policy.isManualApprovedAccount || resolvedAccType === 'TRIAL'
+              ),
+            });
           }
         }
       }
@@ -6152,12 +5568,14 @@ app.post('/api/exness/disconnect', async (req, res) => {
     (caller?.uid ? exnessSessionsByUid.get(caller.uid) : '') ||
     '';
   const session = found?.session || (resolvedKey ? exnessSessions.get(resolvedKey) : undefined);
-  if (session?.method === 'metaapi') {
-    await metaApiFetchJson(
-      `${METAAPI_PROVISIONING_BASE}/users/current/accounts/${encodeURIComponent(session.metaApiAccountId)}/undeploy`,
+  if (session?.method === 'tickerall') {
+    // Putuskan sesi TickerAll saja (posisi broker tidak ditutup, akun
+    // tetap terdaftar untuk Reconnect Broker berikutnya).
+    await tickerAllFetchJson(
+      `/v1/sessions/${encodeURIComponent(session.tickerAllAccountId)}`,
       session.apiToken,
-      { method: 'POST' },
-      5000
+      { method: 'DELETE' },
+      8000
     ).catch(() => null);
   }
   unregisterExnessSession(resolvedKey, caller?.uid || session?.uid);

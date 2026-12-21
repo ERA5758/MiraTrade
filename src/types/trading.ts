@@ -185,8 +185,8 @@ export interface MarketQuote {
   spreadPoints: number;
   change24hPct: number;
   timestamp: number;
-  source: 'binance_live' | 'yahoo_live' | 'fx_live' | 'precision_sim' | 'broker_metaapi';
-  /** Simbol persis di broker, mis. XAUUSDm, bila source broker_metaapi. */
+  source: 'binance_live' | 'yahoo_live' | 'fx_live' | 'precision_sim' | 'broker_tickerall';
+  /** Simbol persis di broker, mis. XAUUSDm, bila source broker_tickerall. */
   brokerSymbol?: string;
   marketOpen?: boolean;
   marketStatus?: 'OPEN' | 'OPEN_24_7' | 'WEEKEND' | 'DAILY_BREAK' | 'AFTER_HOURS';
@@ -554,9 +554,8 @@ export interface BrokerProfile {
   id: string;
   sessionKey?: string;
   brokerName?: 'Exness';
-  connectionMethod?: 'metaapi' | 'exness_api';
-  metaApiAccountId?: string;
-  region?: string;
+  connectionMethod?: 'tickerall' | 'exness_api';
+  tickerAllAccountId?: string;
   accessPoint?: string;
   accountName?: string;
   tradeMode?: string;
@@ -581,7 +580,7 @@ export interface BrokerProfile {
 
 export type ExnessConnectCredentials =
   | {
-      method: 'metaapi';
+      method: 'tickerall';
       mt5Password: string;
     }
   | {

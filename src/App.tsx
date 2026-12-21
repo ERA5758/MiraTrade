@@ -175,7 +175,7 @@ function getTodayIsoDate(): string {
 const EMPTY_BROKER_PROFILE: BrokerProfile = {
   id: 'exness-primary',
   brokerName: 'Exness',
-  connectionMethod: 'metaapi',
+  connectionMethod: 'tickerall',
   label: 'Exness',
   serverName: 'Exness-MT5Real10',
   accountLogin: '',
@@ -999,15 +999,15 @@ export default function App() {
   const sanitizeBrokerForCache = useCallback((profile: BrokerProfile): BrokerProfile => ({
     id: profile.id || (profile.accountLogin ? `exness-${profile.accountLogin}` : 'exness-primary'),
     brokerName: profile.brokerName || 'Exness',
-    connectionMethod: profile.connectionMethod || 'metaapi',
+    // Profil lama 'metaapi' dinormalkan ke jalur TickerAll.
+    connectionMethod: profile.connectionMethod === 'exness_api' ? 'exness_api' : 'tickerall',
     label: profile.label || (profile.accountLogin ? `Exness #${maskAccountLogin(profile.accountLogin)}` : 'Exness'),
     serverName: profile.serverName || 'Exness-MT5Real10',
     accountLogin: profile.accountLogin || '',
     accountType: profile.accountType || 'REAL',
     bridgeEndpoint: profile.bridgeEndpoint || '',
     exnessEmail: profile.exnessEmail,
-    metaApiAccountId: profile.metaApiAccountId,
-    region: profile.region,
+    tickerAllAccountId: profile.tickerAllAccountId,
     accessPoint: profile.accessPoint,
     accountName: profile.accountName,
     tradeMode: profile.tradeMode,
@@ -1410,10 +1410,10 @@ export default function App() {
 
               const restoreResults = await Promise.allSettled(
                 accountsToRestore.map(async (acc) => {
-                  const accMethod: 'metaapi' | 'exness_api' =
+                  const accMethod: 'tickerall' | 'exness_api' =
                     acc.serverName === 'Exness-Official-API' || acc.connectionMethod === 'exness_api'
                       ? 'exness_api'
-                      : 'metaapi';
+                      : 'tickerall';
                   const restoreRes = await fetch('/api/exness/restore', {
                     method: 'POST',
                     headers: {
@@ -1426,6 +1426,7 @@ export default function App() {
                       serverName: acc.serverName || 'Exness-MT5Real10',
                       connectionMethod: accMethod,
                       accountType: acc.accountType || 'REAL',
+                      tickerAllAccountId: acc.tickerAllAccountId || '',
                       lastKnownBalance: acc.balance ?? 0,
                       lastKnownEquity: acc.equity ?? acc.balance ?? 0,
                     }),
@@ -1448,8 +1449,8 @@ export default function App() {
                 if (!ok || !restoreData?.connected) continue;
                 anyRestored = true;
                 const restoredLogin = String(restoreData.accountLogin || acc.accountLogin || '').trim();
-                const restoredMethod: 'metaapi' | 'exness_api' =
-                  restoreData.connectionMethod === 'exness_api' ? 'exness_api' : 'metaapi';
+                const restoredMethod: 'tickerall' | 'exness_api' =
+                  restoreData.connectionMethod === 'exness_api' ? 'exness_api' : 'tickerall';
                 const restoredType: 'REAL' | 'TRIAL' =
                   restoreData.accountType === 'TRIAL' ? 'TRIAL' : 'REAL';
                 const restoredId =
@@ -1477,8 +1478,7 @@ export default function App() {
                     '',
                   exnessEmail:
                     acc.exnessEmail || fbUser.email?.trim().toLowerCase() || '',
-                  metaApiAccountId: restoreData.metaApiAccountId || acc.metaApiAccountId,
-                  region: restoreData.region || acc.region,
+                  tickerAllAccountId: restoreData.tickerAllAccountId || acc.tickerAllAccountId,
                   accessPoint: restoreData.accessPoint || acc.accessPoint,
                   accountName: restoreData.accountName || acc.accountName,
                   sessionKey:
@@ -1813,7 +1813,7 @@ export default function App() {
                     spreadPoints: data.quote.spreadPoints,
                     change24hPct: 0,
                     timestamp: data.quote.timestamp,
-                    source: 'broker_metaapi',
+                    source: 'broker_tickerall',
                     brokerSymbol: data.quote.brokerSymbol,
                     marketOpen: getMarketSessionStatus(symbol).isOpen,
                   }
@@ -4947,7 +4947,7 @@ export default function App() {
     profile: BrokerProfile,
     credentials: ExnessConnectCredentials
   ): Promise<boolean> => {
-    if (credentials.method === 'metaapi' && !profile.serverName.toLowerCase().includes('exness')) {
+    if (credentials.method === 'tickerall' && !profile.serverName.toLowerCase().includes('exness')) {
       const msg = 'Gunakan server resmi Exness (contoh: Exness-MT5Real10 atau Exness-MT5Trial).';
       setExnessError(msg);
       showToast(msg);
@@ -4965,7 +4965,7 @@ export default function App() {
       (a) => (cleanLogin && a.accountLogin === cleanLogin) || (profile.id && a.id === profile.id)
     );
     const isNewAccount = !existingMatch;
-    // Reconnect akun yang sudah terdaftar di MetaApi bukan akun baru.
+    // Reconnect akun yang sudah terdaftar di TickerAll bukan akun baru.
     const quotaCheck = checkAccountQuota(
       activeQuota,
       brokerAccounts,
@@ -4993,15 +4993,16 @@ export default function App() {
 
       const isAdditionalConnect = isAdditionalBrokerAccount(cleanLogin);
       const payload =
-        credentials.method === 'metaapi'
+        credentials.method === 'tickerall'
           ? {
               sessionKey: targetSessionKey,
-              connectionMethod: 'metaapi',
+              connectionMethod: 'tickerall',
               accountLogin: cleanLogin,
               exnessEmail: exnessEmailToVerify,
               mt5Password: credentials.mt5Password,
               serverName: profile.serverName,
               accountType: profile.accountType,
+              tickerAllAccountId: existingMatch?.tickerAllAccountId || profile.tickerAllAccountId || '',
               isAdditionalAccount: isAdditionalConnect,
               lastKnownBalance: existingMatch?.balance ?? profile.balance ?? 0,
               lastKnownEquity: existingMatch?.equity ?? profile.equity ?? 0,
@@ -5021,12 +5022,12 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(credentials.method === 'metaapi' ? { 'X-Connect-Progress': '1' } : {}),
+          ...(credentials.method === 'tickerall' ? { 'X-Connect-Progress': '1' } : {}),
           ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
         },
         body: JSON.stringify(payload),
       });
-      // MetaApi connect streams NDJSON stage lines, then one result line,
+      // TickerAll connect streams NDJSON stage lines, then one result line,
       // so the button shows the real step instead of looking stuck.
       let data: Record<string, any> | null = null;
       if ((res.headers.get('content-type') || '').includes('ndjson') && res.body) {
@@ -5103,8 +5104,8 @@ export default function App() {
         });
       }
 
-      const resolvedMethod: 'metaapi' | 'exness_api' =
-        data.connectionMethod === 'exness_api' ? 'exness_api' : 'metaapi';
+      const resolvedMethod: 'tickerall' | 'exness_api' =
+        data.connectionMethod === 'exness_api' ? 'exness_api' : 'tickerall';
       const resolvedAccountType: 'REAL' | 'TRIAL' =
         data.accountType === 'TRIAL' ? 'TRIAL' : 'REAL';
       const targetVerificationDoc = getAccountVerificationRecord(cleanLogin);
@@ -5139,8 +5140,7 @@ export default function App() {
         connectionMethod: resolvedMethod,
         label: `Exness #${cleanLogin}`,
         accountLogin: cleanLogin,
-        metaApiAccountId: data.metaApiAccountId,
-        region: data.region,
+        tickerAllAccountId: data.tickerAllAccountId,
         accessPoint: data.accessPoint,
         accountName: data.accountName,
         tradeMode: data.tradeMode,
@@ -5584,8 +5584,9 @@ export default function App() {
               sessionKey: acc.sessionKey || sessionKeyRef.current,
               accountLogin: acc.accountLogin || '',
               serverName: acc.serverName || 'Exness-MT5Real10',
-              connectionMethod: 'metaapi',
+              connectionMethod: 'tickerall',
               accountType: acc.accountType || 'REAL',
+              tickerAllAccountId: acc.tickerAllAccountId || '',
               lastKnownBalance: acc.balance ?? 0,
               lastKnownEquity: acc.equity ?? acc.balance ?? 0,
             }),
@@ -5602,8 +5603,7 @@ export default function App() {
                       accountType: data.accountType === 'TRIAL' ? 'TRIAL' : a.accountType,
                       serverName: data.serverName || a.serverName,
                       sessionKey: data.sessionKey || a.sessionKey,
-                      metaApiAccountId: data.metaApiAccountId || a.metaApiAccountId,
-                      region: data.region || a.region,
+                      tickerAllAccountId: data.tickerAllAccountId || a.tickerAllAccountId,
                       bridgeEndpoint: data.bridgeEndpoint || a.bridgeEndpoint,
                       balance: Number(data.balance ?? a.balance ?? 0),
                       equity: Number(data.equity ?? a.equity ?? data.balance ?? 0),
