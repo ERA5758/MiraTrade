@@ -51,6 +51,7 @@ interface LightweightGridChartProps {
   currentAsk: number;
   overlays: LightweightOverlayState;
   dataSource?: string;
+  onReloadChart?: () => void;
 }
 
 function sanitizeCandles(candles: Candle[]): Candle[] {
@@ -142,6 +143,7 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
   currentAsk,
   overlays,
   dataSource,
+  onReloadChart,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -156,6 +158,19 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
   const candlesMapRef = useRef<Map<number, Candle>>(new Map());
 
   const [hoveredCandle, setHoveredCandle] = useState<Candle | null>(null);
+  const [loadTimedOut, setLoadTimedOut] = useState(false);
+
+  // Jangan muter tanpa akhir: candle kosong >8 detik = keadaan gagal
+  // yang jujur dengan tombol muat ulang.
+  useEffect(() => {
+    if (candles.length > 0) {
+      setLoadTimedOut(false);
+      return;
+    }
+    setLoadTimedOut(false);
+    const id = setTimeout(() => setLoadTimedOut(true), 8000);
+    return () => clearTimeout(id);
+  }, [candles.length, symbol, timeframe]);
 
   const cleanCandles = useMemo(() => sanitizeCandles(candles), [candles]);
   const meta = getSymbolMeta(symbol, (currentBid + currentAsk) / 2 || cleanCandles[cleanCandles.length - 1]?.close || undefined);
@@ -632,13 +647,35 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
       </div>
 
       {cleanCandles.length === 0 && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400 bg-white/85 dark:bg-[#0F1521]/85 z-20 pointer-events-none">
-          <div className="w-5 h-5 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-          <span>
-            {language === 'id'
-              ? `Memuat chart live ${symbol}...`
-              : `Loading live ${symbol} chart...`}
-          </span>
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400 bg-white/85 dark:bg-[#0F1521]/85 z-20">
+          {loadTimedOut ? (
+            <>
+              <span className="px-4 text-center">
+                {language === 'id'
+                  ? `Candle ${symbol} belum tersedia. Harga broker/feed belum menjawab.`
+                  : `${symbol} candles are not available yet. The broker/feed has not responded.`}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoadTimedOut(false);
+                  onReloadChart?.();
+                }}
+                className="px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-medium"
+              >
+                {language === 'id' ? 'Muat ulang chart' : 'Reload chart'}
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="w-5 h-5 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+              <span>
+                {language === 'id'
+                  ? `Memuat chart live ${symbol}...`
+                  : `Loading live ${symbol} chart...`}
+              </span>
+            </>
+          )}
         </div>
       )}
     </div>

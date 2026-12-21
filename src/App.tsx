@@ -251,6 +251,7 @@ export default function App() {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [candlesSymbol, setCandlesSymbol] = useState<string>(DEFAULT_BOT_CONFIG.symbol);
   const [candlesSource, setCandlesSource] = useState<string>('');
+  const [chartReloadNonce, setChartReloadNonce] = useState(0);
   // Harga broker MT5 per akun|simbol|timeframe (mode Real). Chart, anchor,
   // sinyal, dan order akun terhubung memakai harga ini, bukan feed umum.
   const [brokerMarket, setBrokerMarket] = useState<
@@ -1383,23 +1384,29 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     const loadCandles = async () => {
-      try {
-        const data = await fetchMarketCandlesResilient(config.symbol, timeframe, 200);
-        if (!cancelled && data.candles.length > 0) {
-          candlesBySymbolRef.current[`${config.symbol}|${timeframe}`] = data.candles;
-          setCandles(data.candles);
-          setCandlesSymbol(config.symbol);
-          setCandlesSource(data.source || '');
+      for (let attempt = 0; attempt < 3 && !cancelled; attempt++) {
+        try {
+          const data = await fetchMarketCandlesResilient(config.symbol, timeframe, 200);
+          if (!cancelled && data.candles.length > 0) {
+            candlesBySymbolRef.current[`${config.symbol}|${timeframe}`] = data.candles;
+            setCandles(data.candles);
+            setCandlesSymbol(config.symbol);
+            setCandlesSource(data.source || '');
+            return;
+          }
+        } catch (err) {
+          console.error('Failed to fetch candles:', err);
         }
-      } catch (err) {
-        console.error('Failed to fetch candles:', err);
+        if (!cancelled && attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+        }
       }
     };
     void loadCandles();
     return () => {
       cancelled = true;
     };
-  }, [config.symbol, timeframe]);
+  }, [config.symbol, timeframe, chartReloadNonce]);
 
   // Poll live quotes & news calendar (Express backend -> client-side live fallback)
   useEffect(() => {
@@ -1487,7 +1494,11 @@ export default function App() {
               timeframe: tf,
               limit: '200',
             });
-            const res = await fetch(`/api/exness/broker-market?${params.toString()}`);
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 8000);
+            const res = await fetch(`/api/exness/broker-market?${params.toString()}`, {
+              signal: controller.signal,
+            }).finally(() => clearTimeout(timeoutId));
             const data = await safeParseJson<{
               quote?: {
                 bid: number;
@@ -1550,7 +1561,7 @@ export default function App() {
       clearInterval(id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [brokerMarketTargetsKey]);
+  }, [brokerMarketTargetsKey, chartReloadNonce]);
 
   // Merge live quote into the latest candle smoothly & roll into new timeframe bucket when needed
   const isRealModeEarly = activeMode === 'exness_bridge';
@@ -1598,14 +1609,20 @@ export default function App() {
         close: c.close + offset,
       }));
     }
-    return brokerChartEntry?.candles ?? [];
+    // Harga/candle broker belum datang: tampilkan candle feed umum sebagai
+    // fallback jujur (label harga broker belum segar tetap tampil dan order
+    // Real tetap ditahan), jangan chart kosong muter tanpa akhir.
+    if (brokerChartEntry && brokerChartEntry.candles.length > 0) {
+      return brokerChartEntry.candles;
+    }
+    return candles;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRealModeEarly, brokerChartEntry, brokerChartQuote?.mid, candles]);
   const meta = getSymbolMeta(config.symbol, activeQuote?.mid);
   const currentMid =
     activeQuote?.mid ??
     (isRealModeEarly
-      ? displayedCandles[displayedCandles.length - 1]?.close ?? meta.basePrice
+      ? displayedCandles[displayedCandles.length - 1]?.close ?? candles[candles.length - 1]?.close ?? meta.basePrice
       : candles[candles.length - 1]?.close ?? meta.basePrice);
   const currentBid = activeQuote?.bid ?? Number((currentMid - (meta.typicalSpreadPoints * meta.pointSize) / 2).toFixed(meta.decimals));
   const currentAsk = activeQuote?.ask ?? Number((currentMid + (meta.typicalSpreadPoints * meta.pointSize) / 2).toFixed(meta.decimals));
@@ -5031,6 +5048,7 @@ export default function App() {
                   currentBid={currentBid}
                   currentAsk={currentAsk}
                   onOpenSymbolPicker={() => setShowSymbolPicker(true)}
+                  onReloadChart={() => setChartReloadNonce((n) => n + 1)}
                   dataSource={
                     isRealMode
                       ? brokerPriceStale

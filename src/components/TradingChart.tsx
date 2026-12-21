@@ -50,6 +50,7 @@ interface TradingChartProps {
   currentAsk: number;
   onOpenSymbolPicker?: () => void;
   dataSource?: string;
+  onReloadChart?: () => void;
 }
 
 export const TradingChart: React.FC<TradingChartProps> = ({
@@ -66,6 +67,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
   currentAsk,
   onOpenSymbolPicker,
   dataSource,
+  onReloadChart,
 }) => {
   // Default to Lightweight Charts — single source of truth 100% synced with the bot engine
   const [chartMode, setChartMode] = useState<'lightweight' | 'tradingview'>('lightweight');
@@ -251,8 +253,12 @@ export const TradingChart: React.FC<TradingChartProps> = ({
               <>
                 <span className="text-slate-400 dark:text-slate-600">·</span>
                 <span>
-                  Level terdekat {nearest.side} {nearest.price.toFixed(meta.decimals)} (jarak{' '}
-                  {Math.abs(nearest.price - mid).toFixed(meta.decimals)})
+                  Level terdekat {nearest.side} {nearest.price.toFixed(meta.decimals)} (jarak $
+                  {Math.abs(nearest.price - mid).toFixed(2)} ·{' '}
+                  {Math.round(Math.abs(nearest.price - mid) / meta.pointSize).toLocaleString(
+                    language === 'id' ? 'id-ID' : 'en-US'
+                  )}{' '}
+                  {language === 'id' ? 'poin' : 'points'})
                 </span>
               </>
             ) : null;
@@ -279,6 +285,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           currentAsk={currentAsk}
           overlays={overlays}
           dataSource={dataSource}
+          onReloadChart={onReloadChart}
         />
       ) : (
         <TradingViewWidget
