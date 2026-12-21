@@ -352,7 +352,7 @@ export interface PlanQuota {
   regularPrice1MIdr: number;
   price12MIdr: number;
   maxTraderAccounts: number;
-  /** Akun demo (termasuk Trial Exness): maksimum 1 di semua paket. */
+  /** Slot demo lama (Trial Exness sudah dihapus): maksimum 1 di semua paket. */
   maxDemoAccounts: number;
   /** Akun real: Basic 1, Advanced 2, Pro 3. */
   maxRealAccounts: number;
@@ -441,7 +441,7 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
   },
 };
 
-/** Jenis akun untuk batas paket: Trial Exness dihitung demo. */
+/** Jenis akun untuk batas paket: profil lama Trial dihitung demo, akun baru wajib Standard Real. */
 export type BrokerAccountKind = 'demo' | 'real';
 
 export function brokerAccountKind(acc: {

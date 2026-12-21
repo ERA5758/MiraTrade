@@ -395,7 +395,7 @@ export default function App() {
     return Number.isFinite(raw) && raw >= 0 ? raw : 0;
   });
 
-  // Dual-Mode Multi-Account Exness SaaS State (Easy MT5 Cloud + Official Exness API)
+  // Multi-Account Exness SaaS State (MT5 Standard via TickerAll saja)
   const [brokerAccounts, setBrokerAccounts] = useState<BrokerProfile[]>([]);
   const [activeBrokerId, setActiveBrokerId] = useState<string>('');
   const [exnessConnecting, setExnessConnecting] = useState(false);
@@ -999,7 +999,9 @@ export default function App() {
   const sanitizeBrokerForCache = useCallback((profile: BrokerProfile): BrokerProfile => ({
     id: profile.id || (profile.accountLogin ? `exness-${profile.accountLogin}` : 'exness-primary'),
     brokerName: profile.brokerName || 'Exness',
-    // Profil lama 'metaapi' dinormalkan ke jalur TickerAll.
+    // Profil lama 'metaapi' dinormalkan ke TickerAll. Profil lama
+    // Exness API/Trial dipertahankan apa adanya sebagai label, tetapi
+    // tidak dianggap terhubung (jalurnya sudah dinonaktifkan).
     connectionMethod: profile.connectionMethod === 'exness_api' ? 'exness_api' : 'tickerall',
     label: profile.label || (profile.accountLogin ? `Exness #${maskAccountLogin(profile.accountLogin)}` : 'Exness'),
     serverName: profile.serverName || 'Exness-MT5Real10',
@@ -1012,7 +1014,11 @@ export default function App() {
     accountName: profile.accountName,
     tradeMode: profile.tradeMode,
     sessionKey: profile.sessionKey,
-    connected: Boolean(profile.connected),
+    connected:
+      Boolean(profile.connected) &&
+      profile.connectionMethod !== 'exness_api' &&
+      profile.accountType !== 'TRIAL' &&
+      !/trial/i.test(profile.serverName || ''),
     activated: Boolean(profile.activated),
     partnerRegistered: Boolean(profile.partnerRegistered),
     firstDeposit100Confirmed: Boolean(profile.firstDeposit100Confirmed),
@@ -1410,10 +1416,7 @@ export default function App() {
 
               const restoreResults = await Promise.allSettled(
                 accountsToRestore.map(async (acc) => {
-                  const accMethod: 'tickerall' | 'exness_api' =
-                    acc.serverName === 'Exness-Official-API' || acc.connectionMethod === 'exness_api'
-                      ? 'exness_api'
-                      : 'tickerall';
+                  const accMethod: 'tickerall' = 'tickerall';
                   const restoreRes = await fetch('/api/exness/restore', {
                     method: 'POST',
                     headers: {
@@ -2524,7 +2527,7 @@ export default function App() {
     (acc?: BrokerProfile | null): boolean => {
       if (!user) return false;
       if (isAdminUser) return true;
-      if (acc?.accountType === 'TRIAL') return true;
+      if (acc?.accountType === 'TRIAL') return false;
 
       const cleanLogin = String(acc?.accountLogin || '').trim().replace(/^#/, '');
       if (isAdditionalBrokerAccount(acc)) {
@@ -4947,14 +4950,26 @@ export default function App() {
     profile: BrokerProfile,
     credentials: ExnessConnectCredentials
   ): Promise<boolean> => {
-    if (credentials.method === 'tickerall' && !profile.serverName.toLowerCase().includes('exness')) {
-      const msg = 'Gunakan server resmi Exness (contoh: Exness-MT5Real10 atau Exness-MT5Trial).';
+    if (credentials.method === 'exness_api') {
+      const msg =
+        language === 'id'
+          ? 'Jalur Exness API Resmi sudah dinonaktifkan. Hubungkan akun Standard lewat Login MT5 (TickerAll).'
+          : 'The Official Exness API path is disabled. Connect a Standard account via MT5 Login (TickerAll).';
       setExnessError(msg);
       showToast(msg);
       return false;
     }
-    if (credentials.method === 'exness_api' && !credentials.gatewayUrl.startsWith('https://')) {
-      const msg = t(language, 'limitReachedBroker');
+    if (!profile.serverName.toLowerCase().includes('exness')) {
+      const msg = 'Gunakan server Standard resmi Exness (contoh: Exness-MT5Real10).';
+      setExnessError(msg);
+      showToast(msg);
+      return false;
+    }
+    if (profile.accountType === 'TRIAL' || /trial/i.test(profile.serverName)) {
+      const msg =
+        language === 'id'
+          ? 'Akun Trial Exness tidak lagi didukung. Semua akun broker wajib Standard Real; latihan lewat Mode Demo simulasi aplikasi.'
+          : 'Exness Trial accounts are no longer supported. All broker accounts must be Standard Real; practice in the app Demo simulation.';
       setExnessError(msg);
       showToast(msg);
       return false;
@@ -4992,37 +5007,25 @@ export default function App() {
         (cleanLogin ? `sess-${user?.uid || 'local'}-${cleanLogin}` : sessionKeyRef.current);
 
       const isAdditionalConnect = isAdditionalBrokerAccount(cleanLogin);
-      const payload =
-        credentials.method === 'tickerall'
-          ? {
-              sessionKey: targetSessionKey,
-              connectionMethod: 'tickerall',
-              accountLogin: cleanLogin,
-              exnessEmail: exnessEmailToVerify,
-              mt5Password: credentials.mt5Password,
-              serverName: profile.serverName,
-              accountType: profile.accountType,
-              tickerAllAccountId: existingMatch?.tickerAllAccountId || profile.tickerAllAccountId || '',
-              isAdditionalAccount: isAdditionalConnect,
-              lastKnownBalance: existingMatch?.balance ?? profile.balance ?? 0,
-              lastKnownEquity: existingMatch?.equity ?? profile.equity ?? 0,
-            }
-          : {
-              sessionKey: targetSessionKey,
-              connectionMethod: 'exness_api',
-              accountLogin: cleanLogin,
-              exnessEmail: exnessEmailToVerify,
-              apiKey: credentials.apiKey,
-              privateKey: credentials.privateKey,
-              gatewayUrl: credentials.gatewayUrl,
-              isAdditionalAccount: isAdditionalConnect,
-            };
+      const payload = {
+        sessionKey: targetSessionKey,
+        connectionMethod: 'tickerall',
+        accountLogin: cleanLogin,
+        exnessEmail: exnessEmailToVerify,
+        mt5Password: credentials.method === 'tickerall' ? credentials.mt5Password : '',
+        serverName: profile.serverName,
+        accountType: 'REAL',
+        tickerAllAccountId: existingMatch?.tickerAllAccountId || profile.tickerAllAccountId || '',
+        isAdditionalAccount: isAdditionalConnect,
+        lastKnownBalance: existingMatch?.balance ?? profile.balance ?? 0,
+        lastKnownEquity: existingMatch?.equity ?? profile.equity ?? 0,
+      };
 
       const res = await fetch('/api/exness/connect', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(credentials.method === 'tickerall' ? { 'X-Connect-Progress': '1' } : {}),
+          'X-Connect-Progress': '1',
           ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
         },
         body: JSON.stringify(payload),
@@ -5104,10 +5107,17 @@ export default function App() {
         });
       }
 
-      const resolvedMethod: 'tickerall' | 'exness_api' =
-        data.connectionMethod === 'exness_api' ? 'exness_api' : 'tickerall';
-      const resolvedAccountType: 'REAL' | 'TRIAL' =
-        data.accountType === 'TRIAL' ? 'TRIAL' : 'REAL';
+      if (data.connectionMethod === 'exness_api' || data.accountType === 'TRIAL') {
+        const msg =
+          language === 'id'
+            ? 'Koneksi ditolak: jalur Exness API dan akun Trial sudah dinonaktifkan. Gunakan akun Standard Real via Login MT5.'
+            : 'Connection rejected: the Exness API path and Trial accounts are disabled. Use a Standard Real account via MT5 Login.';
+        setExnessError(msg);
+        showToast(msg);
+        return false;
+      }
+      const resolvedMethod: 'tickerall' = 'tickerall';
+      const resolvedAccountType: 'REAL' = 'REAL';
       const targetVerificationDoc = getAccountVerificationRecord(cleanLogin);
       const isPerAccountManualApproved = Boolean(
         isAdditionalConnect &&
@@ -5117,11 +5127,9 @@ export default function App() {
       );
       const canActivateRealNow = isAdditionalConnect
         ? isAdminUser ||
-          resolvedAccountType === 'TRIAL' ||
           isPerAccountManualApproved ||
           Boolean(partnerVerification?.autoVerified)
         : isAdminUser ||
-          resolvedAccountType === 'TRIAL' ||
           referralRecord?.status === 'APPROVED' ||
           Boolean(partnerVerification?.autoVerified);
 
@@ -5149,10 +5157,8 @@ export default function App() {
         bridgeEndpoint:
           data.bridgeEndpoint ||
           data.gatewayUrl ||
-          (credentials.method === 'exness_api' ? credentials.gatewayUrl : profile.bridgeEndpoint),
-        serverName:
-          data.serverName ||
-          (resolvedMethod === 'exness_api' ? 'Exness-Official-API' : profile.serverName),
+          profile.bridgeEndpoint,
+        serverName: data.serverName || profile.serverName,
         accountType: resolvedAccountType,
         connected: true,
         activated: true,

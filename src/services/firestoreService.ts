@@ -390,11 +390,21 @@ export async function loadRiskLogsFromCloud(uid: string): Promise<RiskLogEntry[]
 export async function saveBrokerProfileToCloud(profile: BrokerProfile): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
+  if (
+    profile.accountType === 'TRIAL' ||
+    /trial/i.test(profile.serverName || '') ||
+    profile.serverName === 'Exness-Official-API' ||
+    profile.connectionMethod === 'exness_api'
+  ) {
+    throw new Error(
+      'Profil Trial/Exness API tidak disimpan: semua akun broker wajib Standard Real via Login MT5 (TickerAll).'
+    );
+  }
   const profileId = sanitizeId(profile.id);
   const path = `users/${uid}/brokerProfiles/${profileId}`;
   const safeEndpoint = (
     profile.bridgeEndpoint ||
-    (profile.connectionMethod === 'exness_api' ? 'https://api.exness.com' : 'tickerall')
+    'tickerall'
   ).slice(0, 200);
   try {
     const existingSnap = await getDoc(doc(db, 'users', uid, 'brokerProfiles', profileId));

@@ -1893,7 +1893,7 @@ export const ExecutionAccountPicker: React.FC<ExecutionAccountPickerProps> = ({
                 : acc.id === activeTargetId);
             const accCanUse =
               Boolean(acc.connected) &&
-              (acc.accountType === 'TRIAL' || Boolean(acc.partnerRegistered) || realTradeUnlocked);
+              (acc.accountType !== 'TRIAL' && (Boolean(acc.partnerRegistered) || realTradeUnlocked));
             const accBal = Number(acc.balance ?? 0);
             const accTag = acc.accountType === 'TRIAL' ? 'Trial' : 'Real';
 
@@ -2274,8 +2274,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-[11px] leading-relaxed font-medium text-rose-700 dark:text-rose-300">
             {brokerProfile.connected && brokerProfile.accountType === 'TRIAL'
               ? language === 'id'
-                ? 'Mode Akun Trial — UANG VIRTUAL. Bot di bawah berjalan di akun Trial/demo terhubung, bukan uang asli.'
-                : 'Trial account mode — VIRTUAL MONEY. Bots below run on the connected Trial/demo account, not real money.'
+                ? 'Profil lama Trial — UANG VIRTUAL, bukan Standard dan tidak lagi didukung. Bot tidak berjalan di akun Trial; hubungkan akun Standard Real atau pakai Mode Demo simulasi.'
+                : 'Legacy Trial profile — VIRTUAL MONEY, not Standard and no longer supported. Bots do not run on Trial accounts; connect a Standard Real account or use Demo simulation.'
               : language === 'id'
                 ? 'Mode Real — UANG ASLI. Bot di bawah hanya bot real; bot demo tidak tampil di sini. Mulai Demo Aman hanya tersedia di mode Demo.'
                 : 'Real mode — REAL MONEY. Bots below are real only; demo bots are not shown here. Start Safe Demo is only available in Demo mode.'}

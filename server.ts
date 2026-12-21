@@ -3466,10 +3466,17 @@ app.post('/api/exness/connect', async (req, res) => {
     lastKnownEquity,
   } = req.body || {};
 
-  // Profil lama menyimpan connectionMethod 'metaapi': jalur MT5 cloud
-  // kini TickerAll, nilai lama diterima dan dinormalkan ke sini.
-  const resolvedMethod: 'tickerall' | 'exness_api' =
-    connectionMethod === 'exness_api' || (apiKey && privateKey) ? 'exness_api' : 'tickerall';
+  // Keputusan pengguna 21 Des 2026: Exness API Resmi dinonaktifkan,
+  // satu-satunya jalur MT5 adalah TickerAll. Profil lama 'metaapi'
+  // dinormalkan ke TickerAll; permintaan Exness API ditolak jujur.
+  if (connectionMethod === 'exness_api' || (apiKey && privateKey)) {
+    return res.status(400).json({
+      connected: false,
+      error:
+        'Jalur Exness API Resmi sudah dinonaktifkan. Hubungkan akun Standard Exness lewat Login MT5 (TickerAll) dengan server, ID akun, dan password trading.',
+    });
+  }
+  const resolvedMethod: 'tickerall' = 'tickerall';
 
   const cleanAccountId = String(accountLogin || '').trim().replace(/^#/, '');
   const cleanExnessEmail = String(exnessEmail || caller?.email || '').trim().toLowerCase();
@@ -3495,14 +3502,59 @@ app.post('/api/exness/connect', async (req, res) => {
     if (!cleanServer.toLowerCase().includes('exness')) {
       return res.status(400).json({
         connected: false,
-        error: 'Platform ini khusus broker Exness. Gunakan server resmi seperti Exness-MT5Real10 atau Exness-MT5Trial.',
+        error: 'Platform ini khusus broker Exness. Gunakan server Standard resmi seperti Exness-MT5Real10.',
       });
+    }
+    // Akun Trial/demo broker dihapus: semua akun wajib Standard Real.
+    // Mode Demo simulasi aplikasi tetap ada dan tidak lewat jalur ini.
+    if (
+      String(accountType || '').toUpperCase() === 'TRIAL' ||
+      String(accountType || '').toUpperCase() === 'DEMO' ||
+      cleanServer.toLowerCase().includes('trial')
+    ) {
+      return res.status(400).json({
+        connected: false,
+        error:
+          'Akun Trial Exness tidak lagi didukung. Semua akun broker wajib Standard Real; untuk latihan gunakan Mode Demo simulasi aplikasi.',
+      });
+    }
+    if (!caller) {
+      return res.status(401).json({
+        connected: false,
+        error: 'Login diperlukan untuk menghubungkan akun Exness.',
+      });
+    }
+    // ID akun terverifikasi pendaftaran ($100) terkunci: akun pertama
+    // wajib memakai ID itu. ID lain hanya boleh sebagai akun tambahan
+    // (jalur persetujuan Admin per akun), tidak menggantikan akun utama.
+    if (!caller.isAdmin) {
+      const lockPolicy = await resolveAccountVerificationPolicy(
+        caller,
+        cleanAccountId,
+        Boolean(reqIsAdditionalAccount)
+      );
+      const verifiedPrimaryLogin =
+        lockPolicy.primaryDoc?.status === 'APPROVED' &&
+        /^[1-9][0-9]*$/.test(lockPolicy.primaryDoc.accountLogin)
+          ? lockPolicy.primaryDoc.accountLogin
+          : '';
+      if (
+        verifiedPrimaryLogin &&
+        cleanAccountId !== verifiedPrimaryLogin &&
+        !reqIsAdditionalAccount
+      ) {
+        return res.status(403).json({
+          connected: false,
+          error:
+            'ID akun terverifikasi pendaftaran terkunci dan tidak bisa diubah. Akun pertama wajib memakai ID terverifikasi itu; ID lain hanya bisa ditambah sebagai akun tambahan.',
+        });
+      }
     }
     if (!tickerAllKey) {
       return res.status(503).json({
         connected: false,
         error:
-          'Koneksi MT5 Cloud belum aktif: admin perlu memasang env TICKERALL_API_KEY di server. Sementara itu gunakan tab "Exness API Resmi ($0)" atau Mode Demo.',
+          'Koneksi MT5 Cloud belum aktif: admin perlu memasang env TICKERALL_API_KEY di server. Sementara itu gunakan Mode Demo simulasi aplikasi.',
       });
     }
 
@@ -3656,11 +3708,16 @@ app.post('/api/exness/connect', async (req, res) => {
       const fallbackEquity =
         Number.isFinite(knownEquity) && knownEquity > 0 ? knownEquity : fallbackBalance;
 
-      // Label Trial dari isDemo broker; server Trial tetap bukti cadangan.
-      const resolvedAccType: 'REAL' | 'TRIAL' =
-        isDemo === true || accountType === 'TRIAL' || cleanServer.toLowerCase().includes('trial')
-          ? 'TRIAL'
-          : 'REAL';
+      // Broker mengklasifikasikan akun ini demo/Trial: tolak, jangan
+      // daftarkan sesi. Semua akun broker wajib Standard Real.
+      if (isDemo === true) {
+        return respond(400, {
+          connected: false,
+          error:
+            'Akun ini terdeteksi Trial/demo oleh broker dan tidak lagi didukung. Gunakan akun Standard Real Exness; untuk latihan gunakan Mode Demo simulasi aplikasi.',
+        });
+      }
+      const resolvedAccType: 'REAL' = 'REAL';
 
       const balance = Number(info?.balance ?? fallbackBalance);
       const equity = Number(info?.equity ?? (info ? balance : fallbackEquity));
@@ -3822,282 +3879,10 @@ app.post('/api/exness/connect', async (req, res) => {
     }
   }
 
-  // Method 2: Official Exness Public Trading API (Ed25519 Signed + Host Discovery)
-  const cleanApiKey = String(apiKey || '').trim();
-  const cleanPrivateKey = String(privateKey || '').trim();
-  const rawGateway = String(gatewayUrl || process.env.EXNESS_DISCOVERY_BASE_URL || '').trim();
-
-  if (!sessionKey || !cleanAccountId || !cleanApiKey || !cleanPrivateKey || !rawGateway) {
-    return res.status(400).json({
-      connected: false,
-      error: 'Harap lengkapi ID Akun Exness, API Key, Private Signing Key, dan Gateway URL dari Exness Key Management.',
-    });
-  }
-
-  if (!/^[1-9][0-9]*$/.test(cleanAccountId)) {
-    return res.status(400).json({
-      connected: false,
-      error: 'ID Akun Exness harus berupa angka ID akun trading yang valid.',
-    });
-  }
-
-  let normalizedGateway: string;
-  let signingKey: KeyObject;
-  try {
-    normalizedGateway = normalizeExnessBaseUrl(rawGateway);
-    signingKey = loadExnessSigningKey(cleanPrivateKey);
-  } catch (err) {
-    return res.status(400).json({
-      connected: false,
-      error: err instanceof Error ? err.message : 'Format kredensial Exness API tidak valid.',
-    });
-  }
-
-  try {
-    let discoveryRes: { ok: boolean; status: number; data: { access_point?: string; account_id?: string } | null; errorText: string };
-    try {
-      discoveryRes = await exnessSignedFetchJson<{ access_point?: string; account_id?: string }>(
-        normalizedGateway,
-        `/v1/trading/access-point?account_id=${cleanAccountId}`,
-        'GET',
-        cleanApiKey,
-        signingKey
-      );
-    } catch (primaryErr) {
-      if (normalizedGateway === 'https://api.exness.com') {
-        discoveryRes = await exnessSignedFetchJson<{ access_point?: string; account_id?: string }>(
-          'https://api.exness-api.com',
-          `/v1/trading/access-point?account_id=${cleanAccountId}`,
-          'GET',
-          cleanApiKey,
-          signingKey
-        );
-      } else {
-        throw primaryErr;
-      }
-    }
-
-    if (!discoveryRes.ok || !discoveryRes.data?.access_point) {
-      const rawErr = discoveryRes.errorText || 'access_point tidak ditemukan.';
-      const isInvalidApiKey =
-        rawErr.includes('AUTH_INVALID_API_KEY') ||
-        (discoveryRes.data as { code?: string } | null)?.code === 'AUTH_INVALID_API_KEY';
-
-      const friendlyErr = isInvalidApiKey
-        ? `Gateway URL (${normalizedGateway}) sudah benar dan merespons, tetapi Exness menolak Kunci API (AUTH_INVALID_API_KEY). Pastikan Kunci API dibuat di Wilayah Pribadi Trader (my.exness.com → Manajemen API), bukan portal Affiliate/Partners, dengan izin Trading untuk akun #${cleanAccountId}, tanpa blokir IP whitelist — atau gunakan tab "Login MT5 Mudah" untuk akun MT5 standar.`
-        : `Host Discovery Exness gagal: ${rawErr}`;
-
-      return res.status(discoveryRes.status >= 400 ? discoveryRes.status : 502).json({
-        connected: false,
-        error: friendlyErr,
-      });
-    }
-
-    const accessPoint = normalizeExnessBaseUrl(discoveryRes.data.access_point);
-
-    const accountRes = await exnessSignedFetchJson<{
-      account_id?: string;
-      account_name?: string;
-      account_type?: string;
-      is_demo?: boolean;
-      settings?: {
-        currency?: string;
-        leverage?: string;
-        trade_mode?: string;
-        account_status?: string;
-        execution_mode?: string;
-      };
-    }>(
-      accessPoint,
-      `/v1/configuration/accounts/${cleanAccountId}/account`,
-      'GET',
-      cleanApiKey,
-      signingKey
-    );
-
-    if (!accountRes.ok || !accountRes.data) {
-      return res.status(accountRes.status >= 400 ? accountRes.status : 502).json({
-        connected: false,
-        error: `Gagal membaca detail akun Exness #${cleanAccountId}: ${accountRes.errorText}`,
-      });
-    }
-
-    const acc = accountRes.data;
-    const settings = acc.settings || {};
-    const resolvedAccountType: 'REAL' | 'TRIAL' = acc.is_demo ? 'TRIAL' : 'REAL';
-
-    let balance = 0;
-    let equity = 0;
-    let usedMargin = 0;
-    if (settings.trade_mode !== 'trading_disabled') {
-      const snapRes = await exnessSignedFetchJson<{
-        account_state?: {
-          balance?: string;
-          equity?: string;
-          used_margin?: string;
-        };
-      }>(
-        accessPoint,
-        `/v1/trading/accounts/${cleanAccountId}/snapshot`,
-        'GET',
-        cleanApiKey,
-        signingKey
-      );
-      if (snapRes.ok && snapRes.data?.account_state) {
-        balance = Number(snapRes.data.account_state.balance ?? 0);
-        equity = Number(snapRes.data.account_state.equity ?? balance);
-        usedMargin = Number(snapRes.data.account_state.used_margin ?? 0);
-      }
-    }
-
-    const freeMargin = Math.max(0, equity - usedMargin);
-    const marginLevel = usedMargin > 0 ? (equity / usedMargin) * 100 : 1000;
-
-    const baseSessionKey = String(sessionKey || '').trim();
-    const accountSessionKey = caller?.uid
-      ? `sess-${caller.uid}-${cleanAccountId}`
-      : baseSessionKey.endsWith(`-${cleanAccountId}`)
-        ? baseSessionKey
-        : `${baseSessionKey}-${cleanAccountId}`;
-
-    registerExnessSession(
-      accountSessionKey,
-      {
-        method: 'exness_api',
-        uid: caller?.uid,
-        isAdmin: Boolean(caller?.isAdmin),
-        exnessEmail: cleanExnessEmail,
-        gatewayUrl: normalizedGateway,
-        accessPoint,
-        accountId: cleanAccountId,
-        accountType: resolvedAccountType,
-        accountName: acc.account_name || `Exness #${cleanAccountId}`,
-        apiKey: cleanApiKey,
-        privateKey: signingKey,
-        connectedAt: Date.now(),
-        lastBalance: balance,
-        lastEquity: equity,
-        instrumentConditions: new Map(),
-      },
-      caller?.uid
-    );
-
-    let partnerVerification: PartnerVerificationResult | null = null;
-    if (resolvedAccountType === 'REAL' && caller?.isAdmin) {
-      partnerVerification = {
-        partnershipConfigured: true,
-        partnershipMatched: true,
-        ftdVerified: true,
-        balanceVerified: true,
-        autoVerified: true,
-        verifiedBalanceUsd: Math.max(balance, equity),
-        clientUid: caller.uid,
-        matchedAccounts: [cleanAccountId],
-        partnerNote: 'Akses Admin terverifikasi: koneksi Exness API tanpa syarat deposit minimal $100.',
-      };
-      referralVerifiedCache.set(getReferralCacheKey(caller.uid, cleanAccountId), {
-        uid: caller.uid,
-        accountLogin: cleanAccountId,
-        exnessEmail: cleanExnessEmail || caller.email,
-        clientUid: caller.uid,
-        method: 'ADMIN_MANUAL',
-        verifiedBalanceUsd: Math.max(balance, equity),
-        verifiedAtMs: Date.now(),
-      });
-    } else if (resolvedAccountType === 'REAL' && caller) {
-      const policy = await resolveAccountVerificationPolicy(
-        caller,
-        cleanAccountId,
-        Boolean(reqIsAdditionalAccount)
-      );
-
-      if (policy.isAdditionalAccount) {
-        partnerVerification = {
-          partnershipConfigured: isExnessPartnershipConfigured(),
-          partnershipMatched: policy.isManualApprovedAccount,
-          ftdVerified: policy.isManualApprovedAccount,
-          balanceVerified: policy.isManualApprovedAccount || Math.max(balance, equity) >= 100,
-          autoVerified: policy.isManualApprovedAccount,
-          requiresAdminApproval: !policy.isManualApprovedAccount,
-          verifiedBalanceUsd: Math.max(balance, equity),
-          clientUid: policy.perAccountDoc?.clientUid || '',
-          matchedAccounts: policy.isManualApprovedAccount ? [cleanAccountId] : [],
-          partnerNote: policy.isManualApprovedAccount
-            ? `Akun tambahan #${cleanAccountId} telah diverifikasi & disetujui manual oleh Admin.`
-            : 'Akun ke-2 dst wajib diverifikasi & disetujui manual oleh Admin sebelum dapat trading real.',
-        };
-        if (policy.isManualApprovedAccount) {
-          referralVerifiedCache.set(getReferralCacheKey(caller.uid, cleanAccountId), {
-            uid: caller.uid,
-            accountLogin: cleanAccountId,
-            exnessEmail: cleanExnessEmail,
-            clientUid: policy.perAccountDoc?.clientUid || '',
-            method: 'ADMIN_MANUAL',
-            verifiedBalanceUsd: Math.max(balance, equity),
-            verifiedAtMs: Date.now(),
-          });
-        }
-      } else {
-        partnerVerification = await verifyExnessPartnerReferral({
-          exnessEmail: cleanExnessEmail,
-          accountLogin: cleanAccountId,
-          liveBalanceUsd: Math.max(balance, equity),
-        });
-        if (policy.isManualApprovedAccount && !partnerVerification.autoVerified) {
-          partnerVerification = {
-            ...partnerVerification,
-            partnershipMatched: true,
-            ftdVerified: true,
-            balanceVerified: true,
-            autoVerified: true,
-            verifiedBalanceUsd: Math.max(balance, equity),
-            matchedAccounts: [cleanAccountId],
-            partnerNote: `Akun #${cleanAccountId} telah disetujui Admin.`,
-          };
-        }
-        if (partnerVerification.autoVerified) {
-          referralVerifiedCache.set(getReferralCacheKey(caller.uid, cleanAccountId), {
-            uid: caller.uid,
-            accountLogin: cleanAccountId,
-            exnessEmail: cleanExnessEmail,
-            clientUid: partnerVerification.clientUid,
-            method: policy.isManualApprovedAccount ? 'ADMIN_MANUAL' : 'PARTNERSHIP_API',
-            verifiedBalanceUsd: Math.max(balance, equity),
-            verifiedAtMs: Date.now(),
-          });
-        }
-      }
-    }
-
-    return res.json({
-      connected: true,
-      sessionKey: accountSessionKey,
-      connectionMethod: 'exness_api',
-      accountLogin: cleanAccountId,
-      accountName: acc.account_name || `Exness ${acc.account_type || ''}`.trim(),
-      accountType: resolvedAccountType,
-      accessPoint,
-      gatewayUrl: normalizedGateway,
-      bridgeEndpoint: normalizedGateway,
-      serverName: 'Exness-Official-API',
-      balance,
-      equity,
-      margin: usedMargin,
-      freeMargin,
-      marginLevel,
-      leverage: settings.leverage || '1:200',
-      currency: settings.currency || 'USD',
-      tradeMode: settings.trade_mode || 'enabled',
-      executionMode: settings.execution_mode || 'market',
-      partnerVerification,
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Gagal terhubung ke Official Exness API.';
-    return res.status(502).json({
-      connected: false,
-      error: `Koneksi Exness API gagal: ${message}`,
-    });
-  }
+  return res.status(400).json({
+    connected: false,
+    error: 'Jalur koneksi tidak dikenal. Gunakan Login MT5 (TickerAll) untuk akun Standard Exness.',
+  });
 });
 
 // Endpoint: lifecycle lama (deploy/undeploy container) — TickerAll
@@ -5327,11 +5112,40 @@ app.post('/api/exness/restore', async (req, res) => {
   const cleanAccountId = String(req.body?.accountLogin || '').trim().replace(/^#/, '');
   const cleanServer = String(req.body?.serverName || '').trim();
   const requestedMethod = String(req.body?.connectionMethod || '').trim();
+  if (requestedMethod === 'exness_api' || cleanServer === 'Exness-Official-API') {
+    return res.json({
+      connected: false,
+      reason: 'EXNESS_API_DISABLED',
+      error:
+        'Jalur Exness API Resmi sudah dinonaktifkan. Hubungkan ulang akun Standard lewat Login MT5 (TickerAll).',
+    });
+  }
+  if (
+    String(req.body?.accountType || '').toUpperCase() === 'TRIAL' ||
+    cleanServer.toLowerCase().includes('trial')
+  ) {
+    return res.json({
+      connected: false,
+      reason: 'TRIAL_DISABLED',
+      error:
+        'Akun Trial Exness tidak lagi didukung. Gunakan akun Standard Real; latihan lewat Mode Demo simulasi aplikasi.',
+    });
+  }
 
   // 1) Look up active in-memory session by sessionKey or (caller.uid, accountLogin)
   const found = findExnessSessionForCaller(caller.uid, rawSessionKey, cleanAccountId);
   const session = found?.session;
 
+  if (session && found && (session.method === 'exness_api' || session.accountType === 'TRIAL')) {
+    return res.json({
+      connected: false,
+      reason: session.method === 'exness_api' ? 'EXNESS_API_DISABLED' : 'TRIAL_DISABLED',
+      error:
+        session.method === 'exness_api'
+          ? 'Jalur Exness API Resmi sudah dinonaktifkan. Hubungkan ulang akun Standard lewat Login MT5 (TickerAll).'
+          : 'Akun Trial Exness tidak lagi didukung. Gunakan akun Standard Real; latihan lewat Mode Demo simulasi aplikasi.',
+    });
+  }
   if (session && found) {
     const activeKey = found.key;
     if (!session.uid) session.uid = caller.uid;
@@ -5368,7 +5182,7 @@ app.post('/api/exness/restore', async (req, res) => {
           leverage: info?.leverage ? `1:${info.leverage}` : '1:200',
           currency: info?.currency || 'USD',
           balanceSyncPending: !info,
-          realTradeAllowed: Boolean(caller.isAdmin || session.accountType === 'TRIAL'),
+          realTradeAllowed: Boolean(caller.isAdmin),
         });
       }
 
@@ -5409,7 +5223,7 @@ app.post('/api/exness/restore', async (req, res) => {
         marginLevel,
         leverage: '1:200',
         currency: 'USD',
-        realTradeAllowed: Boolean(caller.isAdmin || session.accountType === 'TRIAL'),
+        realTradeAllowed: Boolean(caller.isAdmin),
       });
     } catch {
       return res.json({
@@ -5427,7 +5241,7 @@ app.post('/api/exness/restore', async (req, res) => {
         marginLevel: 1000,
         leverage: '1:200',
         currency: 'USD',
-        realTradeAllowed: Boolean(caller.isAdmin || session.accountType === 'TRIAL'),
+        realTradeAllowed: Boolean(caller.isAdmin),
       });
     }
   }
@@ -5447,7 +5261,7 @@ app.post('/api/exness/restore', async (req, res) => {
       const policy = await resolveAccountVerificationPolicy(caller, cleanAccountId, false);
       const isTrialServer = cleanServer.toLowerCase().includes('trial');
       let isAuthorizedReattach = Boolean(
-        caller.isAdmin || policy.isManualApprovedAccount || isTrialServer
+        caller.isAdmin || policy.isManualApprovedAccount
       );
       if (!isAuthorizedReattach && !policy.isAdditionalAccount) {
         const partnerCheck = await verifyExnessPartnerReferral({
@@ -5480,8 +5294,15 @@ app.post('/api/exness/restore', async (req, res) => {
               () => null
             );
             const info = detail?.info?.online ? detail.info : null;
-            const resolvedAccType: 'REAL' | 'TRIAL' =
-              matched.isDemo === true || isTrialServer ? 'TRIAL' : 'REAL';
+            if (matched.isDemo === true) {
+              return res.json({
+                connected: false,
+                reason: 'TRIAL_DISABLED',
+                error:
+                  'Akun Trial Exness tidak lagi didukung. Gunakan akun Standard Real; latihan lewat Mode Demo simulasi aplikasi.',
+              });
+            }
+            const resolvedAccType: 'REAL' = 'REAL';
             const knownBalance = Number(req.body?.lastKnownBalance);
             const knownEquity = Number(req.body?.lastKnownEquity);
             const fallbackBalance =
@@ -5533,7 +5354,7 @@ app.post('/api/exness/restore', async (req, res) => {
               currency: info?.currency || 'USD',
               balanceSyncPending: !info,
               realTradeAllowed: Boolean(
-                caller.isAdmin || policy.isManualApprovedAccount || resolvedAccType === 'TRIAL'
+                caller.isAdmin || policy.isManualApprovedAccount
               ),
             });
           }
@@ -5899,7 +5720,7 @@ app.post('/api/exness/verify-referral', async (req, res) => {
       clientUid: caller.uid,
       matchedAccounts: accountLogin ? [accountLogin] : [],
       partnerNote:
-        'Akses Admin Eksklusif (de.madjor.ryo@gmail.com): Koneksi Exness API & Trade Real aktif tanpa syarat referral atau minimal deposit $100.',
+        'Akses Admin Eksklusif: koneksi MT5 Standard via TickerAll & Trade Real aktif tanpa syarat referral atau minimal deposit $100.',
       reviewedByEmail: caller.email,
       reviewedAtMs: Date.now(),
       checkedAtMs: Date.now(),

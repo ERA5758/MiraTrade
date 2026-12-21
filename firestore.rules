@@ -179,7 +179,9 @@ service cloud.firestore {
         && data.label is string && data.label.size() >= 1 && data.label.size() <= 60
         && data.serverName is string && data.serverName.size() >= 1 && data.serverName.size() <= 64
         && data.accountLogin is string && data.accountLogin.size() >= 1 && data.accountLogin.size() <= 32
-        && data.accountType in ['REAL', 'TRIAL']
+        && data.accountType == 'REAL'
+        && !data.serverName.lower().matches('.*trial.*')
+        && data.serverName != 'Exness-Official-API'
         && data.bridgeEndpoint is string && data.bridgeEndpoint.size() >= 1 && data.bridgeEndpoint.size() <= 200
         && (!('tickerAllAccountId' in data) || (data.tickerAllAccountId is string && data.tickerAllAccountId.size() <= 64))
         && data.createdAt is timestamp
@@ -385,6 +387,7 @@ service cloud.firestore {
         && data.exnessEmail is string && data.exnessEmail.size() >= 3 && data.exnessEmail.size() <= 160
         && data.accountLogin is string && data.accountLogin.size() >= 1 && data.accountLogin.size() <= 32 && data.accountLogin.matches('^[0-9]+$')
         && data.serverName is string && data.serverName.size() >= 1 && data.serverName.size() <= 64
+        && !data.serverName.lower().matches('.*trial.*')
         && data.status in ['PENDING_ADMIN', 'APPROVED', 'REJECTED']
         && data.verificationMethod in ['NONE', 'ADMIN_MANUAL']
         && data.partnershipMatched is bool
@@ -532,8 +535,9 @@ service cloud.firestore {
           && isValidBrokerProfile(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
+          && incoming().accountLogin == existing().accountLogin
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'label', 'serverName', 'accountLogin', 'accountType', 'bridgeEndpoint', 'tickerAllAccountId', 'updatedAt'
+            'label', 'serverName', 'accountType', 'bridgeEndpoint', 'tickerAllAccountId', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
       }

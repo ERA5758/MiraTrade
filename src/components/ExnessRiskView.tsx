@@ -19,7 +19,6 @@ import {
   ArrowLeftRight,
   ShieldCheck,
   Coins,
-  KeyRound,
   Eye,
   EyeOff,
   UserCheck,
@@ -199,27 +198,18 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   const [realSectionOpen, setRealSectionOpen] = useState(false);
   const [ordersTab, setOrdersTab] = useState<'OPEN' | 'PENDING' | 'CLOSED'>('OPEN');
 
-  const [connectionMethod, setConnectionMethod] = useState<'tickerall' | 'exness_api'>(
-    brokerProfile.connectionMethod === 'exness_api' || brokerProfile.serverName === 'Exness-Official-API'
-      ? 'exness_api'
-      : 'tickerall'
-  );
+  // Exness API Resmi dinonaktifkan (21 Des 2026): satu jalur MT5 TickerAll.
+  const connectionMethod = 'tickerall' as const;
   const [serverName, setServerName] = useState(
     brokerProfile.serverName && brokerProfile.serverName !== 'Exness-Official-API'
       ? brokerProfile.serverName
       : 'Exness-MT5Real10'
   );
-  const [accountType, setAccountType] = useState<'REAL' | 'TRIAL'>(
-    brokerProfile.accountType || 'REAL'
-  );
+  // Akun Trial dihapus: semua akun broker wajib Standard Real.
+  const accountType = 'REAL' as const;
   const [mt5Password, setMt5Password] = useState('');
   const [showMt5Password, setShowMt5Password] = useState(false);
 
-  const [gatewayUrl, setGatewayUrl] = useState(
-    brokerProfile.bridgeEndpoint && !brokerProfile.bridgeEndpoint.includes('tickerall.com') && !brokerProfile.bridgeEndpoint.includes('agiliumtrade')
-      ? brokerProfile.bridgeEndpoint
-      : 'https://api.exness.com'
-  );
   const [accountLogin, setAccountLogin] = useState(
     brokerProfile.accountLogin ||
       (referralRecord?.accountLogin && referralRecord.accountLogin !== '0'
@@ -229,9 +219,6 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
   const [exnessEmail, setExnessEmail] = useState(
     referralRecord?.exnessEmail || brokerProfile.exnessEmail || userEmail || ''
   );
-  const [apiKey, setApiKey] = useState('');
-  const [privateKey, setPrivateKey] = useState('');
-  const [showPrivateKey, setShowPrivateKey] = useState(false);
   const [regWarning, setRegWarning] = useState<string | null>(null);
 
   const brokerSetupRef = useRef<HTMLDivElement | null>(null);
@@ -283,10 +270,15 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     }
     setIsAddingNewAccount(true);
     setAccountSlide('NEW');
-    setAccountLogin('');
+    // Akun pertama memakai ID terverifikasi yang terkunci; akun
+    // tambahan (akun utama sudah ada) mulai kosong dengan ID sendiri.
+    setAccountLogin(
+      verifiedPrimaryLogin &&
+        !brokerAccounts.some((a) => a.accountLogin === verifiedPrimaryLogin)
+        ? verifiedPrimaryLogin
+        : ''
+    );
     setMt5Password('');
-    setApiKey('');
-    setPrivateKey('');
     setRegWarning(null);
     setRealSectionOpen(true);
     setTimeout(() => {
@@ -298,13 +290,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     setIsAddingNewAccount(false);
     setAccountSlide(acc.id);
     onSelectActiveBrokerAccount(acc.id);
-    setConnectionMethod(
-      acc.connectionMethod === 'exness_api' || acc.serverName === 'Exness-Official-API' ? 'exness_api' : 'tickerall'
-    );
     if (acc.serverName && acc.serverName !== 'Exness-Official-API') {
       setServerName(acc.serverName);
     }
-    setAccountType(acc.accountType || 'REAL');
     setAccountLogin(acc.accountLogin || '');
     setRegWarning(null);
   };
@@ -359,30 +347,36 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
     return /^[1-9][0-9]*$/.test(clean) ? clean : '';
   };
 
-  const verifiedRecordLogin =
-    isReferralVerified && !isAdminUser && !isAddingNewAccount
+  const verifiedPrimaryLogin =
+    isReferralVerified && !isAdminUser
       ? extractValidLogin(referralRecord?.accountLogin) ||
         extractValidLogin(referralCheckResult?.matchedAccounts?.[0])
       : '';
-  const connectedLogin =
-    !isAddingNewAccount && brokerProfile.connected
-      ? extractValidLogin(brokerProfile.accountLogin)
-      : '';
-  const persistedRealLogin =
-    !isAddingNewAccount && !isAdminUser && brokerProfile.activated && brokerProfile.accountType === 'REAL'
-      ? extractValidLogin(brokerProfile.accountLogin)
-      : '';
-  const lockedAccountLogin = isAddingNewAccount
+  const primaryAccountAlreadyAdded = Boolean(
+    verifiedPrimaryLogin &&
+      brokerAccounts.some((a) => a.accountLogin === verifiedPrimaryLogin)
+  );
+  // Formulir akun tambahan hanya bila akun utama terverifikasi sudah
+  // terdaftar (atau belum ada verifikasi tetapi sudah ada akun lain):
+  // ID-nya sendiri. Selain itu formulir adalah akun pertama dan ID
+  // terverifikasi terkunci, termasuk saat statusnya "tambah akun baru"
+  // karena belum ada akun broker sama sekali.
+  const isAdditionalAccountForm =
+    isAddingNewAccount &&
+    (primaryAccountAlreadyAdded ||
+      (!verifiedPrimaryLogin && brokerAccounts.length > 0));
+  const lockedAccountLogin = isAdditionalAccountForm
     ? ''
-    : connectedLogin || verifiedRecordLogin || persistedRealLogin;
+    : verifiedPrimaryLogin ||
+      (!isAddingNewAccount ? extractValidLogin(brokerProfile.accountLogin) : '');
   const isAccountLoginLocked = Boolean(lockedAccountLogin);
 
   useEffect(() => {
-    if (isAddingNewAccount) return;
     if (lockedAccountLogin) {
       setAccountLogin(lockedAccountLogin);
       return;
     }
+    if (isAddingNewAccount) return;
     const hydratedLogin =
       extractValidLogin(brokerProfile.accountLogin) ||
       extractValidLogin(referralRecord?.accountLogin);
@@ -481,10 +475,18 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       (a) => a.id === targetId || a.accountLogin === cleanLogin
     );
 
-    if (connectionMethod === 'tickerall') {
+    {
       const cleanServer = serverName.trim();
       if (!cleanServer.toLowerCase().includes('exness')) {
         setRegWarning('Gunakan nama server resmi Exness.');
+        return;
+      }
+      if (cleanServer.toLowerCase().includes('trial')) {
+        setRegWarning(
+          language === 'id'
+            ? 'Akun Trial Exness tidak lagi didukung. Semua akun broker wajib Standard Real; latihan lewat Mode Demo simulasi aplikasi.'
+            : 'Exness Trial accounts are no longer supported. All broker accounts must be Standard Real; practice in the app Demo simulation.'
+        );
         return;
       }
       if (!mt5Password.trim() && !existingTarget) {
@@ -530,60 +532,6 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       return;
     }
 
-    let cleanGateway = gatewayUrl.trim();
-    if (cleanGateway && !/^https?:\/\//i.test(cleanGateway)) {
-      cleanGateway = `https://${cleanGateway}`;
-    }
-    try {
-      const parsedUrl = new URL(cleanGateway);
-      if (parsedUrl.protocol !== 'https:') {
-        setRegWarning(t(language, 'limitReachedBroker'));
-        return;
-      }
-      cleanGateway = parsedUrl.origin;
-    } catch {
-      setRegWarning(t(language, 'limitReachedBroker'));
-      return;
-    }
-    const isApiTargetPreApproved = isAdminUser
-      ? true
-      : existingTarget
-        ? Boolean(
-            isAccountUnlockedForReal
-              ? isAccountUnlockedForReal(existingTarget)
-              : existingTarget.partnerRegistered
-          )
-        : brokerAccounts.length === 0 &&
-          referralRecords.length === 0 &&
-          isReferralVerified;
-    setRegWarning(null);
-    const ok = await onConnectExness(
-      {
-        id: targetId,
-        brokerName: 'Exness',
-        connectionMethod: 'exness_api',
-        label: `Exness #${cleanLogin}`,
-        bridgeEndpoint: cleanGateway,
-        serverName: 'Exness-Official-API',
-        accountLogin: cleanLogin,
-        exnessEmail: cleanExnessEmail,
-        accountType: existingTarget?.accountType || accountType || 'REAL',
-        partnerRegistered: isApiTargetPreApproved,
-        firstDeposit100Confirmed: isApiTargetPreApproved,
-      },
-      {
-        method: 'exness_api',
-        apiKey: apiKey.trim(),
-        privateKey: privateKey.trim(),
-        gatewayUrl: cleanGateway,
-      }
-    );
-    if (ok !== false) {
-      setIsAddingNewAccount(false);
-      setAccountSlide(targetId);
-      setApiKey('');
-      setPrivateKey('');
-    }
   };
 
   const inputClass =
@@ -627,14 +575,14 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
           {isRealMode
             ? brokerProfile.accountType === 'TRIAL'
               ? language === 'id'
-                ? 'Akun yang terhubung adalah Trial Exness (uang virtual): saldo, posisi, dan riwayat di bawah adalah akun Trial, bukan uang asli.'
-                : 'The connected account is an Exness Trial (virtual money): balance, positions, and history below are the Trial account, not real money.'
+                ? 'Profil lama ini akun Trial Exness (uang virtual), bukan Standard dan tidak lagi didukung: hubungkan akun Standard Real, atau latihan lewat Mode Demo simulasi aplikasi.'
+                : 'This legacy profile is an Exness Trial (virtual money), not Standard, and is no longer supported: connect a Standard Real account, or practice in the app Demo simulation.'
               : language === 'id'
                 ? 'Halaman ini mengikuti mode Real: saldo, posisi, dan riwayat di bawah hanya akun real. Angka demo tidak ditampilkan di sini; kembali ke switch Demo untuk belajar dengan uang virtual.'
                 : 'This page follows Real mode: balance, positions, and history below are the real account only. Demo figures are not shown here; use the Demo switch to learn with virtual money.'
             : language === 'id'
-              ? 'Mulai dari sini: saldo demo uang virtual, panduan langkah, dan paket edukasi. Akun real dan API ada di bagian lanjutan di bawah, terpisah agar tidak tercampur.'
-              : 'Start here: virtual demo balance, step guide, and education plan. Real accounts and API are in the advanced section below, kept separate.'}
+              ? 'Mulai dari sini: saldo demo uang virtual, panduan langkah, dan paket edukasi. Akun Standard Real ada di bagian lanjutan di bawah, terpisah agar tidak tercampur.'
+              : 'Start here: virtual demo balance, step guide, and education plan. Standard Real accounts are in the advanced section below, kept separate.'}
         </p>
       </section>
       {/* Top Account Hub (Matches Screenshot Sequence: Carousel + Checklist + Positions Tabs) */}
@@ -1564,8 +1512,8 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   <span>
                     {isAdminUser
                       ? language === 'id'
-                        ? 'Akses Admin Eksklusif — Koneksi Exness API Tanpa Syarat Deposit $100'
-                        : 'Exclusive Admin Access — Connect Exness API Without $100 Deposit'
+                        ? 'Akses Admin Eksklusif — Koneksi MT5 Standard Tanpa Syarat Deposit $100'
+                        : 'Exclusive Admin Access — Connect Standard MT5 Without $100 Deposit'
                       : referralStatus === 'AUTO_VERIFIED'
                         ? t(language, 'referralStatusAuto')
                         : referralStatus === 'APPROVED'
@@ -1652,7 +1600,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                 <span className="font-mono-num font-bold text-sm text-amber-500">ex</span>
                 <div>
                   <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    Exness (Official Partner / Trader API)
+                    Exness (Partner Resmi / MT5 Standard)
                   </div>
                   <div className="text-[11px] text-amber-600 dark:text-amber-400">
                     {isExnessActive && realTradeUnlocked
@@ -1678,7 +1626,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   {t(language, 'accountDetailsTitle')}
                 </h2>
                 <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
-                  Exness · {connectionMethod === 'exness_api' ? 'Official API' : serverName}{' '}
+                  Exness · {serverName}{' '}
                   {accountLogin ? `· #${maskAccountLogin(accountLogin)}` : ''}
                 </div>
               </div>
@@ -1712,8 +1660,8 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                     <div className="text-slate-500 dark:text-slate-400">
                       {isAdminUser
                         ? language === 'id'
-                          ? 'Sebagai Admin, Anda dapat langsung menghubungkan Exness API Resmi atau MT5 di formulir bawah tanpa deposit $100.'
-                          : 'As Admin, you can connect Official Exness API or MT5 directly below without a $100 deposit.'
+                          ? 'Sebagai Admin, Anda dapat langsung menghubungkan akun MT5 Standard di formulir bawah tanpa deposit $100.'
+                          : 'As Admin, you can connect a Standard MT5 account below without a $100 deposit.'
                         : `${t(language, 'makeDepositPrompt')} ${accountLogin ? `#${maskAccountLogin(accountLogin)} ` : ''}(min. $100)`}
                     </div>
                   </div>
@@ -1770,7 +1718,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         </div>
       </div>
 
-      {/* Row 3: Official Exness API Connect Form + Risk Audit Trail */}
+      {/* Row 3: MT5 Standard (TickerAll) Connect Form + Risk Audit Trail */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <form
           ref={mt5FormRef}
@@ -1829,43 +1777,9 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             </div>
           )}
 
-          {/* Dual Connection Method Switcher */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => {
-                setConnectionMethod('tickerall');
-                setRegWarning(null);
-              }}
-              className={`px-2.5 py-2 rounded-lg text-[11px] font-semibold transition-colors text-center ${
-                connectionMethod === 'tickerall'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {t(language, 'methodEasyMt5')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setConnectionMethod('exness_api');
-                setRegWarning(null);
-              }}
-              className={`px-2.5 py-2 rounded-lg text-[11px] font-semibold transition-colors text-center ${
-                connectionMethod === 'exness_api'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {t(language, 'methodOfficialApi')}
-            </button>
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+            {t(language, 'easyMt5Desc')}
           </div>
-
-          {connectionMethod === 'tickerall' ? (
-            <>
-              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                {t(language, 'easyMt5Desc')}
-              </div>
 
               {/* Quick Server Presets */}
               <div className="space-y-1.5">
@@ -1873,14 +1787,13 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   {t(language, 'mt5ServerPresetLabel')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {['Exness-MT5Real10', 'Exness-MT5Real', 'Exness-MT5Real8', 'Exness-MT5Trial'].map(
+                  {['Exness-MT5Real10', 'Exness-MT5Real', 'Exness-MT5Real8'].map(
                     (preset) => (
                       <button
                         key={preset}
                         type="button"
                         onClick={() => {
                           setServerName(preset);
-                          setAccountType(preset.toLowerCase().includes('trial') ? 'TRIAL' : 'REAL');
                         }}
                         className={`px-2.5 py-1 rounded-md text-[11px] font-mono-num border transition-colors ${
                           serverName === preset
@@ -1913,14 +1826,13 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                     {t(language, 'accountTypeLabel')}
                   </label>
-                  <select
-                    value={accountType}
-                    onChange={(e) => setAccountType(e.target.value === 'TRIAL' ? 'TRIAL' : 'REAL')}
-                    className={inputClass}
-                  >
-                    <option value="REAL">REAL</option>
-                    <option value="TRIAL">TRIAL / DEMO</option>
-                  </select>
+                  <input
+                    type="text"
+                    value="REAL — Standard"
+                    readOnly
+                    aria-label={t(language, 'accountTypeLabel')}
+                    className={`${inputClass} opacity-80 cursor-not-allowed`}
+                  />
                 </div>
               </div>
 
@@ -1990,144 +1902,6 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
               <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                 {t(language, 'mt5TradePasswordHint')}
               </p>
-            </>
-          ) : (
-            <>
-              <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                {t(language, 'officialApiDesc')}
-              </div>
-
-              {/* 3-Step Quick Guide matching Exness Partners → Kunci API */}
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-3 space-y-1.5">
-                <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-amber-500" />
-                  <span>{t(language, 'serverPresetLabel')}</span>
-                </div>
-                <ol className="text-[11px] text-slate-500 dark:text-slate-400 space-y-1 list-decimal list-inside">
-                  <li>{t(language, 'exnessGuideStep1')}</li>
-                  <li>{t(language, 'exnessGuideStep2')}</li>
-                  <li>{t(language, 'exnessGuideStep3')}</li>
-                </ol>
-              </div>
-
-              {/* Official Exness API Fields */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="flex items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                    <span>{t(language, 'accountLoginLabel')}</span>
-                    {isAccountLoginLocked && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                        <Lock className="w-3 h-3" />
-                        <span>{language === 'id' ? 'Terkunci' : 'Locked'}</span>
-                      </span>
-                    )}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={accountLogin}
-                    readOnly={isAccountLoginLocked}
-                    onChange={(e) => {
-                      if (!isAccountLoginLocked) {
-                        setAccountLogin(e.target.value);
-                      }
-                    }}
-                    aria-label={t(language, 'accountLoginLabel')}
-                    required
-                    className={`${inputClass} ${
-                      isAccountLoginLocked
-                        ? 'opacity-80 cursor-not-allowed border-emerald-500/40'
-                        : ''
-                    }`}
-                  />
-                  {isAccountLoginLocked && (
-                    <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-1 leading-tight">
-                      {language === 'id'
-                        ? 'ID Akun terkunci agar sama dengan akun Exness yang login/disetujui.'
-                        : 'Account ID is locked to match your logged-in/approved Exness account.'}
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                    {t(language, 'gatewayUrlLabel')}
-                  </label>
-                  <div className="flex flex-wrap gap-1.5 mb-1.5">
-                    {[
-                      { url: 'https://api.exness.com', label: t(language, 'gatewayPresetPrimary') },
-                      { url: 'https://api.exness-api.com', label: t(language, 'gatewayPresetAlt') },
-                    ].map((preset) => (
-                      <button
-                        key={preset.url}
-                        type="button"
-                        onClick={() => setGatewayUrl(preset.url)}
-                        className={`px-2 py-0.5 rounded text-[10px] font-mono-num border transition-colors ${
-                          gatewayUrl.replace(/\/+$/, '') === preset.url
-                            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold'
-                            : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    type="url"
-                    value={gatewayUrl}
-                    onChange={(e) => setGatewayUrl(e.target.value)}
-                    aria-label={t(language, 'gatewayUrlLabel')}
-                    required
-                    className={inputClass}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                  {t(language, 'mt5PasswordLabel')}
-                </label>
-                <input
-                  type="text"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  aria-label={t(language, 'mt5PasswordLabel')}
-                  required
-                  autoComplete="off"
-                  className={inputClass}
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                  {t(language, 'privateKeyLabel')}
-                </label>
-                <div className="relative">
-                  <input
-                    type={showPrivateKey ? 'text' : 'password'}
-                    value={privateKey}
-                    onChange={(e) => setPrivateKey(e.target.value)}
-                    aria-label={t(language, 'privateKeyLabel')}
-                    required
-                    autoComplete="off"
-                    className={`${inputClass} pr-9`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPrivateKey((v) => !v)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                    aria-label="Toggle Private Key Visibility"
-                  >
-                    {showPrivateKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              </div>
-
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                {t(language, 'mt5PasswordHint')}
-              </p>
-            </>
-          )}
-
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-3 space-y-1.5 text-[11px]">
             <div className="text-slate-600 dark:text-slate-400">
               {t(language, 'mandatoryPartnerNotice')}{' '}
