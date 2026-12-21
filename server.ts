@@ -1418,6 +1418,7 @@ function deriveFxRate(symbol: string, rates: Record<string, number> | null): num
 }
 
 const TF_SECONDS: Record<string, number> = {
+  M1: 60,
   M5: 300,
   M15: 900,
   M30: 1800,
@@ -1602,7 +1603,7 @@ async function getFxAnchorRates(): Promise<Record<string, number> | null> {
 }
 
 async function fetchBinanceKlines(symbol: string, timeframe: string, limit: number) {
-  const intervalMap: Record<string, string> = { M5: '5m', M15: '15m', M30: '30m', H1: '1h', H4: '4h' };
+  const intervalMap: Record<string, string> = { M1: '1m', M5: '5m', M15: '15m', M30: '30m', H1: '1h', H4: '4h' };
   const interval = intervalMap[timeframe] || '15m';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
@@ -1834,6 +1835,7 @@ async function fetchYahooCandles(symbol: string, timeframe: string, limit: numbe
   }
 
   const tfCfg: Record<string, { interval: string; range: string; aggregateSec?: number }> = {
+    M1: { interval: '1m', range: '5d' },
     M5: { interval: '5m', range: '5d' },
     M15: { interval: '15m', range: '10d' },
     M30: { interval: '30m', range: '15d' },

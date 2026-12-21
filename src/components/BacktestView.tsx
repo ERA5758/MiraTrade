@@ -192,6 +192,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
               onChange={(e) => setTimeframe(e.target.value as Timeframe)}
               className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] text-xs font-mono-num"
             >
+              <option value="M1">M1</option>
               <option value="M5">M5</option>
               <option value="M15">M15</option>
               <option value="M30">M30</option>

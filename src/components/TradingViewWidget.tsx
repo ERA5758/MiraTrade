@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { resolveTradingViewSymbol, type Language, type SymbolCode, type ThemeMode, type Timeframe } from '../types/trading';
 
 const TV_INTERVAL_MAP: Record<Timeframe, string> = {
+  M1: '1',
   M5: '5',
   M15: '15',
   M30: '30',

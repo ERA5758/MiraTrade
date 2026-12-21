@@ -68,6 +68,7 @@ import { t } from '../i18n/translations';
 import { fetchMarketCandlesResilient } from '../engine/marketDataFallback';
 import { buildBeginnerDemoPlan } from '../engine/beginnerMode';
 import { buildBotHumanStatus } from '../engine/botStatus';
+import { BotChartPreview } from './BotChartPreview';
 import { formatTimeUntilOpen, getMarketSessionStatus } from '../utils/marketHours';
 
 interface GridConfigPanelProps {
@@ -304,25 +305,55 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   const [botCandleState, setBotCandleState] = React.useState<{
     key: string;
     candles: Candle[];
-  }>({ key: '', candles: [] });
+    status: 'loading' | 'ready' | 'error';
+  }>({ key: '', candles: [], status: 'loading' });
+  const [candleRetry, setCandleRetry] = React.useState(0);
   const [tfNote, setTfNote] = React.useState<string | null>(null);
   const configRef = React.useRef(config);
   configRef.current = config;
 
   React.useEffect(() => {
     let cancelled = false;
-    void fetchMarketCandlesResilient(config.symbol, botTimeframe, 200)
-      .then((data) => {
-        if (!cancelled && data.candles.length > 0) {
-          setBotCandleState({ key: botCandleKey, candles: data.candles });
-        }
-      })
-      .catch(() => undefined);
+    const load = () => {
+      void fetchMarketCandlesResilient(config.symbol, botTimeframe, 200)
+        .then((data) => {
+          if (cancelled) return;
+          if (data.candles.length > 0) {
+            setBotCandleState({ key: botCandleKey, candles: data.candles, status: 'ready' });
+          } else {
+            setBotCandleState((prev) =>
+              prev.key === botCandleKey && prev.candles.length > 0
+                ? prev
+                : { key: botCandleKey, candles: [], status: 'error' }
+            );
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          // Kegagalan refresh berkala tidak membuang candle yang sudah ada;
+          // hanya kegagalan muat pertama yang tampil sebagai error.
+          setBotCandleState((prev) =>
+            prev.key === botCandleKey && prev.candles.length > 0
+              ? prev
+              : { key: botCandleKey, candles: [], status: 'error' }
+          );
+        });
+    };
+    setBotCandleState((prev) =>
+      prev.key === botCandleKey
+        ? prev
+        : { key: botCandleKey, candles: [], status: 'loading' }
+    );
+    load();
+    // Cuplikan chart mengikuti harga: refresh candle TF bot tiap 30 detik
+    // selama formulir terbuka (pola polling yang sama dengan panel lain).
+    const timer = setInterval(load, 30_000);
     return () => {
       cancelled = true;
+      clearInterval(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botCandleKey]);
+  }, [botCandleKey, candleRetry]);
 
   const botCandles = botCandleState.key === botCandleKey ? botCandleState.candles : [];
   const botAtr = botCandles.length >= 15 ? computeATR(botCandles, 14) : 0;
@@ -631,7 +662,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                 : 'The bot checks price every few seconds to open/close orders. The bot timeframe decides two things: grid/TP/SL distances (computed from this timeframe volatility/ATR) and the candles read for entry signals — including your custom indicators, so you know which timeframe the bot works on. Small TF (M5): tight grid, more frequent orders. Large TF (H4): wide grid, less frequent orders. The chart timeframe can be changed freely and does not change this bot.'}
             </TermHelp>
           </label>
-          <div className="grid grid-cols-5 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+          <div className="grid grid-cols-6 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
             {BOT_TIMEFRAMES.map((tf) => (
               <button
                 key={tf}
@@ -660,7 +691,24 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
           {tfNote && (
             <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-1 leading-snug">{tfNote}</p>
           )}
+          {botTimeframe === 'M1' && (
+            <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-1 leading-snug">
+              {language === 'id'
+                ? 'M1 (1 menit) paling berisik: sinyal mudah berubah dan order bisa sangat sering. Jarak grid tetap dibatasi minimum per pair, tapi untuk belajar biasanya M5–M15 lebih tenang.'
+                : 'M1 (1 minute) is the noisiest: signals flip easily and orders can be very frequent. Grid spacing still respects the per-pair minimum, but M5–M15 is usually calmer for learning.'}
+            </p>
+          )}
         </div>
+
+        <BotChartPreview
+          config={config}
+          candles={botCandles}
+          language={language}
+          loadState={
+            botCandleState.key === botCandleKey ? botCandleState.status : 'loading'
+          }
+          onRetry={() => setCandleRetry((v) => v + 1)}
+        />
 
         {config.botType === 'GRID' ? (
           <>

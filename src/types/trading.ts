@@ -21,16 +21,16 @@ export type OrderSoundPreset =
 export type SymbolCode = string;
 
 export type AssetClass = 'FOREX' | 'METAL' | 'CRYPTO' | 'INDEX' | 'COMMODITY' | 'STOCK';
-export type Timeframe = 'M5' | 'M15' | 'M30' | 'H1' | 'H4';
+export type Timeframe = 'M1' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4';
 
-/** Timeframe yang bisa dipilih per bot (data candle mendukung kelimanya). */
-export const BOT_TIMEFRAMES: Timeframe[] = ['M5', 'M15', 'M30', 'H1', 'H4'];
+/** Timeframe yang bisa dipilih per bot (data candle mendukung keenamnya). */
+export const BOT_TIMEFRAMES: Timeframe[] = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'];
 
 /** Bot lama yang belum punya timeframe sendiri dibaca sebagai M15. */
 export const DEFAULT_BOT_TIMEFRAME: Timeframe = 'M15';
 
 export function isTimeframe(raw: unknown): raw is Timeframe {
-  return raw === 'M5' || raw === 'M15' || raw === 'M30' || raw === 'H1' || raw === 'H4';
+  return raw === 'M1' || raw === 'M5' || raw === 'M15' || raw === 'M30' || raw === 'H1' || raw === 'H4';
 }
 
 /**
@@ -88,7 +88,7 @@ export interface BotConfig {
   symbol: SymbolCode;
   direction: TradeDirection;
   /**
-   * Timeframe bot ini (M5/M15/M30/H1/H4). Opsional untuk bot lama yang
+   * Timeframe bot ini (M1/M5/M15/M30/H1/H4). Opsional untuk bot lama yang
    * tersimpan sebelum fitur ini — dibaca M15 lewat resolveBotTimeframe.
    */
   timeframe?: Timeframe;

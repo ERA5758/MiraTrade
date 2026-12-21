@@ -120,7 +120,7 @@ service cloud.firestore {
         && (!('dailyTargetUsd' in data) || (data.dailyTargetUsd is number && data.dailyTargetUsd >= 1 && data.dailyTargetUsd <= 10000000))
         && (!('dailyTargetPct' in data) || (data.dailyTargetPct is number && data.dailyTargetPct >= 0.1 && data.dailyTargetPct <= 1000))
         && (!('customRuleJson' in data) || (data.customRuleJson is string && data.customRuleJson.size() <= 800))
-        && (!('timeframe' in data) || data.timeframe in ['M5', 'M15', 'M30', 'H1', 'H4'])
+        && (!('timeframe' in data) || data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
@@ -140,7 +140,7 @@ service cloud.firestore {
         && data.ownerId == userId
         && isValidId(data.ownerId)
         && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 16 && data.symbol.matches('^[A-Z0-9]+$')
-        && data.timeframe in ['M5', 'M15', 'M30', 'H1', 'H4']
+        && data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4']
         && data.strategyMode in ['CUSTOM', 'CONSERVATIVE', 'OPTIMAL', 'AGGRESSIVE']
         && data.initialBalance is number && data.initialBalance >= 10 && data.initialBalance <= 100000000
         && data.finalBalance is number && data.finalBalance >= 0 && data.finalBalance <= 1000000000
@@ -247,7 +247,7 @@ service cloud.firestore {
         && data.customMaxPositions is int && data.customMaxPositions >= 1 && data.customMaxPositions <= 25
         && (!('executionMode' in data) || data.executionMode in ['demo', 'exness_bridge'])
         && (!('brokerAccountId' in data) || (data.brokerAccountId is string && data.brokerAccountId.size() <= 64 && (data.brokerAccountId == '' || isValidId(data.brokerAccountId))))
-        && (!('timeframe' in data) || data.timeframe in ['M5', 'M15', 'M30', 'H1', 'H4'])
+        && (!('timeframe' in data) || data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
