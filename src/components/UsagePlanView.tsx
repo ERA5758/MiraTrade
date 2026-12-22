@@ -685,6 +685,12 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
         </div>
       ) : null}
 
+      <div className="flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+        <a href="/privacy" target="_blank" rel="noopener noreferrer" className="font-medium underline">
+          {isId ? 'Kebijakan Privasi' : 'Privacy Policy'}
+        </a>
+      </div>
+
       <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-600 dark:text-slate-300">
         <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
         <span>

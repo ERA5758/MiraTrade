@@ -55,6 +55,7 @@ import {
   QRIS_INVOICE_TTL_MS,
   type QrisInvoiceRecord,
 } from './server/gopayQris.ts';
+import { PRIVACY_PAGE_HTML } from './server/privacyPage.ts';
 
 dotenv.config();
 
@@ -7032,6 +7033,13 @@ app.post('/api/admin/partnership-check', async (req, res) => {
 });
 
 async function startServer() {
+  // Halaman privasi publik (tanpa login) untuk verifikasi & pengguna.
+  app.get(['/privacy', '/kebijakan-privasi'], (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.send(PRIVACY_PAGE_HTML);
+  });
+
   const httpServer = createServer(app);
   const distPath = path.join(__dirname, 'dist');
   const publicPath = path.join(__dirname, 'public');
