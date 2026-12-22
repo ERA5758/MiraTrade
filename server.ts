@@ -768,6 +768,52 @@ app.post(
   }
 );
 
+// Webhook payment.paid dari MiraPay. Body mentah diverifikasi HMAC
+// PAYMENT_HUB_WEBHOOK_SECRET; pelunasan idempotent lewat klaim hub.
+app.post(
+  '/api/billing/payment-hub/webhook',
+  express.raw({ type: 'application/json', limit: '64kb' }),
+  async (req, res) => {
+    const cfg = paymentHubConfig();
+    if (!cfg || !cfg.webhookSecret) {
+      return res.status(503).json({ error: 'Payment hub tidak terkonfigurasi.' });
+    }
+    const rawBody = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
+    const signature = String(req.headers['x-mirapay-signature'] || '');
+    const expected = Buffer.from(
+      `sha256=${createHmac('sha256', cfg.webhookSecret).update(rawBody).digest('hex')}`,
+    );
+    const given = Buffer.from(signature.trim());
+    if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+      return res.status(401).json({ error: 'Tanda tangan webhook tidak valid.' });
+    }
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      return res.status(400).json({ error: 'Body webhook tidak valid.' });
+    }
+    if (payload.event !== 'payment.paid' || !payload.external_id || !payload.invoice_id) {
+      return res.json({ ok: true, ignored: true });
+    }
+    const inv = qrisInvoiceStore
+      .list(500)
+      .find((i) => i.externalId === String(payload.external_id));
+    if (!inv) return res.status(404).json({ error: 'Invoice tidak ditemukan.' });
+    settleHubInvoice(inv, {
+      invoice_id: String(payload.invoice_id),
+      external_id: String(payload.external_id),
+      status: 'paid',
+      amount: Number(payload.amount) || 0,
+      unique_code: 0,
+      amount_payable: Number(payload.amount_payable) || 0,
+      qris_payload: null,
+      paid_at: (payload.paid_at as string) || null,
+    });
+    return res.json({ ok: true, status: qrisInvoiceStore.get(inv.transactionId)?.status || inv.status });
+  },
+);
+
 app.use(express.json({ limit: '1mb' }));
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -6338,8 +6384,68 @@ async function pollGopayMerchantMutations(force = false): Promise<void> {
 
 const qrisPollTimer = setInterval(() => {
   void pollGopayMerchantMutations().catch(() => undefined);
+  void pollHubInvoices().catch(() => undefined);
 }, 20_000);
 qrisPollTimer.unref?.();
+
+
+// --- Payment hub MiraPay (migrasi terakhir setelah Chika retail/F&B) ---
+// Bila PAYMENT_HUB_URL + PAYMENT_HUB_API_KEY terisi, checkout QRIS
+// dibuat MiraPay (nominal unik global, satu sesi GoPay Merchant di
+// hub) dan pelunasan datang lewat webhook payment.paid + polling
+// status hub. Env kosong = jalur GoPay Merchant lokal persis lama.
+interface PaymentHubConfig { url: string; apiKey: string; webhookSecret: string }
+function paymentHubConfig(): PaymentHubConfig | null {
+  const url = String(process.env.PAYMENT_HUB_URL || '').trim().replace(/\/+$/, '');
+  const apiKey = String(process.env.PAYMENT_HUB_API_KEY || '').trim();
+  if (!url || !apiKey) return null;
+  return { url, apiKey, webhookSecret: String(process.env.PAYMENT_HUB_WEBHOOK_SECRET || '').trim() };
+}
+interface HubInvoiceResponse {
+  invoice_id: string;
+  external_id: string;
+  status: 'pending' | 'paid' | 'expired' | 'cancelled';
+  amount: number;
+  unique_code: number;
+  amount_payable: number;
+  qris_payload: string | null;
+  paid_at: string | null;
+}
+async function hubFetch(path: string, init: { method?: string; body?: unknown } = {}): Promise<HubInvoiceResponse> {
+  const cfg = paymentHubConfig();
+  if (!cfg) throw new Error('Payment hub tidak terkonfigurasi.');
+  const res = await fetch(`${cfg.url}${path}`, {
+    method: init.method || 'GET',
+    signal: AbortSignal.timeout(15_000),
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+  });
+  const data = (await res.json().catch(() => ({}))) as HubInvoiceResponse & { error?: string };
+  if (!res.ok) throw new Error(data?.error || `Payment hub menjawab HTTP ${res.status}.`);
+  return data;
+}
+function hubCallbackUrl(): string {
+  const base = String(process.env.PUBLIC_BASE_URL || 'https://miratrade.biz.id').trim().replace(/\/+$/, '');
+  return `${base}/api/billing/payment-hub/webhook`;
+}
+function settleHubInvoice(inv: QrisInvoiceRecord, hub: HubInvoiceResponse): QrisInvoiceRecord | null {
+  if (hub.status !== 'paid') return null;
+  if (hub.external_id !== inv.externalId || hub.amount_payable !== inv.amountIdr) return null;
+  const paidAtMs = hub.paid_at ? Date.parse(hub.paid_at) || Date.now() : Date.now();
+  const activeUntilMs = inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, paidAtMs);
+  return qrisInvoiceStore.markPaidByHub(inv.transactionId, hub.invoice_id, paidAtMs, activeUntilMs);
+}
+async function pollHubInvoices(): Promise<void> {
+  if (!paymentHubConfig()) return;
+  qrisInvoiceStore.expireStale();
+  const pending = qrisInvoiceStore.pendingInvoices().filter((inv) => inv.hubInvoiceId);
+  for (const inv of pending) {
+    try {
+      const hub = await hubFetch(`/v1/invoices/${encodeURIComponent(inv.hubInvoiceId!)}`);
+      settleHubInvoice(inv, hub);
+    } catch { /* coba lagi poll berikutnya */ }
+  }
+}
 
 const BASIC_PROMO_PRICE_IDR = 1000;
 
@@ -6385,12 +6491,13 @@ async function isBasicPromoEligible(caller: VerifiedFirebaseUser): Promise<boole
 
 app.get('/api/billing/qris/config', (_req, res) => {
   const cfg = readGopayQrisConfig();
+  const hub = Boolean(paymentHubConfig());
   res.json({
-    configured: cfg.configured && gopayMerchantClient.hasSession(),
-    qrisConfigured: cfg.configured,
+    configured: hub || (cfg.configured && gopayMerchantClient.hasSession()),
+    qrisConfigured: hub || cfg.configured,
     gopayMerchantSession: gopayMerchantClient.hasSession(),
-    missing: cfg.missing,
-    provider: 'gopay-merchant-qris',
+    missing: hub ? [] : cfg.missing,
+    provider: hub ? 'mirapay-hub' : 'gopay-merchant-qris',
   });
 });
 
@@ -6416,6 +6523,68 @@ app.post('/api/billing/qris/checkout', async (req, res) => {
     : PLAN_BILLING_PRICING[planId][billingCycle];
   if (baseAmountIdr <= 0) {
     return res.status(400).json({ error: 'Selected plan does not require payment' });
+  }
+
+  // Jalur payment hub MiraPay.
+  if (paymentHubConfig()) {
+    qrisInvoiceStore.expireStale();
+    const subStateHub = await fetchCallerSubscription(caller).catch(() => null);
+    const plannedActiveUntilMsHub =
+      subStateHub &&
+      subStateHub.planId === planId &&
+      subStateHub.status === 'ACTIVE' &&
+      subStateHub.expiresAtMs &&
+      subStateHub.expiresAtMs > Date.now()
+        ? computeActiveUntilMs(billingCycle, subStateHub.expiresAtMs)
+        : undefined;
+    const nowMsHub = Date.now();
+    const uidTagHub = computeUidTag(caller.uid);
+    const externalIdHub = `MIRA-${uidTagHub}-${planId}-${billingCycle}-${nowMsHub.toString(36).toUpperCase()}`;
+    let hubInvoice: HubInvoiceResponse;
+    try {
+      hubInvoice = await hubFetch('/v1/invoices', {
+        method: 'POST',
+        body: {
+          external_id: externalIdHub,
+          amount: baseAmountIdr,
+          description: `Langganan MiraTrade ${planId} ${billingCycle}`,
+          callback_url: hubCallbackUrl(),
+          expires_in_minutes: Math.round(QRIS_INVOICE_TTL_MS / 60_000),
+        },
+      });
+    } catch (hubError) {
+      return res.status(502).json({
+        error: 'PAYMENT_HUB_ERROR',
+        message: `Payment hub tidak bisa membuat invoice QRIS: ${(hubError as Error).message}`,
+      });
+    }
+    if (!hubInvoice.qris_payload) {
+      return res.status(502).json({
+        error: 'PAYMENT_HUB_ERROR',
+        message: 'Payment hub tidak mengembalikan payload QRIS.',
+      });
+    }
+    const hubRecord: QrisInvoiceRecord = {
+      transactionId: newQrisTransactionId(),
+      externalId: externalIdHub,
+      uid: caller.uid,
+      uidTag: uidTagHub,
+      userEmail: caller.email,
+      planId,
+      billingCycle,
+      baseAmountIdr,
+      uniqueCode: hubInvoice.unique_code,
+      amountIdr: hubInvoice.amount_payable,
+      status: 'PENDING',
+      qrisPayload: hubInvoice.qris_payload,
+      hubInvoiceId: hubInvoice.invoice_id,
+      ...(promoApplied ? { promoApplied: true } : {}),
+      createdAtMs: nowMsHub,
+      expiresAtMs: nowMsHub + QRIS_INVOICE_TTL_MS,
+      ...(plannedActiveUntilMsHub ? { activeUntilMs: plannedActiveUntilMsHub } : {}),
+    };
+    qrisInvoiceStore.create(hubRecord);
+    return res.status(201).json(qrisInvoiceResponse(hubRecord, await qrisQrSvg(hubRecord.qrisPayload)));
   }
 
   const cfg = readGopayQrisConfig();
@@ -6490,7 +6659,11 @@ app.get('/api/billing/qris/status/:transactionId', async (req, res) => {
     return res.status(403).json({ error: 'Forbidden' });
   }
   if (inv.status === 'PENDING') {
-    await pollGopayMerchantMutations().catch(() => undefined);
+    if (inv.hubInvoiceId) {
+      await pollHubInvoices().catch(() => undefined);
+    } else {
+      await pollGopayMerchantMutations().catch(() => undefined);
+    }
     qrisInvoiceStore.expireStale();
     inv = qrisInvoiceStore.get(transactionId) || inv;
   }
@@ -6509,6 +6682,7 @@ app.post('/api/billing/qris/cancel/:transactionId', async (req, res) => {
   const updated = qrisInvoiceStore.markFailed(inv.transactionId) || inv;
   return res.json(qrisInvoiceResponse(updated));
 });
+
 
 // --- Admin: daftar invoice, tanda manual, login OTP GoPay Merchant ---
 app.get('/api/admin/billing/qris/invoices', async (req, res) => {

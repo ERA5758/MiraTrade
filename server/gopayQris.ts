@@ -53,7 +53,9 @@ export interface QrisInvoiceRecord {
   promoApplied?: boolean;
   /** ID mutasi GoPay Merchant yang melunaskan invoice (anti klaim dobel). */
   mutationId?: string;
-  paidVia?: 'GOPAY_MERCHANT_MUTATION' | 'GOBIZ_MUTATION' | 'ADMIN_MANUAL';
+  paidVia?: 'GOPAY_MERCHANT_MUTATION' | 'GOBIZ_MUTATION' | 'ADMIN_MANUAL' | 'MIRAPAY_HUB';
+  /** ID invoice payment hub MiraPay bila checkout lewat hub. */
+  hubInvoiceId?: string;
   adminNote?: string;
   reviewedByEmail?: string;
 }
@@ -352,6 +354,27 @@ export class QrisInvoiceStore {
     inv.paidVia = 'GOPAY_MERCHANT_MUTATION';
     if (activeUntilMs) inv.activeUntilMs = activeUntilMs;
     this.claimedMutationIds.add(mutation.id);
+    this.persist();
+    return inv;
+  }
+
+  /** Lunaskan dari webhook/polling payment hub MiraPay (klaim anti dobel). */
+  markPaidByHub(
+    transactionId: string,
+    hubInvoiceId: string,
+    paidAtMs: number,
+    activeUntilMs: number | null
+  ): QrisInvoiceRecord | null {
+    const inv = this.invoices.get(transactionId);
+    if (!inv || inv.status === 'PAID') return null;
+    const claimId = `hub:${hubInvoiceId}`;
+    if (this.claimedMutationIds.has(claimId)) return null;
+    inv.status = 'PAID';
+    inv.paidAtMs = paidAtMs;
+    inv.mutationId = claimId;
+    inv.paidVia = 'MIRAPAY_HUB';
+    if (activeUntilMs) inv.activeUntilMs = activeUntilMs;
+    this.claimedMutationIds.add(claimId);
     this.persist();
     return inv;
   }
