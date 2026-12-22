@@ -666,6 +666,25 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
         </span>
       </div>
 
+      {import.meta.env.VITE_MIRAPAY_WA_NUMBER ? (
+        <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <span>
+            {isId
+              ? 'Ada pertanyaan seputar transaksi MiraPay?'
+              : 'Questions about a MiraPay transaction?'}
+          </span>
+          <a
+            href={`https://wa.me/${import.meta.env.VITE_MIRAPAY_WA_NUMBER}?text=${encodeURIComponent('Halo Mira Hub, saya mau bertanya seputar transaksi MiraPay.')}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400 underline"
+          >
+            <span>{isId ? 'Chat Mira Hub di WhatsApp' : 'Chat Mira Hub on WhatsApp'}</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+      ) : null}
+
       <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-600 dark:text-slate-300">
         <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
         <span>
