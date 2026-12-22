@@ -31,6 +31,7 @@ import {
   resolveBotTimeframe,
 } from '../types/trading';
 import { computeProjectedGridLevels, resolveDisplayBotName } from '../engine/gridEngine';
+import { computeBotWinRate, formatBotWinRate } from '../utils/botWinRate';
 import { t } from '../i18n/translations';
 import { ConfigFields, ExecutionAccountPicker } from './GridConfigPanel';
 
@@ -207,6 +208,11 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
   );
 
   const totalBotPnl = Number((realizedBotPnl + floatingBotPnl).toFixed(2));
+
+  // Winrate dari perdagangan ditutup bot ini saja (demo maupun broker).
+  // Riwayat hasil, bukan janji hasil berikutnya.
+  const winRateStats = useMemo(() => computeBotWinRate(botClosedTrades), [botClosedTrades]);
+  const winRateText = formatBotWinRate(winRateStats, isId);
 
   // Estimate capital allocated/used by this bot for ROI% calculation
   const meta = getSymbolMeta(bot.config.symbol, currentMid);
@@ -455,6 +461,25 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                   <span className={roiPct >= 0 ? 'text-emerald-500' : 'text-rose-500'}>
                     {roiPct.toFixed(2)}%
                   </span>
+                </div>
+              </div>
+
+              {/* Winrate Row */}
+              <div className="rounded-xl bg-white dark:bg-[#171921] border border-slate-200 dark:border-slate-800/80 px-4 py-3 flex items-center justify-between gap-2">
+                <div className="text-sm text-slate-600 dark:text-slate-300">
+                  <span>Winrate</span>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {winRateStats.total > 0
+                      ? isId
+                        ? `Menang ${winRateStats.wins} · Kalah ${winRateStats.losses} · riwayat order ditutup, bukan janji hasil berikutnya`
+                        : `${winRateStats.wins} wins · ${winRateStats.losses} losses · closed-trade history, not a promise of future results`
+                      : isId
+                        ? 'Belum ada order ditutup'
+                        : 'No closed trades yet'}
+                  </div>
+                </div>
+                <div className="font-mono-num text-sm font-semibold text-slate-900 dark:text-white shrink-0">
+                  {winRateText}
                 </div>
               </div>
 
@@ -911,6 +936,25 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
         ) : (
           /* Rincian bot Tab */
           <div className="flex-1 overflow-y-auto pb-24">
+            <div className="px-4 pt-4">
+              <div className="rounded-xl bg-white dark:bg-[#171921] border border-slate-200 dark:border-slate-800/80 px-4 py-3 flex items-center justify-between gap-2">
+                <div className="text-sm text-slate-600 dark:text-slate-300">
+                  <span>Winrate</span>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {winRateStats.total > 0
+                      ? isId
+                        ? `Menang ${winRateStats.wins} · Kalah ${winRateStats.losses} · riwayat order ditutup, bukan janji hasil berikutnya`
+                        : `${winRateStats.wins} wins · ${winRateStats.losses} losses · closed-trade history, not a promise of future results`
+                      : isId
+                        ? 'Belum ada order ditutup'
+                        : 'No closed trades yet'}
+                  </div>
+                </div>
+                <div className="font-mono-num text-sm font-semibold text-slate-900 dark:text-white shrink-0">
+                  {winRateText}
+                </div>
+              </div>
+            </div>
             <div className="px-4 pt-4">
               <ExecutionAccountPicker
                 hideBalances
