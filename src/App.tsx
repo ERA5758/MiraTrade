@@ -17,6 +17,7 @@ import {
   ChevronRight,
   Clock,
   UserCheck,
+  Bot,
 } from 'lucide-react';
 import {
   computeSubscriptionExpiryMs,
@@ -153,6 +154,7 @@ import { AIAnalystView } from './components/AIAnalystView';
 import { BacktestView } from './components/BacktestView';
 import { ExnessRiskView } from './components/ExnessRiskView';
 import { UsagePlanView } from './components/UsagePlanView';
+import { MiraAssistantView, type MiraProposal } from './components/MiraAssistantView';
 import { SettingsView } from './components/SettingsView';
 import { BotProfileView } from './components/BotProfileView';
 import { AdminReferralView } from './components/AdminReferralView';
@@ -169,7 +171,7 @@ import {
   type OrderNotificationItem,
 } from './components/OrderNotifications';
 
-type NavTab = 'exness' | 'terminal' | 'settings' | 'ai' | 'backtest' | 'plans' | 'admin';
+type NavTab = 'exness' | 'terminal' | 'settings' | 'ai' | 'backtest' | 'plans' | 'admin' | 'mira';
 
 function getTodayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
@@ -5848,6 +5850,7 @@ export default function App() {
   const navItems: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
     { id: 'exness', label: t(language, 'navAccount'), icon: Activity },
     { id: 'terminal', label: t(language, 'navMyBots'), icon: Brain },
+    { id: 'mira', label: 'Mira AI', icon: Bot },
     { id: 'settings', label: t(language, 'navSettings'), icon: CreditCard },
     ...(isAdminUser ? [{ id: 'admin' as const, label: t(language, 'navAdmin'), icon: UserCheck }] : []),
   ];
@@ -6353,6 +6356,26 @@ export default function App() {
               </div>
               </div>
             </div>
+          )}
+
+          {activeTab === 'mira' && (
+            <MiraAssistantView
+              language={language}
+              planId={planId}
+              getIdToken={() =>
+                auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('')
+              }
+              onApplyProposal={(proposal: MiraProposal) => {
+                // Hanya draf konfigurasi bot; bot berjalan & order tidak disentuh.
+                setConfig((prev) => ({ ...prev, [proposal.field]: proposal.value }));
+                showToast(
+                  language === 'id'
+                    ? `Usulan Mira diterapkan ke draf: ${proposal.label}`
+                    : `Mira suggestion applied to draft: ${proposal.label}`
+                );
+              }}
+              onOpenPlans={() => setActiveTab('plans')}
+            />
           )}
 
           {activeTab === 'ai' && (

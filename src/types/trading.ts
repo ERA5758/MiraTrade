@@ -359,6 +359,8 @@ export interface PlanQuota {
   maxRealAccounts: number;
   maxActiveBots: number;
   maxAiAgentUses: number;
+  /** Asisten Mira AI balasan/bln: Basic 0 (terkunci, termasuk promo), Advanced 500, Pro 2.000. */
+  miraAssistantMonthlyQuota: number;
   /** Konfirmasi entry bot CUSTOM: Basic 0, Advanced 2, Pro 4. */
   maxEntryConfirmations: number;
   /** Strategi kustom tersimpan: Basic 0, Advanced 5, Pro 25. */
@@ -409,6 +411,7 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
     maxRealAccounts: 1,
     maxActiveBots: 2,
     maxAiAgentUses: 2,
+    miraAssistantMonthlyQuota: 0,
     maxEntryConfirmations: 0,
     maxSavedStrategies: 0,
     canCreateGridBot: true,
@@ -426,6 +429,7 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
     maxRealAccounts: 2,
     maxActiveBots: 5,
     maxAiAgentUses: 5,
+    miraAssistantMonthlyQuota: 500,
     maxEntryConfirmations: 2,
     maxSavedStrategies: 5,
     canCreateGridBot: true,
@@ -442,6 +446,7 @@ export const PLAN_QUOTAS: Record<PlanId, PlanQuota> = {
     maxRealAccounts: 3,
     maxActiveBots: 25,
     maxAiAgentUses: 20,
+    miraAssistantMonthlyQuota: 2000,
     maxEntryConfirmations: 4,
     maxSavedStrategies: 25,
     canCreateGridBot: true,

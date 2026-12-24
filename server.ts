@@ -56,6 +56,16 @@ import {
   type QrisInvoiceRecord,
 } from './server/gopayQris.ts';
 import { PRIVACY_PAGE_HTML } from './server/privacyPage.ts';
+import {
+  buildMiraSystemPrompt,
+  emptyMiraUsage,
+  miraAssistantMonthKey,
+  miraAssistantQuotaForPlan,
+  parseMiraChatResponse,
+  MIRA_PROPOSE_TOOL,
+  type MiraAssistantUsage,
+  type MiraUserSummary,
+} from './server/miraAssistant.ts';
 
 dotenv.config();
 
@@ -2929,6 +2939,238 @@ app.post('/api/demo/reset-balance', async (req, res) => {
   if (!caller) return;
   demoEngine.resetBalance(caller.uid, req.body?.balance ?? 10000);
   return res.json(demoStateResponse(caller.uid));
+});
+
+// ---------------------------------------------------------------------------
+// Asisten Mira AI (pola Asisten Mira di MiraHub): chat di dalam aplikasi,
+// hanya MENGUSULKAN perubahan pengaturan bot; diterapkan sesudah pengguna
+// menekan Setujui. Kuota per paket ditegakkan server: Basic (termasuk
+// promo) TIDAK dapat Asisten Mira, Advanced 500 balasan/bln, Pro 2.000.
+// Tidak pernah mengeksekusi order / mengubah paket / menyentuh saldo.
+// ---------------------------------------------------------------------------
+const miraAssistantRateLimit = new Map<string, number[]>();
+
+function miraAssistantRateLimited(uid: string): boolean {
+  const now = Date.now();
+  const hits = (miraAssistantRateLimit.get(uid) || []).filter((t) => now - t < 60_000);
+  if (hits.length >= 10) return true;
+  hits.push(now);
+  miraAssistantRateLimit.set(uid, hits);
+  return false;
+}
+
+function miraUsageDocUrl(caller: VerifiedFirebaseUser, month: string): string | null {
+  const { projectId, firestoreDatabaseId } = getFirebaseConfig();
+  if (!projectId || !firestoreDatabaseId) return null;
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/users/${encodeURIComponent(caller.uid)}/miraAssistantUsage/${encodeURIComponent(month)}`;
+}
+
+async function fetchMiraUsage(
+  caller: VerifiedFirebaseUser,
+  month: string
+): Promise<MiraAssistantUsage> {
+  const url = miraUsageDocUrl(caller, month);
+  if (!url) return emptyMiraUsage(month);
+  try {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${caller.idToken}`, Accept: 'application/json' },
+    });
+    if (!res.ok) return emptyMiraUsage(month);
+    const raw = (await res.json()) as {
+      fields?: Record<string, { integerValue?: string; doubleValue?: number }>;
+    };
+    const f = raw.fields || {};
+    const num = (v?: { integerValue?: string; doubleValue?: number }) =>
+      Math.max(0, Math.round(v?.doubleValue ?? Number(v?.integerValue ?? 0)) || 0);
+    return {
+      month,
+      repliesUsed: num(f.repliesUsed),
+      promptTokens: num(f.promptTokens),
+      completionTokens: num(f.completionTokens),
+    };
+  } catch {
+    return emptyMiraUsage(month);
+  }
+}
+
+async function saveMiraUsage(
+  caller: VerifiedFirebaseUser,
+  usage: MiraAssistantUsage
+): Promise<void> {
+  const url = miraUsageDocUrl(caller, usage.month);
+  if (!url) return;
+  const fields = {
+    month: { stringValue: usage.month },
+    repliesUsed: { integerValue: String(usage.repliesUsed) },
+    promptTokens: { integerValue: String(usage.promptTokens) },
+    completionTokens: { integerValue: String(usage.completionTokens) },
+    updatedAtMs: { integerValue: String(Date.now()) },
+  };
+  const mask = Object.keys(fields)
+    .map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`)
+    .join('&');
+  await fetch(`${url}?${mask}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${caller.idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields }),
+  }).catch(() => null);
+}
+
+function miraUserSummary(
+  caller: VerifiedFirebaseUser,
+  sub: CallerSubscriptionState
+): MiraUserSummary {
+  let demoAccounts = 0;
+  let realAccounts = 0;
+  for (const session of exnessSessions.values()) {
+    if (session.uid !== caller.uid) continue;
+    const type = session.accountType;
+    if (type === 'REAL') realAccounts += 1;
+    else demoAccounts += 1;
+  }
+  return {
+    planId: sub.planId,
+    subscriptionStatus: sub.status,
+    expiresAtMs: sub.expiresAtMs,
+    connectedAccounts: demoAccounts + realAccounts,
+    demoAccounts,
+    realAccounts,
+  };
+}
+
+async function miraAssistantStatus(caller: VerifiedFirebaseUser) {
+  const sub = await fetchCallerSubscription(caller);
+  const quota = miraAssistantQuotaForPlan(sub.planId);
+  const month = miraAssistantMonthKey();
+  const usage = quota > 0 ? await fetchMiraUsage(caller, month) : emptyMiraUsage(month);
+  return {
+    ok: true,
+    configured: Boolean((process.env.OPENAI_API_KEY || '').trim()),
+    planId: sub.planId,
+    quota,
+    used: usage.repliesUsed,
+    remaining: Math.max(0, quota - usage.repliesUsed),
+    month,
+    locked: quota === 0,
+  };
+}
+
+app.get('/api/mira-assistant/status', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  return res.json(await miraAssistantStatus(caller));
+});
+
+app.post('/api/mira-assistant/chat', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const text = String(req.body?.text || '').trim().slice(0, 2000);
+  if (!text) return res.status(400).json({ ok: false, error: 'Pesan kosong.' });
+  if (miraAssistantRateLimited(caller.uid)) {
+    return res
+      .status(429)
+      .json({ ok: false, error: 'Terlalu banyak pesan. Tunggu sebentar lalu coba lagi.' });
+  }
+  const sub = await fetchCallerSubscription(caller);
+  const quota = miraAssistantQuotaForPlan(sub.planId);
+  if (quota === 0) {
+    return res.status(403).json({
+      ok: false,
+      code: 'MIRA_ASSISTANT_LOCKED',
+      error:
+        'Asisten Mira AI hanya untuk paket Advanced dan Pro. Paket Basic — termasuk masa promo — belum termasuk. Upgrade paket untuk membuka Asisten Mira.',
+      planId: sub.planId,
+      quota: 0,
+      used: 0,
+      remaining: 0,
+    });
+  }
+  const month = miraAssistantMonthKey();
+  const usage = await fetchMiraUsage(caller, month);
+  if (usage.repliesUsed >= quota) {
+    return res.status(403).json({
+      ok: false,
+      code: 'MIRA_ASSISTANT_QUOTA_EXHAUSTED',
+      error: `Kuota Asisten Mira bulan ini habis (${quota} balasan). Kuota terisi lagi bulan depan, atau upgrade paket untuk kuota lebih besar.`,
+      planId: sub.planId,
+      quota,
+      used: usage.repliesUsed,
+      remaining: 0,
+    });
+  }
+  const apiKey = (process.env.OPENAI_API_KEY || '').trim();
+  if (!apiKey) {
+    return res.status(503).json({
+      ok: false,
+      code: 'AI_NOT_CONFIGURED',
+      error:
+        'Asisten Mira belum aktif di server (env OPENAI_API_KEY belum diisi pengelola di Railway).',
+    });
+  }
+  const historyRaw = Array.isArray(req.body?.history) ? req.body.history.slice(-8) : [];
+  const history = historyRaw
+    .filter(
+      (m: any) =>
+        m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string'
+    )
+    .map((m: any) => ({ role: m.role, content: String(m.text).slice(0, 2000) }));
+  const model = (process.env.OPENAI_MODEL || 'gpt-6-luna').trim() || 'gpt-6-luna';
+  try {
+    const aiRes = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model,
+        reasoning_effort: 'none',
+        max_completion_tokens: 700,
+        prompt_cache_key: `miratrade-mira-${caller.uid.slice(0, 12)}`,
+        messages: [
+          { role: 'system', content: buildMiraSystemPrompt(miraUserSummary(caller, sub)) },
+          ...history,
+          { role: 'user', content: text },
+        ],
+        tools: [MIRA_PROPOSE_TOOL],
+        tool_choice: 'auto',
+      }),
+    });
+    if (!aiRes.ok) {
+      console.error('Asisten Mira OpenAI error status:', aiRes.status);
+      return res
+        .status(502)
+        .json({ ok: false, error: 'Asisten Mira sedang tidak bisa menjawab. Coba lagi sebentar.' });
+    }
+    const parsed = parseMiraChatResponse(await aiRes.json());
+    if (!parsed.text) {
+      return res
+        .status(502)
+        .json({ ok: false, error: 'Asisten Mira tidak memberi jawaban. Coba lagi.' });
+    }
+    usage.repliesUsed += 1;
+    usage.promptTokens += parsed.promptTokens;
+    usage.completionTokens += parsed.completionTokens;
+    await saveMiraUsage(caller, usage);
+    return res.json({
+      ok: true,
+      reply: parsed.text,
+      proposal: parsed.proposal,
+      planId: sub.planId,
+      quota,
+      used: usage.repliesUsed,
+      remaining: Math.max(0, quota - usage.repliesUsed),
+      month,
+    });
+  } catch (err) {
+    console.error('Asisten Mira error:', err instanceof Error ? err.message : err);
+    return res
+      .status(502)
+      .json({ ok: false, error: 'Asisten Mira sedang tidak bisa menjawab. Coba lagi sebentar.' });
+  }
 });
 
 // Endpoint: Gemini AI Real-Time Market & Grid Strategy Analysis

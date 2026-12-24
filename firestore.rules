@@ -484,6 +484,26 @@ service cloud.firestore {
         ]);
       allow delete: if false;
 
+      // Pemakaian Asisten Mira AI per bulan (ditulis server dengan token
+      // pemilik; kuota paket ditegakkan server-side).
+      match /miraAssistantUsage/{monthId} {
+        allow get: if isValidId(userId) && isOwner(userId)
+          && monthId.matches('^[0-9]{4}-[0-9]{2}$');
+        allow list: if false;
+        allow create, update: if isValidId(userId) && isOwner(userId)
+          && monthId.matches('^[0-9]{4}-[0-9]{2}$')
+          && incoming().keys().hasOnly([
+            'month', 'repliesUsed', 'promptTokens', 'completionTokens', 'updatedAtMs'
+          ])
+          && incoming().month == monthId
+          && incoming().repliesUsed is int
+          && incoming().repliesUsed >= 0 && incoming().repliesUsed <= 10000
+          && incoming().promptTokens is int && incoming().promptTokens >= 0
+          && incoming().completionTokens is int && incoming().completionTokens >= 0
+          && incoming().updatedAtMs is int && incoming().updatedAtMs >= 0;
+        allow delete: if false;
+      }
+
       match /botConfigs/{configId} {
         allow get: if isValidId(userId) && isValidId(configId) && isOwner(userId);
         allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
