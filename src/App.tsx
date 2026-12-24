@@ -4785,7 +4785,7 @@ export default function App() {
 
   const handleSelectPlan = async (nextPlan: PlanId) => {
     setPaymentError(null);
-    // Basic bulan pertama promo pengguna baru Rp1.000 (reguler Rp309.000),
+    // Basic bulan pertama promo pengguna baru Rp49.000 (reguler Rp309.000),
     // tetap lewat checkout QRIS seperti paket lain. Server menentukan
     // kelayakan promo; yang sudah pernah promo membayar harga reguler.
 
