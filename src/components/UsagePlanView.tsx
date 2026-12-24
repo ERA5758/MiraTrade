@@ -455,8 +455,8 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                   {id === 'BASIC' && (
                     <span className="block mt-1 text-amber-600 dark:text-amber-400">
                       {isId
-                        ? 'Promo pengguna baru Rp49.000 satu kali bulan pertama: demo saja. Sesudahnya lanjut Basic reguler Rp309.000/bulan (bisa diperpanjang), akun real (1) terbuka di reguler.'
-                        : 'New-user promo Rp49,000 once for the first month: demo only. Then continue on regular Basic Rp309,000/month (renewable); the real account (1) unlocks on regular.'}
+                        ? 'Promo pengguna baru Rp49.000 satu kali bulan pertama (1 demo + 1 real). Sesudahnya lanjut Basic reguler Rp309.000/bulan, bisa diperpanjang.'
+                        : 'New-user promo Rp49,000 once for the first month (1 demo + 1 real). Then continue on regular Basic Rp309,000/month, renewable.'}
                     </span>
                   )}
                 </p>
