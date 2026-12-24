@@ -3807,12 +3807,10 @@ async function fetchCallerSubscription(
   caller: VerifiedFirebaseUser,
   force = false
 ): Promise<CallerSubscriptionState> {
-  if (caller.isAdmin) {
-    return {
-      ...evaluateSubscriptionExpiry(null, Date.now(), true),
-      checkedAtMs: Date.now(),
-    };
-  }
+  // Admin tetap membaca profil aslinya: sebelumnya admin langsung
+  // dikembalikan sebagai Basic tanpa baca profil, sehingga Asisten
+  // Mira terkunci walau paket pengguna Pro (Pengaturan menampilkan
+  // Pro Plan dari profil yang sama).
   const cached = callerSubscriptionCache.get(caller.uid);
   if (!force && cached && Date.now() - cached.fetchedAtMs < SUBSCRIPTION_CACHE_TTL_MS) {
     return cached.state;
@@ -3847,6 +3845,10 @@ async function fetchCallerSubscription(
           ...evaluateSubscriptionExpiry(
             {
               planId: f.planId?.stringValue,
+              plan: f.plan?.stringValue,
+              planName: f.planName?.stringValue,
+              subscriptionPlan: f.subscriptionPlan?.stringValue,
+              currentPlan: f.currentPlan?.stringValue,
               billingCycle: f.billingCycle?.stringValue,
               subscriptionExpiresAtMs: num(f.subscriptionExpiresAtMs),
               firstLiveConnectedAtMs: num(f.firstLiveConnectedAtMs),
@@ -3854,7 +3856,7 @@ async function fetchCallerSubscription(
               basicRegularPaidAtMs: num(f.basicRegularPaidAtMs),
             },
             Date.now(),
-            false
+            caller.isAdmin
           ),
           checkedAtMs: Date.now(),
         };
@@ -3867,7 +3869,7 @@ async function fetchCallerSubscription(
     // Profil tidak terbaca: jangan putus sesi / blokir dari tebakan.
     // Keadaan terakhir yang diketahui tetap dipakai bila ada.
     state = cached?.state ?? {
-      ...evaluateSubscriptionExpiry(null),
+      ...evaluateSubscriptionExpiry(null, Date.now(), caller.isAdmin),
       checkedAtMs: Date.now(),
     };
   }

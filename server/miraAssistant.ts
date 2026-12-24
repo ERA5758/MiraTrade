@@ -21,12 +21,15 @@ export const MIRA_ASSISTANT_MONTHLY_QUOTA: Record<MiraPlanId, number> = {
   PRO: 2000,
 };
 
+export function normalizeMiraPlanId(planId: unknown): MiraPlanId {
+  const key = String(planId ?? '').toUpperCase().replace(/[^A-Z]/g, '');
+  if (key === 'PRO' || key === 'PROPLAN' || key === 'PLANPRO') return 'PRO';
+  if (key === 'ADVANCED' || key === 'ADVANCEDPLAN' || key === 'PLANADVANCED') return 'ADVANCED';
+  return 'BASIC';
+}
+
 export function miraAssistantQuotaForPlan(planId: unknown): number {
-  return planId === 'PRO'
-    ? MIRA_ASSISTANT_MONTHLY_QUOTA.PRO
-    : planId === 'ADVANCED'
-      ? MIRA_ASSISTANT_MONTHLY_QUOTA.ADVANCED
-      : MIRA_ASSISTANT_MONTHLY_QUOTA.BASIC;
+  return MIRA_ASSISTANT_MONTHLY_QUOTA[normalizeMiraPlanId(planId)];
 }
 
 /** Kunci bulan kuota, mis. "2026-12" (UTC). */

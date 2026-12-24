@@ -12,6 +12,11 @@ export type SubscriptionExpiryStatus = 'PENDING_LIVE' | 'ACTIVE' | 'EXPIRED' | '
 
 export interface SubscriptionProfileLike {
   planId?: unknown;
+  /** Varian field lama/alternatif nama paket di profil. */
+  plan?: unknown;
+  planName?: unknown;
+  subscriptionPlan?: unknown;
+  currentPlan?: unknown;
   billingCycle?: unknown;
   subscriptionExpiresAtMs?: unknown;
   firstLiveConnectedAtMs?: unknown;
@@ -26,6 +31,34 @@ export interface SubscriptionExpiryInfo {
   expiresAtMs: number | null;
   /** Promo Basic: demo saja, akun real terbuka sesudah bayar reguler. */
   basicPromoDemoOnly: boolean;
+}
+
+export type SubscriptionPlanId = 'BASIC' | 'ADVANCED' | 'PRO';
+
+const PLAN_RANK: Record<SubscriptionPlanId, number> = { BASIC: 0, ADVANCED: 1, PRO: 2 };
+
+/**
+ * Normalisasi nama paket dari profil: terima varian lama seperti
+ * "Pro Plan", "PRO_PLAN", "BasicPlan", "advanced-plan". Nilai tak
+ * dikenal/null -> null (bukan diam-diam Basic) supaya pemanggil bisa
+ * membedakan "tidak ada data" dari paket Basic sungguhan.
+ */
+export function normalizePlanId(value: unknown): SubscriptionPlanId | null {
+  const key = String(value ?? '').toUpperCase().replace(/[^A-Z]/g, '');
+  if (key === 'PRO' || key === 'PROPLAN' || key === 'PLANPRO') return 'PRO';
+  if (key === 'ADVANCED' || key === 'ADVANCEDPLAN' || key === 'PLANADVANCED') return 'ADVANCED';
+  if (key === 'BASIC' || key === 'BASICPLAN' || key === 'PLANBASIC') return 'BASIC';
+  return null;
+}
+
+/** Paket tertinggi dari beberapa field profil (planId + varian lama). */
+export function highestPlanId(values: unknown[]): SubscriptionPlanId | null {
+  let best: SubscriptionPlanId | null = null;
+  for (const v of values) {
+    const plan = normalizePlanId(v);
+    if (plan && (best === null || PLAN_RANK[plan] > PLAN_RANK[best])) best = plan;
+  }
+  return best;
 }
 
 function positiveMs(value: unknown): number | null {
@@ -44,8 +77,18 @@ export function evaluateSubscriptionExpiry(
   nowMs = Date.now(),
   isAdmin = false
 ): SubscriptionExpiryInfo {
+  // Paket aktif tertinggi dari semua field profil yang dikenal; admin
+  // (pemilik) tanpa data profil dianggap Pro, bukan Basic — sebelumnya
+  // admin selalu terbaca Basic sehingga Asisten Mira terkunci walau
+  // Pengaturan menampilkan Pro Plan.
   const planId =
-    profile?.planId === 'PRO' ? 'PRO' : profile?.planId === 'ADVANCED' ? 'ADVANCED' : 'BASIC';
+    highestPlanId([
+      profile?.planId,
+      profile?.plan,
+      profile?.planName,
+      profile?.subscriptionPlan,
+      profile?.currentPlan,
+    ]) ?? (isAdmin ? 'PRO' : 'BASIC');
   const billingCycle = profile?.billingCycle === '12M' ? '12M' : '1M';
   if (isAdmin) {
     return { status: 'ACTIVE', planId, billingCycle, expiresAtMs: null, basicPromoDemoOnly: false };

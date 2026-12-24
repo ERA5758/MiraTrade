@@ -12,6 +12,16 @@ assert.equal(miraAssistantQuotaForPlan('BASIC'), 0);
 assert.equal(miraAssistantQuotaForPlan('ADVANCED'), 500);
 assert.equal(miraAssistantQuotaForPlan('PRO'), 2000);
 assert.equal(miraAssistantQuotaForPlan('LAINNYA'), 0);
+// Regresi 24 Des 2026: varian nama plan dari profil tidak boleh jatuh ke Basic.
+assert.equal(miraAssistantQuotaForPlan('Pro Plan'), 2000);
+assert.equal(miraAssistantQuotaForPlan('PRO_PLAN'), 2000);
+assert.equal(miraAssistantQuotaForPlan('pro'), 2000);
+assert.equal(miraAssistantQuotaForPlan('Advanced Plan'), 500);
+assert.equal(miraAssistantQuotaForPlan('advanced-plan'), 500);
+assert.equal(miraAssistantQuotaForPlan('BasicPlan'), 0);
+assert.equal(miraAssistantQuotaForPlan('BASIC_PLAN'), 0);
+assert.equal(miraAssistantQuotaForPlan(null), 0);
+assert.equal(miraAssistantQuotaForPlan(undefined), 0);
 assert.equal(miraAssistantMonthKey(Date.UTC(2026, 11, 24)), '2026-12');
 
 // Usulan whitelist + rentang aman.
