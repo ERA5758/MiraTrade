@@ -3608,6 +3608,8 @@ async function fetchCallerSubscription(
               billingCycle: f.billingCycle?.stringValue,
               subscriptionExpiresAtMs: num(f.subscriptionExpiresAtMs),
               firstLiveConnectedAtMs: num(f.firstLiveConnectedAtMs),
+              basicPromoUsedAtMs: num(f.basicPromoUsedAtMs),
+              basicRegularPaidAtMs: num(f.basicRegularPaidAtMs),
             },
             Date.now(),
             false
@@ -3975,6 +3977,25 @@ app.post('/api/exness/connect', async (req, res) => {
         subscriptionExpiresAtMs: subscriptionState.expiresAtMs,
         error: SUBSCRIPTION_EXPIRED_MESSAGE,
       });
+    }
+
+    // Promo Basic Rp49.000: demo saja. Akun real baru tidak dibuatkan
+    // sesi TickerAll (biaya ±$3,99/akun live) sampai bayar reguler
+    // Rp309.000. Akun lama yang sudah terdaftar di roster tidak diputus
+    // paksa: reconnect akun itu tetap boleh.
+    if (subscriptionState.basicPromoDemoOnly && cleanPassword) {
+      const roster = await listTickerAllAccounts(tickerAllKey).catch(() => null);
+      const existing = roster
+        ? findTickerAllRosterAccount(roster, cleanAccountId, cleanServer, knownTickerAllId)
+        : undefined;
+      if (!existing) {
+        return res.status(403).json({
+          connected: false,
+          reason: 'BASIC_PROMO_DEMO_ONLY',
+          error:
+            'Paket Basic promo Rp49.000 bulan pertama hanya untuk Mode Demo simulasi. Akun real terbuka sesudah bayar Basic reguler Rp309.000/bulan (1 demo + 1 real). Advanced 1 demo + 2 real, Pro 1 demo + 3 real.',
+        });
+      }
     }
 
     // NDJSON progress: tombol hubungkan menunjukkan tahap nyata.

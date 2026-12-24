@@ -362,6 +362,7 @@ export default function App() {
     return Number.isFinite(raw) && raw > 0 ? raw : null;
   });
   const [basicPromoUsedAtMs, setBasicPromoUsedAtMs] = useState<number | null>(null);
+  const [basicRegularPaidAtMs, setBasicRegularPaidAtMs] = useState<number | null>(null);
   const [subscriptionInvoices, setSubscriptionInvoices] = useState<SubscriptionInvoice[]>([]);
   const [activeInvoice, setActiveInvoice] = useState<SubscriptionInvoice | null>(null);
   const [checkoutLoadingPlan, setCheckoutLoadingPlan] = useState<PlanId | null>(null);
@@ -1209,6 +1210,9 @@ export default function App() {
             }
             if (typeof profile.basicPromoUsedAtMs === 'number' && profile.basicPromoUsedAtMs > 0) {
               setBasicPromoUsedAtMs(profile.basicPromoUsedAtMs);
+            }
+            if (typeof profile.basicRegularPaidAtMs === 'number' && profile.basicRegularPaidAtMs > 0) {
+              setBasicRegularPaidAtMs(profile.basicRegularPaidAtMs);
             }
             setAiAgentUsedCount(profile.aiAgentUsedCount);
             setAiUsageDate(profile.aiUsageDate);
@@ -3651,11 +3655,13 @@ export default function App() {
       subscriptionExpiresAtMs?: number;
       firstLiveConnectedAtMs?: number;
       basicPromoUsedAtMs?: number;
+      basicRegularPaidAtMs?: number;
     }) => {
       if (!user) return;
       const nextExpiresAt = overrides?.subscriptionExpiresAtMs ?? subscriptionExpiresAtMs;
       const nextFirstLive = overrides?.firstLiveConnectedAtMs ?? firstLiveConnectedAtMs;
       const nextBasicPromoUsed = overrides?.basicPromoUsedAtMs ?? basicPromoUsedAtMs;
+      const nextBasicRegularPaid = overrides?.basicRegularPaidAtMs ?? basicRegularPaidAtMs;
       const nextMode = overrides?.activeMode ?? activeMode;
       void upsertUserProfile({
         uid: user.uid,
@@ -3677,6 +3683,9 @@ export default function App() {
         ...(typeof nextBasicPromoUsed === 'number' && nextBasicPromoUsed > 0
           ? { basicPromoUsedAtMs: nextBasicPromoUsed }
           : {}),
+        ...(typeof nextBasicRegularPaid === 'number' && nextBasicRegularPaid > 0
+          ? { basicRegularPaidAtMs: nextBasicRegularPaid }
+          : {}),
       });
     },
     [
@@ -3684,6 +3693,7 @@ export default function App() {
       aiAgentUsedCount,
       aiUsageDate,
       basicPromoUsedAtMs,
+      basicRegularPaidAtMs,
       billingCycle,
       demoBalance,
       firstLiveConnectedAtMs,
@@ -4664,6 +4674,10 @@ export default function App() {
           const promoUsedAtMs =
             data.promoApplied && nextPlan === 'BASIC' ? Date.now() : undefined;
           if (promoUsedAtMs) setBasicPromoUsedAtMs(promoUsedAtMs);
+          // Basic reguler (bukan promo) lunas: akun real terbuka.
+          const regularPaidAtMs =
+            !data.promoApplied && nextPlan === 'BASIC' ? Date.now() : undefined;
+          if (regularPaidAtMs) setBasicRegularPaidAtMs(regularPaidAtMs);
           const nextCycle = data.billingCycle || billingCycle;
           const durationDays = getPlanDurationDays(nextCycle);
 
@@ -4692,6 +4706,7 @@ export default function App() {
               subscriptionExpiresAtMs: expiresAt,
               firstLiveConnectedAtMs,
               ...(promoUsedAtMs ? { basicPromoUsedAtMs: promoUsedAtMs } : {}),
+              ...(regularPaidAtMs ? { basicRegularPaidAtMs: regularPaidAtMs } : {}),
             });
             showToast(
               language === 'id'
@@ -4705,6 +4720,7 @@ export default function App() {
               planId: nextPlan,
               billingCycle: nextCycle,
               ...(promoUsedAtMs ? { basicPromoUsedAtMs: promoUsedAtMs } : {}),
+              ...(regularPaidAtMs ? { basicRegularPaidAtMs: regularPaidAtMs } : {}),
             });
             showToast(
               language === 'id'

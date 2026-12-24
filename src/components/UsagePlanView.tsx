@@ -452,6 +452,13 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
 
                 <p className="text-xs text-slate-500 dark:text-slate-400 pb-3 border-b border-slate-100 dark:border-slate-800">
                   {tagline}
+                  {id === 'BASIC' && (
+                    <span className="block mt-1 text-amber-600 dark:text-amber-400">
+                      {isId
+                        ? 'Promo Rp49.000 bulan pertama: demo saja. Akun real (1) terbuka sesudah bayar reguler Rp309.000.'
+                        : 'Rp49,000 first-month promo: demo only. The real account (1) unlocks after paying the regular Rp309,000.'}
+                    </span>
+                  )}
                 </p>
 
                 {/* Feature & Limit Rows */}

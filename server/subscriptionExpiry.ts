@@ -15,6 +15,8 @@ export interface SubscriptionProfileLike {
   billingCycle?: unknown;
   subscriptionExpiresAtMs?: unknown;
   firstLiveConnectedAtMs?: unknown;
+  basicPromoUsedAtMs?: unknown;
+  basicRegularPaidAtMs?: unknown;
 }
 
 export interface SubscriptionExpiryInfo {
@@ -22,6 +24,8 @@ export interface SubscriptionExpiryInfo {
   planId: 'BASIC' | 'ADVANCED' | 'PRO';
   billingCycle: '1M' | '12M';
   expiresAtMs: number | null;
+  /** Promo Basic: demo saja, akun real terbuka sesudah bayar reguler. */
+  basicPromoDemoOnly: boolean;
 }
 
 function positiveMs(value: unknown): number | null {
@@ -44,23 +48,28 @@ export function evaluateSubscriptionExpiry(
     profile?.planId === 'PRO' ? 'PRO' : profile?.planId === 'ADVANCED' ? 'ADVANCED' : 'BASIC';
   const billingCycle = profile?.billingCycle === '12M' ? '12M' : '1M';
   if (isAdmin) {
-    return { status: 'ACTIVE', planId, billingCycle, expiresAtMs: null };
+    return { status: 'ACTIVE', planId, billingCycle, expiresAtMs: null, basicPromoDemoOnly: false };
   }
   if (!profile) {
-    return { status: 'UNKNOWN', planId, billingCycle, expiresAtMs: null };
+    return { status: 'UNKNOWN', planId, billingCycle, expiresAtMs: null, basicPromoDemoOnly: false };
   }
+  const basicPromoDemoOnly =
+    planId === 'BASIC' &&
+    positiveMs(profile.basicPromoUsedAtMs) !== null &&
+    positiveMs(profile.basicRegularPaidAtMs) === null;
   const explicitExpiry = positiveMs(profile.subscriptionExpiresAtMs);
   const firstLive = positiveMs(profile.firstLiveConnectedAtMs);
   const durationMs = (billingCycle === '12M' ? 365 : 30) * 86_400_000;
   const expiresAtMs = explicitExpiry ?? (firstLive ? firstLive + durationMs : null);
   if (expiresAtMs === null) {
-    return { status: 'PENDING_LIVE', planId, billingCycle, expiresAtMs: null };
+    return { status: 'PENDING_LIVE', planId, billingCycle, expiresAtMs: null, basicPromoDemoOnly };
   }
   return {
     status: expiresAtMs <= nowMs ? 'EXPIRED' : 'ACTIVE',
     planId,
     billingCycle,
     expiresAtMs,
+    basicPromoDemoOnly,
   };
 }
 
