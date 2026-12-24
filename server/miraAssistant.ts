@@ -384,3 +384,43 @@ export const MIRA_CUSTOM_BOT_TOOL = {
 } as const;
 
 export const MIRA_ASSISTANT_TOOLS = [MIRA_PROPOSE_TOOL, MIRA_CUSTOM_BOT_TOOL] as const;
+
+/** Pesan histori chat Asisten Mira yang disimpan per pengguna. */
+export interface MiraChatHistoryMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  ts: number;
+  proposal?: unknown;
+  customDraft?: unknown;
+}
+
+export const MIRA_HISTORY_MAX_MESSAGES = 100;
+
+/**
+ * Sanitasi histori dari klien sebelum disimpan ke Firestore: hanya
+ * role user/assistant, teks dibatasi, maks 100 pesan terakhir, status
+ * usulan/draf dipertahankan (menunggu/diterapkan/ditolak) agar kartu
+ * Setujui tidak hidup lagi sesudah histori dimuat ulang.
+ */
+export function sanitizeMiraChatHistory(input: unknown): MiraChatHistoryMessage[] {
+  if (!Array.isArray(input)) return [];
+  const out: MiraChatHistoryMessage[] = [];
+  for (const raw of input.slice(-MIRA_HISTORY_MAX_MESSAGES)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const m = raw as Record<string, unknown>;
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    const text = String(m.text ?? '').slice(0, 12000);
+    if (!text.trim()) continue;
+    const msg: MiraChatHistoryMessage = {
+      id: String(m.id ?? '').slice(0, 64) || `m-${out.length}`,
+      role: m.role,
+      text,
+      ts: Number.isFinite(Number(m.ts)) ? Number(m.ts) : 0,
+    };
+    if (m.proposal && typeof m.proposal === 'object') msg.proposal = m.proposal;
+    if (m.customDraft && typeof m.customDraft === 'object') msg.customDraft = m.customDraft;
+    out.push(msg);
+  }
+  return out;
+}

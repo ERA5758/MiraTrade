@@ -5,6 +5,7 @@ import {
   validateMiraProposal,
   parseMiraChatResponse,
   buildMiraSystemPrompt,
+  sanitizeMiraChatHistory,
 } from './miraAssistant.ts';
 
 // Kuota paket: Basic (termasuk promo) terkunci, Advanced 500, Pro 2.000.
@@ -123,3 +124,20 @@ const parsedDraft = parseMiraChatResponse({
 assert.equal(parsedDraft.customDraft.fastPeriod, 9);
 assert.match(parsedDraft.text, /Setujui/);
 console.log('miraAssistant quant/custom: semua lolos');
+
+// Histori chat persisten: sanitasi mempertahankan status draf agar
+// kartu Setujui yang sudah diterapkan tidak hidup lagi sesudah reload.
+const hist = sanitizeMiraChatHistory([
+  { id: 'a', role: 'user', text: 'buatkan bot ichimoku gold 5 menit', ts: 1 },
+  { id: 'b', role: 'assistant', text: 'siap', ts: 2, customDraft: { name: 'Ichimoku', status: 'diterapkan' } },
+  { id: 'c', role: 'system', text: 'abaikan', ts: 3 },
+  { id: 'd', role: 'assistant', text: '   ', ts: 4 },
+]);
+assert.equal(hist.length, 2);
+assert.equal(hist[1].customDraft.status, 'diterapkan');
+assert.equal(sanitizeMiraChatHistory('bukan array').length, 0);
+assert.equal(
+  sanitizeMiraChatHistory(Array.from({ length: 150 }, (_, i) => ({ role: 'user', text: `m${i}` }))).length,
+  100
+);
+console.log('miraAssistant histori: semua lolos');

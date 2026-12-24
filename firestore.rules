@@ -504,6 +504,18 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      // Histori chat Asisten Mira per pengguna (ditulis server dengan
+      // token pemilik; klien pemilik juga boleh baca/hapus histori sendiri).
+      match /miraAssistantChats/{chatId} {
+        allow get, delete: if isValidId(userId) && isOwner(userId) && chatId == 'history';
+        allow list: if false;
+        allow create, update: if isValidId(userId) && isOwner(userId) && chatId == 'history'
+          && incoming().keys().hasOnly(['messagesJson', 'updatedAtMs'])
+          && incoming().messagesJson is string
+          && incoming().messagesJson.size() <= 900000
+          && incoming().updatedAtMs is int && incoming().updatedAtMs >= 0;
+      }
+
       match /botConfigs/{configId} {
         allow get: if isValidId(userId) && isValidId(configId) && isOwner(userId);
         allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;

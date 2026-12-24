@@ -6375,15 +6375,19 @@ export default function App() {
                 );
               }}
               onApplyCustomDraft={(draft: MiraCustomBotDraft) => {
-                // Draf bot CUSTOM usulan Mira masuk formulir saja sesudah
-                // Setujui; bot tidak dijalankan dan order tidak dieksekusi.
-                setConfig((prev) => ({
-                  ...prev,
-                  id: `cfg-${draft.symbol}-${Date.now()}`,
+                // Setujui = benar-benar menerapkan: bot draf CUSTOM
+                // disimpan ke daftar bot pengguna (Robot Saya) + cloud,
+                // status draf/Belajar demo, TIDAK dijalankan dan tidak
+                // ada order dieksekusi. Lalu pindah ke Robot Saya
+                // menampilkan bot baru itu.
+                const cfg: BotConfig = {
+                  ...config,
+                  id: `cfg-mira-${draft.symbol}-${Date.now()}`,
                   name: draft.name,
                   botType: 'CUSTOM' as const,
-                  symbol: draft.symbol,
+                  symbol: draft.symbol as BotConfig['symbol'],
                   timeframe: draft.timeframe as BotConfig['timeframe'],
+                  strategyName: 'Baru dari Asisten Mira',
                   customRule: {
                     fastIndicator: draft.fastIndicator as BotConfig['customRule']['fastIndicator'],
                     fastPeriod: draft.fastPeriod,
@@ -6399,12 +6403,25 @@ export default function App() {
                   stopLossPoints: draft.stopLossPoints,
                   maxDailyDrawdownPct: draft.maxDailyDrawdownPct,
                   maxSpreadPoints: draft.maxSpreadPoints,
-                }));
+                };
+                setConfig(cfg);
+                setSavedConfigs((prev) => [cfg, ...prev.filter((c) => c.id !== cfg.id)]);
+                setActiveTab('terminal');
+                setShowBotCreator(true);
+                setExpandedBotId(cfg.id);
                 showToast(
                   language === 'id'
-                    ? `Draf bot CUSTOM Mira masuk formulir: ${draft.name}. Periksa, lalu aktifkan mode Belajar/demo dulu.`
-                    : `Mira CUSTOM bot draft loaded: ${draft.name}. Review it, then start in demo first.`
+                    ? `Bot draf "${draft.name}" tersimpan di Robot Saya (Baru dari Asisten Mira). Periksa, lalu aktifkan mode Belajar/demo dulu.`
+                    : `Draft bot "${draft.name}" saved in My Robots (New from Mira Assistant). Review it, then start in demo first.`
                 );
+                if (user) {
+                  void saveBotConfigToCloud(cfg)
+                    .then(() => loadBotConfigsFromCloud(user.uid))
+                    .then((updated) => {
+                      if (updated.length) setSavedConfigs(updated);
+                    })
+                    .catch(() => null);
+                }
               }}
               onOpenPlans={() => setActiveTab('plans')}
             />

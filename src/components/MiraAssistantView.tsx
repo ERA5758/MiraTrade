@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bot, Check, Copy, Lock, Send, Sparkles, X } from 'lucide-react';
+import { Bot, Check, Copy, Lock, Send, Sparkles, Trash2, X } from 'lucide-react';
+import { MIRA_VIDEOS } from './miraVideos';
 import type { Language, PlanId } from '../types/trading';
 
 /**
@@ -44,6 +45,8 @@ export interface MiraCustomBotDraft {
 }
 
 interface ChatMessage {
+  id: string;
+  ts: number;
   role: 'user' | 'assistant';
   text: string;
   proposal?: (MiraProposal & { status: 'menunggu' | 'diterapkan' | 'ditolak' }) | null;
@@ -110,6 +113,22 @@ function renderMessageText(text: string, language: Language) {
   );
 }
 
+const HISTORY_LOCAL_KEY = 'miratrade-mira-history-v1';
+
+function newMessageId(): string {
+  return `m-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function loadLocalHistory(): ChatMessage[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_LOCAL_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((m) => m && m.text) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function MiraAssistantView({
   language,
   planId,
@@ -120,14 +139,19 @@ export function MiraAssistantView({
 }: MiraAssistantViewProps) {
   const id = language === 'id';
   const [status, setStatus] = useState<MiraStatus | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      role: 'assistant',
-      text: id
-        ? 'Halo, saya Mira, AI quant kamu. Minta saya buatkan indikator/strategi Pine Script (mis. Ichimoku gold M5), draf bot custom, atau analisis backtest — draf bot hanya masuk formulir sesudah kamu menekan Setujui, demo dulu ya.'
-        : 'Hello, I am Mira, your AI quant. Ask me for Pine Script indicators/strategies (e.g. Ichimoku gold M5), a custom bot draft, or backtest analysis — drafts apply only after you tap Approve, demo first.',
-    },
-  ]);
+  const greeting: ChatMessage = {
+    id: 'greeting',
+    ts: 0,
+    role: 'assistant',
+    text: id
+      ? 'Halo, saya Mira, AI quant kamu. Minta saya buatkan indikator/strategi Pine Script (mis. Ichimoku gold M5), draf bot custom, atau analisis backtest — draf bot tersimpan ke Robot Saya sesudah kamu menekan Setujui, demo dulu ya.'
+      : 'Hello, I am Mira, your AI quant. Ask me for Pine Script indicators/strategies (e.g. Ichimoku gold M5), a custom bot draft, or backtest analysis — approved drafts are saved to My Robots, demo first.',
+  };
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const local = loadLocalHistory();
+    return local.length ? local : [greeting];
+  });
+  const historyLoadedRef = useRef(false);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -161,6 +185,55 @@ export function MiraAssistantView({
     };
   }, [authFetch, planId]);
 
+  // Histori persisten: muat dari server (Firestore per pengguna);
+  // localStorage jadi fallback agar tidak hilang saat pindah tab/refresh.
+  useEffect(() => {
+    let alive = true;
+    authFetch('/api/mira-assistant/history')
+      .then((r) => r.json())
+      .then((data) => {
+        if (!alive) return;
+        if (data?.ok && Array.isArray(data.messages) && data.messages.length) {
+          setMessages(data.messages);
+        }
+        historyLoadedRef.current = true;
+      })
+      .catch(() => {
+        historyLoadedRef.current = true;
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!historyLoadedRef.current) return;
+    const real = messages.filter((m) => m.id !== 'greeting');
+    try {
+      localStorage.setItem(HISTORY_LOCAL_KEY, JSON.stringify(real.slice(-100)));
+    } catch {
+      // abaikan kuota localStorage
+    }
+    const t = setTimeout(() => {
+      void authFetch('/api/mira-assistant/history', {
+        method: 'PUT',
+        body: JSON.stringify({ messages: real.slice(-100) }),
+      }).catch(() => null);
+    }, 600);
+    return () => clearTimeout(t);
+  }, [messages, authFetch]);
+
+  const clearHistory = async () => {
+    setMessages([greeting]);
+    try {
+      localStorage.removeItem(HISTORY_LOCAL_KEY);
+    } catch {
+      // abaikan
+    }
+    await authFetch('/api/mira-assistant/history', { method: 'DELETE' }).catch(() => null);
+  };
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, sending]);
@@ -173,7 +246,7 @@ export function MiraAssistantView({
     setInput('');
     setError(null);
     const history = messages.slice(-8).map((m) => ({ role: m.role, text: m.text }));
-    setMessages((prev) => [...prev, { role: 'user', text }]);
+    setMessages((prev) => [...prev, { id: newMessageId(), ts: Date.now(), role: 'user', text }]);
     setSending(true);
     try {
       const res = await authFetch('/api/mira-assistant/chat', {
@@ -198,6 +271,8 @@ export function MiraAssistantView({
       setMessages((prev) => [
         ...prev,
         {
+          id: newMessageId(),
+          ts: Date.now(),
           role: 'assistant',
           text: String(data.reply || ''),
           proposal: data.proposal ? { ...data.proposal, status: 'menunggu' as const } : null,
@@ -217,28 +292,28 @@ export function MiraAssistantView({
   };
 
   const decideProposal = (index: number, approve: boolean) => {
+    const m = messages[index];
+    if (!m?.proposal || m.proposal.status !== 'menunggu') return;
+    if (approve) onApplyProposal(m.proposal);
     setMessages((prev) =>
-      prev.map((m, i) => {
-        if (i !== index || !m.proposal || m.proposal.status !== 'menunggu') return m;
-        if (approve) onApplyProposal(m.proposal);
-        return {
-          ...m,
-          proposal: { ...m.proposal, status: approve ? ('diterapkan' as const) : ('ditolak' as const) },
-        };
-      })
+      prev.map((x, i) =>
+        i === index && x.proposal
+          ? { ...x, proposal: { ...x.proposal, status: approve ? ('diterapkan' as const) : ('ditolak' as const) } }
+          : x
+      )
     );
   };
 
   const decideDraft = (index: number, approve: boolean) => {
+    const m = messages[index];
+    if (!m?.customDraft || m.customDraft.status !== 'menunggu') return;
+    if (approve) onApplyCustomDraft?.(m.customDraft);
     setMessages((prev) =>
-      prev.map((m, i) => {
-        if (i !== index || !m.customDraft || m.customDraft.status !== 'menunggu') return m;
-        if (approve) onApplyCustomDraft?.(m.customDraft);
-        return {
-          ...m,
-          customDraft: { ...m.customDraft, status: approve ? ('diterapkan' as const) : ('ditolak' as const) },
-        };
-      })
+      prev.map((x, i) =>
+        i === index && x.customDraft
+          ? { ...x, customDraft: { ...x.customDraft, status: approve ? ('diterapkan' as const) : ('ditolak' as const) } }
+          : x
+      )
     );
   };
 
@@ -246,9 +321,22 @@ export function MiraAssistantView({
     <div className="mx-auto w-full max-w-2xl px-3 pb-24 pt-3">
       <div className="overflow-hidden rounded-3xl border border-amber-400/25 bg-[#0B0F17] text-slate-100 shadow-xl">
         <div className="flex items-center gap-3 border-b border-amber-400/15 bg-gradient-to-r from-amber-500/15 via-transparent to-transparent px-4 py-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-400/40 bg-black/60 text-amber-300">
-            <Bot className="h-6 w-6" />
-          </div>
+          {MIRA_VIDEOS[sending ? 'kerja' : 'sapa'] ? (
+            <video
+              className="h-11 w-11 flex-none rounded-2xl border border-amber-400/40 object-cover"
+              src={MIRA_VIDEOS[sending ? 'kerja' : 'sapa'].video}
+              poster={MIRA_VIDEOS[sending ? 'kerja' : 'sapa'].poster}
+              autoPlay
+              muted
+              loop
+              playsInline
+              aria-label="Animasi Mira"
+            />
+          ) : (
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-400/40 bg-black/60 text-amber-300">
+              <Bot className="h-6 w-6" />
+            </div>
+          )}
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-sm font-bold tracking-wide text-amber-200">
               Asisten Mira AI <Sparkles className="h-3.5 w-3.5" />
@@ -267,6 +355,17 @@ export function MiraAssistantView({
                     : 'Checking quota…'}
             </p>
           </div>
+          {!locked && messages.length > 1 && (
+            <button
+              type="button"
+              onClick={() => void clearHistory()}
+              title={id ? 'Hapus histori chat' : 'Clear chat history'}
+              aria-label={id ? 'Hapus histori chat' : 'Clear chat history'}
+              className="flex h-9 w-9 flex-none items-center justify-center rounded-full border border-slate-700 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         {locked ? (
@@ -330,7 +429,7 @@ export function MiraAssistantView({
                       ) : (
                         <p className="mt-1.5 text-[11px] font-semibold text-slate-400">
                           {m.customDraft.status === 'diterapkan'
-                            ? id ? '✓ Masuk formulir bot — periksa lalu aktifkan mode Belajar/demo' : '✓ Loaded into bot form — review, then start in demo'
+                            ? id ? '✓ Sudah diterapkan — bot draf tersimpan di Robot Saya (Baru dari Asisten Mira), periksa lalu aktifkan mode Belajar/demo' : '✓ Applied — draft bot saved in My Robots (New from Mira Assistant), review then start in demo'
                             : id ? 'Diabaikan' : 'Dismissed'}
                         </p>
                       )}
@@ -375,8 +474,29 @@ export function MiraAssistantView({
                 </div>
               ))}
               {sending && (
-                <div className="self-start rounded-2xl border border-slate-700/70 bg-slate-900 px-3.5 py-2.5 text-sm text-slate-400">
-                  {id ? 'Mira sedang mengetik…' : 'Mira is typing…'}
+                <div className="flex items-center gap-3 self-start rounded-2xl border border-amber-400/25 bg-slate-900 px-3 py-2.5">
+                  {MIRA_VIDEOS.kerja ? (
+                    <video
+                      className="h-14 w-14 flex-none rounded-xl object-cover"
+                      src={MIRA_VIDEOS.kerja.video}
+                      poster={MIRA_VIDEOS.kerja.poster}
+                      autoPlay
+                      muted
+                      loop
+                      playsInline
+                      aria-label="Mira sedang bekerja"
+                    />
+                  ) : null}
+                  <div>
+                    <p className="text-sm font-semibold text-amber-200">
+                      {id ? 'Mira sedang berpikir…' : 'Mira is thinking…'}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      {id
+                        ? 'Sedang membuatkan jawaban / draf bot untukmu, tunggu sebentar ya.'
+                        : 'Preparing your answer / bot draft, one moment.'}
+                    </p>
+                  </div>
                 </div>
               )}
               <div ref={bottomRef} />

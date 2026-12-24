@@ -62,6 +62,7 @@ import {
   miraAssistantMonthKey,
   miraAssistantQuotaForPlan,
   parseMiraChatResponse,
+  sanitizeMiraChatHistory,
   MIRA_ASSISTANT_TOOLS,
   type MiraAssistantUsage,
   type MiraUserSummary,
@@ -3062,6 +3063,67 @@ app.get('/api/mira-assistant/status', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
   return res.json(await miraAssistantStatus(caller));
+});
+
+// Histori chat Asisten Mira persisten per pengguna:
+// users/{uid}/miraAssistantChats/history (messagesJson). Klien juga
+// menyimpan salinan localStorage sebagai fallback.
+function miraHistoryDocUrl(caller: VerifiedFirebaseUser): string | null {
+  const { projectId, firestoreDatabaseId } = getFirebaseConfig();
+  if (!projectId || !firestoreDatabaseId) return null;
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/users/${encodeURIComponent(caller.uid)}/miraAssistantChats/history`;
+}
+
+app.get('/api/mira-assistant/history', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const url = miraHistoryDocUrl(caller);
+  if (!url) return res.json({ ok: true, messages: [] });
+  try {
+    const r = await fetch(url, {
+      headers: { Authorization: `Bearer ${caller.idToken}`, Accept: 'application/json' },
+    });
+    if (!r.ok) return res.json({ ok: true, messages: [] });
+    const raw = (await r.json()) as { fields?: { messagesJson?: { stringValue?: string } } };
+    const parsed = JSON.parse(raw.fields?.messagesJson?.stringValue || '[]');
+    return res.json({ ok: true, messages: sanitizeMiraChatHistory(parsed) });
+  } catch {
+    return res.json({ ok: true, messages: [] });
+  }
+});
+
+app.put('/api/mira-assistant/history', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const messages = sanitizeMiraChatHistory(req.body?.messages);
+  const url = miraHistoryDocUrl(caller);
+  if (!url) return res.json({ ok: true, saved: false, messages });
+  const fields = {
+    messagesJson: { stringValue: JSON.stringify(messages) },
+    updatedAtMs: { integerValue: String(Date.now()) },
+  };
+  const mask = Object.keys(fields)
+    .map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`)
+    .join('&');
+  const r = await fetch(`${url}?${mask}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${caller.idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  }).catch(() => null);
+  return res.json({ ok: true, saved: Boolean(r?.ok), messages });
+});
+
+app.delete('/api/mira-assistant/history', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const url = miraHistoryDocUrl(caller);
+  if (url) {
+    await fetch(url, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${caller.idToken}` },
+    }).catch(() => null);
+  }
+  return res.json({ ok: true, messages: [] });
 });
 
 app.post('/api/mira-assistant/chat', async (req, res) => {
