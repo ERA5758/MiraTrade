@@ -67,6 +67,26 @@ import {
   type MiraAssistantUsage,
   type MiraUserSummary,
 } from './server/miraAssistant.ts';
+import {
+  WaMergeQueue,
+  WaNotificationStore,
+  canSendWaCode,
+  decryptWaNumber,
+  emptyWaRecord,
+  encryptWaNumber,
+  formatWaCodeMessage,
+  formatWaMessage,
+  hashWaCode,
+  maskWaNumber,
+  normalizeWaNumber,
+  publicWaSettings,
+  sanitizeWaPrefs,
+  shouldNotifyWa,
+  waCodeMatches,
+  WA_CODE_MAX_ATTEMPTS,
+  WA_CODE_TTL_MS,
+  type WaEventType,
+} from './server/waNotifications.ts';
 
 dotenv.config();
 
@@ -895,6 +915,102 @@ const exnessSessions = new Map<string, ExnessSession>();
 const exnessSessionsByUid = new Map<string, string>();
 const exnessSessionKeysByUid = new Map<string, Set<string>>();
 
+
+// ---------------------------------------------------------------------------
+// Notifikasi WhatsApp MiraTrade dari nomor sistem (device bersama).
+// Default mati; pengguna mengisi + memverifikasi nomornya sendiri dan
+// memilih jenis notifikasi di Pengaturan. Pengiriman server-side lewat
+// gateway WhatsApp internal existing (env WHATSAPP_GATEWAY_URL +
+// WHATSAPP_DEVICE_ID yang sudah terpasang di Railway), antrean gabung,
+// retry terbatas, anti-spam per pengguna. Nomor tujuan terenkripsi di
+// volume server dan hanya tampil tersamar.
+// ---------------------------------------------------------------------------
+const waDataDir =
+  (process.env.DEMO_ENGINE_DATA_DIR || '').trim() ||
+  (process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim() ||
+  path.join(__dirname, 'data');
+const waStore = new WaNotificationStore(waDataDir);
+const waQueue = new WaMergeQueue();
+
+function waGatewayConfig(): { baseUrl: string; deviceId: string } | null {
+  const deviceId = (process.env.WHATSAPP_DEVICE_ID || '').trim();
+  if (!deviceId) return null;
+  const baseUrl = (process.env.WHATSAPP_GATEWAY_URL || '').trim().replace(/\/+$/, '');
+  if (!baseUrl.startsWith('https://')) return null;
+  return { baseUrl, deviceId };
+}
+
+function waEncryptionSecret(): string {
+  return (process.env.MIRATRADE_WA_NOTIF_SECRET || '').trim() || (process.env.WHATSAPP_DEVICE_ID || '').trim() || 'miratrade-wa-notif';
+}
+
+async function sendWaRaw(number: string, message: string): Promise<boolean> {
+  const cfg = waGatewayConfig();
+  if (!cfg) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(`${cfg.baseUrl}/api/send`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device_id: cfg.deviceId, number, message }),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => null)) as { status?: unknown } | null;
+    return data?.status === true || data?.status === 'true' || data == null;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function enqueueWaNotification(
+  uid: string,
+  type: WaEventType,
+  line: string,
+  dedupeKey: string,
+  dedupeWindowMs = 0
+): boolean {
+  const record = waStore.get(uid);
+  if (!shouldNotifyWa(record, type, dedupeKey, dedupeWindowMs)) return false;
+  record!.lastEventKeys = { ...(record!.lastEventKeys || {}), [dedupeKey]: Date.now() };
+  waStore.set(uid, record!);
+  waQueue.enqueue(uid, type, line);
+  return true;
+}
+
+let waQueueRunning = false;
+async function processWaQueue(): Promise<void> {
+  if (waQueueRunning) return;
+  waQueueRunning = true;
+  try {
+    for (const msg of waQueue.drainReady()) {
+      const record = waStore.get(msg.uid);
+      if (!record?.enabled || !record.verified) continue;
+      const number = decryptWaNumber(record.numberEnc, waEncryptionSecret());
+      if (!number) continue;
+      const ok = await sendWaRaw(number, formatWaMessage(msg.type, msg.lines));
+      if (ok) {
+        record.sentAtMs = [...(record.sentAtMs || []).filter((t) => Date.now() - t < 60 * 60_000), Date.now()];
+        waStore.set(msg.uid, record);
+        console.log(`[wa-notif] terkirim uid=${msg.uid.slice(0, 6)}… ke=${maskWaNumber(number)} jenis=${msg.type}`);
+      } else if (msg.attempts < 2) {
+        msg.attempts += 1;
+        msg.firstAtMs = Date.now();
+        waQueue.requeue(msg);
+      } else {
+        console.warn(`[wa-notif] gagal sesudah retry uid=${msg.uid.slice(0, 6)}… ke=${maskWaNumber(number)} jenis=${msg.type}`);
+      }
+    }
+  } finally {
+    waQueueRunning = false;
+  }
+}
+const waQueueTimer = setInterval(() => { void processWaQueue(); }, 5_000);
+waQueueTimer.unref?.();
+
 // ---------------------------------------------------------------------------
 // Web Push: order-close notifications that arrive even when the app is closed.
 // Subscriptions live in server memory (same lifetime as the broker sessions
@@ -1133,14 +1249,16 @@ let pushWatcherRunning = false;
 
 async function runOrderClosePushWatcher(): Promise<void> {
   if (pushWatcherRunning) return;
-  if (!getVapidConfig()) return;
+  if (!getVapidConfig() && !waGatewayConfig()) return;
   pushWatcherRunning = true;
   try {
     for (const [sessionKey, session] of Array.from(exnessSessions.entries())) {
       const uid = session.uid;
       if (!uid) continue;
-      // Only poll broker sessions whose owner actually enabled push.
-      if (!pushSubscriptionsByUid.get(uid)?.size) {
+      // Only poll broker sessions whose owner enabled push or WhatsApp.
+      const waRecord = waStore.get(uid);
+      const waActive = Boolean(waRecord?.enabled && waRecord?.verified);
+      if (!pushSubscriptionsByUid.get(uid)?.size && !waActive) {
         watchedPositionsBySession.delete(sessionKey);
         continue;
       }
@@ -1150,6 +1268,27 @@ async function runOrderClosePushWatcher(): Promise<void> {
       const previous = watchedPositionsBySession.get(sessionKey);
       watchedPositionsBySession.set(sessionKey, current);
       if (!previous) continue; // baseline
+      const opened = Array.from(current.values()).filter((p) => !previous.has(p.positionId));
+      for (const p of opened.slice(0, 3)) {
+        enqueueWaNotification(uid, 'order_open', `${p.symbol} ${p.side} ${p.lot} lot dibuka`, `open-${sessionKey}-${p.positionId}`, 24 * 60 * 60_000);
+      }
+      if (opened.length > 3) {
+        enqueueWaNotification(uid, 'order_open', `+${opened.length - 3} order lain dibuka`, `open-more-${sessionKey}-${Date.now()}`, 0);
+      }
+      // Peringatan margin/drawdown (hanya pengguna WA yang memilihnya).
+      if (waActive && session.method === 'tickerall' && sanitizeWaPrefs(waRecord!.prefs).margin_warning) {
+        const detail = await fetchTickerAllAccountDetail(session.tickerAllAccountId, session.apiToken, 7000).catch(() => null);
+        const info = detail?.info;
+        if (info && info.margin > 0 && (info.marginLevel < 150 || (info.balance > 0 && info.equity < info.balance * 0.8))) {
+          enqueueWaNotification(
+            uid,
+            'margin_warning',
+            `Margin level ${Math.round(info.marginLevel)}%, equity $${info.equity.toFixed(2)} dari saldo $${info.balance.toFixed(2)}. Periksa posisi terbuka Anda.`,
+            `margin-${sessionKey}`,
+            6 * 60 * 60_000
+          );
+        }
+      }
       const closed = Array.from(previous.values()).filter((p) => !current.has(p.positionId));
       if (closed.length === 0) continue;
       const netPnl = closed.reduce((acc, p) => acc + p.unrealizedPnl, 0);
@@ -1160,6 +1299,9 @@ async function runOrderClosePushWatcher(): Promise<void> {
             `${p.symbol} ${p.side} ${p.lot} lot ${p.unrealizedPnl >= 0 ? '+' : '-'}$${Math.abs(p.unrealizedPnl).toFixed(2)}`
         );
       if (closed.length > 3) lines.push(`+${closed.length - 3} order lain`);
+      for (const line of lines) {
+        enqueueWaNotification(uid, 'order_close', line, `close-${sessionKey}-${line}`, 24 * 60 * 60_000);
+      }
       await sendPushToUser(uid, {
         title:
           closed.length === 1
@@ -1263,6 +1405,100 @@ app.post('/api/push/unsubscribe', async (req, res) => {
   }
   return res.json({ ok: true });
 });
+
+app.get('/api/wa-notifications/settings', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  return res.json({ ok: true, ...publicWaSettings(waStore.get(caller.uid), Boolean(waGatewayConfig())) });
+});
+
+app.post('/api/wa-notifications/request-code', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  if (!waGatewayConfig()) {
+    return res.status(503).json({ ok: false, error: 'Notifikasi WhatsApp belum terkonfigurasi di server.' });
+  }
+  const number = normalizeWaNumber(req.body?.number);
+  if (!number) return res.status(400).json({ ok: false, error: 'Nomor WhatsApp tidak valid. Pakai format 08xxxxxxxxxx.' });
+  const record = waStore.get(caller.uid) ?? emptyWaRecord();
+  if (!canSendWaCode(record)) {
+    return res.status(429).json({ ok: false, error: 'Terlalu sering meminta kode. Coba lagi dalam 1 jam.' });
+  }
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const sent = await sendWaRaw(number, formatWaCodeMessage(code));
+  if (!sent) {
+    return res.status(502).json({ ok: false, error: 'Kode gagal dikirim ke nomor itu. Periksa nomornya lalu coba lagi.' });
+  }
+  record.pendingCodeHash = hashWaCode(caller.uid, number, code);
+  record.pendingNumberEnc = encryptWaNumber(number, waEncryptionSecret());
+  record.pendingNumberMasked = maskWaNumber(number);
+  record.pendingExpiresAtMs = Date.now() + WA_CODE_TTL_MS;
+  record.pendingAttempts = 0;
+  record.codeSentAtMs = [...(record.codeSentAtMs || []).filter((t) => Date.now() - t < 60 * 60_000), Date.now()];
+  waStore.set(caller.uid, record);
+  return res.json({ ok: true, numberMasked: record.pendingNumberMasked, message: `Kode verifikasi dikirim ke ${record.pendingNumberMasked}.` });
+});
+
+app.post('/api/wa-notifications/verify', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const code = String(req.body?.code || '').replace(/\D/g, '');
+  const record = waStore.get(caller.uid);
+  if (!record?.pendingCodeHash || !record.pendingNumberEnc) {
+    return res.status(400).json({ ok: false, error: 'Belum ada kode verifikasi. Minta kode dulu.' });
+  }
+  if (!record.pendingExpiresAtMs || Date.now() > record.pendingExpiresAtMs) {
+    return res.status(400).json({ ok: false, error: 'Kode sudah kedaluwarsa. Minta kode baru.' });
+  }
+  if ((record.pendingAttempts || 0) >= WA_CODE_MAX_ATTEMPTS) {
+    return res.status(429).json({ ok: false, error: 'Terlalu banyak percobaan salah. Minta kode baru.' });
+  }
+  const number = decryptWaNumber(record.pendingNumberEnc, waEncryptionSecret());
+  if (!number || !waCodeMatches(caller.uid, number, code, record.pendingCodeHash)) {
+    record.pendingAttempts = (record.pendingAttempts || 0) + 1;
+    waStore.set(caller.uid, record);
+    return res.status(400).json({ ok: false, error: 'Kode tidak cocok. Periksa lagi kode di WhatsApp Anda.' });
+  }
+  record.numberEnc = record.pendingNumberEnc;
+  record.numberMasked = record.pendingNumberMasked || maskWaNumber(number);
+  record.verified = true;
+  record.enabled = true;
+  record.pendingCodeHash = undefined;
+  record.pendingNumberEnc = undefined;
+  record.pendingNumberMasked = undefined;
+  record.pendingExpiresAtMs = undefined;
+  record.pendingAttempts = 0;
+  waStore.set(caller.uid, record);
+  return res.json({ ok: true, ...publicWaSettings(record, Boolean(waGatewayConfig())), message: 'Nomor terverifikasi, notifikasi WhatsApp aktif.' });
+});
+
+app.post('/api/wa-notifications/settings', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const record = waStore.get(caller.uid) ?? emptyWaRecord();
+  if (typeof req.body?.enabled === 'boolean') {
+    if (req.body.enabled && !record.verified) {
+      return res.status(400).json({ ok: false, error: 'Verifikasi nomor WhatsApp dulu sebelum mengaktifkan.' });
+    }
+    record.enabled = req.body.enabled;
+  }
+  if (req.body?.prefs) record.prefs = sanitizeWaPrefs(req.body.prefs);
+  waStore.set(caller.uid, record);
+  return res.json({ ok: true, ...publicWaSettings(record, Boolean(waGatewayConfig())) });
+});
+
+app.post('/api/wa-notifications/test', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const queued = enqueueWaNotification(caller.uid, 'order_close', 'Ini notifikasi uji MiraTrade. Notifikasi WhatsApp Anda sudah aktif.', `wa-test-${Date.now()}`, 0);
+  return res.json({
+    ok: queued,
+    message: queued
+      ? 'Notifikasi uji masuk antrean dan akan terkirim ke WhatsApp Anda.'
+      : 'Aktifkan dan verifikasi nomor dulu, atau batas notifikasi per jam sudah tercapai.',
+  });
+});
+
 
 
 function getExnessSessionAccountId(session: ExnessSession): string {
@@ -2806,6 +3042,7 @@ const demoEngine = new DemoEngine({
     (await buildServerCandles(symbol, timeframe, limit)).candles,
   getNewsEvents: async () => buildServerNewsEvents(Date.now()),
   sendPush: async (uid, payload) => {
+    enqueueWaNotification(uid, 'order_close', `${payload.title}\n${payload.body}`, `demo-${payload.tag || payload.body}`, 24 * 60 * 60_000);
     await sendPushToUser(uid, payload);
   },
 });
@@ -4048,6 +4285,8 @@ async function cleanupExpiredSessionsForUid(uid: string): Promise<ExpiryCleanupR
   }
   if (disconnectedAccounts > 0) {
     clearBotExecLeasesForUid(uid);
+    enqueueWaNotification(uid, 'bot_error', `Bot berhenti karena masa berlaku habis. ${cancelledPending} pending order bot dibatalkan, koneksi broker diputus.${openPositionsLeft > 0 ? ` ${openPositionsLeft} posisi terbuka tidak ditutup paksa.` : ''}`, `bot-stop-expired-${uid}`, 24 * 60 * 60_000);
+    enqueueWaNotification(uid, 'subscription_expiring', 'Masa berlaku MiraTrade Anda sudah habis. Perpanjang paket lalu Reconnect Broker.', `sub-expired-${uid}`, 24 * 60 * 60_000);
     void sendPushToUser(uid, {
       title: 'Masa berlaku MiraTrade habis',
       body: `Bot berhenti, ${cancelledPending} pending order bot dibatalkan, koneksi Exness diputus. ${openPositionsLeft > 0 ? `${openPositionsLeft} posisi terbuka tidak ditutup paksa. ` : ''}Perpanjang paket lalu Reconnect Broker.`,
@@ -4095,6 +4334,17 @@ async function sweepExpiredSubscriptions(): Promise<void> {
         session.subscriptionExpiresAtMs <= now
       ) {
         uids.add(session.uid);
+      }
+    }
+    for (const session of exnessSessions.values()) {
+      if (
+        session.method === 'tickerall' && session.uid && !session.isAdmin &&
+        typeof session.subscriptionExpiresAtMs === 'number' &&
+        session.subscriptionExpiresAtMs > now &&
+        session.subscriptionExpiresAtMs - now <= 3 * 24 * 60 * 60_000
+      ) {
+        const days = Math.max(1, Math.ceil((session.subscriptionExpiresAtMs - now) / (24 * 60 * 60_000)));
+        enqueueWaNotification(session.uid, 'subscription_expiring', `Paket MiraTrade Anda berakhir dalam ${days} hari. Perpanjang supaya bot tetap jalan.`, `sub-soon-${session.uid}-${days}`, 24 * 60 * 60_000);
       }
     }
     for (const uid of uids) {

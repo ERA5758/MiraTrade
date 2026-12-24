@@ -18,6 +18,7 @@ import {
   Download,
   FileSpreadsheet,
   Compass,
+  MessageCircle,
 } from 'lucide-react';
 import {
   getSymbolMeta,
@@ -191,6 +192,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setPushTestBusy(false);
     }
   };
+
+  const [waSettings, setWaSettings] = useState<any>(null);
+  const [waNumber, setWaNumber] = useState('');
+  const [waCode, setWaCode] = useState('');
+  const [waBusy, setWaBusy] = useState(false);
+  const [waMessage, setWaMessage] = useState<string | null>(null);
+
+  const waApi = async (path: string, body?: any) => {
+    const idToken = await user.getIdToken();
+    const r = await fetch(path, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return r.json().catch(() => ({ ok: false, error: 'Balasan server tidak terbaca.' }));
+  };
+
+  useEffect(() => {
+    if (!user?.getIdToken) return;
+    let cancelled = false;
+    waApi('/api/wa-notifications/settings')
+      .then((data) => { if (!cancelled && data?.ok) setWaSettings(data); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
+
+  const waAction = async (fn: () => Promise<any>) => {
+    if (waBusy) return;
+    setWaBusy(true);
+    setWaMessage(null);
+    try {
+      const data = await fn();
+      if (data?.ok && data?.prefs) setWaSettings(data);
+      setWaMessage(data?.message || data?.error || (data?.ok ? 'Tersimpan.' : 'Gagal. Coba lagi.'));
+      if (data?.ok) {
+        const fresh = await waApi('/api/wa-notifications/settings').catch(() => null);
+        if (fresh?.ok) setWaSettings(fresh);
+      }
+    } catch {
+      setWaMessage('Gagal menghubungi server. Periksa koneksi lalu coba lagi.');
+    } finally {
+      setWaBusy(false);
+    }
+  };
+
+  const WA_PREF_LABELS: Array<[string, string]> = [
+    ['order_open', isId ? 'Order dibuka' : 'Order opened'],
+    ['order_close', isId ? 'Order ditutup / TP / SL' : 'Order closed / TP / SL'],
+    ['bot_error', isId ? 'Bot berhenti / error' : 'Bot stopped / error'],
+    ['margin_warning', isId ? 'Peringatan margin / drawdown' : 'Margin / drawdown warning'],
+    ['subscription_expiring', isId ? 'Langganan mau habis' : 'Subscription expiring'],
+  ];
+
   const planValidity = evaluatePlanValidity({
     planId,
     billingCycle,
@@ -504,6 +559,133 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {isId ? 'Lihat tur panduan lagi' : 'Replay guided tour'}
             </button>
           </div>
+        )}
+      </div>
+
+
+      {/* Notifikasi WhatsApp MiraTrade dari nomor sistem */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-500 shrink-0">
+              <MessageCircle className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                {isId ? 'Notifikasi WhatsApp MiraTrade' : 'MiraTrade WhatsApp Notifications'}
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isId
+                  ? 'Dikirim otomatis dari nomor sistem MiraTrade ke WhatsApp Anda. Default mati sampai nomor terverifikasi.'
+                  : 'Sent automatically from the MiraTrade system number to your WhatsApp. Off until your number is verified.'}
+              </p>
+            </div>
+          </div>
+          {waSettings?.verified && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(waSettings.enabled)}
+              aria-label={isId ? 'Notifikasi WhatsApp MiraTrade' : 'MiraTrade WhatsApp notifications'}
+              disabled={waBusy}
+              onClick={() => waAction(() => waApi('/api/wa-notifications/settings', { enabled: !waSettings.enabled }))}
+              className="inline-flex items-center gap-2 cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <span className={`text-xs font-medium ${waSettings.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                {waSettings.enabled ? (isId ? 'Aktif' : 'On') : isId ? 'Mati' : 'Off'}
+              </span>
+              <span aria-hidden="true" className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${waSettings.enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'}`}>
+                <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${waSettings.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
+              </span>
+            </button>
+          )}
+        </div>
+
+        {!user?.getIdToken ? (
+          <p className="text-[11px] text-amber-600 dark:text-amber-400">
+            {isId ? 'Masuk dengan Google dulu untuk mengaktifkan notifikasi WhatsApp.' : 'Sign in with Google first to enable WhatsApp notifications.'}
+          </p>
+        ) : waSettings && waSettings.configured === false ? (
+          <p className="text-[11px] text-amber-600 dark:text-amber-400">
+            {isId ? 'Notifikasi WhatsApp belum terkonfigurasi di server.' : 'WhatsApp notifications are not configured on the server yet.'}
+          </p>
+        ) : (
+          <>
+            {waSettings?.verified && (
+              <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                {isId ? `Nomor terverifikasi: ${waSettings.numberMasked}` : `Verified number: ${waSettings.numberMasked}`}
+              </p>
+            )}
+            <div className="flex gap-2">
+              <input
+                type="tel"
+                inputMode="tel"
+                value={waNumber}
+                onChange={(e) => setWaNumber(e.target.value)}
+                placeholder="08xxxxxxxxxx"
+                aria-label={isId ? 'Nomor WhatsApp Anda' : 'Your WhatsApp number'}
+                className="min-w-0 flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200"
+              />
+              <button
+                type="button"
+                disabled={waBusy || waNumber.trim().length < 9}
+                onClick={() => waAction(() => waApi('/api/wa-notifications/request-code', { number: waNumber }))}
+                className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                {isId ? 'Kirim kode' : 'Send code'}
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={waCode}
+                onChange={(e) => setWaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder={isId ? 'Kode 6 digit dari WhatsApp' : '6-digit code from WhatsApp'}
+                aria-label={isId ? 'Kode verifikasi WhatsApp' : 'WhatsApp verification code'}
+                className="min-w-0 flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200"
+              />
+              <button
+                type="button"
+                disabled={waBusy || waCode.length !== 6}
+                onClick={() => waAction(() => waApi('/api/wa-notifications/verify', { code: waCode }))}
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                {isId ? 'Verifikasi' : 'Verify'}
+              </button>
+            </div>
+            {waSettings?.verified && (
+              <div className="space-y-1.5 pt-1">
+                {WA_PREF_LABELS.map(([key, label]) => (
+                  <label key={key} className="flex items-center justify-between gap-2 text-xs text-slate-800 dark:text-slate-200">
+                    <span>{label}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(waSettings.prefs?.[key])}
+                      disabled={waBusy}
+                      onChange={(e) =>
+                        waAction(() =>
+                          waApi('/api/wa-notifications/settings', {
+                            prefs: { ...waSettings.prefs, [key]: e.target.checked },
+                          })
+                        )
+                      }
+                      className="h-4 w-4 accent-emerald-500 cursor-pointer"
+                    />
+                  </label>
+                ))}
+                <button
+                  type="button"
+                  disabled={waBusy || !waSettings.enabled}
+                  onClick={() => waAction(() => waApi('/api/wa-notifications/test', {}))}
+                  className="mt-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                >
+                  {isId ? 'Kirim notifikasi uji' : 'Send test notification'}
+                </button>
+              </div>
+            )}
+            {waMessage && <p className="text-[11px] text-slate-600 dark:text-slate-300">{waMessage}</p>}
+          </>
         )}
       </div>
 
