@@ -49,7 +49,7 @@ export interface QrisInvoiceRecord {
   expiresAtMs: number;
   paidAtMs?: number;
   activeUntilMs?: number;
-  /** Invoice Basic 1M memakai promo pengguna baru Rp1.000. */
+  /** Invoice Basic 1M memakai promo pengguna baru Rp49.000. */
   promoApplied?: boolean;
   /** ID mutasi GoPay Merchant yang melunaskan invoice (anti klaim dobel). */
   mutationId?: string;

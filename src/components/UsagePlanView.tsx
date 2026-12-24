@@ -40,7 +40,7 @@ interface UsagePlanViewProps {
   verifyingTransactionId: string | null;
   paymentError: string | null;
   onVerifyInvoice: (transactionId: string) => void;
-  /** Promo Basic Rp1.000 bulan pertama, hanya pengguna baru. */
+  /** Promo Basic Rp49.000 bulan pertama, hanya pengguna baru. */
   basicPromoEligible?: boolean;
   onClearActiveInvoice: () => void;
   onOpenLiveConnect?: () => void;
@@ -388,7 +388,7 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                 ? plan.regularPrice1MIdr
                 : plan.price1MIdr;
           const totalPayable =
-            billingCycle === '12M' ? plan.price12MIdr * 12 : monthlyRate;
+            billingCycle === '12M' ? plan.regularPrice1MIdr * 10 : monthlyRate;
           const isBusy = checkoutLoadingPlan === id;
 
           const tagline =

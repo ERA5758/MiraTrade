@@ -83,11 +83,11 @@ const fintarInvoices = new Map<string, FintarInvoiceRecord>();
 const fintarExternalIndex = new Map<string, string>();
 
 const PLAN_BILLING_PRICING: Record<'BASIC' | 'ADVANCED' | 'PRO', Record<'1M' | '12M', number>> = {
-  // Basic 1M harga reguler Rp309.000; promo pengguna baru Rp1.000 bulan
+  // Basic 1M harga reguler Rp309.000; promo pengguna baru Rp49.000 bulan
   // pertama diterapkan khusus di checkout QRIS bila belum pernah promo.
-  BASIC: { '1M': 309000, '12M': 249000 * 12 },
-  ADVANCED: { '1M': 590000, '12M': 472000 * 12 },
-  PRO: { '1M': 1590000, '12M': 1272000 * 12 },
+  BASIC: { '1M': 309000, '12M': 309000 * 10 },
+  ADVANCED: { '1M': 590000, '12M': 590000 * 10 },
+  PRO: { '1M': 990000, '12M': 990000 * 10 },
 };
 
 function getFintarApiKey(): string {
@@ -6448,10 +6448,10 @@ async function pollHubInvoices(): Promise<void> {
   }
 }
 
-const BASIC_PROMO_PRICE_IDR = 1000;
+const BASIC_PROMO_PRICE_IDR = 49000;
 
 /**
- * Promo Basic Rp1.000 bulan pertama hanya pengguna baru: belum pernah
+ * Promo Basic Rp49.000 bulan pertama hanya pengguna baru: belum pernah
  * melunasi invoice Basic, profil belum menandai promo terpakai, dan
  * belum pernah aktivasi langganan (subscriptionExpiresAtMs kosong).
  * Profil tidak terbaca = promo tidak diberikan dari tebakan.
