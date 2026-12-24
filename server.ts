@@ -74,6 +74,7 @@ import {
   decryptWaNumber,
   emptyWaRecord,
   encryptWaNumber,
+  formatWaBotContextLines,
   formatWaCodeMessage,
   formatWaMessage,
   hashWaCode,
@@ -86,6 +87,7 @@ import {
   serializeWaRecord,
   shouldNotifyWa,
   waCodeMatches,
+  withWaBotContext,
   WA_CODE_MAX_ATTEMPTS,
   WA_CODE_TTL_MS,
   type WaEventType,
@@ -1091,6 +1093,81 @@ async function processWaQueue(): Promise<void> {
 const waQueueTimer = setInterval(() => { void processWaQueue(); }, 5_000);
 waQueueTimer.unref?.();
 
+// Registri konteks bot Real untuk notifikasi WA: klien mendaftarkan
+// metadata terstruktur botnya (nama/strategi/indikator/parameter GRID)
+// lewat heartbeat lease eksekutor + payload order. Server memformat +
+// memvalidasinya (formatWaBotContextLines) dan menyimpannya persisten
+// per pengguna+seri bot, supaya watcher posisi broker bisa mencocokkan
+// komentar order MiraTrade-BOT-xxx dengan bot+indikator pemicunya walau
+// aplikasi sedang tertutup. Tanpa registrasi, pesan hanya menyebut seri
+// bot dari komentar broker — indikator tidak dikarang.
+const waBotContextPath = path.join(waDataDir, 'wa-bot-contexts.json');
+type WaBotContextRecord = { label: string; updatedAtMs: number };
+const waBotContexts: Record<string, Record<string, WaBotContextRecord>> = (() => {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(waBotContextPath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+})();
+
+function persistWaBotContexts(): void {
+  try {
+    fs.mkdirSync(waDataDir, { recursive: true });
+    const tmp = `${waBotContextPath}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(waBotContexts), { mode: 0o600 });
+    fs.renameSync(tmp, waBotContextPath);
+  } catch {
+    console.warn('[wa-notif] gagal menyimpan konteks bot');
+  }
+}
+
+function registerWaBotContext(
+  uid: string,
+  botId: string,
+  serial: string,
+  rawContext: unknown
+): void {
+  if (!uid || !rawContext || typeof rawContext !== 'object') return;
+  const label = formatWaBotContextLines({
+    ...(rawContext as Record<string, unknown>),
+    ...(serial ? { serial } : {}),
+  }).join('\n');
+  if (!label) return;
+  if (!waBotContexts[uid]) waBotContexts[uid] = {};
+  const record = { label: label.slice(0, 600), updatedAtMs: Date.now() };
+  if (serial) waBotContexts[uid][serial] = record;
+  if (botId) waBotContexts[uid][botId] = record;
+  // Batasi registri per pengguna (bot lama yang sudah tidak dipakai).
+  const entries = Object.entries(waBotContexts[uid]).sort(
+    (a, b) => b[1].updatedAtMs - a[1].updatedAtMs
+  );
+  waBotContexts[uid] = Object.fromEntries(entries.slice(0, 60));
+  persistWaBotContexts();
+}
+
+function waBotContextForComment(uid: string, comment?: string): string {
+  const serial = String(comment || '').match(/MiraTrade-(BOT-\d{3,4})/)?.[1] || '';
+  if (serial && waBotContexts[uid]?.[serial]?.label) return waBotContexts[uid][serial].label;
+  return serial ? `Bot: ${serial}` : '';
+}
+
+function waBotContextLabelsForUid(uid: string, max = 3): string[] {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  const records = Object.values(waBotContexts[uid] || {}).sort(
+    (a, b) => b.updatedAtMs - a.updatedAtMs
+  );
+  for (const record of records) {
+    if (!record?.label || seen.has(record.label)) continue;
+    seen.add(record.label);
+    labels.push(record.label);
+    if (labels.length >= max) break;
+  }
+  return labels;
+}
+
 // ---------------------------------------------------------------------------
 // Web Push: order-close notifications that arrive even when the app is closed.
 // Subscriptions live in server memory (same lifetime as the broker sessions
@@ -1265,6 +1342,7 @@ interface WatchedPosition {
   side: 'BUY' | 'SELL';
   lot: number;
   unrealizedPnl: number;
+  comment?: string;
 }
 
 // Positions only (no account info), for the close watcher. Returns null when
@@ -1289,6 +1367,7 @@ async function fetchSessionPositions(session: ExnessSession): Promise<WatchedPos
         side: pos.type.includes('SELL') ? ('SELL' as const) : ('BUY' as const),
         lot: pos.volume,
         unrealizedPnl: pos.unrealizedProfit,
+        comment: pos.comment || '',
       }));
     }
 
@@ -1313,6 +1392,7 @@ async function fetchSessionPositions(session: ExnessSession): Promise<WatchedPos
           side: String(p.side || p.direction || '').toUpperCase() === 'SELL' ? ('SELL' as const) : ('BUY' as const),
           lot: Number(p.volume ?? 0.01),
           unrealizedPnl: Number(p.profit ?? p.unrealized_pnl ?? p.pnl ?? 0),
+          comment: typeof p.comment === 'string' ? p.comment : '',
         };
       })
       .filter((p) => p.positionId);
@@ -1350,7 +1430,7 @@ async function runOrderClosePushWatcher(): Promise<void> {
       if (!previous) continue; // baseline
       const opened = Array.from(current.values()).filter((p) => !previous.has(p.positionId));
       for (const p of opened.slice(0, 3)) {
-        enqueueWaNotification(uid, 'order_open', `${p.symbol} ${p.side} ${p.lot} lot dibuka`, `open-${sessionKey}-${p.positionId}`, 24 * 60 * 60_000);
+        enqueueWaNotification(uid, 'order_open', withWaBotContext(`${p.symbol} ${p.side} ${p.lot} lot dibuka`, waBotContextForComment(uid, p.comment)), `open-${sessionKey}-${p.positionId}`, 24 * 60 * 60_000);
       }
       if (opened.length > 3) {
         enqueueWaNotification(uid, 'order_open', `+${opened.length - 3} order lain dibuka`, `open-more-${sessionKey}-${Date.now()}`, 0);
@@ -1374,9 +1454,11 @@ async function runOrderClosePushWatcher(): Promise<void> {
       const netPnl = closed.reduce((acc, p) => acc + p.unrealizedPnl, 0);
       const lines = closed
         .slice(0, 3)
-        .map(
-          (p) =>
-            `${p.symbol} ${p.side} ${p.lot} lot ${p.unrealizedPnl >= 0 ? '+' : '-'}$${Math.abs(p.unrealizedPnl).toFixed(2)}`
+        .map((p) =>
+          withWaBotContext(
+            `${p.symbol} ${p.side} ${p.lot} lot ${p.unrealizedPnl >= 0 ? '+' : '-'}$${Math.abs(p.unrealizedPnl).toFixed(2)} tertutup`,
+            waBotContextForComment(uid, p.comment)
+          )
         );
       if (closed.length > 3) lines.push(`+${closed.length - 3} order lain`);
       for (const line of lines) {
@@ -3175,6 +3257,9 @@ const demoEngine = new DemoEngine({
     enqueueWaNotification(uid, 'order_close', `${payload.title}\n${payload.body}`, `demo-${payload.tag || payload.body}`, 24 * 60 * 60_000);
     await sendPushToUser(uid, payload);
   },
+  notifyWaEvent: (uid, type, line, dedupeKey) => {
+    enqueueWaNotification(uid, type, line, dedupeKey, 24 * 60 * 60_000);
+  },
 });
 demoEngine.start();
 
@@ -4415,7 +4500,14 @@ async function cleanupExpiredSessionsForUid(uid: string): Promise<ExpiryCleanupR
   }
   if (disconnectedAccounts > 0) {
     clearBotExecLeasesForUid(uid);
-    enqueueWaNotification(uid, 'bot_error', `Bot berhenti karena masa berlaku habis. ${cancelledPending} pending order bot dibatalkan, koneksi broker diputus.${openPositionsLeft > 0 ? ` ${openPositionsLeft} posisi terbuka tidak ditutup paksa.` : ''}`, `bot-stop-expired-${uid}`, 24 * 60 * 60_000);
+    const expiredBotLabels = waBotContextLabelsForUid(uid);
+    for (const bot of demoEngine.getState(uid)?.bots || []) {
+      const label = formatWaBotContextLines({ ...bot.config, serial: bot.serial }).join('\n');
+      if (label && !expiredBotLabels.includes(label) && expiredBotLabels.length < 3) {
+        expiredBotLabels.push(label);
+      }
+    }
+    enqueueWaNotification(uid, 'bot_error', `Bot berhenti karena masa berlaku habis. ${cancelledPending} pending order bot dibatalkan, koneksi broker diputus.${openPositionsLeft > 0 ? ` ${openPositionsLeft} posisi terbuka tidak ditutup paksa.` : ''}${expiredBotLabels.length > 0 ? `\nBot terdampak:\n${expiredBotLabels.join('\n—\n')}` : ''}`, `bot-stop-expired-${uid}`, 24 * 60 * 60_000);
     enqueueWaNotification(uid, 'subscription_expiring', 'Masa berlaku MiraTrade Anda sudah habis. Perpanjang paket lalu Reconnect Broker.', `sub-expired-${uid}`, 24 * 60 * 60_000);
     void sendPushToUser(uid, {
       title: 'Masa berlaku MiraTrade habis',
@@ -5505,7 +5597,7 @@ app.post('/api/bots/executor-lease', async (req, res) => {
   if (!caller) {
     return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
   }
-  const { clientSessionId, sessionKey, symbol, botIds, takeover } = req.body || {};
+  const { clientSessionId, sessionKey, symbol, botIds, bots, takeover } = req.body || {};
   const cleanSession = String(clientSessionId || '').trim().slice(0, 80);
   const cleanSymbol = String(symbol || '')
     .trim()
@@ -5527,6 +5619,17 @@ app.post('/api/bots/executor-lease', async (req, res) => {
   const cleanBotIds = (Array.isArray(botIds) ? botIds : [])
     .map((b: unknown) => String(b || '').slice(0, 80))
     .filter(Boolean);
+  // Konteks bot untuk notifikasi WA (nama/strategi/indikator) dari
+  // heartbeat lease; divalidasi server sebelum disimpan.
+  if (Array.isArray(bots)) {
+    for (const rawBot of bots.slice(0, 20)) {
+      if (!rawBot || typeof rawBot !== 'object') continue;
+      const bot = rawBot as Record<string, unknown>;
+      const serial =
+        typeof bot.serial === 'string' && /^BOT-\d{3,4}$/.test(bot.serial) ? bot.serial : '';
+      registerWaBotContext(caller.uid, String(bot.id || '').slice(0, 80), serial, bot.context);
+    }
+  }
   const tombstoned = cleanBotIds.filter(
     (id: string) => botExecGuard.tombstones[caller.uid]?.[id]
   );
@@ -5613,6 +5716,7 @@ app.post('/api/exness/order', async (req, res) => {
     riskState,
     botId,
     botSerial,
+    botContext,
     clientSessionId,
     maxOpenOrders,
     orderKind,
@@ -5721,6 +5825,7 @@ app.post('/api/exness/order', async (req, res) => {
         'Order ditahan: bot di akun+simbol ini sedang dieksekusi sesi/tab lain. Tutup sesi lain itu supaya order tidak dobel.',
     });
   }
+  registerWaBotContext(orderCaller.uid, cleanBotId, cleanBotSerial, botContext);
   const executionSource = {
     botId: cleanBotId,
     botSerial: cleanBotSerial || undefined,

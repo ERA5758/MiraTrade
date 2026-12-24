@@ -42,6 +42,7 @@ import {
   normalizeConfirmations,
 } from '../src/engine/indicators.ts';
 import { getMarketSessionStatus } from '../src/utils/marketHours.ts';
+import { formatWaBotContextLines, withWaBotContext } from './waNotifications.ts';
 import {
   DEFAULT_CUSTOM_RULE,
   getSymbolMeta,
@@ -107,6 +108,13 @@ export interface DemoEngineDeps {
     uid: string,
     payload: { title: string; body: string; tag?: string; url?: string }
   ) => Promise<void>;
+  /** Notifikasi WA kejadian demo (order dibuka/tertutup) beserta konteks bot. */
+  notifyWaEvent?: (
+    uid: string,
+    type: 'order_open' | 'order_close',
+    line: string,
+    dedupeKey: string
+  ) => void;
   tickMs?: number;
   now?: () => number;
   log?: (msg: string) => void;
@@ -256,6 +264,7 @@ function sanitizePosition(raw: unknown): OpenPosition | null {
     mode: 'demo',
     ...(p.botId ? { botId: String(p.botId).slice(0, 80) } : {}),
     ...(p.strategyId ? { strategyId: String(p.strategyId).slice(0, 80) } : {}),
+    ...(p.waBotContext ? { waBotContext: String(p.waBotContext).slice(0, 600) } : {}),
   };
 }
 
@@ -289,6 +298,7 @@ function sanitizeClosedTrade(raw: unknown): ClosedTrade | null {
     reason,
     ...(t.botId ? { botId: String(t.botId).slice(0, 80) } : {}),
     ...(t.strategyId ? { strategyId: String(t.strategyId).slice(0, 80) } : {}),
+    ...(t.waBotContext ? { waBotContext: String(t.waBotContext).slice(0, 600) } : {}),
     mode: 'demo',
   };
 }
@@ -779,6 +789,14 @@ export class DemoEngine {
     return map;
   }
 
+  private botContextLabel(state: DemoUserState, botId?: string, snapshot?: string): string {
+    if (snapshot) return snapshot;
+    const bot = botId ? state.bots.find((b) => b.id === botId) : undefined;
+    return bot
+      ? formatWaBotContextLines({ ...bot.config, serial: bot.serial }).join('\n')
+      : '';
+  }
+
   private closePositionAt(
     state: DemoUserState,
     pos: OpenPosition,
@@ -809,6 +827,7 @@ export class DemoEngine {
       reason,
       botId: pos.botId,
       ...(pos.strategyId ? { strategyId: pos.strategyId } : {}),
+      ...(pos.waBotContext ? { waBotContext: pos.waBotContext } : {}),
       mode: 'demo',
     };
     // Idempotent close: a position already recorded as closed (retry /
@@ -834,6 +853,15 @@ export class DemoEngine {
     const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
     state.openPositions = state.openPositions.filter((p) => p.id !== positionId);
     const trade = this.closePositionAt(state, pos, mark, 'MANUAL_CLOSE', quotes, now);
+    this.deps.notifyWaEvent?.(
+      uid,
+      'order_close',
+      withWaBotContext(
+        `${trade.symbol} ${trade.side} ${trade.lot} lot ${trade.pnl >= 0 ? '+' : '-'}$${Math.abs(trade.pnl).toFixed(2)} (tutup manual, demo)`,
+        this.botContextLabel(state, trade.botId, trade.waBotContext)
+      ),
+      `demo-close-${trade.id}`
+    );
     this.touch(state);
     this.persist();
     return { state, trade };
@@ -856,7 +884,17 @@ export class DemoEngine {
     for (const pos of closable) {
       const q = quotes.get(normalizeSymbolCode(pos.symbol));
       const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
-      closed.push(this.closePositionAt(state, pos, mark, 'KILL_SWITCH', quotes, now));
+      const trade = this.closePositionAt(state, pos, mark, 'KILL_SWITCH', quotes, now);
+      closed.push(trade);
+      this.deps.notifyWaEvent?.(
+        uid,
+        'order_close',
+        withWaBotContext(
+          `${trade.symbol} ${trade.side} ${trade.lot} lot ${trade.pnl >= 0 ? '+' : '-'}$${Math.abs(trade.pnl).toFixed(2)} (kill switch, demo)`,
+          this.botContextLabel(state, trade.botId, trade.waBotContext)
+        ),
+        `demo-close-${trade.id}`
+      );
     }
     state.openPositions = held;
     this.touch(state);
@@ -903,26 +941,42 @@ export class DemoEngine {
 
       let anyMutation = false;
       let anyMarkChange = false;
-      const pushes: Array<{ uid: string; trades: ClosedTrade[] }> = [];
+      const pushes: Array<{ uid: string; state: DemoUserState; trades: ClosedTrade[] }> = [];
 
       for (const state of activeUsers) {
         const result = await this.tickUser(state, quotes, newsEvents, now);
         if (result.mutated) anyMutation = true;
         if (result.markChanged) anyMarkChange = true;
-        if (result.closed.length > 0) pushes.push({ uid: state.uid, trades: result.closed });
+        if (result.closed.length > 0) pushes.push({ uid: state.uid, state, trades: result.closed });
       }
 
       if (anyMutation || (anyMarkChange && now - this.lastPersistAt >= MARK_PERSIST_MS)) {
         this.persist();
       }
 
-      for (const { uid, trades } of pushes) {
+      for (const { uid, state, trades } of pushes) {
         const netPnl = trades.reduce((acc, t) => acc + t.pnl, 0);
+        const reasonLabel = (t: ClosedTrade) =>
+          t.reason === 'STOP_LOSS'
+            ? 'SL'
+            : t.reason === 'TP_HIT'
+              ? 'TP'
+              : t.reason === 'GRID_CYCLE'
+                ? 'siklus GRID selesai'
+                : t.reason === 'SMART_CLOSE'
+                  ? 'smart protection'
+                  : t.reason === 'MANUAL_CLOSE'
+                    ? 'tutup manual'
+                    : t.reason === 'KILL_SWITCH'
+                      ? 'kill switch'
+                      : 'tertutup';
         const lines = trades
           .slice(0, 3)
-          .map(
-            (t) =>
-              `${t.symbol} ${t.side} ${t.lot} lot ${t.pnl >= 0 ? '+' : '-'}$${Math.abs(t.pnl).toFixed(2)} (${t.reason === 'STOP_LOSS' ? 'SL' : 'TP'})`
+          .map((t) =>
+            withWaBotContext(
+              `${t.symbol} ${t.side} ${t.lot} lot ${t.pnl >= 0 ? '+' : '-'}$${Math.abs(t.pnl).toFixed(2)} (${reasonLabel(t)}, demo)`,
+              this.botContextLabel(state, t.botId, t.waBotContext)
+            )
           );
         if (trades.length > 3) lines.push(`+${trades.length - 3} order demo lain`);
         this.log(
@@ -1188,10 +1242,16 @@ export class DemoEngine {
         return false;
       }
       const { takeProfit, stopLoss } = computeOrderStops(botCfg, side, entry, lot);
+      const positionId = `pos-${now}-${side}${gridLevel}-${randomUUID().slice(0, 8)}`;
+      const waBotContext = formatWaBotContextLines({
+        ...botCfg,
+        serial: bot.serial,
+      }).join('\n');
       state.openPositions.push({
-        id: `pos-${now}-${side}${gridLevel}-${randomUUID().slice(0, 8)}`,
+        id: positionId,
         botId: bot.id,
         ...(botCfg.strategyId ? { strategyId: botCfg.strategyId } : {}),
+        ...(waBotContext ? { waBotContext } : {}),
         symbol: botCfg.symbol,
         side,
         lot,
@@ -1205,6 +1265,15 @@ export class DemoEngine {
         mode: 'demo',
       });
       runtime.lastOrderAt = now;
+      this.deps.notifyWaEvent?.(
+        state.uid,
+        'order_open',
+        withWaBotContext(
+          `${botCfg.symbol} ${side} ${lot} lot dibuka @ ${entry} (level ${gridLevel}, demo)`,
+          waBotContext
+        ),
+        `demo-open-${positionId}`
+      );
       this.log(
         `demo order opened uid=${state.uid} bot=${bot.id} ${botCfg.symbol} ${side} L${gridLevel} ${lot} lot @ ${entry} TP=${takeProfit} SL=${stopLoss}`
       );

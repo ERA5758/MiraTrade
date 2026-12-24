@@ -324,3 +324,181 @@ export class WaNotificationStore {
     }
   }
 }
+
+// ---------------------------------------------------------------------------
+// Konteks bot untuk pesan kejadian (order dibuka/tertutup, bot error).
+// Data berasal dari konfigurasi bot kejadian itu (demo: config server;
+// real: metadata terstruktur yang didaftarkan klien lewat lease/order),
+// divalidasi + dibersihkan di sini supaya nama indikator tidak dikarang
+// dan teks bebas klien tidak bisa menyuntikkan baris pesan palsu.
+// ---------------------------------------------------------------------------
+
+const WA_INDICATOR_LABELS: Record<string, string> = {
+  PRICE: 'Harga',
+  EMA: 'EMA',
+  SMA: 'SMA',
+  MACD_LINE: 'MACD',
+  MACD_SIGNAL: 'Signal MACD',
+  RSI: 'RSI',
+  BB_UPPER: 'Bollinger Atas',
+  BB_MIDDLE: 'Bollinger Tengah',
+  BB_LOWER: 'Bollinger Bawah',
+  ICHIMOKU_TENKAN: 'Ichimoku Tenkan',
+  ICHIMOKU_KIJUN: 'Ichimoku Kijun',
+  ICHIMOKU_SENKOU_A: 'Ichimoku Senkou A (Kumo)',
+  ICHIMOKU_SENKOU_B: 'Ichimoku Senkou B (Kumo)',
+  ICHIMOKU_CHIKOU: 'Ichimoku Chikou',
+  VWAP: 'VWAP',
+  SUPERTREND: 'Supertrend',
+  ATR: 'ATR',
+  STOCH_K: 'Stochastic %K',
+  STOCH_D: 'Stochastic %D',
+  ADX: 'ADX',
+  ADX_PLUS_DI: 'ADX +DI',
+  ADX_MINUS_DI: 'ADX -DI',
+  CCI: 'CCI',
+  WILLIAMS_R: 'Williams %R',
+  DONCHIAN_UPPER: 'Donchian Atas',
+  DONCHIAN_MIDDLE: 'Donchian Tengah',
+  DONCHIAN_LOWER: 'Donchian Bawah',
+  KELTNER_UPPER: 'Keltner Atas',
+  KELTNER_MIDDLE: 'Keltner Tengah',
+  KELTNER_LOWER: 'Keltner Bawah',
+  PARABOLIC_SAR: 'Parabolic SAR',
+};
+
+const WA_INDICATOR_DEFAULT_PERIOD: Record<string, number> = {
+  PRICE: 1, EMA: 21, SMA: 20, MACD_LINE: 12, MACD_SIGNAL: 9, RSI: 14,
+  BB_UPPER: 20, BB_MIDDLE: 20, BB_LOWER: 20,
+  ICHIMOKU_TENKAN: 9, ICHIMOKU_KIJUN: 26, ICHIMOKU_SENKOU_A: 26,
+  ICHIMOKU_SENKOU_B: 52, ICHIMOKU_CHIKOU: 26,
+  VWAP: 20, SUPERTREND: 10, ATR: 14, STOCH_K: 14, STOCH_D: 14,
+  ADX: 14, ADX_PLUS_DI: 14, ADX_MINUS_DI: 14, CCI: 20, WILLIAMS_R: 14,
+  DONCHIAN_UPPER: 20, DONCHIAN_MIDDLE: 20, DONCHIAN_LOWER: 20,
+  KELTNER_UPPER: 20, KELTNER_MIDDLE: 20, KELTNER_LOWER: 20,
+  PARABOLIC_SAR: 1,
+};
+
+function cleanWaBotText(raw: unknown, max = 80): string {
+  return String(raw ?? '')
+    .replace(/[\u0000-\u001f\u007f*`_~]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+function waPeriod(raw: unknown, kind: string): number {
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return WA_INDICATOR_DEFAULT_PERIOD[kind] || 14;
+  return Math.min(500, n);
+}
+
+export function formatWaIndicatorLabel(kind: unknown, period?: unknown): string | null {
+  const key = String(kind || '').toUpperCase();
+  const label = WA_INDICATOR_LABELS[key];
+  if (!label) return null;
+  if (key === 'PRICE' || key === 'PARABOLIC_SAR') return label;
+  if (key === 'MACD_LINE') return 'MACD(12,26)';
+  if (key === 'MACD_SIGNAL') return 'Signal MACD(9)';
+  return `${label}(${waPeriod(period, key)})`;
+}
+
+function formatWaConfirmation(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Record<string, unknown>;
+  const left = formatWaIndicatorLabel(c.indicator, c.period);
+  if (!left) return null;
+  const operator = c.operator === 'BELOW' ? '<' : '>';
+  let right: string | null;
+  if (c.compareKind === 'INDICATOR') {
+    right = formatWaIndicatorLabel(c.compareIndicator, c.comparePeriod);
+    if (!right) return null;
+  } else {
+    const value = Number(c.value);
+    if (!Number.isFinite(value)) return null;
+    right = String(Math.round(value * 100) / 100);
+  }
+  const applies = c.appliesTo === 'BUY' || c.appliesTo === 'SELL' ? ` untuk ${c.appliesTo}` : '';
+  return `${left} ${operator} ${right}${applies}`;
+}
+
+function formatWaCustomIndicator(rawRule: unknown): string | null {
+  if (!rawRule || typeof rawRule !== 'object') return null;
+  const rule = rawRule as Record<string, unknown>;
+  const fastKind = String(rule.fastIndicator || '').toUpperCase();
+  const fast = formatWaIndicatorLabel(fastKind, rule.fastPeriod);
+  if (!fast) return null;
+  let base: string;
+  if (fastKind === 'RSI') {
+    const oversold = Number.isFinite(Number(rule.rsiOversold)) ? Number(rule.rsiOversold) : 30;
+    const overbought = Number.isFinite(Number(rule.rsiOverbought)) ? Number(rule.rsiOverbought) : 70;
+    base = `${fast} keluar oversold ${oversold} / overbought ${overbought}`;
+  } else if (fastKind === 'MACD_LINE') {
+    base = 'MACD(12,26) × Signal MACD(9)';
+  } else {
+    const slow = formatWaIndicatorLabel(rule.slowIndicator, rule.slowPeriod);
+    if (!slow) return null;
+    base = `${fast} × ${slow}`;
+  }
+  const confirmations = Array.isArray(rule.confirmations)
+    ? rule.confirmations.slice(0, 4).map(formatWaConfirmation).filter(Boolean)
+    : [];
+  return confirmations.length > 0
+    ? `${base}; konfirmasi ${confirmations.join('; ')}`
+    : base;
+}
+
+function waGridNumber(raw: unknown, fallback: number, max: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(max, n);
+}
+
+/**
+ * Baris konteks bot dari konfigurasi kejadian: nama bot, nama strategi
+ * (preset/perpustakaan), lalu indikator pemicu CUSTOM atau parameter
+ * ringkas GRID. Indikator yang tidak dikenal/tidak ada tidak dikarang —
+ * cukup nama bot + strategi yang tampil.
+ */
+export function formatWaBotContextLines(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const cfg = raw as Record<string, unknown>;
+  const lines: string[] = [];
+  const botName = cleanWaBotText(cfg.botName || cfg.name);
+  const serial = cleanWaBotText(cfg.serial, 16);
+  const strategyName = cleanWaBotText(cfg.strategyName);
+  if (botName) lines.push(`Bot: ${serial && !botName.includes(serial) ? `${serial} ` : ''}${botName}`);
+  else if (serial) lines.push(`Bot: ${serial}`);
+  if (strategyName && strategyName !== botName) lines.push(`Strategi: ${strategyName}`);
+
+  const botType = String(cfg.botType || '').toUpperCase();
+  if (botType === 'CUSTOM') {
+    const indicator = formatWaCustomIndicator(cfg.customRule);
+    if (indicator) lines.push(`Indikator: ${indicator}`);
+  } else if (botType === 'GRID') {
+    const direction =
+      cfg.direction === 'TREND' ? 'Trend' : cfg.direction === 'NEUTRAL' ? 'Netral' : 'Reversal';
+    const levels = Math.round(waGridNumber(cfg.gridLevels, 2, 10));
+    const step = Math.round(waGridNumber(cfg.gridStepPoints, 250, 1_000_000));
+    const lot = waGridNumber(cfg.orderPerLevelLot ?? cfg.baseVolumeLot, 0.01, 10);
+    const dynamic = cfg.dynamicGridEnabled === false ? 'statis' : 'dinamis';
+    lines.push(
+      `Indikator: GRID ${direction}, ${levels} tingkat, langkah ${step} poin, lot/tingkat ${lot}, grid ${dynamic}`
+    );
+  }
+  const symbol = cleanWaBotText(cfg.symbol, 20).toUpperCase();
+  const timeframe = cleanWaBotText(cfg.timeframe, 8).toUpperCase();
+  if (symbol || timeframe) {
+    lines.push(`Pasar: ${[symbol, timeframe].filter(Boolean).join(' ')}`);
+  }
+  return lines;
+}
+
+/** Gabungkan baris kejadian dengan konteks botnya (bila diketahui). */
+export function withWaBotContext(baseLine: string, rawContext: unknown): string {
+  const context =
+    typeof rawContext === 'string'
+      ? rawContext.split('\n').map((l) => cleanWaBotText(l, 240)).filter(Boolean).slice(0, 4)
+      : formatWaBotContextLines(rawContext);
+  return context.length > 0 ? `${baseLine}\n${context.join('\n')}` : baseLine;
+}

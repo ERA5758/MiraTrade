@@ -269,6 +269,8 @@ export interface OpenPosition {
   mode: ExecutionMode;
   botId?: string;
   strategyId?: string;
+  /** Snapshot konteks bot (nama/strategi/indikator) untuk notifikasi WA. */
+  waBotContext?: string;
   brokerPositionId?: string;
   brokerAccountId?: string;
   accountLogin?: string;
@@ -295,6 +297,8 @@ export interface ClosedTrade {
     | 'UNKNOWN';
   botId?: string;
   strategyId?: string;
+  /** Snapshot konteks bot (nama/strategi/indikator) untuk notifikasi WA. */
+  waBotContext?: string;
   mode?: ExecutionMode;
   brokerAccountId?: string;
   accountLogin?: string;

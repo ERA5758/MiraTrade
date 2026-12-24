@@ -193,6 +193,28 @@ const EMPTY_BROKER_PROFILE: BrokerProfile = {
   leverage: '1:1',
 };
 
+// Metadata terstruktur bot untuk notifikasi WhatsApp server: nama bot,
+// strategi, indikator CUSTOM/parameter GRID dari konfigurasi bot itu.
+// Server memvalidasi + memformatnya; klien tidak mengirim teks bebas.
+function waBotContextPayload(bot: ActiveBot) {
+  const cfg = bot.config;
+  return {
+    name: resolveDisplayBotName(cfg, { executionMode: bot.executionMode }),
+    serial: botSerialLabel(bot.id, bot.serial),
+    strategyName: cfg.strategyName || '',
+    botType: cfg.botType,
+    symbol: cfg.symbol,
+    timeframe: resolveBotTimeframe(cfg),
+    direction: cfg.direction,
+    customRule: cfg.customRule,
+    gridLevels: cfg.gridLevels,
+    gridStepPoints: cfg.gridStepPoints,
+    orderPerLevelLot: cfg.orderPerLevelLot,
+    baseVolumeLot: cfg.baseVolumeLot,
+    dynamicGridEnabled: cfg.dynamicGridEnabled,
+  };
+}
+
 export default function App() {
   // Preferences: Dark/Light + ID/EN
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -2652,13 +2674,14 @@ export default function App() {
         firebaseTokenRef.current ||
         (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
       if (!token || cancelled) return;
-      const scopes = new Map<string, { acc: BrokerProfile; symbol: string; botIds: string[] }>();
+      const scopes = new Map<string, { acc: BrokerProfile; symbol: string; botIds: string[]; bots: ActiveBot[] }>();
       for (const bot of exnessRunning) {
         const acc = resolveBrokerAccount(bot.brokerAccountId);
         if (!acc) continue;
         const key = `${acc.id}|${bot.config.symbol}`;
-        const entry = scopes.get(key) || { acc, symbol: bot.config.symbol, botIds: [] };
+        const entry = scopes.get(key) || { acc, symbol: bot.config.symbol, botIds: [], bots: [] };
         entry.botIds.push(bot.id);
+        entry.bots.push(bot);
         scopes.set(key, entry);
       }
       const blocked = new Set<string>(executorBlockedScopesRef.current);
@@ -2676,6 +2699,11 @@ export default function App() {
               sessionKey: resolveAccountSessionKey(scope.acc),
               symbol: scope.symbol,
               botIds: scope.botIds,
+              bots: scope.bots.map((bot) => ({
+                id: bot.id,
+                serial: botSerialLabel(bot.id, bot.serial),
+                context: waBotContextPayload(bot),
+              })),
               takeover:
                 executorTakeoverRef.current ||
                 shouldTakeoverExecutorLease({
@@ -2818,6 +2846,7 @@ export default function App() {
             maxOpenOrders:
               bot.config.botType === 'GRID' ? maxGridOpenOrders(bot.config) : undefined,
             botSerial: botSerialLabel(bot.id, bot.serial),
+            botContext: waBotContextPayload(bot),
             clientSessionId: clientSessionIdRef.current,
             orderKind: params.orderKind || 'market',
             limitPrice: params.limitPrice,

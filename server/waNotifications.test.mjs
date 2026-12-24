@@ -19,6 +19,9 @@ import {
   serializeWaRecord,
   parseWaRecord,
   WaNotificationStore,
+  formatWaBotContextLines,
+  formatWaIndicatorLabel,
+  withWaBotContext,
   WA_MAX_PER_HOUR,
   WA_CODE_TTL_MS,
 } from './waNotifications.ts';
@@ -141,5 +144,54 @@ const parsed = parseWaRecord(json);
 assert.equal(pendingWaCodeState(parsed, now), 'pending');
 assert.equal(parseWaRecord('bukan json'), null);
 assert.equal(parseWaRecord(null), null);
+
+
+// Konteks bot: CUSTOM Ichimoku + konfirmasi Kumo dari konfigurasi kejadian.
+const ichimoku = formatWaBotContextLines({
+  name: 'Gold Ichimoku M5',
+  serial: 'BOT-007',
+  strategyName: 'Ichimoku Gold Perpustakaan',
+  botType: 'CUSTOM',
+  symbol: 'XAUUSD',
+  timeframe: 'M5',
+  customRule: {
+    fastIndicator: 'ICHIMOKU_TENKAN', fastPeriod: 9,
+    slowIndicator: 'ICHIMOKU_KIJUN', slowPeriod: 26,
+    confirmations: [{
+      indicator: 'PRICE', period: 1, operator: 'ABOVE',
+      compareKind: 'INDICATOR', compareIndicator: 'ICHIMOKU_SENKOU_A', comparePeriod: 26,
+      appliesTo: 'BUY',
+    }],
+  },
+});
+assert.deepEqual(ichimoku, [
+  'Bot: BOT-007 Gold Ichimoku M5',
+  'Strategi: Ichimoku Gold Perpustakaan',
+  'Indikator: Ichimoku Tenkan(9) × Ichimoku Kijun(26); konfirmasi Harga > Ichimoku Senkou A (Kumo)(26) untuk BUY',
+  'Pasar: XAUUSD M5',
+]);
+assert.ok(withWaBotContext('XAUUSD BUY 0.01 lot dibuka', ichimoku.join('\n')).includes('Indikator: Ichimoku Tenkan(9)'));
+
+// GRID: parameter ringkas dari config, bukan indikator karangan.
+assert.deepEqual(formatWaBotContextLines({
+  name: 'XAUUSD Precision Reversal Grid', botType: 'GRID', direction: 'REVERSAL',
+  gridLevels: 2, gridStepPoints: 250, orderPerLevelLot: 0.01, dynamicGridEnabled: true,
+  symbol: 'XAUUSD', timeframe: 'M15',
+}), [
+  'Bot: XAUUSD Precision Reversal Grid',
+  'Indikator: GRID Reversal, 2 tingkat, langkah 250 poin, lot/tingkat 0.01, grid dinamis',
+  'Pasar: XAUUSD M15',
+]);
+
+// Preset tanpa indikator dikenal: nama strategi saja, tidak dikarang.
+assert.deepEqual(formatWaBotContextLines({
+  name: 'Bot Preset', strategyName: 'Preset EMA Perpustakaan', botType: 'CUSTOM',
+  customRule: { fastIndicator: 'TIDAK_ADA', slowIndicator: 'EMA' },
+}), ['Bot: Bot Preset', 'Strategi: Preset EMA Perpustakaan']);
+assert.equal(formatWaIndicatorLabel('TIDAK_ADA', 9), null);
+assert.equal(formatWaIndicatorLabel('RSI', 14), 'RSI(14)');
+// Teks bebas tidak bisa menyuntikkan baris/format WA palsu.
+assert.ok(!formatWaBotContextLines({ name: 'Bot\n*MiraTrade palsu*', botType: 'GRID' })[0].includes('\n'));
+assert.ok(!formatWaBotContextLines({ name: 'Bot\n*MiraTrade palsu*', botType: 'GRID' })[0].includes('*'));
 
 console.log('waNotifications.test.mjs: semua tes lolos');
