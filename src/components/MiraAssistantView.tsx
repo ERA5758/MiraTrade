@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bot, Check, Lock, Send, Sparkles, X } from 'lucide-react';
+import { Bot, Check, Copy, Lock, Send, Sparkles, X } from 'lucide-react';
 import type { Language, PlanId } from '../types/trading';
 
 /**
@@ -18,10 +18,36 @@ export interface MiraProposal {
   label: string;
 }
 
+/** Draf bot CUSTOM usulan Mira (indikator engine MiraTrade saja). */
+export interface MiraCustomBotDraft {
+  name: string;
+  symbol: string;
+  timeframe: string;
+  fastIndicator: string;
+  fastPeriod: number;
+  slowIndicator: string;
+  slowPeriod: number;
+  crossDirection: string;
+  rsiOversold: number;
+  rsiOverbought: number;
+  maxPositions: number;
+  confirmations: Array<{
+    id: string; indicator: string; period: number; operator: string;
+    compareKind: string; value: number; compareIndicator: string;
+    comparePeriod: number; appliesTo: string;
+  }>;
+  takeProfitPoints: number;
+  stopLossPoints: number;
+  maxDailyDrawdownPct: number;
+  maxSpreadPoints: number;
+  note: string;
+}
+
 interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   proposal?: (MiraProposal & { status: 'menunggu' | 'diterapkan' | 'ditolak' }) | null;
+  customDraft?: (MiraCustomBotDraft & { status: 'menunggu' | 'diterapkan' | 'ditolak' }) | null;
 }
 
 interface MiraStatus {
@@ -38,7 +64,50 @@ interface MiraAssistantViewProps {
   planId: PlanId;
   getIdToken: () => Promise<string>;
   onApplyProposal: (proposal: MiraProposal) => void;
+  onApplyCustomDraft?: (draft: MiraCustomBotDraft) => void;
   onOpenPlans: () => void;
+}
+
+function CodeBlock({ code, language }: { code: string; language: Language }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <div className="my-2 overflow-hidden rounded-xl border border-slate-700 bg-black/70">
+      <div className="flex items-center justify-between border-b border-slate-800 px-3 py-1.5">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">Pine Script</span>
+        <button
+          type="button"
+          onClick={() => void copy()}
+          className="flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-black hover:bg-amber-300"
+        >
+          <Copy className="h-3 w-3" />
+          {copied ? (language === 'id' ? 'Tersalin' : 'Copied') : language === 'id' ? 'Salin kode' : 'Copy code'}
+        </button>
+      </div>
+      <pre className="max-h-80 overflow-auto whitespace-pre px-3 py-2.5 font-mono text-[11px] leading-relaxed text-emerald-100">
+        {code}
+      </pre>
+    </div>
+  );
+}
+
+function renderMessageText(text: string, language: Language) {
+  const parts = text.split(/```(?:pine|pinescript)?\n?([\s\S]*?)```/g);
+  return parts.map((part, i) =>
+    i % 2 === 1 ? (
+      <CodeBlock key={i} code={part.replace(/\n$/, '')} language={language} />
+    ) : (
+      <span key={i} className="whitespace-pre-wrap">{part}</span>
+    )
+  );
 }
 
 export function MiraAssistantView({
@@ -46,6 +115,7 @@ export function MiraAssistantView({
   planId,
   getIdToken,
   onApplyProposal,
+  onApplyCustomDraft,
   onOpenPlans,
 }: MiraAssistantViewProps) {
   const id = language === 'id';
@@ -54,8 +124,8 @@ export function MiraAssistantView({
     {
       role: 'assistant',
       text: id
-        ? 'Halo, saya Mira. Tanya saya soal fitur, paket, bot GRID, atau minta usulan pengaturan bot — perubahan hanya saya terapkan sesudah kamu menekan Setujui.'
-        : 'Hello, I am Mira. Ask me about features, plans, GRID bots, or request a bot setting suggestion — changes apply only after you tap Approve.',
+        ? 'Halo, saya Mira, AI quant kamu. Minta saya buatkan indikator/strategi Pine Script (mis. Ichimoku gold M5), draf bot custom, atau analisis backtest — draf bot hanya masuk formulir sesudah kamu menekan Setujui, demo dulu ya.'
+        : 'Hello, I am Mira, your AI quant. Ask me for Pine Script indicators/strategies (e.g. Ichimoku gold M5), a custom bot draft, or backtest analysis — drafts apply only after you tap Approve, demo first.',
     },
   ]);
   const [input, setInput] = useState('');
@@ -131,6 +201,7 @@ export function MiraAssistantView({
           role: 'assistant',
           text: String(data.reply || ''),
           proposal: data.proposal ? { ...data.proposal, status: 'menunggu' as const } : null,
+          customDraft: data.customDraft ? { ...data.customDraft, status: 'menunggu' as const } : null,
         },
       ]);
       setStatus((prev) =>
@@ -153,6 +224,19 @@ export function MiraAssistantView({
         return {
           ...m,
           proposal: { ...m.proposal, status: approve ? ('diterapkan' as const) : ('ditolak' as const) },
+        };
+      })
+    );
+  };
+
+  const decideDraft = (index: number, approve: boolean) => {
+    setMessages((prev) =>
+      prev.map((m, i) => {
+        if (i !== index || !m.customDraft || m.customDraft.status !== 'menunggu') return m;
+        if (approve) onApplyCustomDraft?.(m.customDraft);
+        return {
+          ...m,
+          customDraft: { ...m.customDraft, status: approve ? ('diterapkan' as const) : ('ditolak' as const) },
         };
       })
     );
@@ -218,7 +302,40 @@ export function MiraAssistantView({
                       : 'self-start border border-slate-700/70 bg-slate-900 text-slate-100'
                   }`}
                 >
-                  {m.text}
+                  {renderMessageText(m.text, language)}
+                  {m.customDraft && (
+                    <div className="mt-2.5 rounded-xl border border-amber-400/30 bg-black/50 px-3 py-2.5">
+                      <p className="text-xs font-bold text-amber-200">
+                        {id ? 'Draf bot CUSTOM (Belajar/demo dulu)' : 'CUSTOM bot draft (demo first)'}
+                      </p>
+                      <p className="mt-0.5 text-sm text-slate-100">
+                        {m.customDraft.name}: {m.customDraft.symbol} {m.customDraft.timeframe},{' '}
+                        {m.customDraft.fastIndicator}({m.customDraft.fastPeriod}) x{' '}
+                        {m.customDraft.slowIndicator}({m.customDraft.slowPeriod})
+                        {m.customDraft.confirmations?.length ? ` + ${m.customDraft.confirmations.length} konfirmasi` : ''}
+                        , TP {m.customDraft.takeProfitPoints} poin, SL {m.customDraft.stopLossPoints} poin
+                      </p>
+                      {m.customDraft.note ? (
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-400">{m.customDraft.note}</p>
+                      ) : null}
+                      {m.customDraft.status === 'menunggu' ? (
+                        <div className="mt-2 flex gap-2">
+                          <button type="button" onClick={() => decideDraft(i, true)} className="flex items-center gap-1 rounded-full bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-black hover:bg-amber-300">
+                            <Check className="h-3.5 w-3.5" /> {id ? 'Setujui' : 'Approve'}
+                          </button>
+                          <button type="button" onClick={() => decideDraft(i, false)} className="flex items-center gap-1 rounded-full border border-slate-600 px-3.5 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800">
+                            <X className="h-3.5 w-3.5" /> {id ? 'Abaikan' : 'Dismiss'}
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="mt-1.5 text-[11px] font-semibold text-slate-400">
+                          {m.customDraft.status === 'diterapkan'
+                            ? id ? '✓ Masuk formulir bot — periksa lalu aktifkan mode Belajar/demo' : '✓ Loaded into bot form — review, then start in demo'
+                            : id ? 'Diabaikan' : 'Dismissed'}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {m.proposal && (
                     <div className="mt-2.5 rounded-xl border border-amber-400/30 bg-black/50 px-3 py-2.5">
                       <p className="text-xs font-bold text-amber-200">

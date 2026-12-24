@@ -154,7 +154,7 @@ import { AIAnalystView } from './components/AIAnalystView';
 import { BacktestView } from './components/BacktestView';
 import { ExnessRiskView } from './components/ExnessRiskView';
 import { UsagePlanView } from './components/UsagePlanView';
-import { MiraAssistantView, type MiraProposal } from './components/MiraAssistantView';
+import { MiraAssistantView, type MiraCustomBotDraft, type MiraProposal } from './components/MiraAssistantView';
 import { SettingsView } from './components/SettingsView';
 import { BotProfileView } from './components/BotProfileView';
 import { AdminReferralView } from './components/AdminReferralView';
@@ -6372,6 +6372,38 @@ export default function App() {
                   language === 'id'
                     ? `Usulan Mira diterapkan ke draf: ${proposal.label}`
                     : `Mira suggestion applied to draft: ${proposal.label}`
+                );
+              }}
+              onApplyCustomDraft={(draft: MiraCustomBotDraft) => {
+                // Draf bot CUSTOM usulan Mira masuk formulir saja sesudah
+                // Setujui; bot tidak dijalankan dan order tidak dieksekusi.
+                setConfig((prev) => ({
+                  ...prev,
+                  id: `cfg-${draft.symbol}-${Date.now()}`,
+                  name: draft.name,
+                  botType: 'CUSTOM' as const,
+                  symbol: draft.symbol,
+                  timeframe: draft.timeframe as BotConfig['timeframe'],
+                  customRule: {
+                    fastIndicator: draft.fastIndicator as BotConfig['customRule']['fastIndicator'],
+                    fastPeriod: draft.fastPeriod,
+                    slowIndicator: draft.slowIndicator as BotConfig['customRule']['slowIndicator'],
+                    slowPeriod: draft.slowPeriod,
+                    crossDirection: draft.crossDirection as BotConfig['customRule']['crossDirection'],
+                    rsiOversold: draft.rsiOversold,
+                    rsiOverbought: draft.rsiOverbought,
+                    maxPositions: draft.maxPositions,
+                    confirmations: (draft.confirmations || []) as BotConfig['customRule']['confirmations'],
+                  },
+                  takeProfitPoints: draft.takeProfitPoints,
+                  stopLossPoints: draft.stopLossPoints,
+                  maxDailyDrawdownPct: draft.maxDailyDrawdownPct,
+                  maxSpreadPoints: draft.maxSpreadPoints,
+                }));
+                showToast(
+                  language === 'id'
+                    ? `Draf bot CUSTOM Mira masuk formulir: ${draft.name}. Periksa, lalu aktifkan mode Belajar/demo dulu.`
+                    : `Mira CUSTOM bot draft loaded: ${draft.name}. Review it, then start in demo first.`
                 );
               }}
               onOpenPlans={() => setActiveTab('plans')}

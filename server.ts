@@ -62,7 +62,7 @@ import {
   miraAssistantMonthKey,
   miraAssistantQuotaForPlan,
   parseMiraChatResponse,
-  MIRA_PROPOSE_TOOL,
+  MIRA_ASSISTANT_TOOLS,
   type MiraAssistantUsage,
   type MiraUserSummary,
 } from './server/miraAssistant.ts';
@@ -3116,7 +3116,7 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
       (m: any) =>
         m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string'
     )
-    .map((m: any) => ({ role: m.role, content: String(m.text).slice(0, 2000) }));
+    .map((m: any) => ({ role: m.role, content: String(m.text).slice(0, 8000) }));
   const model = (process.env.OPENAI_MODEL || 'gpt-6-luna').trim() || 'gpt-6-luna';
   try {
     const aiRes = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -3128,14 +3128,14 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
       body: JSON.stringify({
         model,
         reasoning_effort: 'none',
-        max_completion_tokens: 700,
+        max_completion_tokens: 2400,
         prompt_cache_key: `miratrade-mira-${caller.uid.slice(0, 12)}`,
         messages: [
           { role: 'system', content: buildMiraSystemPrompt(miraUserSummary(caller, sub)) },
           ...history,
           { role: 'user', content: text },
         ],
-        tools: [MIRA_PROPOSE_TOOL],
+        tools: [...MIRA_ASSISTANT_TOOLS],
         tool_choice: 'auto',
       }),
     });
@@ -3145,7 +3145,7 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
         .status(502)
         .json({ ok: false, error: 'Asisten Mira sedang tidak bisa menjawab. Coba lagi sebentar.' });
     }
-    const parsed = parseMiraChatResponse(await aiRes.json());
+    const parsed = parseMiraChatResponse(await aiRes.json(), sub.planId);
     if (!parsed.text) {
       return res
         .status(502)
@@ -3159,6 +3159,7 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
       ok: true,
       reply: parsed.text,
       proposal: parsed.proposal,
+      customDraft: parsed.customDraft,
       planId: sub.planId,
       quota,
       used: usage.repliesUsed,
