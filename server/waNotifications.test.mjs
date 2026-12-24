@@ -15,8 +15,16 @@ import {
   shouldNotifyWa,
   WaMergeQueue,
   formatWaMessage,
+  pendingWaCodeState,
+  serializeWaRecord,
+  parseWaRecord,
+  WaNotificationStore,
   WA_MAX_PER_HOUR,
+  WA_CODE_TTL_MS,
 } from './waNotifications.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 // Normalisasi + penyamaran nomor.
 assert.equal(normalizeWaNumber('0812-3456-7890'), '6281234567890');
@@ -93,5 +101,45 @@ assert.equal(ready.length, 2);
 const closed = ready.find((m) => m.type === 'order_close');
 assert.deepEqual(closed.lines, ['XAUUSD BUY +$1.00', 'XAUUSD SELL -$0.50']);
 assert.ok(formatWaMessage('order_close', closed.lines).includes('Order tertutup'));
+
+// Regresi OTP tidak kedetek: hash kode pending harus selamat dari
+// restart proses (store baru membaca file yang sama) dan dari
+// serialisasi Firestore recordJson.
+const pending = {
+  ...emptyWaRecord(now),
+  pendingCodeHash: hashWaCode('uid1', '6281234567890', '123456'),
+  pendingNumberEnc: enc,
+  pendingNumberMasked: maskWaNumber('6281234567890'),
+  pendingExpiresAtMs: now + WA_CODE_TTL_MS,
+  pendingAttempts: 0,
+  codeSentAtMs: [now],
+};
+assert.equal(pendingWaCodeState(pending, now), 'pending');
+assert.equal(pendingWaCodeState(emptyWaRecord(now), now), 'none');
+assert.equal(pendingWaCodeState(pending, now + WA_CODE_TTL_MS + 1), 'expired');
+assert.equal(pendingWaCodeState({ ...pending, pendingAttempts: 5 }, now), 'locked');
+assert.equal(publicWaSettings(pending, true, now).codePending, true);
+assert.equal(publicWaSettings(emptyWaRecord(now), true, now).codePending, false);
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-notif-'));
+const store1 = new WaNotificationStore(tmpDir);
+assert.equal(store1.set('uid1', pending), true);
+// Simulasi restart: instance baru, memori kosong, file yang sama.
+const store2 = new WaNotificationStore(tmpDir);
+const afterRestart = store2.get('uid1');
+assert.ok(afterRestart);
+assert.equal(pendingWaCodeState(afterRestart, now), 'pending');
+const numberAfter = decryptWaNumber(afterRestart.pendingNumberEnc, 'secret-uji');
+assert.ok(waCodeMatches('uid1', numberAfter, '123456', afterRestart.pendingCodeHash));
+fs.rmSync(tmpDir, { recursive: true, force: true });
+
+// Serialisasi Firestore: pending ikut, nomor/kode asli tidak tampil.
+const json = serializeWaRecord(pending);
+assert.ok(!json.includes('6281234567890'));
+assert.ok(!json.includes('"123456"'));
+const parsed = parseWaRecord(json);
+assert.equal(pendingWaCodeState(parsed, now), 'pending');
+assert.equal(parseWaRecord('bukan json'), null);
+assert.equal(parseWaRecord(null), null);
 
 console.log('waNotifications.test.mjs: semua tes lolos');

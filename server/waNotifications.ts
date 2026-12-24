@@ -130,16 +130,64 @@ export function emptyWaRecord(now = Date.now()): WaUserRecord {
   };
 }
 
-export function publicWaSettings(record: WaUserRecord | null, configured: boolean) {
+export type WaCodeState = 'none' | 'pending' | 'expired' | 'locked';
+
+/** Keadaan kode verifikasi yang sedang menunggu, untuk status UI + error spesifik. */
+export function pendingWaCodeState(record: WaUserRecord | null, now = Date.now()): WaCodeState {
+  if (!record?.pendingCodeHash || !record.pendingNumberEnc) return 'none';
+  if (!record.pendingExpiresAtMs || now > record.pendingExpiresAtMs) return 'expired';
+  if ((record.pendingAttempts || 0) >= WA_CODE_MAX_ATTEMPTS) return 'locked';
+  return 'pending';
+}
+
+export function publicWaSettings(record: WaUserRecord | null, configured: boolean, now = Date.now()) {
   const rec = record ?? emptyWaRecord();
+  const codeState = pendingWaCodeState(rec, now);
   return {
     configured,
     enabled: Boolean(rec.enabled && rec.verified),
     verified: Boolean(rec.verified),
     numberMasked: rec.numberMasked || '',
     pendingNumberMasked: rec.pendingNumberMasked || '',
+    codePending: codeState === 'pending',
+    codeState,
+    codeExpiresAtMs: codeState === 'pending' ? rec.pendingExpiresAtMs || 0 : 0,
     prefs: sanitizeWaPrefs(rec.prefs),
   };
+}
+
+/**
+ * Serialisasi record untuk penyimpanan persisten bersama (Firestore
+ * users/{uid}/waNotifications/settings, field recordJson). Hash kode +
+ * nomor terenkripsi ikut tersimpan agar verifikasi tetap jalan sesudah
+ * proses server restart/redeploy atau pindah instance — sebelumnya
+ * record hanya di file volume lokal yang bisa hilang saat redeploy.
+ */
+export function serializeWaRecord(record: WaUserRecord): string {
+  return JSON.stringify(record);
+}
+
+export function parseWaRecord(raw: unknown): WaUserRecord | null {
+  try {
+    const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!obj || typeof obj !== 'object') return null;
+    const rec = obj as Partial<WaUserRecord>;
+    return {
+      ...emptyWaRecord(),
+      ...rec,
+      enabled: Boolean(rec.enabled),
+      verified: Boolean(rec.verified),
+      numberEnc: String(rec.numberEnc || ''),
+      numberMasked: String(rec.numberMasked || ''),
+      prefs: sanitizeWaPrefs(rec.prefs),
+      codeSentAtMs: Array.isArray(rec.codeSentAtMs) ? rec.codeSentAtMs.filter((t) => Number.isFinite(t)) : [],
+      sentAtMs: Array.isArray(rec.sentAtMs) ? rec.sentAtMs.filter((t) => Number.isFinite(t)) : [],
+      lastEventKeys:
+        rec.lastEventKeys && typeof rec.lastEventKeys === 'object' ? rec.lastEventKeys : {},
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Boleh kirim kode verifikasi baru? Rate limit per pengguna. */
@@ -252,24 +300,27 @@ export class WaNotificationStore {
     return this.records.get(uid) ?? null;
   }
 
-  set(uid: string, record: WaUserRecord): void {
+  /** Simpan + tulis file; false bila file gagal ditulis (jangan diam). */
+  set(uid: string, record: WaUserRecord): boolean {
     record.updatedAtMs = Date.now();
     this.records.set(uid, record);
-    this.persist();
+    return this.persist();
   }
 
   entries(): Array<[string, WaUserRecord]> {
     return Array.from(this.records.entries());
   }
 
-  private persist(): void {
+  private persist(): boolean {
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
       const tmp = `${this.filePath}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.records)), { mode: 0o600 });
       fs.renameSync(tmp, this.filePath);
+      return true;
     } catch (err) {
       console.warn('[wa-notif] gagal menyimpan pengaturan:', (err as Error)?.message);
+      return false;
     }
   }
 }

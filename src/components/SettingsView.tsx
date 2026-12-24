@@ -14,7 +14,6 @@ import {
   Play,
   Upload,
   Trash2,
-  Check,
   Download,
   FileSpreadsheet,
   Compass,
@@ -198,6 +197,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [waCode, setWaCode] = useState('');
   const [waBusy, setWaBusy] = useState(false);
   const [waMessage, setWaMessage] = useState<string | null>(null);
+  const [waMessageOk, setWaMessageOk] = useState(false);
 
   const waApi = async (path: string, body?: any) => {
     const idToken = await user.getIdToken();
@@ -225,18 +225,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setWaMessage(null);
     try {
       const data = await fn();
-      if (data?.ok && data?.prefs) setWaSettings(data);
+      // Respons server selalu membawa keadaan terbaru (termasuk
+      // codePending) — pakai apa adanya, jangan tebak dari UI.
+      if (data?.prefs) setWaSettings(data);
+      setWaMessageOk(Boolean(data?.ok));
       setWaMessage(data?.message || data?.error || (data?.ok ? 'Tersimpan.' : 'Gagal. Coba lagi.'));
-      if (data?.ok) {
-        const fresh = await waApi('/api/wa-notifications/settings').catch(() => null);
-        if (fresh?.ok) setWaSettings(fresh);
-      }
+      const fresh = await waApi('/api/wa-notifications/settings').catch(() => null);
+      if (fresh?.ok) setWaSettings(fresh);
     } catch {
+      setWaMessageOk(false);
       setWaMessage('Gagal menghubungi server. Periksa koneksi lalu coba lagi.');
     } finally {
       setWaBusy(false);
     }
   };
+
+  const waCodePending = Boolean(waSettings?.codePending);
 
   const WA_PREF_LABELS: Array<[string, string]> = [
     ['order_open', isId ? 'Order dibuka' : 'Order opened'],
@@ -647,13 +651,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
               <button
                 type="button"
-                disabled={waBusy || waCode.length !== 6}
+                disabled={waBusy || !waCodePending || waCode.length !== 6}
                 onClick={() => waAction(() => waApi('/api/wa-notifications/verify', { code: waCode }))}
                 className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50 shrink-0"
               >
                 {isId ? 'Verifikasi' : 'Verify'}
               </button>
             </div>
+            {waCodePending ? (
+              <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                {isId
+                  ? `Kode terkirim ke ${waSettings.pendingNumberMasked || 'nomor Anda'}, berlaku 10 menit. Masukkan kodenya lalu tekan Verifikasi.`
+                  : `Code sent to ${waSettings.pendingNumberMasked || 'your number'}, valid 10 minutes. Enter it and press Verify.`}
+              </p>
+            ) : (
+              !waSettings?.verified && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isId
+                    ? 'Isi nomor lalu tekan "Kirim kode" dulu. Tombol Verifikasi aktif sesudah kode terkirim.'
+                    : 'Enter your number and press "Send code" first. Verify activates once the code is sent.'}
+                </p>
+              )
+            )}
             {waSettings?.verified && (
               <div className="space-y-1.5 pt-1">
                 {WA_PREF_LABELS.map(([key, label]) => (
@@ -684,7 +703,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
               </div>
             )}
-            {waMessage && <p className="text-[11px] text-slate-600 dark:text-slate-300">{waMessage}</p>}
+            {waMessage && (
+              <p className={`text-[11px] ${waMessageOk ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                {waMessage}
+              </p>
+            )}
           </>
         )}
       </div>
@@ -722,61 +745,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
-        {/* Built-in Audio Presets Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {SOUND_PRESET_OPTIONS.map((opt) => {
-            const selected = orderSoundPreset === opt.id;
-            return (
-              <div
-                key={opt.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => onSelectOrderSoundPreset(opt.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelectOrderSoundPreset(opt.id);
-                  }
-                }}
-                className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                  selected
-                    ? 'border-emerald-500/50 bg-emerald-500/10'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B0F17]/70 hover:border-slate-300 dark:hover:border-slate-700'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    {selected && <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
-                    <span
-                      className={`text-xs font-semibold truncate ${
-                        selected
-                          ? 'text-emerald-700 dark:text-emerald-300'
-                          : 'text-slate-800 dark:text-slate-100'
-                      }`}
-                    >
-                      {isId ? opt.labelId : opt.labelEn}
-                    </span>
-                  </div>
-                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                    {isId ? opt.descId : opt.descEn}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onPreviewOrderSound(opt.id);
-                  }}
-                  title={isId ? 'Putar contoh suara' : 'Preview sound'}
-                  aria-label={`${isId ? 'Putar' : 'Play'} ${isId ? opt.labelId : opt.labelEn}`}
-                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors shrink-0 cursor-pointer"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                </button>
-              </div>
-            );
-          })}
+        {/* Pilihan suara: dropdown saja + tombol pratinjau */}
+        <div className="space-y-1.5">
+          <div className="flex gap-2">
+            <select
+              value={orderSoundPreset}
+              onChange={(e) => onSelectOrderSoundPreset(e.target.value as OrderSoundPreset)}
+              aria-label={isId ? 'Pilih suara Take Profit' : 'Choose Take Profit sound'}
+              className="min-w-0 flex-1 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] text-xs font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer"
+            >
+              {SOUND_PRESET_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {isId ? opt.labelId : opt.labelEn}
+                </option>
+              ))}
+              {hasCustomTpAudio && (
+                <option value="custom_file">
+                  {isId ? 'Audio Kustom' : 'Custom Audio'}: {customTpAudioName || 'custom-tp-sound'}
+                </option>
+              )}
+            </select>
+            <button
+              type="button"
+              onClick={() => onPreviewOrderSound(orderSoundPreset)}
+              title={isId ? 'Putar contoh suara' : 'Preview sound'}
+              aria-label={isId ? 'Putar contoh suara terpilih' : 'Play selected sound'}
+              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors shrink-0 cursor-pointer flex items-center gap-1.5 text-xs font-medium"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>{isId ? 'Putar' : 'Play'}</span>
+            </button>
+          </div>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+            {orderSoundPreset === 'custom_file'
+              ? isId
+                ? 'Audio unggahan Anda, diputar otomatis saat Take Profit tercapai'
+                : 'Your uploaded audio, played automatically when TP is hit'
+              : (() => {
+                  const opt = SOUND_PRESET_OPTIONS.find((o) => o.id === orderSoundPreset);
+                  return opt ? (isId ? opt.descId : opt.descEn) : '';
+                })()}
+          </p>
         </div>
 
         {/* Optional Custom Audio File Upload */}
@@ -790,60 +799,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           />
 
           {hasCustomTpAudio ? (
-            <div
-              role="button"
-              tabIndex={0}
-              onClick={() => onSelectOrderSoundPreset('custom_file')}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onSelectOrderSoundPreset('custom_file');
-                }
-              }}
-              className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                orderSoundPreset === 'custom_file'
-                  ? 'border-emerald-500/50 bg-emerald-500/10'
-                  : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B0F17]/70'
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  {orderSoundPreset === 'custom_file' && (
-                    <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  )}
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
-                    {isId ? 'Audio Kustom' : 'Custom Audio'}: {customTpAudioName || 'custom-tp-sound'}
-                  </span>
-                </div>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  {isId ? 'Diputar otomatis saat Take Profit tercapai' : 'Played automatically when TP is hit'}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onPreviewOrderSound('custom_file');
-                  }}
-                  aria-label={isId ? 'Putar audio kustom' : 'Preview custom audio'}
-                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onClearCustomTpAudio();
-                  }}
-                  aria-label={isId ? 'Hapus audio kustom' : 'Remove custom audio'}
-                  className="p-2 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 transition-colors cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {isId ? 'Audio kustom tersimpan' : 'Custom audio saved'}: {customTpAudioName || 'custom-tp-sound'}
+              </span>
+              <button
+                type="button"
+                onClick={onClearCustomTpAudio}
+                aria-label={isId ? 'Hapus audio kustom' : 'Remove custom audio'}
+                className="px-2.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 transition-colors cursor-pointer flex items-center gap-1 text-[11px] font-medium shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isId ? 'Hapus' : 'Remove'}</span>
+              </button>
             </div>
           ) : (
             <button

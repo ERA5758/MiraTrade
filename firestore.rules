@@ -516,6 +516,20 @@ service cloud.firestore {
           && incoming().updatedAtMs is int && incoming().updatedAtMs >= 0;
       }
 
+      // Pengaturan notifikasi WhatsApp per pengguna (ditulis server
+      // dengan token pemilik; recordJson berisi nomor terenkripsi +
+      // hash kode verifikasi, bukan nomor/kode asli). Persisten di
+      // Firestore agar kode tetap kedetek sesudah server restart.
+      match /waNotifications/{docId} {
+        allow get: if isValidId(userId) && isOwner(userId) && docId == 'settings';
+        allow list: if false;
+        allow create, update: if isValidId(userId) && isOwner(userId) && docId == 'settings'
+          && incoming().keys().hasOnly(['recordJson', 'updatedAtMs'])
+          && incoming().recordJson is string
+          && incoming().recordJson.size() <= 20000
+          && incoming().updatedAtMs is int && incoming().updatedAtMs >= 0;
+      }
+
       match /botConfigs/{configId} {
         allow get: if isValidId(userId) && isValidId(configId) && isOwner(userId);
         allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;

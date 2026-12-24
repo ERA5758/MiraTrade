@@ -79,8 +79,11 @@ import {
   hashWaCode,
   maskWaNumber,
   normalizeWaNumber,
+  parseWaRecord,
+  pendingWaCodeState,
   publicWaSettings,
   sanitizeWaPrefs,
+  serializeWaRecord,
   shouldNotifyWa,
   waCodeMatches,
   WA_CODE_MAX_ATTEMPTS,
@@ -944,9 +947,12 @@ function waEncryptionSecret(): string {
   return (process.env.MIRATRADE_WA_NOTIF_SECRET || '').trim() || (process.env.WHATSAPP_DEVICE_ID || '').trim() || 'miratrade-wa-notif';
 }
 
-async function sendWaRaw(number: string, message: string): Promise<boolean> {
+async function sendWaRawDetailed(
+  number: string,
+  message: string
+): Promise<{ ok: boolean; reason: string }> {
   const cfg = waGatewayConfig();
-  if (!cfg) return false;
+  if (!cfg) return { ok: false, reason: 'gateway WhatsApp belum terkonfigurasi di server' };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
@@ -956,14 +962,88 @@ async function sendWaRaw(number: string, message: string): Promise<boolean> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ device_id: cfg.deviceId, number, message }),
     });
-    if (!res.ok) return false;
-    const data = (await res.json().catch(() => null)) as { status?: unknown } | null;
-    return data?.status === true || data?.status === 'true' || data == null;
-  } catch {
-    return false;
+    const data = (await res.json().catch(() => null)) as
+      | { status?: unknown; message?: unknown; error?: unknown }
+      | null;
+    if (!res.ok) {
+      return { ok: false, reason: `gateway menjawab ${res.status}` };
+    }
+    if (data?.status === false || data?.status === 'false') {
+      const detail = String(data.message || data.error || '').slice(0, 120);
+      return { ok: false, reason: detail ? `gateway menolak: ${detail}` : 'gateway menolak pengiriman' };
+    }
+    return { ok: true, reason: '' };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: (err as Error)?.name === 'AbortError' ? 'gateway tidak menjawab (timeout)' : 'gateway tidak terjangkau',
+    };
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function sendWaRaw(number: string, message: string): Promise<boolean> {
+  return (await sendWaRawDetailed(number, message)).ok;
+}
+
+// Record notifikasi WA disimpan persisten bersama di Firestore
+// users/{uid}/waNotifications/settings (recordJson, token pemilik) dan
+// dicerminkan ke store file lokal untuk pengiriman latar (order/bot)
+// yang tidak membawa token pengguna. Sebelumnya record hanya di file
+// volume lokal: restart/redeploy di antara "Kirim kode" dan "Verifikasi"
+// menghapus hash kode sehingga verifikasi menjawab belum ada kode.
+function waRecordDocUrl(caller: VerifiedFirebaseUser): string | null {
+  const { projectId, firestoreDatabaseId } = getFirebaseConfig();
+  if (!projectId || !firestoreDatabaseId) return null;
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/users/${encodeURIComponent(caller.uid)}/waNotifications/settings`;
+}
+
+async function loadWaRecord(caller: VerifiedFirebaseUser) {
+  const url = waRecordDocUrl(caller);
+  if (url) {
+    try {
+      const r = await fetch(url, {
+        headers: { Authorization: `Bearer ${caller.idToken}`, Accept: 'application/json' },
+      });
+      if (r.ok) {
+        const raw = (await r.json()) as { fields?: { recordJson?: { stringValue?: string } } };
+        const parsed = parseWaRecord(raw.fields?.recordJson?.stringValue || '');
+        if (parsed) {
+          waStore.set(caller.uid, parsed);
+          return parsed;
+        }
+      }
+    } catch {
+      // Firestore tidak terjangkau: pakai cermin lokal.
+    }
+  }
+  return waStore.get(caller.uid);
+}
+
+async function saveWaRecord(
+  caller: VerifiedFirebaseUser,
+  record: ReturnType<typeof emptyWaRecord>
+): Promise<{ local: boolean; remote: boolean }> {
+  const local = waStore.set(caller.uid, record);
+  const url = waRecordDocUrl(caller);
+  if (!url) return { local, remote: false };
+  const fields = {
+    recordJson: { stringValue: serializeWaRecord(record) },
+    updatedAtMs: { integerValue: String(Date.now()) },
+  };
+  const mask = Object.keys(fields)
+    .map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`)
+    .join('&');
+  const r = await fetch(`${url}?${mask}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${caller.idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  }).catch(() => null);
+  if (!r?.ok) {
+    console.warn(`[wa-notif] simpan Firestore gagal status=${r?.status ?? 'network'} uid=${caller.uid.slice(0, 6)}…`);
+  }
+  return { local, remote: Boolean(r?.ok) };
 }
 
 function enqueueWaNotification(
@@ -1409,7 +1489,8 @@ app.post('/api/push/unsubscribe', async (req, res) => {
 app.get('/api/wa-notifications/settings', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
-  return res.json({ ok: true, ...publicWaSettings(waStore.get(caller.uid), Boolean(waGatewayConfig())) });
+  const record = await loadWaRecord(caller);
+  return res.json({ ok: true, ...publicWaSettings(record, Boolean(waGatewayConfig())) });
 });
 
 app.post('/api/wa-notifications/request-code', async (req, res) => {
@@ -1420,62 +1501,110 @@ app.post('/api/wa-notifications/request-code', async (req, res) => {
   }
   const number = normalizeWaNumber(req.body?.number);
   if (!number) return res.status(400).json({ ok: false, error: 'Nomor WhatsApp tidak valid. Pakai format 08xxxxxxxxxx.' });
-  const record = waStore.get(caller.uid) ?? emptyWaRecord();
+  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
   if (!canSendWaCode(record)) {
     return res.status(429).json({ ok: false, error: 'Terlalu sering meminta kode. Coba lagi dalam 1 jam.' });
   }
   const code = String(Math.floor(100000 + Math.random() * 900000));
-  const sent = await sendWaRaw(number, formatWaCodeMessage(code));
-  if (!sent) {
-    return res.status(502).json({ ok: false, error: 'Kode gagal dikirim ke nomor itu. Periksa nomornya lalu coba lagi.' });
-  }
   record.pendingCodeHash = hashWaCode(caller.uid, number, code);
   record.pendingNumberEnc = encryptWaNumber(number, waEncryptionSecret());
   record.pendingNumberMasked = maskWaNumber(number);
   record.pendingExpiresAtMs = Date.now() + WA_CODE_TTL_MS;
   record.pendingAttempts = 0;
+  // Simpan hash kode SEBELUM mengirim, ke Firestore + cermin lokal, agar
+  // verifikasi tetap kedetek sesudah restart/redeploy. Bila dua-duanya
+  // gagal, jangan kirim kode yang tidak akan bisa diverifikasi.
+  const saved = await saveWaRecord(caller, record);
+  if (!saved.local && !saved.remote) {
+    return res.status(503).json({
+      ok: false,
+      code: 'WA_CODE_STORE_FAILED',
+      error: 'Server gagal menyimpan kode verifikasi. Coba lagi sebentar.',
+    });
+  }
+  const sent = await sendWaRawDetailed(number, formatWaCodeMessage(code));
+  if (!sent.ok) {
+    record.pendingCodeHash = undefined;
+    record.pendingNumberEnc = undefined;
+    record.pendingNumberMasked = undefined;
+    record.pendingExpiresAtMs = undefined;
+    record.pendingAttempts = 0;
+    await saveWaRecord(caller, record);
+    return res.status(502).json({
+      ok: false,
+      code: 'WA_CODE_SEND_FAILED',
+      error: `Kode gagal dikirim ke ${maskWaNumber(number)} (${sent.reason}). Periksa nomornya lalu coba lagi.`,
+      ...publicWaSettings(record, true),
+    });
+  }
   record.codeSentAtMs = [...(record.codeSentAtMs || []).filter((t) => Date.now() - t < 60 * 60_000), Date.now()];
-  waStore.set(caller.uid, record);
-  return res.json({ ok: true, numberMasked: record.pendingNumberMasked, message: `Kode verifikasi dikirim ke ${record.pendingNumberMasked}.` });
+  await saveWaRecord(caller, record);
+  return res.json({
+    ok: true,
+    ...publicWaSettings(record, true),
+    message: `Kode verifikasi terkirim ke ${record.pendingNumberMasked}. Masukkan kode 6 digit dari WhatsApp itu, berlaku 10 menit.`,
+  });
 });
 
 app.post('/api/wa-notifications/verify', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
   const code = String(req.body?.code || '').replace(/\D/g, '');
-  const record = waStore.get(caller.uid);
-  if (!record?.pendingCodeHash || !record.pendingNumberEnc) {
-    return res.status(400).json({ ok: false, error: 'Belum ada kode verifikasi. Minta kode dulu.' });
+  const record = await loadWaRecord(caller);
+  const state = pendingWaCodeState(record);
+  if (state === 'none') {
+    return res.status(400).json({
+      ok: false,
+      code: 'WA_CODE_NOT_REQUESTED',
+      error: 'Belum ada kode yang diminta untuk akun ini. Tekan "Kirim kode" dulu, tunggu pesan WhatsApp-nya masuk, lalu verifikasi.',
+      ...publicWaSettings(record, Boolean(waGatewayConfig())),
+    });
   }
-  if (!record.pendingExpiresAtMs || Date.now() > record.pendingExpiresAtMs) {
-    return res.status(400).json({ ok: false, error: 'Kode sudah kedaluwarsa. Minta kode baru.' });
+  if (state === 'expired') {
+    return res.status(400).json({
+      ok: false,
+      code: 'WA_CODE_EXPIRED',
+      error: 'Kode sudah kedaluwarsa (lebih dari 10 menit). Tekan "Kirim kode" untuk kode baru.',
+      ...publicWaSettings(record, Boolean(waGatewayConfig())),
+    });
   }
-  if ((record.pendingAttempts || 0) >= WA_CODE_MAX_ATTEMPTS) {
-    return res.status(429).json({ ok: false, error: 'Terlalu banyak percobaan salah. Minta kode baru.' });
+  if (state === 'locked') {
+    return res.status(429).json({
+      ok: false,
+      code: 'WA_CODE_LOCKED',
+      error: 'Terlalu banyak percobaan salah. Tekan "Kirim kode" untuk kode baru.',
+      ...publicWaSettings(record, Boolean(waGatewayConfig())),
+    });
   }
-  const number = decryptWaNumber(record.pendingNumberEnc, waEncryptionSecret());
-  if (!number || !waCodeMatches(caller.uid, number, code, record.pendingCodeHash)) {
-    record.pendingAttempts = (record.pendingAttempts || 0) + 1;
-    waStore.set(caller.uid, record);
-    return res.status(400).json({ ok: false, error: 'Kode tidak cocok. Periksa lagi kode di WhatsApp Anda.' });
+  const number = decryptWaNumber(record!.pendingNumberEnc!, waEncryptionSecret());
+  if (!number || !waCodeMatches(caller.uid, number, code, record!.pendingCodeHash!)) {
+    record!.pendingAttempts = (record!.pendingAttempts || 0) + 1;
+    await saveWaRecord(caller, record!);
+    const left = Math.max(0, WA_CODE_MAX_ATTEMPTS - record!.pendingAttempts);
+    return res.status(400).json({
+      ok: false,
+      code: 'WA_CODE_MISMATCH',
+      error: `Kode tidak cocok. Periksa kode terakhir di WhatsApp Anda (sisa percobaan: ${left}).`,
+      ...publicWaSettings(record, Boolean(waGatewayConfig())),
+    });
   }
-  record.numberEnc = record.pendingNumberEnc;
-  record.numberMasked = record.pendingNumberMasked || maskWaNumber(number);
-  record.verified = true;
-  record.enabled = true;
-  record.pendingCodeHash = undefined;
-  record.pendingNumberEnc = undefined;
-  record.pendingNumberMasked = undefined;
-  record.pendingExpiresAtMs = undefined;
-  record.pendingAttempts = 0;
-  waStore.set(caller.uid, record);
+  record!.numberEnc = record!.pendingNumberEnc!;
+  record!.numberMasked = record!.pendingNumberMasked || maskWaNumber(number);
+  record!.verified = true;
+  record!.enabled = true;
+  record!.pendingCodeHash = undefined;
+  record!.pendingNumberEnc = undefined;
+  record!.pendingNumberMasked = undefined;
+  record!.pendingExpiresAtMs = undefined;
+  record!.pendingAttempts = 0;
+  await saveWaRecord(caller, record!);
   return res.json({ ok: true, ...publicWaSettings(record, Boolean(waGatewayConfig())), message: 'Nomor terverifikasi, notifikasi WhatsApp aktif.' });
 });
 
 app.post('/api/wa-notifications/settings', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
-  const record = waStore.get(caller.uid) ?? emptyWaRecord();
+  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
   if (typeof req.body?.enabled === 'boolean') {
     if (req.body.enabled && !record.verified) {
       return res.status(400).json({ ok: false, error: 'Verifikasi nomor WhatsApp dulu sebelum mengaktifkan.' });
@@ -1483,13 +1612,14 @@ app.post('/api/wa-notifications/settings', async (req, res) => {
     record.enabled = req.body.enabled;
   }
   if (req.body?.prefs) record.prefs = sanitizeWaPrefs(req.body.prefs);
-  waStore.set(caller.uid, record);
+  await saveWaRecord(caller, record);
   return res.json({ ok: true, ...publicWaSettings(record, Boolean(waGatewayConfig())) });
 });
 
 app.post('/api/wa-notifications/test', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  await loadWaRecord(caller);
   const queued = enqueueWaNotification(caller.uid, 'order_close', 'Ini notifikasi uji MiraTrade. Notifikasi WhatsApp Anda sudah aktif.', `wa-test-${Date.now()}`, 0);
   return res.json({
     ok: queued,
