@@ -58,7 +58,7 @@ function runSinglePass(
   const customRule = config.customRule || DEFAULT_CUSTOM_RULE;
   const customSeries =
     config.botType === 'CUSTOM'
-      ? prepareCustomSeries(closes, customRule)
+      ? prepareCustomSeries(candles, customRule)
       : null;
 
   for (let i = 1; i < candles.length; i++) {
@@ -178,7 +178,7 @@ function runSinglePass(
     // 3. Trigger New Entries (unless locked by Smart Protection News Blackout or cooldown)
     if (!isBlackoutWindow && i >= 20) {
       if (config.botType === 'CUSTOM' && customSeries) {
-        const signal = evaluateCustomEntryAtBar(closes, customSeries, i, customRule);
+        const signal = evaluateCustomEntryAtBar(candles, customSeries, i, customRule);
         const maxPos = Math.max(1, Math.min(5, customRule.maxPositions || 1));
         if (signal && openPositions.length < maxPos && i - lastTradeBar >= 1) {
           const fillPrice =

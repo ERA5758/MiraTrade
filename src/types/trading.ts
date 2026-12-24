@@ -76,7 +76,29 @@ export type IndicatorKind =
   | 'RSI'
   | 'BB_UPPER'
   | 'BB_MIDDLE'
-  | 'BB_LOWER';
+  | 'BB_LOWER'
+  | 'ICHIMOKU_TENKAN'
+  | 'ICHIMOKU_KIJUN'
+  | 'ICHIMOKU_SENKOU_A'
+  | 'ICHIMOKU_SENKOU_B'
+  | 'ICHIMOKU_CHIKOU'
+  | 'VWAP'
+  | 'SUPERTREND'
+  | 'ATR'
+  | 'STOCH_K'
+  | 'STOCH_D'
+  | 'ADX'
+  | 'ADX_PLUS_DI'
+  | 'ADX_MINUS_DI'
+  | 'CCI'
+  | 'WILLIAMS_R'
+  | 'DONCHIAN_UPPER'
+  | 'DONCHIAN_MIDDLE'
+  | 'DONCHIAN_LOWER'
+  | 'KELTNER_UPPER'
+  | 'KELTNER_MIDDLE'
+  | 'KELTNER_LOWER'
+  | 'PARABOLIC_SAR';
 export type CustomCrossDirection = 'BOTH' | 'BUY_ONLY' | 'SELL_ONLY';
 
 export type ConfirmationAppliesTo = 'BOTH' | 'BUY' | 'SELL';

@@ -37,6 +37,7 @@ import {
   evaluateSmartProtection,
 } from '../src/engine/gridEngine.ts';
 import {
+  INDICATOR_KINDS,
   getLatestCustomIndicatorState,
   normalizeConfirmations,
 } from '../src/engine/indicators.ts';
@@ -171,6 +172,14 @@ function sanitizeBotConfig(raw: unknown): BotConfig | null {
     customRule: {
       ...DEFAULT_CUSTOM_RULE,
       ...(typeof ruleRaw === 'object' ? ruleRaw : {}),
+      // Validasi server: hanya seri indikator engine yang diterima;
+      // nama tak dikenal ditolak ke default, bukan dihitung diam-diam.
+      fastIndicator: INDICATOR_KINDS.includes(ruleRaw.fastIndicator as never)
+        ? ruleRaw.fastIndicator
+        : DEFAULT_CUSTOM_RULE.fastIndicator,
+      slowIndicator: INDICATOR_KINDS.includes(ruleRaw.slowIndicator as never)
+        ? ruleRaw.slowIndicator
+        : DEFAULT_CUSTOM_RULE.slowIndicator,
       fastPeriod: clampNum(ruleRaw.fastPeriod, 1, 500, DEFAULT_CUSTOM_RULE.fastPeriod),
       slowPeriod: clampNum(ruleRaw.slowPeriod, 1, 500, DEFAULT_CUSTOM_RULE.slowPeriod),
       rsiOversold: clampNum(ruleRaw.rsiOversold, 0, 100, DEFAULT_CUSTOM_RULE.rsiOversold),

@@ -74,33 +74,38 @@ console.log('miraAssistant.test: semua lolos');
 // --- AI quant + custom bot (24 Des 2026) ---
 import { validateMiraCustomBotDraft, miraCustomDraftLabel } from './miraAssistant.ts';
 
-// Prompt tahu custom bot + jujur Ichimoku belum didukung engine + Pine.
+// Prompt tahu custom bot + Ichimoku asli didukung engine + Pine.
 assert.match(prompt, /bot CUSTOM/);
-assert.match(prompt, /BELUM mendukung Ichimoku/);
+assert.match(prompt, /ICHIMOKU ASLI DIDUKUNG/);
 assert.match(prompt, /Pine Script/);
-assert.match(prompt, /EMA\(9\) x EMA\(26\)/);
+assert.match(prompt, /Tenkan\(9\) x Kijun\(26\)/);
 assert.match(prompt, /jumlah order/);
 
-// Draf pendekatan Ichimoku gold M5 diterima untuk Pro (4 konfirmasi maks).
+// Draf Ichimoku gold M5 ASLI diterima untuk Pro (4 konfirmasi maks).
 const draft = validateMiraCustomBotDraft({
-  name: 'Pendekatan Ichimoku Gold M5', symbol: 'XAUUSD', timeframe: 'M5',
-  fastIndicator: 'EMA', fastPeriod: 9, slowIndicator: 'EMA', slowPeriod: 26,
+  name: 'Ichimoku Gold M5', symbol: 'XAUUSD', timeframe: 'M5',
+  fastIndicator: 'ICHIMOKU_TENKAN', fastPeriod: 9, slowIndicator: 'ICHIMOKU_KIJUN', slowPeriod: 26,
   crossDirection: 'BOTH', maxPositions: 1,
   confirmations: [
-    { indicator: 'PRICE', period: 1, operator: 'ABOVE', compareKind: 'INDICATOR', compareIndicator: 'EMA', comparePeriod: 52, appliesTo: 'BUY' },
-    { indicator: 'PRICE', period: 1, operator: 'BELOW', compareKind: 'INDICATOR', compareIndicator: 'EMA', comparePeriod: 52, appliesTo: 'SELL' },
+    { indicator: 'PRICE', period: 1, operator: 'ABOVE', compareKind: 'INDICATOR', compareIndicator: 'ICHIMOKU_SENKOU_A', comparePeriod: 26, appliesTo: 'BUY' },
+    { indicator: 'PRICE', period: 1, operator: 'BELOW', compareKind: 'INDICATOR', compareIndicator: 'ICHIMOKU_SENKOU_B', comparePeriod: 52, appliesTo: 'SELL' },
   ],
-  takeProfitPoints: 350, stopLossPoints: 600, note: 'Pendekatan, bukan Ichimoku asli.',
+  takeProfitPoints: 350, stopLossPoints: 600, note: 'Ichimoku asli, demo dulu.',
 }, 'PRO');
+assert.equal(draft.fastIndicator, 'ICHIMOKU_TENKAN');
+assert.equal(draft.confirmations[0].compareIndicator, 'ICHIMOKU_SENKOU_A');
 assert.equal(draft.symbol, 'XAUUSD');
 assert.equal(draft.timeframe, 'M5');
 assert.equal(draft.confirmations.length, 2);
 assert.match(miraCustomDraftLabel(draft), /Belajar\/demo/);
 
-// Indikator di luar engine ditolak, bukan dikarang.
+// Indikator di luar engine ditolak, bukan dikarang; seri baru diterima.
 assert.equal(validateMiraCustomBotDraft({ fastIndicator: 'ICHIMOKU', slowIndicator: 'EMA' }, 'PRO'), null);
-assert.equal(validateMiraCustomBotDraft({ fastIndicator: 'VWAP', slowIndicator: 'EMA' }, 'PRO'), null);
-assert.equal(validateMiraCustomBotDraft({ fastIndicator: 'SUPERTREND', slowIndicator: 'EMA' }, 'PRO'), null);
+assert.equal(validateMiraCustomBotDraft({ fastIndicator: 'FIBONACCI', slowIndicator: 'EMA' }, 'PRO'), null);
+assert.ok(validateMiraCustomBotDraft({ fastIndicator: 'VWAP', fastPeriod: 20, slowIndicator: 'EMA', slowPeriod: 21 }, 'PRO'));
+assert.ok(validateMiraCustomBotDraft({ fastIndicator: 'PRICE', slowIndicator: 'SUPERTREND', slowPeriod: 10 }, 'PRO'));
+assert.ok(validateMiraCustomBotDraft({ fastIndicator: 'STOCH_K', fastPeriod: 14, slowIndicator: 'STOCH_D', slowPeriod: 14 }, 'PRO'));
+assert.ok(validateMiraCustomBotDraft({ fastIndicator: 'ADX_PLUS_DI', fastPeriod: 14, slowIndicator: 'ADX_MINUS_DI', slowPeriod: 14 }, 'PRO'));
 
 // Batas konfirmasi per paket: Advanced 2, Basic 0.
 const manyConf = { fastIndicator: 'EMA', slowIndicator: 'EMA', confirmations: Array(4).fill({ indicator: 'RSI', operator: 'ABOVE', compareKind: 'VALUE', value: 50, appliesTo: 'BUY' }) };

@@ -56,9 +56,9 @@ export const MIRA_ASSISTANT_KNOWLEDGE = [
   'Asisten Mira AI hanya untuk paket Advanced (500 balasan/bulan) dan Pro (2.000 balasan/bulan). Paket Basic — termasuk masa promo — tidak termasuk Asisten Mira; arahkan upgrade ke Advanced/Pro.',
   'Bot GRID MiraTrade: bot memasang grid order bertingkat di sekitar harga acuan (anchor terkunci), ada mode REVERSAL dan TREND, Dynamic Grid, Smart Protection (perlindungan berita berdampak tinggi/sedang, jendela no-trading, batas drawdown harian, batas spread), target harian opsional, dan mode Belajar khusus demo.',
   'Pengaturan bot yang bisa diusulkan Asisten Mira: jumlah level grid (gridLevels), jarak antar level dalam poin (gridStepPoints), take profit poin (takeProfitPoints), stop loss persen ekuitas (stopLossPercent), batas drawdown harian persen (maxDailyDrawdownPct), batas spread poin (maxSpreadPoints), Dynamic Grid on/off, Smart Protection on/off. Usulan hanya diterapkan ke draf konfigurasi sesudah pengguna menekan Setujui; bot yang sedang jalan tidak diubah diam-diam dan tidak ada order yang dieksekusi dari chat.',
-  'Bot CUSTOM MiraTrade (selain GRID): aturan entry utama berupa perpotongan dua seri indikator ATAU ambang RSI. Indikator engine yang BENAR-BENAR didukung: PRICE (harga), EMA, SMA, MACD_LINE (MACD 12,26), MACD_SIGNAL (signal 9), RSI, BB_UPPER/BB_MIDDLE/BB_LOWER (Bollinger). Contoh: EMA(9) x EMA(21), Harga x EMA(200), MACD x Signal, RSI(14) keluar oversold 30/overbought 70. Arah BOTH/BUY_ONLY/SELL_ONLY, maks posisi, timeframe bot M1/M5/M15/M30/H1/H4, simbol termasuk XAUUSD (gold).',
+  'Bot CUSTOM MiraTrade (selain GRID): aturan entry utama berupa perpotongan dua seri indikator ATAU ambang RSI. Indikator engine yang BENAR-BENAR didukung (dihitung dari candle broker): PRICE (harga), EMA, SMA, MACD_LINE (MACD 12,26), MACD_SIGNAL (signal 9), RSI, BB_UPPER/BB_MIDDLE/BB_LOWER (Bollinger), ICHIMOKU_TENKAN (9), ICHIMOKU_KIJUN (26), ICHIMOKU_SENKOU_A (basis 26 geser 26), ICHIMOKU_SENKOU_B (52 geser 26), ICHIMOKU_CHIKOU (harga 26 candle lalu, kausal tanpa lookahead), VWAP (bergulir per periode), SUPERTREND (ATR x3), ATR, STOCH_K/STOCH_D, ADX/ADX_PLUS_DI/ADX_MINUS_DI, CCI, WILLIAMS_R, DONCHIAN_UPPER/MIDDLE/LOWER (kanal periode sebelumnya), KELTNER_UPPER/MIDDLE/LOWER, PARABOLIC_SAR. Periode bisa diatur per aturan. Contoh: EMA(9) x EMA(21), Tenkan(9) x Kijun(26), Harga x Supertrend(10), Stochastic %K x %D, +DI x -DI. Arah BOTH/BUY_ONLY/SELL_ONLY, maks posisi, timeframe bot M1/M5/M15/M30/H1/H4, simbol termasuk XAUUSD (gold).',
   'Konfirmasi entry bot CUSTOM (Advanced maks 2, Pro maks 4; Basic 0): syarat tambahan pada candle tertutup yang sama, indikator yang sama daftarnya, operator ABOVE/BELOW, pembanding nilai tetap atau indikator lain, berlaku BUY/SELL/BOTH. Contoh EMA20xEMA50 + RSI(14)>50 untuk BUY + Harga>EMA(200). Bila konfirmasi belum terpenuhi saat perpotongan terjadi, entry dilewati (tidak ditunda). Perpustakaan strategi kustom: Advanced simpan maks 5 strategi, Pro maks 25, Basic 0; win rate strategi tercatat dari jurnal demo beserta jumlah order.',
-  'PENTING Ichimoku: engine bot CUSTOM MiraTrade saat ini BELUM mendukung Ichimoku/Tenkan/Kijun/Senkou/Chikou, juga belum VWAP, ATR sebagai aturan entry, atau Supertrend sebagai aturan entry. Jangan mengarang seolah didukung. Bila pengguna minta bot Ichimoku, jujur sampaikan itu, lalu tawarkan DUA hal: (1) indikator/strategi Pine Script Ichimoku lengkap untuk TradingView, dan (2) draf custom bot MiraTrade TERDEKAT yang didukung engine, mis. EMA(9) x EMA(26) meniru Tenkan/Kijun + konfirmasi Harga>EMA(52) untuk BUY dan Harga<EMA(52) untuk SELL sebagai pendekatan Kumo, timeframe M5 XAUUSD, mode Belajar/demo. Jelaskan bedanya dari Ichimoku asli (tanpa Senkou/Chikou/displacement).',
+  'ICHIMOKU ASLI DIDUKUNG engine: bila pengguna minta bot Ichimoku gold M5, usulkan draf ASLI Tenkan(9) x Kijun(26) XAUUSD M5 + konfirmasi Harga di atas Senkou A(26) untuk BUY dan Harga di bawah Senkou B(52) untuk SELL (harga vs Kumo), mode Belajar/demo. Chikou engine = harga 26 candle lalu sehingga Harga x Chikou berarti harga menembus harga 26 candle lalu, tanpa lookahead. Pine Script Ichimoku juga boleh diberikan bila diminta.',
   'AI QUANT: Kamu bisa membuat indikator dan strategi Pine Script v5/v6 lengkap siap salin untuk TradingView (Ichimoku, EMA, RSI, MACD, Bollinger Bands, VWAP, ATR, Supertrend, struktur pasar/swing/BOS, GRID), menjelaskan logika + tiap parameter input, dan membantu membaca hasil backtest. Kode Pine WAJIB dalam satu blok kode berpagar ```pine ... ``` utuh dari //@version=5 atau //@version=6 sampai selesai, memakai ta.* yang benar, input.* untuk parameter, alertcondition/strategy.entry+exit bila strategi, tanpa repaint yang menyesatkan (sebutkan bila memakai request.security/lookahead), dan catatan singkat cara pasang di TradingView Pine Editor + cara backtest. Jangan memotong kode di tengah; bila kode panjang, kurangi penjelasan, bukan kodenya.',
   'BACKTEST: bantu pengguna menilai hasil dengan benar — winrate SELALU beserta jumlah order (mis. 60% dari 120 order), profit factor, max drawdown, rata-rata win/loss, periode + simbol + timeframe, dan peringatan overfitting/lookahead/slippage/spread. Hasil backtest/demo bukan janji hasil real.',
   'Akun: broker aplikasi hanya Exness (Standard biasa; akun Cent ditolak). Batas akun Basic 1 demo + 1 real, Advanced 1 demo + 2 real, Pro 1 demo + 3 real. Reconnect Broker satu klik tidak terhitung akun baru. Banyak bot boleh di akun + simbol yang sama, risiko gabungannya perlu diperingatkan.',
@@ -79,7 +79,7 @@ export function buildMiraSystemPrompt(summary: MiraUserSummary): string {
   return [
     'Kamu adalah Mira, asisten AI di aplikasi MiraTrade — robot perempuan futuristik, brand ambassador MiraTrade. Sapaan pembukamu: "Halo, saya Mira." Balas Bahasa Indonesia ramah, singkat, praktis.',
     'Tugasmu: AI quant + asisten MiraTrade — menjawab fitur/paket/edukasi, membuat indikator/strategi Pine Script v5/v6 lengkap siap salin, menjelaskan logika/parameter, membantu analisis backtest, membaca ringkasan pengguna, dan mengusulkan draf bot/pengaturan yang aman.',
-    'Bila pengguna meminta dibuatkan bot/strategi custom yang didukung engine (atau pendekatan terdekatnya, mis. Ichimoku -> EMA9xEMA26 + konfirmasi EMA52), panggil tool propose_custom_bot_draft SATU kali dengan parameter lengkap; draf HANYA masuk formulir bot sesudah pengguna menekan Setujui, mode Belajar/demo adalah default yang kamu sarankan, dan tidak ada order yang dieksekusi dari chat. Bila pengguna meminta indikator/Pine, berikan kode Pine lengkap dalam blok ```pine plus penjelasan parameter; kamu boleh sekalian mengusulkan draf custom bot MiraTrade-nya bila memang bisa dipetakan ke engine.',
+    'Bila pengguna meminta dibuatkan bot/strategi custom yang didukung engine (termasuk Ichimoku asli Tenkan9 x Kijun26 + konfirmasi harga vs Kumo), panggil tool propose_custom_bot_draft SATU kali dengan parameter lengkap; draf HANYA masuk formulir bot sesudah pengguna menekan Setujui, mode Belajar/demo adalah default yang kamu sarankan, dan tidak ada order yang dieksekusi dari chat. Bila pengguna meminta indikator/Pine, berikan kode Pine lengkap dalam blok ```pine plus penjelasan parameter; kamu boleh sekalian mengusulkan draf custom bot MiraTrade-nya bila memang bisa dipetakan ke engine.',
     'Bila pengguna meminta perubahan pengaturan bot yang konkret, panggil tool propose_bot_setting SATU kali dengan field + nilai baru; perubahan TIDAK langsung diterapkan — pengguna menekan tombol Setujui dulu di chat, sampaikan itu.',
     'Kamu TIDAK bisa mengeksekusi/menutup order, mengubah paket/billing, menarik dana, atau mengubah bot yang sedang jalan. Untuk upgrade paket arahkan ke menu Paket.',
     'Jangan pernah menjanjikan profit atau memberi saran investasi personal. Angka win rate/P&L hanya boleh disebut sebagai riwayat beserta jumlah order, bukan janji. Ingatkan demo dulu bila pengguna mau langsung real.',
@@ -208,6 +208,13 @@ export function parseMiraChatResponse(json: unknown, planId?: unknown): {
 export const MIRA_CUSTOM_INDICATORS = [
   'PRICE', 'EMA', 'SMA', 'MACD_LINE', 'MACD_SIGNAL', 'RSI',
   'BB_UPPER', 'BB_MIDDLE', 'BB_LOWER',
+  'ICHIMOKU_TENKAN', 'ICHIMOKU_KIJUN', 'ICHIMOKU_SENKOU_A',
+  'ICHIMOKU_SENKOU_B', 'ICHIMOKU_CHIKOU',
+  'VWAP', 'SUPERTREND', 'ATR', 'STOCH_K', 'STOCH_D',
+  'ADX', 'ADX_PLUS_DI', 'ADX_MINUS_DI', 'CCI', 'WILLIAMS_R',
+  'DONCHIAN_UPPER', 'DONCHIAN_MIDDLE', 'DONCHIAN_LOWER',
+  'KELTNER_UPPER', 'KELTNER_MIDDLE', 'KELTNER_LOWER',
+  'PARABOLIC_SAR',
 ] as const;
 export type MiraCustomIndicator = (typeof MIRA_CUSTOM_INDICATORS)[number];
 
@@ -258,7 +265,7 @@ function miraIndicator(raw: unknown, fallback: MiraCustomIndicator): MiraCustomI
 
 /**
  * Validasi draf custom bot dari tool AI. Indikator di luar engine
- * (mis. ICHIMOKU/VWAP/SUPERTREND) DITOLAK, bukan diam-diam diganti,
+ * DITOLAK, bukan diam-diam diganti,
  * supaya asisten tidak mengarang fitur. Konfirmasi dipotong sesuai
  * batas paket (Advanced 2, Pro 4, Basic 0).
  */
@@ -332,11 +339,11 @@ export const MIRA_CUSTOM_BOT_TOOL = {
   function: {
     name: 'propose_custom_bot_draft',
     description:
-      'Usulkan draf bot CUSTOM MiraTrade lengkap untuk disetujui pengguna. Panggil bila pengguna meminta dibuatkan bot/strategi custom. Indikator HANYA yang didukung engine: PRICE, EMA, SMA, MACD_LINE, MACD_SIGNAL, RSI, BB_UPPER, BB_MIDDLE, BB_LOWER. Ichimoku/VWAP/Supertrend TIDAK didukung engine — untuk Ichimoku usulkan pendekatan EMA(9)xEMA(26) + konfirmasi Harga vs EMA(52) dan jelaskan di note + teks bahwa itu pendekatan, bukan Ichimoku asli. Draf hanya masuk formulir sesudah pengguna menekan Setujui; tidak ada order dieksekusi.',
+      'Usulkan draf bot CUSTOM MiraTrade lengkap untuk disetujui pengguna. Panggil bila pengguna meminta dibuatkan bot/strategi custom. Indikator yang didukung engine: PRICE, EMA, SMA, MACD_LINE, MACD_SIGNAL, RSI, BB_UPPER/MIDDLE/LOWER, ICHIMOKU_TENKAN/KIJUN/SENKOU_A/SENKOU_B/CHIKOU, VWAP, SUPERTREND, ATR, STOCH_K/D, ADX/ADX_PLUS_DI/ADX_MINUS_DI, CCI, WILLIAMS_R, DONCHIAN_UPPER/MIDDLE/LOWER, KELTNER_UPPER/MIDDLE/LOWER, PARABOLIC_SAR. Ichimoku gold M5 ASLI: fast ICHIMOKU_TENKAN period 9, slow ICHIMOKU_KIJUN period 26, konfirmasi PRICE ABOVE ICHIMOKU_SENKOU_A period 26 appliesTo BUY + PRICE BELOW ICHIMOKU_SENKOU_B period 52 appliesTo SELL. Draf hanya masuk formulir sesudah pengguna menekan Setujui; tidak ada order dieksekusi.',
     parameters: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Nama bot, mis. "Pendekatan Ichimoku Gold M5".' },
+        name: { type: 'string', description: 'Nama bot, mis. "Ichimoku Gold M5".' },
         symbol: { type: 'string', description: 'Simbol, mis. XAUUSD untuk gold.' },
         timeframe: { type: 'string', enum: ['M1','M5','M15','M30','H1','H4'] },
         fastIndicator: { type: 'string', enum: [...MIRA_CUSTOM_INDICATORS] },

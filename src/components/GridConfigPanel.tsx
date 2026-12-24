@@ -62,7 +62,9 @@ import {
   resolveDisplayBotName,
 } from '../engine/gridEngine';
 import {
+  INDICATOR_OPTIONS,
   computeATR,
+  defaultIndicatorPeriod,
   formatCustomRuleSummary,
   formatIndicatorLabel,
   getLatestCustomIndicatorState,
@@ -144,25 +146,8 @@ interface ConfigFieldsProps {
   executionMode?: ExecutionMode;
 }
 
-const FAST_INDICATORS: Array<{ kind: IndicatorKind; label: string }> = [
-  { kind: 'EMA', label: 'EMA' },
-  { kind: 'SMA', label: 'SMA' },
-  { kind: 'PRICE', label: 'Harga (Close)' },
-  { kind: 'MACD_LINE', label: 'MACD Line (12,26)' },
-  { kind: 'RSI', label: 'RSI' },
-  { kind: 'BB_MIDDLE', label: 'Bollinger Mid' },
-  { kind: 'BB_UPPER', label: 'Bollinger Upper' },
-  { kind: 'BB_LOWER', label: 'Bollinger Lower' },
-];
-
-const SLOW_INDICATORS: Array<{ kind: IndicatorKind; label: string }> = [
-  { kind: 'EMA', label: 'EMA' },
-  { kind: 'SMA', label: 'SMA' },
-  { kind: 'PRICE', label: 'Harga (Close)' },
-  { kind: 'BB_MIDDLE', label: 'Bollinger Mid' },
-  { kind: 'BB_UPPER', label: 'Bollinger Upper' },
-  { kind: 'BB_LOWER', label: 'Bollinger Lower' },
-];
+const FAST_INDICATORS = INDICATOR_OPTIONS;
+const SLOW_INDICATORS = INDICATOR_OPTIONS.filter((opt) => opt.kind !== 'RSI');
 
 /** Format nilai uang akun untuk teks: $10,185.43; nilai sangat kecil 4 desimal. */
 export function formatAccountMoney(value: number): string {
@@ -495,6 +480,22 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
 
   const updateCustomRule = (patch: Partial<CustomIndicatorRule>) => {
     const nextRule: CustomIndicatorRule = { ...customRule, ...patch };
+    if (patch.fastIndicator && patch.fastPeriod === undefined) {
+      nextRule.fastPeriod = defaultIndicatorPeriod(patch.fastIndicator);
+    }
+    if (patch.slowIndicator && patch.slowPeriod === undefined) {
+      nextRule.slowPeriod = defaultIndicatorPeriod(patch.slowIndicator);
+    }
+    if (patch.fastIndicator === 'ICHIMOKU_TENKAN') {
+      nextRule.slowIndicator = 'ICHIMOKU_KIJUN';
+      nextRule.slowPeriod = 26;
+    } else if (patch.fastIndicator === 'STOCH_K') {
+      nextRule.slowIndicator = 'STOCH_D';
+      nextRule.slowPeriod = nextRule.fastPeriod;
+    } else if (patch.fastIndicator === 'ADX_PLUS_DI') {
+      nextRule.slowIndicator = 'ADX_MINUS_DI';
+      nextRule.slowPeriod = nextRule.fastPeriod;
+    }
     if (nextRule.fastIndicator === 'MACD_LINE') {
       nextRule.slowIndicator = 'MACD_SIGNAL';
       nextRule.slowPeriod = 9;
@@ -1134,6 +1135,33 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                     },
                   },
                   {
+                    label: 'Ichimoku Tenkan × Kijun',
+                    patch: {
+                      fastIndicator: 'ICHIMOKU_TENKAN' as IndicatorKind,
+                      fastPeriod: 9,
+                      slowIndicator: 'ICHIMOKU_KIJUN' as IndicatorKind,
+                      slowPeriod: 26,
+                    },
+                  },
+                  {
+                    label: 'Harga × Supertrend',
+                    patch: {
+                      fastIndicator: 'PRICE' as IndicatorKind,
+                      fastPeriod: 1,
+                      slowIndicator: 'SUPERTREND' as IndicatorKind,
+                      slowPeriod: 10,
+                    },
+                  },
+                  {
+                    label: 'Stochastic %K × %D',
+                    patch: {
+                      fastIndicator: 'STOCH_K' as IndicatorKind,
+                      fastPeriod: 14,
+                      slowIndicator: 'STOCH_D' as IndicatorKind,
+                      slowPeriod: 14,
+                    },
+                  },
+                  {
                     label: 'RSI (30/70)',
                     patch: {
                       fastIndicator: 'RSI' as IndicatorKind,
@@ -1160,7 +1188,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             {/* Indicator 1 */}
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50/70 dark:bg-[#0B0F17]/70 space-y-2.5">
               <div className="grid grid-cols-3 gap-2">
-                <div className={customRule.fastIndicator === 'PRICE' || customRule.fastIndicator === 'MACD_LINE' ? 'col-span-3' : 'col-span-2'}>
+                <div className={customRule.fastIndicator === 'PRICE' || customRule.fastIndicator === 'MACD_LINE' || customRule.fastIndicator === 'PARABOLIC_SAR' ? 'col-span-3' : 'col-span-2'}>
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                     {t(language, 'fastIndicatorLabel')}
                   </label>
@@ -1178,7 +1206,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                     ))}
                   </select>
                 </div>
-                {customRule.fastIndicator !== 'PRICE' && customRule.fastIndicator !== 'MACD_LINE' && (
+                {customRule.fastIndicator !== 'PRICE' && customRule.fastIndicator !== 'MACD_LINE' && customRule.fastIndicator !== 'PARABOLIC_SAR' && (
                   <div>
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       {t(language, 'periodLabel')}
@@ -1243,7 +1271,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-3 gap-2">
-                  <div className={customRule.slowIndicator === 'PRICE' ? 'col-span-3' : 'col-span-2'}>
+                  <div className={customRule.slowIndicator === 'PRICE' || customRule.slowIndicator === 'PARABOLIC_SAR' || customRule.slowIndicator === 'MACD_SIGNAL' ? 'col-span-3' : 'col-span-2'}>
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       {t(language, 'slowIndicatorLabel')}
                     </label>
@@ -1261,7 +1289,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                       ))}
                     </select>
                   </div>
-                  {customRule.slowIndicator !== 'PRICE' && (
+                  {customRule.slowIndicator !== 'PRICE' && customRule.slowIndicator !== 'PARABOLIC_SAR' && customRule.slowIndicator !== 'MACD_SIGNAL' && (
                     <div>
                       <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                         {t(language, 'periodLabel')}

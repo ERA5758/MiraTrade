@@ -9,6 +9,8 @@ import {
   type PlanId,
 } from '../types/trading';
 import {
+  INDICATOR_OPTIONS,
+  defaultIndicatorPeriod,
   formatConfirmationLabel,
   normalizeConfirmations,
   type ConfirmationState,
@@ -31,17 +33,6 @@ interface ConfirmationEditorProps {
   onOpenPlans?: () => void;
 }
 
-const INDICATOR_OPTIONS: Array<{ kind: IndicatorKind; label: string }> = [
-  { kind: 'RSI', label: 'RSI' },
-  { kind: 'PRICE', label: 'Harga (Close)' },
-  { kind: 'EMA', label: 'EMA' },
-  { kind: 'SMA', label: 'SMA' },
-  { kind: 'MACD_LINE', label: 'MACD Line (12,26)' },
-  { kind: 'MACD_SIGNAL', label: 'MACD Signal (9)' },
-  { kind: 'BB_UPPER', label: 'Bollinger Upper' },
-  { kind: 'BB_MIDDLE', label: 'Bollinger Mid' },
-  { kind: 'BB_LOWER', label: 'Bollinger Lower' },
-];
 
 let confSeq = 0;
 function newConfirmation(
@@ -175,7 +166,7 @@ export const ConfirmationEditor: React.FC<ConfirmationEditorProps> = ({
                   <select
                     aria-label={id ? 'Indikator konfirmasi' : 'Confirmation indicator'}
                     value={conf.indicator}
-                    onChange={(e) => update(idx, { indicator: e.target.value as IndicatorKind })}
+                    onChange={(e) => { const kind = e.target.value as IndicatorKind; update(idx, { indicator: kind, period: defaultIndicatorPeriod(kind) }); }}
                     className={inputBase}
                   >
                     {INDICATOR_OPTIONS.map((opt) => (
@@ -190,7 +181,7 @@ export const ConfirmationEditor: React.FC<ConfirmationEditorProps> = ({
                     min="1"
                     max="500"
                     value={conf.period}
-                    disabled={conf.indicator === 'PRICE' || conf.indicator.startsWith('MACD')}
+                    disabled={conf.indicator === 'PRICE' || conf.indicator.startsWith('MACD') || conf.indicator === 'PARABOLIC_SAR'}
                     onChange={(e) =>
                       update(idx, {
                         period: Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 14))),
@@ -256,7 +247,8 @@ export const ConfirmationEditor: React.FC<ConfirmationEditorProps> = ({
                       value={conf.comparePeriod}
                       disabled={
                         conf.compareIndicator === 'PRICE' ||
-                        conf.compareIndicator.startsWith('MACD')
+                        conf.compareIndicator.startsWith('MACD') ||
+                        conf.compareIndicator === 'PARABOLIC_SAR'
                       }
                       onChange={(e) =>
                         update(idx, {
@@ -335,6 +327,14 @@ export const ConfirmationEditor: React.FC<ConfirmationEditorProps> = ({
             {
               label: id ? '+ Harga < EMA 200 (jual)' : '+ Price < EMA 200 (sell)',
               patch: { indicator: 'PRICE' as IndicatorKind, period: 1, operator: 'BELOW' as const, compareKind: 'INDICATOR' as const, compareIndicator: 'EMA' as IndicatorKind, comparePeriod: 200, appliesTo: 'SELL' as const },
+            },
+            {
+              label: id ? '+ Harga > Kumo Ichimoku (beli)' : '+ Price > Ichimoku Kumo (buy)',
+              patch: { indicator: 'PRICE' as IndicatorKind, period: 1, operator: 'ABOVE' as const, compareKind: 'INDICATOR' as const, compareIndicator: 'ICHIMOKU_SENKOU_A' as IndicatorKind, comparePeriod: 26, appliesTo: 'BUY' as const },
+            },
+            {
+              label: id ? '+ Harga < Kumo Ichimoku (jual)' : '+ Price < Ichimoku Kumo (sell)',
+              patch: { indicator: 'PRICE' as IndicatorKind, period: 1, operator: 'BELOW' as const, compareKind: 'INDICATOR' as const, compareIndicator: 'ICHIMOKU_SENKOU_B' as IndicatorKind, comparePeriod: 52, appliesTo: 'SELL' as const },
             },
             {
               label: '+ MACD > Signal',
