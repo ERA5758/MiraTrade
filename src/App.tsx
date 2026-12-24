@@ -5883,7 +5883,7 @@ export default function App() {
           authError={authError}
         />
       ) : (
-        <div className="min-h-screen flex bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
+        <div className={`${activeTab === 'mira' ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'} flex bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100`}>
       {/* Mobile Bottom Dock Menu */}
       <nav aria-label="Main Navigation" className="fixed bottom-0 inset-x-0 z-40 max-w-md md:max-w-2xl mx-auto h-16 bg-white/95 dark:bg-[#0F1521]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 flex items-center justify-around px-4">
         {navItems.map((item) => {
@@ -5916,7 +5916,7 @@ export default function App() {
       </nav>
 
       {/* Main Content Shell */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Clean Top Header Bar (Single Row) */}
         <header className="min-h-14 px-2.5 sm:px-4 py-1.5 sm:py-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1521] flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 sm:gap-2">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 basis-56">
@@ -6001,7 +6001,8 @@ export default function App() {
           </div>
         </header>
 
-        {/* Switch Demo | Real: selalu terlihat, mode aktif tidak ambigu */}
+        {/* Switch Demo | Real: selalu terlihat kecuali tab Mira AI full layar */}
+        {activeTab !== 'mira' && (<>
         <div
           data-tour="mode-switch"
           className={`px-3 sm:px-4 py-2 border-b flex flex-wrap items-center gap-2 sm:gap-3 ${
@@ -6070,8 +6071,10 @@ export default function App() {
           </p>
         </div>
 
+        </>)}
+
         {/* Main Viewport */}
-        <main className="flex-1 p-3 sm:p-4 pb-24 w-full mx-auto">
+        <main className={activeTab === 'mira' ? 'flex min-h-0 w-full flex-1 pb-16' : 'flex-1 p-3 sm:p-4 pb-24 w-full mx-auto'}>
           {activeTab === 'terminal' && (
             <div className="space-y-4">
               {/* Compact Plan Validity Strip */}

@@ -235,7 +235,7 @@ export function MiraAssistantView({
   };
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [messages, sending]);
 
   const locked = status ? status.locked : planId === 'BASIC';
@@ -318,12 +318,12 @@ export function MiraAssistantView({
   };
 
   return (
-    <div className="mx-auto w-full max-w-2xl px-3 pb-24 pt-3">
-      <div className="overflow-hidden rounded-3xl border border-amber-400/25 bg-[#0B0F17] text-slate-100 shadow-xl">
-        <div className="flex items-center gap-3 border-b border-amber-400/15 bg-gradient-to-r from-amber-500/15 via-transparent to-transparent px-4 py-3">
+    <div className="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-x border-amber-400/25 bg-[#0B0F17] text-slate-100">
+        <div className="flex items-center gap-3 border-b border-amber-400/15 bg-gradient-to-r from-amber-500/15 via-transparent to-transparent px-3 py-2">
           {MIRA_VIDEOS[sending ? 'kerja' : 'sapa'] ? (
             <video
-              className="h-11 w-11 flex-none rounded-2xl border border-amber-400/40 object-cover"
+              className="h-9 w-9 flex-none rounded-xl border border-amber-400/40 object-cover"
               src={MIRA_VIDEOS[sending ? 'kerja' : 'sapa'].video}
               poster={MIRA_VIDEOS[sending ? 'kerja' : 'sapa'].poster}
               autoPlay
@@ -333,7 +333,7 @@ export function MiraAssistantView({
               aria-label="Animasi Mira"
             />
           ) : (
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-400/40 bg-black/60 text-amber-300">
+            <div className="flex h-9 w-9 flex-none items-center justify-center rounded-xl border border-amber-400/40 bg-black/60 text-amber-300">
               <Bot className="h-6 w-6" />
             </div>
           )}
@@ -369,7 +369,7 @@ export function MiraAssistantView({
         </div>
 
         {locked ? (
-          <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-6 py-8 text-center">
             <div className="flex h-14 w-14 items-center justify-center rounded-full border border-amber-400/40 bg-amber-500/10 text-amber-300">
               <Lock className="h-7 w-7" />
             </div>
@@ -391,11 +391,11 @@ export function MiraAssistantView({
           </div>
         ) : (
           <>
-            <div className="flex max-h-[55vh] min-h-[320px] flex-col gap-2.5 overflow-y-auto px-3 py-3">
+            <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain px-3 py-3">
               {messages.map((m, i) => (
                 <div
                   key={i}
-                  className={`max-w-[88%] whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                  className={`max-w-[88%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
                     m.role === 'user'
                       ? 'self-end bg-amber-400 font-medium text-black'
                       : 'self-start border border-slate-700/70 bg-slate-900 text-slate-100'
@@ -513,7 +513,7 @@ export function MiraAssistantView({
                 {error}
               </p>
             )}
-            <div className="flex items-end gap-2 border-t border-amber-400/15 px-3 py-3">
+            <div className="flex shrink-0 items-end gap-2 border-t border-amber-400/15 px-3 py-2.5">
               <textarea
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -526,7 +526,7 @@ export function MiraAssistantView({
                 rows={1}
                 maxLength={2000}
                 placeholder={id ? 'Tanya Mira…' : 'Ask Mira…'}
-                className="max-h-28 min-h-[42px] flex-1 resize-none rounded-2xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-amber-400/60"
+                className="max-h-28 min-h-[42px] min-w-0 flex-1 resize-none rounded-2xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-amber-400/60"
               />
               <button
                 type="button"
@@ -538,7 +538,7 @@ export function MiraAssistantView({
                 <Send className="h-4.5 w-4.5" />
               </button>
             </div>
-            <p className="px-4 pb-3 text-center text-[10px] leading-relaxed text-slate-500">
+            <p className="shrink-0 px-4 pb-2 text-center text-[10px] leading-relaxed text-slate-500">
               {id
                 ? 'Mira membantu edukasi & pengaturan. Bukan saran investasi, bukan janji profit — demo dulu, paham dulu, baru real.'
                 : 'Mira helps with education & settings. Not investment advice, no profit promise — demo first.'}
