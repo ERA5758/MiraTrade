@@ -12,7 +12,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ language }) 
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-4 left-4 right-4 max-w-md mx-auto z-50 flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-2 text-xs font-medium text-white shadow-lg">
+    <div className="fixed bottom-20 left-4 right-4 max-w-md mx-auto z-50 flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-2 text-xs font-medium text-white shadow-lg">
       <span className="h-2 w-2 rounded-full bg-white animate-pulse shrink-0" />
       <span>
         {language === 'id'
