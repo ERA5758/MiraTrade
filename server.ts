@@ -18,6 +18,7 @@ import { GoogleGenAI } from '@google/genai';
 import webpush from 'web-push';
 import QRCode from 'qrcode';
 import { DemoEngine } from './server/demoEngine.ts';
+import { ForwardTestEngine } from './server/forwardTest.ts';
 import { scannerSnapshotDataUrl } from './server/scannerSnapshotPng.ts';
 import {
   formatScannerCaption,
@@ -3792,6 +3793,20 @@ const demoEngine = new DemoEngine({
 });
 demoEngine.start();
 
+// Forward test demo sistem 12 EA scalping (dashboard performa per EA).
+// Akun demo sistem lot tetap kecil, bukan akun pengguna; tick 60 detik
+// mengikuti candle M5 supaya hemat resource Railway.
+const forwardTest = new ForwardTestEngine({
+  dataDir: demoDataDir,
+  persistent: demoPersistent,
+  tickMs: 60_000,
+  getQuotes: async (symbols) => (await buildServerQuotes(symbols)).quotes,
+  getCandles: async (symbol, timeframe, limit) =>
+    (await buildServerCandles(symbol, timeframe, limit)).candles,
+  getNewsEvents: async () => buildServerNewsEvents(Date.now()),
+});
+forwardTest.start();
+
 // Restore push subscriptions persisted with the demo state so order-close
 // pushes work after a server restart even before the app is reopened.
 for (const [uid, subs] of Object.entries(demoEngine.loadPushSubscriptions())) {
@@ -3954,6 +3969,23 @@ app.post('/api/demo/scanner/:entryId/resolve', async (req, res) => {
       .status(400)
       .json({ ok: false, error: err instanceof Error ? err.message : 'Keputusan scanner gagal diproses.' });
   }
+});
+
+// Dashboard performa per EA scalping dari forward test demo sistem.
+// Semua paket boleh melihat (12 EA bebas paket); ini riwayat demo
+// sistem lot tetap, bukan janji profit. Login tetap wajib.
+app.get('/api/ea-performance', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const dashboard = forwardTest.getDashboard();
+  return res.json({
+    ok: true,
+    source: 'forward_test_demo_sistem',
+    disclaimer:
+      'Riwayat demo sistem forward test 24 jam, lot tetap 0,01. Bukan janji profit atau winrate.',
+    serverTime: Date.now(),
+    ...dashboard,
+  });
 });
 
 // Kejadian scanner Real dari klien: paket Pro diverifikasi server,

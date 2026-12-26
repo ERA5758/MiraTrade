@@ -53,6 +53,7 @@ import {
   scannerAllowedForPlan,
   scalpingPreset,
 } from '../src/engine/scalping.ts';
+import { simulateShadowOutcome } from '../src/engine/eaAnalytics.ts';
 import { formatWaBotContextLines, withWaBotContext } from './waNotifications.ts';
 import {
   DEFAULT_CUSTOM_RULE,
@@ -830,6 +831,44 @@ export class DemoEngine {
   }
 
   /**
+   * Shadow outcome sinyal scanner ditahan (analitik Pro): simulasikan
+   * entry/SL/TP yang sama pada candle sesudah sinyal. Maksimal 5 entri
+   * per tick supaya tick tetap ringan; entri yang datanya belum cukup
+   * dibiarkan kosong dan dicoba lagi tick berikutnya, tidak dikarang.
+   */
+  private async resolveScannerShadowOutcomes(
+    state: DemoUserState,
+    now: number
+  ): Promise<boolean> {
+    const pending = (state.scannerJournal || [])
+      .filter(
+        (e) =>
+          (e.status === 'HELD' || e.status === 'REJECTED' || e.status === 'EXPIRED') &&
+          !(e.mode === 'INFO' && e.positionId) &&
+          e.shadowOutcomePnl === undefined &&
+          e.entryPrice > 0 &&
+          e.signalBarTime > 0
+      )
+      .slice(0, 5);
+    let mutated = false;
+    for (const entry of pending) {
+      try {
+        const candles = await this.deps.getCandles(entry.symbol, entry.timeframe, 500);
+        const outcome = simulateShadowOutcome(entry, candles);
+        if (!outcome) continue;
+        entry.shadowOutcomePnl = outcome.pnl;
+        entry.shadowOutcomeR = outcome.rMultiple;
+        entry.shadowOutcomeReason = outcome.reason;
+        entry.shadowResolvedAt = now;
+        mutated = true;
+      } catch {
+        // Data harga gagal diambil: biarkan belum terhitung.
+      }
+    }
+    return mutated;
+  }
+
+  /**
    * Keputusan pengguna atas pop-up scanner demo mode Minta Persetujuan.
    * Paket Pro diverifikasi ulang pemanggil (server route) dan di sini.
    */
@@ -1258,6 +1297,7 @@ export class DemoEngine {
     let markChanged = false;
     const closed: ClosedTrade[] = [];
     if (this.expireScannerApprovals(state, now)) mutated = true;
+    if (await this.resolveScannerShadowOutcomes(state, now)) mutated = true;
 
     // 1) Mark-to-market & TP/SL for demo positions (port of the client effect).
     if (state.openPositions.length > 0) {

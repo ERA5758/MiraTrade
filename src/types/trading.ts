@@ -152,6 +152,15 @@ export interface ScannerJournalEntry {
   outcomePnl?: number;
   outcomeReason?: string;
   positionId?: string;
+  /**
+   * Shadow outcome sinyal ditahan: simulasi server dari data harga
+   * sesudah sinyal (entry/SL/TP yang sama, mana tersentuh duluan).
+   * Bukan order sungguhan; kosong bila belum dapat dihitung jujur.
+   */
+  shadowOutcomePnl?: number;
+  shadowOutcomeR?: number;
+  shadowOutcomeReason?: 'TP_HIT' | 'STOP_LOSS' | 'TIME_STOP';
+  shadowResolvedAt?: number;
 }
 export type IndicatorKind =
   | 'PRICE'

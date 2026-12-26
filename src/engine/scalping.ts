@@ -1114,6 +1114,18 @@ export function normalizeScannerJournalEntry(raw: unknown): ScannerJournalEntry 
       : {}),
     ...(e.outcomeReason ? { outcomeReason: String(e.outcomeReason).slice(0, 120) } : {}),
     ...(e.positionId ? { positionId: String(e.positionId).slice(0, 120) } : {}),
+    ...(fin(Number(e.shadowOutcomePnl)) && e.shadowOutcomePnl !== undefined
+      ? { shadowOutcomePnl: Number(e.shadowOutcomePnl) }
+      : {}),
+    ...(fin(Number(e.shadowOutcomeR)) && e.shadowOutcomeR !== undefined
+      ? { shadowOutcomeR: Number(e.shadowOutcomeR) }
+      : {}),
+    ...(e.shadowOutcomeReason === 'TP_HIT' ||
+    e.shadowOutcomeReason === 'STOP_LOSS' ||
+    e.shadowOutcomeReason === 'TIME_STOP'
+      ? { shadowOutcomeReason: e.shadowOutcomeReason }
+      : {}),
+    ...(Number(e.shadowResolvedAt) ? { shadowResolvedAt: Number(e.shadowResolvedAt) } : {}),
   };
 }
 
