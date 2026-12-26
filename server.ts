@@ -4218,8 +4218,40 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
     )
     .map((m: any) => ({ role: m.role, content: String(m.text).slice(0, 8000) }));
   const model = (process.env.OPENAI_MODEL || 'gpt-6-luna').trim() || 'gpt-6-luna';
-  try {
-    const aiRes = await fetch('https://api.openai.com/v1/chat/completions', {
+  // Analisis scanner bertingkat (gpt-6-luna yang sama, tanpa model/
+  // provider/kunci baru): rutin = reasoning low teks terstruktur,
+  // mendalam = reasoning medium + snapshot B + data terstruktur.
+  // Keputusan/skor/pola tetap milik engine aturan; AI hanya
+  // menjelaskan dan tidak boleh mengubahnya atau mengarang pola.
+  const scannerDepth =
+    req.body?.scannerDepth === 'deep' ? 'deep'
+    : req.body?.scannerDepth === 'routine' ? 'routine' : null;
+  let scannerEntry = null as ReturnType<typeof normalizeScannerJournalEntry>;
+  if (scannerDepth) {
+    if (sub.planId !== 'PRO' || sub.status === 'EXPIRED') {
+      return res.status(403).json({
+        ok: false,
+        error: 'Analisis Mira AI Scanner hanya untuk paket Pro.',
+      });
+    }
+    scannerEntry = normalizeScannerJournalEntry(req.body?.scannerEntry);
+    if (!scannerEntry || scannerEntry.candles.length < 5) {
+      return res.status(400).json({ ok: false, error: 'Data scanner tidak lengkap.' });
+    }
+  }
+  const callModel = async (withImage: boolean, effort: string) => {
+    const userContent: unknown = scannerEntry
+      ? [
+          {
+            type: 'text',
+            text: `${text}\n\nData terstruktur scanner (sumber kebenaran, jangan diubah):\n${formatScannerCaption(scannerEntry)}\nAlasan sinyal: ${scannerEntry.reasons.join('; ')}`,
+          },
+          ...(withImage
+            ? [{ type: 'image_url', image_url: { url: scannerSnapshotDataUrl(scannerEntry) } }]
+            : []),
+        ]
+      : text;
+    return fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -4227,18 +4259,42 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
       },
       body: JSON.stringify({
         model,
-        reasoning_effort: 'none',
-        max_completion_tokens: 2400,
+        reasoning_effort: effort,
+        max_completion_tokens: scannerDepth === 'deep' ? 3200 : 2400,
         prompt_cache_key: `miratrade-mira-${caller.uid.slice(0, 12)}`,
         messages: [
-          { role: 'system', content: buildMiraSystemPrompt(miraUserSummary(caller, sub)) },
-          ...history,
-          { role: 'user', content: text },
+          {
+            role: 'system',
+            content: scannerEntry
+              ? 'Kamu Mira, asisten MiraTrade. Jelaskan hasil Mira AI Scanner Pro dengan bahasa Indonesia awam. Keputusan lolos/tahan, skor kualitas sinyal, pola, trendline, support/resistance, Entry/SL/TP dari data terstruktur adalah final dari engine aturan: jangan mengubahnya, jangan menyebut skor sebagai peluang menang, jangan mengarang pola/garis di luar data terstruktur, jangan janji profit. Gambar snapshot hanya bahan bantu membaca data yang sama. Sebut risiko utama dan hal yang perlu diperhatikan.'
+              : buildMiraSystemPrompt(miraUserSummary(caller, sub)),
+          },
+          ...(scannerEntry ? [] : history),
+          { role: 'user', content: userContent },
         ],
-        tools: [...MIRA_ASSISTANT_TOOLS],
-        tool_choice: 'auto',
+        ...(scannerEntry ? {} : { tools: [...MIRA_ASSISTANT_TOOLS], tool_choice: 'auto' }),
       }),
     });
+  };
+  try {
+    let analysisMode = scannerDepth ? `${scannerDepth}-structured` : 'chat';
+    let aiRes = scannerDepth === 'deep'
+      ? await callModel(true, 'medium').catch(() => null)
+      : scannerDepth === 'routine'
+        ? await callModel(false, 'low').catch(() => null)
+        : await callModel(false, 'none');
+    if (scannerDepth === 'deep' && aiRes && aiRes.ok) analysisMode = 'deep-image-medium';
+    if (scannerDepth && (!aiRes || !aiRes.ok)) {
+      // Fallback jujur: jalur gambar/reasoning ditolak API -> data
+      // terstruktur saja, reasoning low. Keputusan scanner tidak
+      // berubah dan pop-up/notifikasi tidak ditahan model.
+      console.error('Analisis scanner fallback terstruktur, status:', aiRes?.status);
+      analysisMode = `${scannerDepth}-structured-fallback`;
+      aiRes = await callModel(false, 'low');
+    }
+    if (!aiRes) {
+      return res.status(502).json({ ok: false, error: 'Asisten Mira sedang tidak bisa menjawab. Coba lagi sebentar.' });
+    }
     if (!aiRes.ok) {
       console.error('Asisten Mira OpenAI error status:', aiRes.status);
       return res
@@ -4258,6 +4314,7 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
     return res.json({
       ok: true,
       reply: parsed.text,
+      analysisMode,
       proposal: parsed.proposal,
       customDraft: parsed.customDraft,
       planId: sub.planId,

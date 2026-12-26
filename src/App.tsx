@@ -1117,8 +1117,10 @@ export default function App() {
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
-            text: `Jelaskan hasil Mira AI Scanner Pro ini dengan bahasa awam, tanpa janji profit dan tanpa menyebut skor sebagai peluang menang. Sebutkan risiko utamanya dan apa yang perlu diperhatikan sebelum entry.\n\n${formatScannerCaption(entry)}`,
+            text: 'Analisis mendalam hasil Mira AI Scanner Pro ini: jelaskan dengan bahasa awam kenapa engine memberi keputusan dan skor itu, risiko utamanya, dan apa yang perlu diperhatikan sebelum entry. Jangan mengubah keputusan/skor dan jangan mengarang pola di luar data terstruktur.',
             history: [],
+            scannerDepth: 'deep',
+            scannerEntry: entry,
           }),
         });
         const data = await res.json().catch(() => ({}));
