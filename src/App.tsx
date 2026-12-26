@@ -155,6 +155,7 @@ import { BacktestView } from './components/BacktestView';
 import { ExnessRiskView } from './components/ExnessRiskView';
 import { UsagePlanView } from './components/UsagePlanView';
 import { MiraAssistantView, type MiraCustomBotDraft, type MiraProposal } from './components/MiraAssistantView';
+import { MiraChatButton } from './components/MiraChatButton';
 import { SettingsView } from './components/SettingsView';
 import { BotProfileView } from './components/BotProfileView';
 import { AdminReferralView } from './components/AdminReferralView';
@@ -6803,6 +6804,17 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Tombol floating Asisten Mira AI: video Mira, bisa digeser.
+          Sembunyi saat panel Mira AI full-screen terbuka; klik membuka
+          tab Mira AI (gerbang paket Basic/Advanced/Pro tetap di panel). */}
+      {user && activeTab !== 'mira' && (
+        <MiraChatButton
+          language={language}
+          locked={planId === 'BASIC'}
+          onOpen={() => setActiveTab('mira')}
+        />
       )}
 
       {/* Tur panduan pertama kali masuk / diulang dari Pengaturan */}

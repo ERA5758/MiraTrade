@@ -56,6 +56,7 @@ import {
   type QrisInvoiceRecord,
 } from './server/gopayQris.ts';
 import { PRIVACY_PAGE_HTML } from './server/privacyPage.ts';
+import { MIRA_CHAT_BUTTON_ASSETS } from './server/miraChatButtonAssets.ts';
 import {
   buildMiraSystemPrompt,
   emptyMiraUsage,
@@ -7827,6 +7828,18 @@ app.post('/api/admin/partnership-check', async (req, res) => {
 });
 
 async function startServer() {
+  // Aset tombol floating Asisten Mira AI (video loop Mira + poster),
+  // disajikan di URL publik akar seperti berkas public/.
+  app.get(Object.keys(MIRA_CHAT_BUTTON_ASSETS), (req, res) => {
+    const asset = MIRA_CHAT_BUTTON_ASSETS[req.path];
+    if (!asset) return res.status(404).end();
+    const body = Buffer.from(asset.base64, 'base64');
+    res.setHeader('Content-Type', asset.contentType);
+    res.setHeader('Content-Length', String(body.length));
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(body);
+  });
+
   // Halaman privasi publik (tanpa login) untuk verifikasi & pengguna.
   app.get(['/privacy', '/kebijakan-privasi'], (_req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
