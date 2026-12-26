@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatMoney, maskAccountLogin } from './utils/money';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import { authErrorCode, authErrorMessage } from './utils/passwordSecurity';
 import {
   Activity,
   Brain,
@@ -4415,9 +4423,56 @@ export default function App() {
         setAuthError(msg);
         return;
       }
-      const fallbackMsg = rawMsg || (language === 'id' ? 'Gagal masuk dengan Google.' : 'Google sign-in failed.');
+      void rawMsg;
+      const fallbackMsg = authErrorMessage(code, language === 'id');
       setAuthError(fallbackMsg);
       showToast(fallbackMsg);
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  // Masuk email + password: untuk akun yang password-nya ditambahkan di
+  // Pengaturan (akun Google) atau akun email. Password hanya diteruskan ke
+  // Firebase Auth, tidak dicatat dan tidak dikirim ke server MiraTrade.
+  const handleEmailSignIn = async (email: string, password: string) => {
+    if (signingIn) return;
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+      showToast(t(language, 'cloudSynced'));
+    } catch (err) {
+      const msg = authErrorMessage(authErrorCode(err), language === 'id');
+      setAuthError(msg);
+      showToast(msg);
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handlePasswordReset = async (email: string) => {
+    if (signingIn) return;
+    setSigningIn(true);
+    setAuthError(null);
+    const genericMsg =
+      language === 'id'
+        ? 'Jika email itu terdaftar dan punya password, tautan reset password sudah dikirim ke email tersebut. Periksa juga folder spam.'
+        : 'If that email is registered with a password, a password reset link has been sent to it. Check your spam folder too.';
+    try {
+      await sendPasswordResetEmail(auth, email);
+      showToast(genericMsg);
+    } catch (err) {
+      const code = authErrorCode(err);
+      // Jangan bocorkan apakah email terdaftar: jawaban sama untuk
+      // email tidak dikenal maupun kredensial tidak cocok.
+      if (code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
+        showToast(genericMsg);
+      } else {
+        const msg = authErrorMessage(code, language === 'id');
+        setAuthError(msg);
+        showToast(msg);
+      }
     } finally {
       setSigningIn(false);
     }
@@ -5901,7 +5956,7 @@ export default function App() {
             className="w-14 h-14 rounded-2xl object-cover border border-amber-400/25 shadow-lg"
           />
           <p className="text-xs font-medium text-slate-400">
-            {language === 'id' ? 'Memeriksa sesi Google...' : 'Checking Google session...'}
+            {language === 'id' ? 'Memeriksa sesi masuk...' : 'Checking sign-in session...'}
           </p>
         </div>
       ) : !user ? (
@@ -5909,6 +5964,8 @@ export default function App() {
           language={language}
           onToggleLanguage={handleToggleLanguage}
           onSignIn={handleSignIn}
+          onEmailSignIn={handleEmailSignIn}
+          onPasswordReset={handlePasswordReset}
           signingIn={signingIn}
           authError={authError}
         />

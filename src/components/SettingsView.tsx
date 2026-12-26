@@ -30,6 +30,7 @@ import {
 } from '../types/trading';
 import { t } from '../i18n/translations';
 import { PWAInstallButton } from './PWAInstallButton';
+import { PasswordSecurityPanel } from './PasswordSecurityPanel';
 import { SOUND_PRESET_OPTIONS } from './OrderNotifications';
 import { evaluatePlanValidity } from '../utils/planValidity';
 import {
@@ -452,6 +453,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         )}
       </div>
+
+      {/* Keamanan & Password: tambah password (akun Google) / ubah password (akun email) */}
+      {user?.getIdToken && (
+        <PasswordSecurityPanel user={user} language={language} onNotify={onNotify} />
+      )}
 
       {/* Preferences Section */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">

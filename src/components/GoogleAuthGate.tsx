@@ -1,12 +1,15 @@
-import React, { useState } from 'react';
-import { AlertCircle, Loader2, ShieldAlert, X } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { AlertCircle, Eye, EyeOff, Loader2, ShieldAlert, X } from 'lucide-react';
 import authBackdropImg from '../assets/images/auth_alpine_backdrop_1797439428541.jpg';
 import type { Language } from '../types/trading';
+import { isValidEmail } from '../utils/passwordSecurity';
 
 interface GoogleAuthGateProps {
   language: Language;
   onToggleLanguage: () => void;
   onSignIn: () => Promise<void>;
+  onEmailSignIn: (email: string, password: string) => Promise<void>;
+  onPasswordReset: (email: string) => Promise<void>;
   signingIn: boolean;
   authError: string | null;
 }
@@ -17,11 +20,62 @@ export const GoogleAuthGate: React.FC<GoogleAuthGateProps> = ({
   language,
   onToggleLanguage,
   onSignIn,
+  onEmailSignIn,
+  onPasswordReset,
   signingIn,
   authError,
 }) => {
   const [activeDoc, setActiveDoc] = useState<LegalDocKind>(null);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const submitRef = useRef(false);
   const isId = language === 'id';
+
+  const handleEmailSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (signingIn || submitRef.current) return;
+    if (!isValidEmail(email)) {
+      setFormError(
+        isId
+          ? 'Isi email yang benar dulu. Contoh: nama@email.com.'
+          : 'Enter a valid email first. Example: name@email.com.'
+      );
+      return;
+    }
+    if (!password) {
+      setFormError(isId ? 'Isi password dulu.' : 'Enter your password first.');
+      return;
+    }
+    setFormError(null);
+    submitRef.current = true;
+    try {
+      await onEmailSignIn(email.trim(), password);
+      setPassword('');
+    } finally {
+      submitRef.current = false;
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (signingIn || submitRef.current) return;
+    if (!isValidEmail(email)) {
+      setFormError(
+        isId
+          ? 'Isi email akun Anda dulu, lalu ketuk "Lupa password" lagi.'
+          : 'Enter your account email first, then tap "Forgot password" again.'
+      );
+      return;
+    }
+    setFormError(null);
+    submitRef.current = true;
+    try {
+      await onPasswordReset(email.trim());
+    } finally {
+      submitRef.current = false;
+    }
+  };
 
   const legalContent: Record<
     Exclude<LegalDocKind, null>,
@@ -45,12 +99,12 @@ export const GoogleAuthGate: React.FC<GoogleAuthGateProps> = ({
       title: isId ? 'Kebijakan Privasi' : 'Privacy Policy',
       paragraphs: isId
         ? [
-            'MiraTrade menggunakan Firebase Authentication (Google Sign-In) untuk mengamankan identitas akun Anda. Kami hanya membaca nama tampilan, email, dan UID akun untuk mengisolasi data milik Anda di Cloud Firestore.',
+            'MiraTrade menggunakan Firebase Authentication (Google Sign-In dan email + password) untuk mengamankan identitas akun Anda. Kami hanya membaca nama tampilan, email, dan UID akun untuk mengisolasi data milik Anda di Cloud Firestore. Password akun tidak disimpan di server MiraTrade.',
             'Konfigurasi bot, bot aktif, posisi terbuka, riwayat trade, dan log proteksi risiko disimpan pada path terisolasi per pengguna dan hanya dapat diakses oleh akun Google Anda.',
             'Kredensial sensitif akun broker eksternal tidak disimpan secara permanen di database publik.',
           ]
         : [
-            'MiraTrade uses Firebase Authentication (Google Sign-In) to verify your identity. Only your display name, email, and unique UID are used to isolate your private workspace in Cloud Firestore.',
+            'MiraTrade uses Firebase Authentication (Google Sign-In and email + password) to verify your identity. Only your display name, email, and unique UID are used to isolate your private workspace in Cloud Firestore. Account passwords are never stored on MiraTrade servers.',
             'Your bot configurations, active bots, open positions, closed trade history, and risk logs are stored per user and accessible only by your authenticated Google account.',
             'Sensitive external broker passwords or private keys are never persisted to public storage.',
           ],
@@ -137,8 +191,8 @@ export const GoogleAuthGate: React.FC<GoogleAuthGateProps> = ({
 
           <p className="mt-3 text-sm text-slate-400 text-center lg:text-left leading-relaxed">
             {isId
-              ? 'Demo dulu, paham dulu, baru real. Masuk dengan akun Google untuk menyimpan bot dan riwayat trading Anda.'
-              : 'Demo first, master it, then go real. Sign in with Google to sync your bots and trading history.'}
+              ? 'Demo dulu, paham dulu, baru real. Masuk dengan Google, atau email + password bila sudah Anda tambahkan di Pengaturan.'
+              : 'Demo first, master it, then go real. Sign in with Google, or email + password if you added one in Settings.'}
           </p>
 
           {/* Primary Google Sign-In Button Only */}
@@ -193,6 +247,124 @@ export const GoogleAuthGate: React.FC<GoogleAuthGateProps> = ({
                 <span>{authError}</span>
               </div>
             )}
+
+            <div className="flex items-center gap-3 pt-1" aria-hidden="true">
+              <span className="flex-1 h-px bg-white/10" />
+              <span className="text-[11px] text-slate-500">
+                {isId ? 'atau masuk dengan email' : 'or sign in with email'}
+              </span>
+              <span className="flex-1 h-px bg-white/10" />
+            </div>
+
+            <form onSubmit={handleEmailSubmit} className="space-y-3" noValidate>
+              <div>
+                <label
+                  htmlFor="login-email"
+                  className="block text-[11px] font-medium text-slate-400 mb-1"
+                >
+                  Email
+                </label>
+                <input
+                  id="login-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  autoComplete="email"
+                  inputMode="email"
+                  placeholder="nama@email.com"
+                  disabled={signingIn}
+                  className="w-full min-h-[48px] rounded-2xl border border-white/15 bg-white/5 px-4 text-[16px] sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-400/60 disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="login-password"
+                  className="block text-[11px] font-medium text-slate-400 mb-1"
+                >
+                  Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="current-password"
+                    placeholder={isId ? 'Password akun Anda' : 'Your account password'}
+                    disabled={signingIn}
+                    className="w-full min-h-[48px] rounded-2xl border border-white/15 bg-white/5 px-4 pr-12 text-[16px] sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-400/60 disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    disabled={signingIn}
+                    aria-label={
+                      showPassword
+                        ? isId
+                          ? 'Sembunyikan password'
+                          : 'Hide password'
+                        : isId
+                          ? 'Tampilkan password'
+                          : 'Show password'
+                    }
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {formError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-3 flex items-start gap-2.5 text-xs text-rose-200 leading-relaxed"
+                >
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={signingIn}
+                className="w-full min-h-[50px] px-5 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-[#0B0F17] font-display font-semibold text-base flex items-center justify-center gap-3 transition-all whitespace-nowrap disabled:opacity-70 disabled:cursor-wait cursor-pointer"
+              >
+                {signingIn && (
+                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                )}
+                <span>
+                  {signingIn
+                    ? isId
+                      ? 'Memproses…'
+                      : 'Processing…'
+                    : isId
+                      ? 'Masuk dengan Email'
+                      : 'Sign in with Email'}
+                </span>
+              </button>
+
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  {isId
+                    ? 'Belum punya password? Masuk dengan Google, lalu tambah password di Pengaturan.'
+                    : 'No password yet? Sign in with Google, then add one in Settings.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleForgotPassword();
+                  }}
+                  disabled={signingIn}
+                  className="shrink-0 min-h-[40px] text-[11px] font-medium text-amber-400 hover:text-amber-300 underline underline-offset-2 cursor-pointer disabled:opacity-50"
+                >
+                  {isId ? 'Lupa password?' : 'Forgot password?'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
 
