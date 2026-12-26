@@ -1108,7 +1108,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
           </>
         ) : config.botType === 'SCALPING' ? (
           <div className="space-y-3">
-            <ScalpingCatalog config={config} onChange={onChange} language={language} />
+            <ScalpingCatalog config={config} onChange={onChange} language={language} planId={planId || 'BASIC'} />
             <ScannerSettings
               config={config}
               onChange={onChange}

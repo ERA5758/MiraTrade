@@ -125,7 +125,7 @@ service cloud.firestore {
         && (!('timeframe' in data) || data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'])
         && (!('strategyId' in data) || (data.strategyId is string && data.strategyId.size() <= 80))
         && (!('strategyName' in data) || (data.strategyName is string && data.strategyName.size() <= 80))
-        && (!('scalpingStrategyId' in data) || data.scalpingStrategyId in ['EMA_PULLBACK', 'SUPERTREND_MOMENTUM', 'ICHIMOKU_KUMO', 'BOLLINGER_SQUEEZE', 'DONCHIAN_BREAKOUT', 'LONDON_BREAKOUT', 'VWAP_REVERSION', 'RANGE_STOCHASTIC', 'MACD_ZERO', 'KELTNER_PULLBACK', 'CCI_EXTREME', 'NY_OPENING_RANGE', ''])
+        && (!('scalpingStrategyId' in data) || data.scalpingStrategyId in ['EMA_PULLBACK', 'SUPERTREND_MOMENTUM', 'ICHIMOKU_KUMO', 'BOLLINGER_SQUEEZE', 'DONCHIAN_BREAKOUT', 'LONDON_BREAKOUT', 'VWAP_REVERSION', 'RANGE_STOCHASTIC', 'MACD_ZERO', 'KELTNER_PULLBACK', 'CCI_EXTREME', 'NY_OPENING_RANGE', 'GRID_MICRO', ''])
         && (!('scannerEnabled' in data) || data.scannerEnabled is bool)
         && (!('scannerMode' in data) || data.scannerMode in ['FILTER', 'INFO', 'APPROVAL'])
         && data.createdAt is timestamp
@@ -262,7 +262,7 @@ service cloud.firestore {
         && (!('customConfirmationsJson' in data) || (data.customConfirmationsJson is string && data.customConfirmationsJson.size() <= 1600))
         && (!('strategyId' in data) || (data.strategyId is string && data.strategyId.size() <= 80))
         && (!('strategyName' in data) || (data.strategyName is string && data.strategyName.size() <= 80))
-        && (!('scalpingStrategyId' in data) || data.scalpingStrategyId in ['EMA_PULLBACK', 'SUPERTREND_MOMENTUM', 'ICHIMOKU_KUMO', 'BOLLINGER_SQUEEZE', 'DONCHIAN_BREAKOUT', 'LONDON_BREAKOUT', 'VWAP_REVERSION', 'RANGE_STOCHASTIC', 'MACD_ZERO', 'KELTNER_PULLBACK', 'CCI_EXTREME', 'NY_OPENING_RANGE', ''])
+        && (!('scalpingStrategyId' in data) || data.scalpingStrategyId in ['EMA_PULLBACK', 'SUPERTREND_MOMENTUM', 'ICHIMOKU_KUMO', 'BOLLINGER_SQUEEZE', 'DONCHIAN_BREAKOUT', 'LONDON_BREAKOUT', 'VWAP_REVERSION', 'RANGE_STOCHASTIC', 'MACD_ZERO', 'KELTNER_PULLBACK', 'CCI_EXTREME', 'NY_OPENING_RANGE', 'GRID_MICRO', ''])
         && (!('scannerEnabled' in data) || data.scannerEnabled is bool)
         && (!('scannerMode' in data) || data.scannerMode in ['FILTER', 'INFO', 'APPROVAL'])
         && (!('timeframe' in data) || data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'])

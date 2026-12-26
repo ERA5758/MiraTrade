@@ -43,6 +43,8 @@ import {
 } from '../src/engine/indicators.ts';
 import { getMarketSessionStatus } from '../src/utils/marketHours.ts';
 import {
+  GRID_MICRO_SL_ATR_MULT,
+  GRID_MICRO_STEP_ATR_MULT,
   buildChartAnnotation,
   evaluateScalpingGuardrails,
   evaluateScanner,
@@ -52,6 +54,7 @@ import {
   normalizeScannerMode,
   scannerAllowedForPlan,
   scalpingPreset,
+  shouldAddGridMicroLevel,
 } from '../src/engine/scalping.ts';
 import { simulateShadowOutcome } from '../src/engine/eaAnalytics.ts';
 import { formatWaBotContextLines, withWaBotContext } from './waNotifications.ts';
@@ -1338,9 +1341,15 @@ export class DemoEngine {
           pos.takeProfit > 0 &&
           ((pos.side === 'BUY' && mark >= pos.takeProfit) ||
             (pos.side === 'SELL' && mark <= pos.takeProfit));
-        if (hitSl || hitTp) {
+        const gridMicroTimeStop =
+          pos.strategyId === 'GRID_MICRO' && now - pos.openedAt >= 12 * 60 * 60_000;
+        if (hitSl || hitTp || gridMicroTimeStop) {
           closed.push(
-            this.closePositionAt(state, pos, mark, hitSl ? 'STOP_LOSS' : 'TP_HIT', quotes, now)
+            this.closePositionAt(
+              state, pos, mark,
+              hitSl ? 'STOP_LOSS' : hitTp ? 'TP_HIT' : 'SMART_CLOSE',
+              quotes, now
+            )
           );
           mutated = true;
         } else {
@@ -1584,6 +1593,79 @@ export class DemoEngine {
 
     if (botCfg.botType === 'SCALPING') {
       const preset = scalpingPreset(botCfg.scalpingStrategyId);
+      // GRID Micro level lanjutan: lot sama, SL/TP basket sama dengan
+      // level awal, batas 4 level/eksposur, jeda + time-stop siklus.
+      // Scanner hanya menilai entry awal siklus, bukan level lanjutan.
+      if (preset.id === 'GRID_MICRO') {
+        const own = state.openPositions
+          .filter((pos) => pos.botId === bot.id)
+          .sort((a, b) => a.openedAt - b.openedAt);
+        if (own.length > 0) {
+          if (botProtection.isLocked) return false;
+          const first = own[0];
+          const last = own[own.length - 1];
+          const mark = first.side === 'BUY' ? symAsk : symBid;
+          const stepDistance =
+            (Math.abs(first.entryPrice - first.stopLoss) * GRID_MICRO_STEP_ATR_MULT) /
+            GRID_MICRO_SL_ATR_MULT;
+          const add = shouldAddGridMicroLevel({
+            side: first.side,
+            openLevels: own.length,
+            lastEntryPrice: last.entryPrice,
+            currentPrice: mark,
+            stepDistance,
+            lastOrderAtMs: runtime.lastOrderAt || last.openedAt,
+            cycleOpenedAtMs: first.openedAt,
+            nowMs: now,
+          });
+          const guardLevel = evaluateScalpingGuardrails({
+            strategyId: preset.id,
+            nowMs: now,
+            openPositionsForBot: own.length,
+            tradesTodayForBot: 0,
+            dailyPnlUsd: botDailyRealized,
+            balanceUsd: state.balance,
+            maxDailyDrawdownPct: botCfg.maxDailyDrawdownPct,
+            spreadPoints: symSpread,
+            maxSpreadPoints: botCfg.maxSpreadPoints,
+          });
+          if (!add.allowed || !guardLevel.allowed) return false;
+          if (state.openPositions.length >= MAX_OPEN_POSITIONS) return false;
+          const positionId = `pos-${now}-${first.side}${own.length + 1}-${randomUUID().slice(0, 8)}`;
+          const waBotContext = this.botContextLabel(state, bot.id);
+          state.openPositions.push({
+            id: positionId,
+            botId: bot.id,
+            strategyId: preset.id,
+            ...(waBotContext ? { waBotContext } : {}),
+            symbol: botCfg.symbol,
+            side: first.side,
+            lot: botCfg.baseVolumeLot,
+            entryPrice: mark,
+            currentPrice: mark,
+            takeProfit: first.takeProfit,
+            stopLoss: first.stopLoss,
+            gridLevel: own.length + 1,
+            unrealizedPnl: 0,
+            openedAt: now,
+            mode: 'demo',
+          });
+          runtime.lastOrderAt = now;
+          this.deps.notifyWaEvent?.(
+            state.uid,
+            'order_open',
+            withWaBotContext(
+              `${botCfg.symbol} ${first.side} ${botCfg.baseVolumeLot} lot dibuka @ ${mark} (${preset.name} level ${own.length + 1}/4, lot sama, demo)`,
+              waBotContext
+            ),
+            `demo-open-${positionId}`
+          );
+          this.log(
+            `demo grid micro level ${own.length + 1} uid=${state.uid} bot=${bot.id} ${botCfg.symbol} ${first.side} @ ${mark}`
+          );
+          return true;
+        }
+      }
       const signal = latestScalpingSignal(preset.id, liveCandles);
       if (!signal) return false;
       if (runtime.lastScalpingSignalBar === signal.barTime) return false;

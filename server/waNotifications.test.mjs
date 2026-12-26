@@ -14,6 +14,10 @@ import {
   waHourlyRemaining,
   shouldNotifyWa,
   WaMergeQueue,
+  dailySummaryDedupeKey,
+  dailySummaryHasActivity,
+  formatDailySummaryMessage,
+  shouldSendDailySummary,
   formatWaMessage,
   pendingWaCodeState,
   serializeWaRecord,
@@ -71,6 +75,7 @@ assert.deepEqual(defaultWaPrefs(), {
   margin_warning: true,
   subscription_expiring: true,
   scanner: true,
+  daily_summary: false,
 });
 assert.equal(sanitizeWaPrefs({ order_open: false, asing: true }).order_open, false);
 assert.equal(sanitizeWaPrefs(null).order_close, true);
@@ -363,3 +368,54 @@ assert.equal(
   false
 );
 console.log('waNotifications scanner: lolos');
+
+// Ringkasan harian: default mati, jendela 05.30 WIB, idempotency harian.
+assert.equal(defaultWaPrefs().daily_summary, false);
+assert.equal(sanitizeWaPrefs({ daily_summary: true }).daily_summary, true);
+const summaryAt = Date.UTC(2026, 11, 27, 22, 35); // 05.35 WIB 28 Des
+const summaryRecord = {
+  ...active,
+  prefs: { ...active.prefs, daily_summary: true },
+  lastEventKeys: {},
+  sentAtMs: [],
+};
+assert.equal(shouldSendDailySummary(summaryRecord, summaryAt).allowed, true);
+assert.equal(
+  shouldSendDailySummary({ ...summaryRecord, prefs: { ...summaryRecord.prefs, daily_summary: false } }, summaryAt).allowed,
+  false,
+  'preferensi mati tidak kirim'
+);
+assert.equal(shouldSendDailySummary(summaryRecord, summaryAt - 60 * 60_000).allowed, false, 'sebelum 05.30 WIB');
+assert.equal(
+  shouldSendDailySummary(
+    { ...summaryRecord, lastEventKeys: { [dailySummaryDedupeKey(summaryAt)]: summaryAt } },
+    summaryAt + 5 * 60_000
+  ).allowed,
+  false,
+  'idempotency: sudah kirim hari ini tidak dobel'
+);
+assert.equal(shouldSendDailySummary({ ...summaryRecord, enabled: false }, summaryAt).allowed, false);
+const summaryInput = {
+  dateLabel: 'Senin, 28 Desember 2026',
+  runningBots: ['XAUUSD London'],
+  openedDemo: 3, closedDemo: 2, demoPnlUsd: 4.5, openDemoPositions: 1,
+  scannerSignals: 5,
+  forwardBest: { name: 'Mira EMA Pullback', orders: 4, netPnl: 6.2 },
+  forwardWorst: { name: 'Mira GRID Micro Scalping', orders: 3, netPnl: -2.1 },
+  forwardClosed: 7,
+  bestSnapshotLabel: 'Mira EMA Pullback XAUUSD BUY skor kualitas sinyal 80/100',
+};
+assert.equal(dailySummaryHasActivity(summaryInput), true);
+assert.equal(
+  dailySummaryHasActivity({ ...summaryInput, openedDemo: 0, closedDemo: 0, scannerSignals: 0, openDemoPositions: 0 }),
+  false,
+  'tanpa aktivitas tidak kirim pesan kosong'
+);
+const summaryMsg = formatDailySummaryMessage(summaryInput);
+assert.match(summaryMsg, /Ringkasan Harian/);
+assert.match(summaryMsg, /Order demo dibuka: 3/);
+assert.match(summaryMsg, /riwayat demo, bukan janji profit/);
+assert.match(summaryMsg, /Terbaik: Mira EMA Pullback \+\$6\.20 dari 4 order/);
+assert.match(summaryMsg, /Terburuk: Mira GRID Micro Scalping -\$2\.10 dari 3 order/);
+assert.ok(!/saldo|nomor akun/i.test(summaryMsg.replace('Tanpa nomor akun/saldo', '')));
+console.log('waNotifications daily summary: lolos');

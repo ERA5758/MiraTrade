@@ -18,6 +18,7 @@ export const WA_EVENT_TYPES = [
   'margin_warning',
   'subscription_expiring',
   'scanner',
+  'daily_summary',
 ] as const;
 export type WaEventType = (typeof WA_EVENT_TYPES)[number];
 export type WaPrefs = Record<WaEventType, boolean>;
@@ -38,6 +39,9 @@ export function defaultWaPrefs(): WaPrefs {
     // Master WA tetap default mati; bila pengguna mengaktifkan grup,
     // snapshot scanner ikut terkirim kecuali dimatikan di Pengaturan.
     scanner: true,
+    // Ringkasan harian default MATI: pelanggan menyalakan sendiri di
+    // Pengaturan (master WA juga default mati).
+    daily_summary: false,
   };
 }
 
@@ -391,6 +395,7 @@ const WA_TITLES: Record<WaEventType, string> = {
   margin_warning: 'Peringatan margin / drawdown',
   subscription_expiring: 'Langganan MiraTrade mau habis',
   scanner: 'Mira AI Scanner Pro',
+  daily_summary: 'Ringkasan Harian',
 };
 
 export function formatWaMessage(type: WaEventType, lines: string[]): string {
@@ -815,4 +820,130 @@ export function withWaBotContext(baseLine: string, rawContext: unknown): string 
       ? rawContext.split('\n').map((l) => cleanWaBotText(l, 240)).filter(Boolean).slice(0, 4)
       : formatWaBotContextLines(rawContext);
   return context.length > 0 ? `${baseLine}\n${context.join('\n')}` : baseLine;
+}
+
+// --- Ringkasan harian WhatsApp ----------------------------------------------
+
+/** Dikirim 05.30 WIB, sesudah sesi New York tutup (±05.00 WIB). */
+export const DAILY_SUMMARY_HOUR_WIB = 5;
+export const DAILY_SUMMARY_MINUTE_WIB = 30;
+/** Jendela kirim 05.30–06.30 WIB (toleransi restart/redeploy). */
+export const DAILY_SUMMARY_WINDOW_MS = 60 * 60_000;
+
+export function jakartaDateKey(nowMs: number): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date(nowMs));
+}
+
+export function dailySummaryDedupeKey(nowMs: number): string {
+  return `daily-summary-${jakartaDateKey(nowMs)}`;
+}
+
+function jakartaMinutes(nowMs: number): number {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).formatToParts(new Date(nowMs));
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value || 0);
+  return (get('hour') % 24) * 60 + get('minute');
+}
+
+/**
+ * Boleh kirim ringkasan harian sekarang? Syarat: master aktif, grup +
+ * kredensial MiraHub pelanggan ada, preferensi ringkasan menyala,
+ * jam 05.30–06.30 WIB, dan belum terkirim hari ini (idempotency per
+ * pelanggan per hari, tahan restart/redeploy).
+ */
+export function shouldSendDailySummary(
+  record: WaUserRecord | null,
+  nowMs: number
+): { allowed: boolean; reason: string } {
+  if (!record || !record.enabled) return { allowed: false, reason: 'Notifikasi WhatsApp belum aktif.' };
+  if (!isValidWaGroupId(record.groupId) || !record.mirahub?.credentialsEnc) {
+    return { allowed: false, reason: 'Grup WhatsApp belum dipilih / MiraHub belum terhubung.' };
+  }
+  if (!sanitizeWaPrefs(record.prefs).daily_summary) {
+    return { allowed: false, reason: 'Preferensi ringkasan harian mati.' };
+  }
+  const start = DAILY_SUMMARY_HOUR_WIB * 60 + DAILY_SUMMARY_MINUTE_WIB;
+  const mins = jakartaMinutes(nowMs);
+  if (mins < start || mins >= start + DAILY_SUMMARY_WINDOW_MS / 60_000) {
+    return { allowed: false, reason: 'Di luar jendela kirim 05.30–06.30 WIB.' };
+  }
+  if (record.lastEventKeys?.[dailySummaryDedupeKey(nowMs)]) {
+    return { allowed: false, reason: 'Ringkasan hari ini sudah terkirim/diantrekan.' };
+  }
+  if (waHourlyRemaining(record, nowMs) <= 0) {
+    return { allowed: false, reason: 'Batas notifikasi WhatsApp per jam tercapai.' };
+  }
+  return { allowed: true, reason: 'Siap kirim ringkasan harian.' };
+}
+
+export interface DailySummaryInput {
+  dateLabel: string;
+  runningBots: string[];
+  openedDemo: number;
+  closedDemo: number;
+  demoPnlUsd: number;
+  openDemoPositions: number;
+  scannerSignals: number;
+  forwardBest: { name: string; orders: number; netPnl: number } | null;
+  forwardWorst: { name: string; orders: number; netPnl: number } | null;
+  forwardClosed: number;
+  bestSnapshotLabel?: string;
+}
+
+/** Ada aktivitas pengguna yang layak diringkas? (anti pesan kosong) */
+export function dailySummaryHasActivity(input: DailySummaryInput): boolean {
+  return (
+    input.openedDemo > 0 ||
+    input.closedDemo > 0 ||
+    input.scannerSignals > 0 ||
+    input.openDemoPositions > 0
+  );
+}
+
+function fmtUsd(v: number): string {
+  return `${v < 0 ? '-' : '+'}$${Math.abs(v).toFixed(2)}`;
+}
+
+/**
+ * Isi ringkasan harian: aktivitas demo pelanggan 24 jam terakhir
+ * (mencakup sesi London + New York penuh) + EA forward test demo
+ * sistem terbaik/terburuk hari itu. Tanpa nomor akun/saldo; hasil
+ * Real tidak dicantumkan karena server tidak memegang jurnal Real
+ * pelanggan — tidak dikarang.
+ */
+export function formatDailySummaryMessage(input: DailySummaryInput): string {
+  const lines = [
+    `*MiraTrade — Ringkasan Harian*`,
+    `${input.dateLabel} · 24 jam terakhir s.d. 05.30 WIB (sesudah sesi New York)`,
+    '',
+    input.runningBots.length
+      ? `Bot demo berjalan: ${input.runningBots.slice(0, 6).join(', ')}${input.runningBots.length > 6 ? ` (+${input.runningBots.length - 6} lain)` : ''}`
+      : 'Bot demo berjalan: tidak ada',
+    `Order demo dibuka: ${input.openedDemo} · tertutup: ${input.closedDemo} · masih terbuka: ${input.openDemoPositions}`,
+    `Hasil demo terealisasi: ${fmtUsd(input.demoPnlUsd)} (riwayat demo, bukan janji profit)`,
+  ];
+  if (input.scannerSignals > 0) {
+    lines.push(`Sinyal Mira AI Scanner Pro diperiksa: ${input.scannerSignals}`);
+  }
+  if (input.forwardClosed > 0 && input.forwardBest) {
+    lines.push(
+      '',
+      `Forward test demo sistem (${input.forwardClosed} order tertutup):`,
+      `Terbaik: ${input.forwardBest.name} ${fmtUsd(input.forwardBest.netPnl)} dari ${input.forwardBest.orders} order`,
+    );
+    if (input.forwardWorst) {
+      lines.push(
+        `Terburuk: ${input.forwardWorst.name} ${fmtUsd(input.forwardWorst.netPnl)} dari ${input.forwardWorst.orders} order`
+      );
+    }
+    lines.push('Riwayat demo sistem dengan jumlah order, bukan janji profit.');
+  }
+  if (input.bestSnapshotLabel) {
+    lines.push('', `Snapshot chart terbaik terlampir: ${input.bestSnapshotLabel}`);
+  }
+  lines.push('', 'Matikan ringkasan ini di Pengaturan bila tidak diperlukan. — MiraTrade');
+  return lines.join('\n').slice(0, 4096);
 }

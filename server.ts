@@ -79,7 +79,11 @@ import {
 import {
   WaMergeQueue,
   WaNotificationStore,
+  dailySummaryDedupeKey,
+  dailySummaryHasActivity,
   emptyWaRecord,
+  formatDailySummaryMessage,
+  shouldSendDailySummary,
   formatWaBotContextLines,
   formatWaMessage,
   parseWaRecord,
@@ -3793,7 +3797,7 @@ const demoEngine = new DemoEngine({
 });
 demoEngine.start();
 
-// Forward test demo sistem 12 EA scalping (dashboard performa per EA).
+// Forward test demo sistem 13 EA scalping (dashboard performa per EA).
 // Akun demo sistem lot tetap kecil, bukan akun pengguna; tick 60 detik
 // mengikuti candle M5 supaya hemat resource Railway.
 const forwardTest = new ForwardTestEngine({
@@ -3806,6 +3810,97 @@ const forwardTest = new ForwardTestEngine({
   getNewsEvents: async () => buildServerNewsEvents(Date.now()),
 });
 forwardTest.start();
+
+// Ringkasan harian WhatsApp 05.30 WIB (sesudah sesi New York tutup):
+// hanya pelanggan yang mengaktifkan master WA + preferensi ringkasan
+// (default mati), ke grup MiraHub pelanggan sendiri, idempotency per
+// pelanggan per hari, kuota terpotong sekali per kiriman sukses di
+// MiraHub. Tanpa aktivitas demo/scanner pengguna 24 jam terakhir =
+// tidak kirim pesan kosong (forward test saja tidak memicu kiriman).
+let dailySummaryRunning = false;
+async function processDailySummaries(nowMs = Date.now()): Promise<void> {
+  if (dailySummaryRunning || !demoEngine.isLeader()) return;
+  dailySummaryRunning = true;
+  try {
+    const windowStart = nowMs - 24 * 60 * 60_000;
+    for (const [uid, record] of waStore.entries()) {
+      const gate = shouldSendDailySummary(record, nowMs);
+      if (!gate.allowed) continue;
+      const state = demoEngine.getState(uid);
+      const closed = (state?.closedTrades || []).filter(
+        (tr) => tr.closedAt >= windowStart && tr.closedAt <= nowMs
+      );
+      const openedDemo =
+        closed.filter((tr) => tr.openedAt >= windowStart).length +
+        (state?.openPositions || []).filter((pos) => pos.openedAt >= windowStart).length;
+      const scannerEntries = (state?.scannerJournal || []).filter(
+        (e) => e.createdAt >= windowStart && e.createdAt <= nowMs
+      );
+      const forward = forwardTest.getDailySummaryData(windowStart, nowMs + 1);
+      const bestEntry = [...scannerEntries]
+        .filter((e) => e.candles.length >= 20)
+        .sort((a, b) => b.score - a.score)[0];
+      const input = {
+        dateLabel: new Date(nowMs).toLocaleDateString('id-ID', {
+          timeZone: 'Asia/Jakarta', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+        }),
+        runningBots: (state?.bots || []).filter((b) => b.running).map((b) => b.config.name),
+        openedDemo,
+        closedDemo: closed.length,
+        demoPnlUsd: Number(closed.reduce((acc, tr) => acc + tr.pnl, 0).toFixed(2)),
+        openDemoPositions: state?.openPositions.length || 0,
+        scannerSignals: scannerEntries.length,
+        forwardBest: forward.best,
+        forwardWorst: forward.worst,
+        forwardClosed: forward.closedToday,
+        ...(bestEntry
+          ? { bestSnapshotLabel: `${bestEntry.strategyName} ${bestEntry.symbol} ${bestEntry.side} skor kualitas sinyal ${bestEntry.score}/100` }
+          : {}),
+      };
+      if (!dailySummaryHasActivity(input)) continue;
+      const dedupeKey = dailySummaryDedupeKey(nowMs);
+      // Tandai dulu supaya scheduler/restart tidak dobel; kunci
+      // idempotensi MiraHub sama per hari sehingga kuota sekali.
+      record.lastEventKeys = { ...(record.lastEventKeys || {}), [dedupeKey]: nowMs };
+      waStore.set(uid, record);
+      let image: { imageDataUrl: string; kind: string } | undefined;
+      if (bestEntry) {
+        try {
+          image = { imageDataUrl: scannerSnapshotDataUrl(bestEntry), kind: 'miratrade_daily_summary' };
+        } catch {
+          image = undefined; // snapshot gagal: ringkasan teks tetap jalan
+        }
+      }
+      const outcome = await sendWaToGroup(
+        uid,
+        record,
+        formatDailySummaryMessage(input),
+        waIdempotencyKey(uid, 'daily_summary', dedupeKey),
+        undefined,
+        image
+      );
+      if (outcome.ok) {
+        record.sentAtMs = [...(record.sentAtMs || []).filter((t) => Date.now() - t < 60 * 60_000), Date.now()];
+        waStore.set(uid, record);
+        console.log(`[wa-notif] ringkasan harian terkirim uid=${uid.slice(0, 6)}… grup=${record.groupName || '-'}`);
+      } else {
+        // Gagal tercatat jujur di panel; kunci harian dilepas hanya
+        // bila retryable supaya dicoba lagi dalam jendela 05.30–06.30.
+        console.warn(`[wa-notif] ringkasan harian gagal uid=${uid.slice(0, 6)}… status=${outcome.status}`);
+        if (outcome.retryable) {
+          const keys = { ...(record.lastEventKeys || {}) };
+          delete keys[dedupeKey];
+          record.lastEventKeys = keys;
+          waStore.set(uid, record);
+        }
+      }
+    }
+  } finally {
+    dailySummaryRunning = false;
+  }
+}
+const dailySummaryTimer = setInterval(() => { void processDailySummaries(); }, 5 * 60_000);
+dailySummaryTimer.unref?.();
 
 // Restore push subscriptions persisted with the demo state so order-close
 // pushes work after a server restart even before the app is reopened.
@@ -3972,7 +4067,7 @@ app.post('/api/demo/scanner/:entryId/resolve', async (req, res) => {
 });
 
 // Dashboard performa per EA scalping dari forward test demo sistem.
-// Semua paket boleh melihat (12 EA bebas paket); ini riwayat demo
+// Semua paket boleh melihat (13 EA bebas paket); ini riwayat demo
 // sistem lot tetap, bukan janji profit. Login tetap wajib.
 app.get('/api/ea-performance', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);

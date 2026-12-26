@@ -158,7 +158,10 @@ import {
   evaluateScalpingGuardrails,
   evaluateScanner,
   formatScannerCaption,
+  GRID_MICRO_SL_ATR_MULT,
+  GRID_MICRO_STEP_ATR_MULT,
   latestScalpingSignal,
+  shouldAddGridMicroLevel,
   normalizeScannerJournalEntry,
   normalizeScannerMode,
   scannerAllowedForPlan,
@@ -3627,6 +3630,54 @@ export default function App() {
 
       if (botCfg.botType === 'SCALPING' && targetAccount) {
         const preset = scalpingPreset(botCfg.scalpingStrategyId);
+        // GRID Micro Real level lanjutan: lot sama, SL/TP basket sama
+        // dengan level awal, batas 4 level/eksposur, jeda + time-stop.
+        // Scanner hanya menilai entry awal siklus.
+        if (preset.id === 'GRID_MICRO' && botPositions.length > 0) {
+          const own = [...botPositions].sort((a, b) => a.openedAt - b.openedAt);
+          const first = own[0];
+          const last = own[own.length - 1];
+          const mark = first.side === 'BUY' ? symAsk : symBid;
+          const stepDistance =
+            (Math.abs(first.entryPrice - first.stopLoss) * GRID_MICRO_STEP_ATR_MULT) /
+            GRID_MICRO_SL_ATR_MULT;
+          const add = shouldAddGridMicroLevel({
+            side: first.side,
+            openLevels: own.length + botPendingOrders.length,
+            lastEntryPrice: last.entryPrice,
+            currentPrice: mark,
+            stepDistance,
+            lastOrderAtMs: lastOrderTimeByBotRef.current[bot.id] || last.openedAt,
+            cycleOpenedAtMs: first.openedAt,
+            nowMs: now,
+          });
+          const guardLevel = evaluateScalpingGuardrails({
+            strategyId: preset.id,
+            nowMs: now,
+            openPositionsForBot: own.length + botPendingOrders.length,
+            tradesTodayForBot: 0,
+            dailyPnlUsd: botDailyRealized,
+            balanceUsd: targetBal,
+            maxDailyDrawdownPct: botCfg.maxDailyDrawdownPct,
+            spreadPoints: symSpread,
+            maxSpreadPoints: botCfg.maxSpreadPoints,
+          });
+          if (add.allowed && guardLevel.allowed && !botProtection.isLocked) {
+            lastOrderTimeByBotRef.current[bot.id] = Date.now();
+            void submitBrokerOrder(bot, targetAccount, {
+              symbol: botCfg.symbol,
+              side: first.side,
+              lot: botCfg.baseVolumeLot,
+              price: mark,
+              takeProfit: first.takeProfit,
+              stopLoss: first.stopLoss,
+              gridLevel: own.length + 1,
+              riskState: botProtection,
+              logMessage: `${preset.name} ${botCfg.symbol} ${first.side} level ${own.length + 1}/4 lot sama (tanpa martingale), SL/TP basket sama.`,
+            });
+          }
+          continue;
+        }
         const signal = latestScalpingSignal(preset.id, liveCandles);
         if (!signal) continue;
         if (lastScalpingSignalBarRef.current[bot.id] === signal.barTime) continue;
@@ -4531,7 +4582,7 @@ export default function App() {
     void appendRiskLog(
       'BOT_START',
       'INFO',
-      `Bot diaktifkan: ${botAuditLabel(newBot)} [${accLabel}] (${cfg.botType === 'CUSTOM' ? formatCustomRuleSummary(cfg.customRule || DEFAULT_CUSTOM_RULE) : cfg.botType === 'SCALPING' ? `${scalpingPreset(cfg.scalpingStrategyId).name}${cfg.scannerEnabled !== false && scannerAllowedForPlan(planId) ? ' + Mira AI Scanner Pro' : ''}` : cfg.direction}, ${cfg.baseVolumeLot} lot${cfg.botType === 'GRID' ? ` / ${cfg.gridLevels} levels` : cfg.botType === 'SCALPING' ? ' / maks 1 posisi' : ''})${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
+      `Bot diaktifkan: ${botAuditLabel(newBot)} [${accLabel}] (${cfg.botType === 'CUSTOM' ? formatCustomRuleSummary(cfg.customRule || DEFAULT_CUSTOM_RULE) : cfg.botType === 'SCALPING' ? `${scalpingPreset(cfg.scalpingStrategyId).name}${cfg.scannerEnabled !== false && scannerAllowedForPlan(planId) ? ' + Mira AI Scanner Pro' : ''}` : cfg.direction}, ${cfg.baseVolumeLot} lot${cfg.botType === 'GRID' ? ` / ${cfg.gridLevels} levels` : cfg.botType === 'SCALPING' ? (cfg.scalpingStrategyId === 'GRID_MICRO' ? ' / maks 4 level lot sama' : ' / maks 1 posisi') : ''})${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
     );
   };
 

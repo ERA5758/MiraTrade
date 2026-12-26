@@ -10,8 +10,11 @@ import type {
   ScannerMode,
 } from '../types/trading';
 import {
+  BOT_READY_PRESETS,
   SCALPING_PRESETS,
+  applyBotReadyPreset,
   applyScalpingPreset,
+  maxOpenPositionsForStrategy,
   scannerAllowedForPlan,
   scannerModeLabel,
   scannerStatusLabel,
@@ -28,25 +31,58 @@ function fmtPrice(v: number | null | undefined): string {
   return abs >= 100 ? v.toFixed(2) : abs >= 10 ? v.toFixed(3) : v.toFixed(5);
 }
 
-// --- Katalog 12 EA (terbuka semua paket) ------------------------------------
+// --- Katalog 13 EA (terbuka semua paket) + preset siap pakai -----------------
 
 export const ScalpingCatalog: React.FC<{
   config: BotConfig;
   onChange: (next: BotConfig) => void;
   language: Language;
-}> = ({ config, onChange, language }) => {
+  planId?: PlanId;
+}> = ({ config, onChange, language, planId = 'BASIC' }) => {
   const selected = scalpingPreset(config.scalpingStrategyId);
   return (
     <div className="space-y-3">
       <div>
         <h3 className="font-display font-semibold text-xs text-slate-900 dark:text-slate-100">
-          {language === 'id' ? 'Katalog 12 EA Scalping' : '12 Scalping EA Catalog'}
+          {language === 'id' ? 'Katalog 13 EA Scalping' : '13 Scalping EA Catalog'}
         </h3>
         <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
           {language === 'id'
-            ? 'Semua EA terbuka untuk semua paket. Tiap EA hanya membuka 1 posisi, SL dari ATR, tanpa martingale. Belum ada klaim winrate/profit — uji dulu di demo.'
-            : 'All EAs are open on every plan. Each EA opens at most 1 position, ATR stop loss, no martingale. No win-rate/profit claims — test on demo first.'}
+            ? 'Semua EA terbuka untuk semua paket. EA biasa maksimal 1 posisi; GRID Micro maksimal 4 level lot sama. SL dari ATR, tanpa martingale. Belum ada klaim winrate/profit — uji dulu di demo (Belajar).'
+            : 'All EAs are open on every plan. Regular EAs open at most 1 position; GRID Micro at most 4 equal-lot levels. ATR stop loss, no martingale. No win-rate/profit claims — test on demo first.'}
         </p>
+      </div>
+      <div className="space-y-2">
+        <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+          {language === 'id' ? 'Preset Siap Pakai per Pair & Sesi' : 'Ready Presets by Pair & Session'}
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+          {language === 'id'
+            ? 'Satu klik mengisi formulir bot demo ini (pair, timeframe, EA, risiko bawaan). Bot tidak langsung berjalan — tinjau dulu, lalu tekan buat/jalankan sendiri. Semua paket boleh memakai preset; kuota bot aktif paket Anda tetap berlaku. Scanner hanya menyala untuk Pro.'
+            : 'One click fills this demo bot form (pair, timeframe, EA, default risk). The bot does not start automatically — review first, then create/run it yourself. All plans may use presets; your plan bot quota still applies. Scanner only turns on for Pro.'}
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {BOT_READY_PRESETS.map((ready) => (
+            <button
+              key={ready.id}
+              type="button"
+              onClick={() => onChange(applyBotReadyPreset(config, ready.id, planId))}
+              className="text-left rounded-lg border border-emerald-500/30 bg-emerald-500/5 hover:border-emerald-400 p-2.5 transition-colors"
+            >
+              <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 leading-snug">
+                {ready.name}
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {scalpingPreset(ready.strategyId).name} · {ready.symbol} {ready.timeframe} · {ready.sessionWibLabel}
+              </div>
+              <p className="text-[10px] text-slate-600 dark:text-slate-300 leading-snug mt-1">{ready.marketCharacter}</p>
+              <p className="text-[10px] text-amber-600 dark:text-amber-400 leading-snug mt-1">⚠ {ready.turnOffWhen}</p>
+              <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-1">
+                Lot {ready.baseVolumeLot} · batas rugi harian {ready.maxDailyDrawdownPct}% · spread maks {ready.maxSpreadPoints} poin
+              </div>
+            </button>
+          ))}
+        </div>
       </div>
       <div className="grid grid-cols-2 gap-2">
         {SCALPING_PRESETS.map((preset) => {
@@ -98,7 +134,11 @@ export const ScalpingCatalog: React.FC<{
         </p>
         <p className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
           Indikator: {selected.indicatorLabel} · SL {selected.slAtrMult}×ATR · TP {selected.tpR}R ·
-          maks {selected.maxTradesPerDay} trade/hari · 1 posisi
+          maks {selected.maxTradesPerDay} {selected.id === 'GRID_MICRO' ? 'siklus' : 'trade'}/hari · maks{' '}
+          {maxOpenPositionsForStrategy(selected.id)} posisi
+          {selected.id === 'GRID_MICRO'
+            ? ' · lot sama tiap level (tanpa martingale) · riwayat demo: data belum cukup'
+            : ''}
         </p>
       </div>
     </div>

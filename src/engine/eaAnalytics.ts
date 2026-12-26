@@ -120,7 +120,7 @@ function summarizeTrades(trades: ForwardTradeRecord[]): {
   };
 }
 
-/** Performa 12 EA dari riwayat forward test; EA tanpa order tetap tampil. */
+/** Performa 13 EA dari riwayat forward test; EA tanpa order tetap tampil. */
 export function aggregateEaPerformance(
   trades: ForwardTradeRecord[],
   nowMs: number

@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
-// Forward test demo otomatis 12 EA scalping (27 Des 2026).
+// Forward test demo otomatis 13 EA scalping (27 Des 2026).
 //
-// Server menjalankan 12 EA scalping dalam mode demo terus-menerus pada
+// Server menjalankan 13 EA scalping dalam mode demo terus-menerus pada
 // pair/timeframe/sesi bawaan katalog, memakai engine scalping yang sama
 // dengan demo pengguna/backtest. Ini akun demo SISTEM untuk data riwayat
 // publik dashboard performa — bukan akun/saldo pengguna, tidak ada order
@@ -22,9 +22,12 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { calculatePositionPnl, evaluateSmartProtection } from '../src/engine/gridEngine.ts';
 import {
+  GRID_MICRO_SL_ATR_MULT,
+  GRID_MICRO_STEP_ATR_MULT,
   SCALPING_PRESETS,
   evaluateScalpingGuardrails,
   latestScalpingSignal,
+  shouldAddGridMicroLevel,
   type ScalpingPreset,
 } from '../src/engine/scalping.ts';
 import {
@@ -77,6 +80,8 @@ interface ForwardEaState {
   lastLossAtMs?: number;
   consecutiveLosses?: number;
   openPosition?: ForwardOpenPosition | null;
+  /** GRID Micro: sampai 4 level; EA lain selalu 0/1 posisi. */
+  openPositions?: ForwardOpenPosition[];
   lastEvaluatedAt?: number;
   lastError?: string;
 }
@@ -313,9 +318,10 @@ export class ForwardTestEngine {
 
   getStatus(): ForwardTestStatus {
     if (!this.leader) this.loadStore(false);
-    const openPositionCount = SCALPING_PRESETS.filter(
-      (p) => this.store.eas[p.id]?.openPosition
-    ).length;
+    const openPositionCount = SCALPING_PRESETS.reduce(
+      (acc, p) => acc + this.openPositionsOf(p.id).length,
+      0
+    );
     return {
       running: this.leader,
       leader: this.leader,
@@ -341,13 +347,61 @@ export class ForwardTestEngine {
     if (!this.leader) this.loadStore(false);
     const performance = aggregateEaPerformance(this.store.trades, nowMs).map((row) => ({
       ...row,
-      openPosition: this.store.eas[row.strategyId]?.openPosition ?? null,
+      openPosition: this.openPositionsOf(row.strategyId)[0] ?? null,
+      openPositions: this.openPositionsOf(row.strategyId),
       lastEvaluatedAt: this.store.eas[row.strategyId]?.lastEvaluatedAt ?? null,
     }));
     return {
       status: this.getStatus(),
       performance,
       recentTrades: [...this.store.trades].slice(-30).reverse(),
+    };
+  }
+
+  /** Posisi terbuka satu EA (migrasi state lama openPosition tunggal). */
+  openPositionsOf(id: ScalpingStrategyId): ForwardOpenPosition[] {
+    const state = this.store.eas[id];
+    if (!state) return [];
+    if (Array.isArray(state.openPositions)) return state.openPositions;
+    return state.openPosition ? [state.openPosition] : [];
+  }
+
+  private setOpenPositions(id: ScalpingStrategyId, positions: ForwardOpenPosition[]): void {
+    const state = this.eaState(id);
+    state.openPositions = positions;
+    state.openPosition = positions[0] ?? null;
+  }
+
+  /** Data ringkasan harian: EA forward test terbaik/terburuk hari itu. */
+  getDailySummaryData(dayStartMs: number, dayEndMs: number): {
+    closedToday: number;
+    netPnlToday: number;
+    best: { strategyId: ScalpingStrategyId; name: string; orders: number; netPnl: number } | null;
+    worst: { strategyId: ScalpingStrategyId; name: string; orders: number; netPnl: number } | null;
+  } {
+    if (!this.leader) this.loadStore(false);
+    const today = this.store.trades.filter(
+      (t) => t.closedAt >= dayStartMs && t.closedAt < dayEndMs
+    );
+    const byEa = new Map<string, { orders: number; netPnl: number }>();
+    for (const t of today) {
+      const row = byEa.get(t.strategyId) || { orders: 0, netPnl: 0 };
+      row.orders += 1;
+      row.netPnl += t.pnl;
+      byEa.set(t.strategyId, row);
+    }
+    const rows = Array.from(byEa.entries()).map(([strategyId, row]) => ({
+      strategyId: strategyId as ScalpingStrategyId,
+      name: SCALPING_PRESETS.find((p) => p.id === strategyId)?.name || strategyId,
+      orders: row.orders,
+      netPnl: Number(row.netPnl.toFixed(2)),
+    }));
+    rows.sort((a, b) => b.netPnl - a.netPnl);
+    return {
+      closedToday: today.length,
+      netPnlToday: Number(today.reduce((acc, t) => acc + t.pnl, 0).toFixed(2)),
+      best: rows[0] ?? null,
+      worst: rows.length > 1 ? rows[rows.length - 1] : null,
     };
   }
 
@@ -372,9 +426,10 @@ export class ForwardTestEngine {
     state: ForwardEaState,
     exitPrice: number,
     reason: ForwardTradeRecord['reason'],
-    now: number
+    now: number,
+    posArg?: ForwardOpenPosition
   ): void {
-    const pos = state.openPosition;
+    const pos = posArg || state.openPosition;
     if (!pos) return;
     const pnl = calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, exitPrice);
     const trade: ForwardTradeRecord = {
@@ -403,7 +458,10 @@ export class ForwardTestEngine {
     } else {
       state.consecutiveLosses = 0;
     }
-    state.openPosition = null;
+    this.setOpenPositions(
+      preset.id,
+      this.openPositionsOf(preset.id).filter((p) => p.id !== pos.id)
+    );
     this.log(
       `closed ${preset.id} ${pos.symbol} ${pos.side} pnl=${pnl.toFixed(2)} (${reason}, demo sistem)`
     );
@@ -440,23 +498,90 @@ export class ForwardTestEngine {
           const marketOpen =
             getMarketSessionStatus(symbol, now).isOpen && q?.marketOpen !== false;
 
-          // 1) TP/SL/time-stop posisi terbuka (satu posisi per EA).
-          if (state.openPosition && marketOpen) {
-            const pos = state.openPosition;
-            const mark = pos.side === 'BUY' ? bid : ask;
-            const hitSl =
-              pos.side === 'BUY' ? mark <= pos.stopLoss : mark >= pos.stopLoss;
-            const hitTp =
-              pos.side === 'BUY' ? mark >= pos.takeProfit : mark <= pos.takeProfit;
-            if (hitSl || hitTp) {
-              this.closePosition(preset, state, mark, hitSl ? 'STOP_LOSS' : 'TP_HIT', now);
-            } else if (now - pos.openedAt >= FORWARD_TEST_MAX_HOLD_MS) {
-              this.closePosition(preset, state, mark, 'TIME_STOP', now);
+          // 1) TP/SL/time-stop posisi terbuka (GRID Micro: semua level
+          // berbagi SL/TP basket yang sama, tertutup bersama).
+          if (marketOpen) {
+            for (const pos of [...this.openPositionsOf(preset.id)]) {
+              const mark = pos.side === 'BUY' ? bid : ask;
+              const hitSl =
+                pos.side === 'BUY' ? mark <= pos.stopLoss : mark >= pos.stopLoss;
+              const hitTp =
+                pos.side === 'BUY' ? mark >= pos.takeProfit : mark <= pos.takeProfit;
+              if (hitSl || hitTp) {
+                this.closePosition(preset, state, mark, hitSl ? 'STOP_LOSS' : 'TP_HIT', now, pos);
+              } else if (now - pos.openedAt >= FORWARD_TEST_MAX_HOLD_MS) {
+                this.closePosition(preset, state, mark, 'TIME_STOP', now, pos);
+              }
             }
           }
 
+          // 1b) GRID Micro: tambah level lot sama bila harga melawan
+          // satu step, batas 4 level/eksposur, jeda + time-stop siklus.
+          const openNow = this.openPositionsOf(preset.id);
+          if (preset.id === 'GRID_MICRO' && marketOpen && openNow.length > 0) {
+            const first = openNow[0];
+            const last = openNow[openNow.length - 1];
+            const mark = first.side === 'BUY' ? ask : bid;
+            const stepDistance =
+              (Math.abs(first.entryPrice - first.stopLoss) * GRID_MICRO_STEP_ATR_MULT) /
+              GRID_MICRO_SL_ATR_MULT;
+            const add = shouldAddGridMicroLevel({
+              side: first.side,
+              openLevels: openNow.length,
+              lastEntryPrice: last.entryPrice,
+              currentPrice: mark,
+              stepDistance,
+              lastOrderAtMs: last.openedAt,
+              cycleOpenedAtMs: first.openedAt,
+              nowMs: now,
+            });
+            const dailyPnlGrid = this.store.trades
+              .filter((t) => t.strategyId === preset.id && t.closedAt >= todayStartMs)
+              .reduce((acc, t) => acc + t.pnl, 0);
+            const guardGrid = evaluateScalpingGuardrails({
+              strategyId: preset.id,
+              nowMs: now,
+              openPositionsForBot: openNow.length,
+              tradesTodayForBot: 0,
+              dailyPnlUsd: dailyPnlGrid,
+              balanceUsd: FORWARD_TEST_BALANCE_USD,
+              maxDailyDrawdownPct: FORWARD_TEST_MAX_DAILY_DRAWDOWN_PCT,
+              spreadPoints: spread,
+              maxSpreadPoints: FORWARD_TEST_MAX_SPREAD_POINTS,
+            });
+            const protectionGrid = evaluateSmartProtection(
+              protectionConfig(preset), now, spread, 0, newsEvents,
+              dailyPnlGrid, FORWARD_TEST_BALANCE_USD
+            );
+            if (add.allowed && guardGrid.allowed && !protectionGrid.isLocked) {
+              const riskUsd = Math.abs(
+                calculatePositionPnl(symbol, first.side, FORWARD_TEST_LOT, mark, first.stopLoss)
+              );
+              this.setOpenPositions(preset.id, [
+                ...openNow,
+                {
+                  id: `fwd-${preset.id}-${first.signalBarTime}-L${openNow.length + 1}`,
+                  strategyId: preset.id,
+                  symbol,
+                  side: first.side,
+                  lot: FORWARD_TEST_LOT,
+                  entryPrice: mark,
+                  stopLoss: first.stopLoss,
+                  takeProfit: first.takeProfit,
+                  riskUsd: Number(riskUsd.toFixed(2)),
+                  openedAt: now,
+                  signalBarTime: first.signalBarTime,
+                },
+              ]);
+              this.log(
+                `opened ${preset.id} level ${openNow.length + 1} ${symbol} ${first.side} @ ${mark} lot sama (demo sistem)`
+              );
+            }
+            continue;
+          }
+
           // 2) Sinyal baru hanya pada candle tertutup baru, sesi katalog.
-          if (!marketOpen || state.openPosition) continue;
+          if (!marketOpen || this.openPositionsOf(preset.id).length > 0) continue;
           const candles = await this.getCandlesCached(symbol, preset.defaultTimeframe);
           if (candles.length < 60) continue;
           const lastC = candles[candles.length - 1];
@@ -479,7 +604,7 @@ export class ForwardTestEngine {
           const guard = evaluateScalpingGuardrails({
             strategyId: preset.id,
             nowMs: now,
-            openPositionsForBot: state.openPosition ? 1 : 0,
+            openPositionsForBot: this.openPositionsOf(preset.id).length,
             tradesTodayForBot: tradesToday,
             dailyPnlUsd: dailyPnl,
             balanceUsd: FORWARD_TEST_BALANCE_USD,
@@ -514,7 +639,7 @@ export class ForwardTestEngine {
           const riskUsd = Math.abs(
             calculatePositionPnl(symbol, signal.side, FORWARD_TEST_LOT, entryPrice, stopLoss)
           );
-          state.openPosition = {
+          const newPosition: ForwardOpenPosition = {
             id: `fwd-${preset.id}-${signal.barTime}`,
             strategyId: preset.id,
             symbol,
@@ -527,6 +652,7 @@ export class ForwardTestEngine {
             openedAt: now,
             signalBarTime: signal.barTime,
           };
+          this.setOpenPositions(preset.id, [newPosition]);
           state.tradesDayKey = dayKey;
           state.tradesToday = tradesToday + 1;
           this.log(

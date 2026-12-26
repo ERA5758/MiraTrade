@@ -1,12 +1,12 @@
 // ---------------------------------------------------------------------------
-// 12 EA scalping preset + Mira AI Scanner Pro (27 Des 2026).
+// 13 EA scalping preset + Mira AI Scanner Pro (27 Des 2026).
 //
 // Modul murni bersama: dipakai engine demo server, klien real, backtest,
 // pratinjau chart, pop-up scanner, dan snapshot WhatsApp supaya logika
 // sinyalnya satu, tidak bercabang per jalur.
 //
 // Keputusan pengguna:
-// - 12 EA terbuka untuk SEMUA paket (tidak dikunci Basic/Advanced/Pro).
+// - 13 EA terbuka untuk SEMUA paket (tidak dikunci Basic/Advanced/Pro).
 // - Mira AI Scanner hanya paket Pro, berjalan sebelum EA membuka posisi.
 // - Desain gambar B Lengkap saja: chart anotasi lengkap digambar sistem
 //   secara terukur dari data candle (trendline swing, support/resistance,
@@ -189,6 +189,16 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     sessions: ['NY_OPEN'], maxTradesPerDay: 2, cooldownAfterLossMs: 30 * 60_000,
     slAtrMult: 1, tpR: 1.5, indicatorLabel: 'Opening range Amerika 30 menit', regime: 'BREAKOUT',
   },
+  {
+    id: 'GRID_MICRO', name: 'Mira GRID Micro Scalping', category: 'Grid sideways',
+    riskLabel: 'Tinggi', riskLevel: 3,
+    description: 'Varian GRID jarak rapat khusus scalping pasar sideways: masuk bertahap maksimal 4 level lot sama saat harga bergerak melawan, lalu keluar bersama di target basket. Bukan martingale — lot tidak pernah naik.',
+    howItWorks: 'Hanya saat ADX rendah dan harga menjauh dari VWAP/range tengah: BUY grid bila harga di bawah VWAP, SELL grid bila di atas. Level berikutnya dibuka tiap harga bergerak melawan sekitar 0,35 ATR, maksimal 4 level lot sama. Semua level berbagi satu SL keseluruhan 2,2 ATR dari entry awal dan satu TP basket 0,55 ATR, plus time-stop 12 jam.',
+    weakness: 'Kelemahan utama: tren kuat satu arah. Harga yang terus menjauh akan mengisi semua level lalu menyentuh SL keseluruhan sekaligus, jadi satu siklus rugi bisa lebih besar dari EA 1 posisi. Mati saat ADX naik, berita besar, dan di luar sesi London/New York.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 4, cooldownAfterLossMs: 30 * 60_000,
+    slAtrMult: 2.2, tpR: 0.25, indicatorLabel: 'Grid micro 4 level + VWAP + Donchian(20) + ADX(14)', regime: 'REVERSION',
+  },
 ];
 
 export const SCALPING_STRATEGY_IDS = SCALPING_PRESETS.map((p) => p.id);
@@ -205,7 +215,7 @@ export function normalizeScannerMode(raw: unknown): ScannerMode {
   return raw === 'INFO' || raw === 'APPROVAL' ? raw : 'FILTER';
 }
 
-/** Scanner hanya paket Pro; 12 EA-nya sendiri bebas semua paket. */
+/** Scanner hanya paket Pro; 13 EA-nya sendiri bebas semua paket. */
 export function scannerAllowedForPlan(planId: PlanId | string | null | undefined): boolean {
   return String(planId || '').toUpperCase() === 'PRO';
 }
@@ -587,6 +597,29 @@ export function evaluateScalpingSignalAtBar(
       tpDistance = slDistance * preset.tpR;
       break;
     }
+    case 'GRID_MICRO': {
+      // Entry awal grid micro: pasar sideways (ADX rendah), harga
+      // menjauh dari VWAP menuju tepi range Donchian, candle mulai
+      // berbalik ke arah tengah. Level lanjutan diatur jalur eksekusi
+      // memakai gridMicroPlan (lot sama, SL/TP basket sama).
+      if (!fin(adx) || adx >= 25) return null;
+      const vwap = prep.vwap[barIndex];
+      const upper = prep.donchian.upper[barIndex];
+      const lower = prep.donchian.lower[barIndex];
+      const rsi = prep.rsi[barIndex];
+      if (![vwap, upper, lower, rsi].every(fin)) return null;
+      const width = upper - lower;
+      if (width < 1.2 * atr || width > 6 * atr) return null;
+      const dist = close - vwap;
+      if (dist < -0.6 * atr && close <= lower + width * 0.4 && rsi <= 50 && bar.close > bar.open) {
+        side = 'BUY'; reason = 'GRID Micro: ADX rendah, harga di bawah VWAP dekat tepi bawah range, candle berbalik naik. Maksimal 4 level lot sama, SL keseluruhan 2,2 ATR.';
+      } else if (dist > 0.6 * atr && close >= upper - width * 0.4 && rsi >= 50 && bar.close < bar.open) {
+        side = 'SELL'; reason = 'GRID Micro: ADX rendah, harga di atas VWAP dekat tepi atas range, candle berbalik turun. Maksimal 4 level lot sama, SL keseluruhan 2,2 ATR.';
+      }
+      slDistance = GRID_MICRO_SL_ATR_MULT * atr;
+      tpDistance = GRID_MICRO_TP_ATR_MULT * atr;
+      break;
+    }
   }
 
   if (!side || slDistance <= 0 || tpDistance <= 0) return null;
@@ -635,7 +668,14 @@ export function evaluateScalpingGuardrails(input: ScalpingGuardInput): {
 } {
   const preset = scalpingPreset(input.strategyId);
   const reasons: string[] = [];
-  if (input.openPositionsForBot >= 1) reasons.push('Bot ini sudah punya 1 posisi terbuka (maksimal 1 per EA).');
+  const maxOpen = maxOpenPositionsForStrategy(preset.id);
+  if (input.openPositionsForBot >= maxOpen) {
+    reasons.push(
+      preset.id === 'GRID_MICRO'
+        ? `GRID Micro sudah mencapai batas ${GRID_MICRO_MAX_LEVELS} level terbuka (batas eksposur total).`
+        : 'Bot ini sudah punya 1 posisi terbuka (maksimal 1 per EA).'
+    );
+  }
   if (input.tradesTodayForBot >= preset.maxTradesPerDay) {
     reasons.push(`Batas ${preset.maxTradesPerDay} trade per hari untuk ${preset.name} tercapai.`);
   }
@@ -973,6 +1013,11 @@ export function buildChartAnnotation(
     case 'VWAP_REVERSION':
       push('VWAP', '#f5c542', prep.vwap);
       break;
+    case 'GRID_MICRO':
+      push('VWAP', '#f5c542', prep.vwap);
+      push('Donchian atas', '#38bdf8', prep.donchian.upper);
+      push('Donchian bawah', '#38bdf8', prep.donchian.lower);
+      break;
     case 'MACD_ZERO':
       push('EMA 200', '#c084fc', prep.ema200);
       break;
@@ -1129,6 +1174,174 @@ export function normalizeScannerJournalEntry(raw: unknown): ScannerJournalEntry 
   };
 }
 
+// --- GRID Micro Scalping (EA ke-13) ------------------------------------------
+
+/** Batas level GRID Micro: eksposur total maksimal 4x lot dasar. */
+export const GRID_MICRO_MAX_LEVELS = 4;
+/** Jarak antar level dalam ATR (jarak rapat khas scalping). */
+export const GRID_MICRO_STEP_ATR_MULT = 0.35;
+/** SL keseluruhan basket dari entry awal, dalam ATR. */
+export const GRID_MICRO_SL_ATR_MULT = 2.2;
+/** TP basket dari entry awal, dalam ATR. */
+export const GRID_MICRO_TP_ATR_MULT = 0.55;
+/** Jeda minimum antar level dan time-stop satu siklus grid micro. */
+export const GRID_MICRO_LEVEL_COOLDOWN_MS = 5 * 60_000;
+export const GRID_MICRO_TIME_STOP_MS = 12 * 60 * 60_000;
+
+export function maxOpenPositionsForStrategy(id: ScalpingStrategyId): number {
+  return id === 'GRID_MICRO' ? GRID_MICRO_MAX_LEVELS : 1;
+}
+
+export interface GridMicroPlan {
+  maxLevels: number;
+  stepDistance: number;
+  stopLossDistance: number;
+  takeProfitDistance: number;
+  /** Lot tiap level: selalu sama dengan lot dasar (anti-martingale). */
+  lotPerLevel: number;
+  /** Eksposur lot total bila semua level terisi. */
+  maxExposureLot: number;
+}
+
+export function gridMicroPlan(atr: number, baseLot: number): GridMicroPlan {
+  const lot = Math.max(0.01, baseLot || 0.01);
+  return {
+    maxLevels: GRID_MICRO_MAX_LEVELS,
+    stepDistance: GRID_MICRO_STEP_ATR_MULT * atr,
+    stopLossDistance: GRID_MICRO_SL_ATR_MULT * atr,
+    takeProfitDistance: GRID_MICRO_TP_ATR_MULT * atr,
+    lotPerLevel: lot,
+    maxExposureLot: Number((lot * GRID_MICRO_MAX_LEVELS).toFixed(2)),
+  };
+}
+
+/**
+ * Boleh membuka level GRID Micro berikutnya? Syarat: belum mencapai
+ * batas level/eksposur, harga bergerak melawan minimal satu step dari
+ * entry level terakhir, jeda antar level lewat, dan siklus belum
+ * melewati time-stop. Lot level baru selalu sama (tidak naik).
+ */
+export function shouldAddGridMicroLevel(input: {
+  side: 'BUY' | 'SELL';
+  openLevels: number;
+  lastEntryPrice: number;
+  currentPrice: number;
+  stepDistance: number;
+  lastOrderAtMs: number;
+  cycleOpenedAtMs: number;
+  nowMs: number;
+}): { allowed: boolean; reason: string } {
+  if (input.openLevels < 1) return { allowed: false, reason: 'Belum ada level awal GRID Micro.' };
+  if (input.openLevels >= GRID_MICRO_MAX_LEVELS) {
+    return { allowed: false, reason: `Batas ${GRID_MICRO_MAX_LEVELS} level GRID Micro tercapai (batas eksposur total).` };
+  }
+  if (input.nowMs - input.cycleOpenedAtMs >= GRID_MICRO_TIME_STOP_MS) {
+    return { allowed: false, reason: 'Siklus GRID Micro melewati time-stop 12 jam, tidak menambah level.' };
+  }
+  if (input.nowMs - input.lastOrderAtMs < GRID_MICRO_LEVEL_COOLDOWN_MS) {
+    return { allowed: false, reason: 'Masih jeda antar level GRID Micro.' };
+  }
+  const adverse =
+    input.side === 'BUY'
+      ? input.lastEntryPrice - input.currentPrice
+      : input.currentPrice - input.lastEntryPrice;
+  if (!(input.stepDistance > 0) || adverse < input.stepDistance) {
+    return { allowed: false, reason: 'Harga belum bergerak melawan satu step grid micro.' };
+  }
+  return { allowed: true, reason: `Level ${input.openLevels + 1} GRID Micro: harga melawan ${adverse.toFixed(5)} melewati step.` };
+}
+
+// --- Preset siap pakai per pair dan sesi -------------------------------------
+
+export interface BotReadyPreset {
+  id: string;
+  name: string;
+  strategyId: ScalpingStrategyId;
+  symbol: string;
+  timeframe: Timeframe;
+  /** Jam sesi dalam WIB (perkiraan mengikuti DST London/New York). */
+  sessionWibLabel: string;
+  marketCharacter: string;
+  /** Peringatan kapan preset sebaiknya mati. */
+  turnOffWhen: string;
+  baseVolumeLot: number;
+  maxDailyDrawdownPct: number;
+  maxSpreadPoints: number;
+  /** Scanner dinyalakan untuk pengguna Pro; non-Pro tetap jalan tanpa scanner. */
+  scannerForPro: boolean;
+}
+
+export const BOT_READY_PRESETS: BotReadyPreset[] = [
+  {
+    id: 'xauusd-london', name: 'XAUUSD London', strategyId: 'EMA_PULLBACK',
+    symbol: 'XAUUSD', timeframe: 'M5', sessionWibLabel: '±14.00–23.00 WIB (sesi London)',
+    marketCharacter: 'Emas bergerak tren saat London aktif; pullback ke EMA 20 searah tren besar.',
+    turnOffWhen: 'Matikan saat emas sideways sempit (ADX rendah) atau menjelang berita besar USD.',
+    baseVolumeLot: 0.01, maxDailyDrawdownPct: 3, maxSpreadPoints: 60, scannerForPro: true,
+  },
+  {
+    id: 'xauusd-new-york', name: 'XAUUSD New York', strategyId: 'NY_OPENING_RANGE',
+    symbol: 'XAUUSD', timeframe: 'M5', sessionWibLabel: '±19.30–22.00 WIB (pembukaan Amerika)',
+    marketCharacter: 'Gerakan awal Amerika pada emas; mengikuti penembusan opening range 30 menit.',
+    turnOffWhen: 'Matikan pada malam rilis data besar Amerika (CPI/NFP/FOMC) — gerakan awal bisa liar.',
+    baseVolumeLot: 0.01, maxDailyDrawdownPct: 3, maxSpreadPoints: 60, scannerForPro: true,
+  },
+  {
+    id: 'eurusd-sideways-asia', name: 'EURUSD Sideways Asia', strategyId: 'RANGE_STOCHASTIC',
+    symbol: 'EURUSD', timeframe: 'M5', sessionWibLabel: '±06.00–14.00 WIB (sesi Asia)',
+    marketCharacter: 'EURUSD cenderung range tenang di Asia; beli dekat batas bawah, jual dekat batas atas.',
+    turnOffWhen: 'Matikan begitu range jebol atau sesi London mulai bergerak tren.',
+    baseVolumeLot: 0.01, maxDailyDrawdownPct: 2, maxSpreadPoints: 30, scannerForPro: true,
+  },
+  {
+    id: 'eurusd-london-breakout', name: 'EURUSD London Breakout', strategyId: 'LONDON_BREAKOUT',
+    symbol: 'EURUSD', timeframe: 'M5', sessionWibLabel: '±14.00–17.00 WIB (awal London)',
+    marketCharacter: 'Range Asia yang tenang ditembus saat London dibuka; mengikuti arah penembusan.',
+    turnOffWhen: 'Matikan bila range Asia sudah terlalu lebar — gerakan utamanya sudah terjadi.',
+    baseVolumeLot: 0.01, maxDailyDrawdownPct: 2, maxSpreadPoints: 30, scannerForPro: true,
+  },
+  {
+    id: 'xauusd-grid-micro-sideways', name: 'XAUUSD GRID Micro Sideways', strategyId: 'GRID_MICRO',
+    symbol: 'XAUUSD', timeframe: 'M5', sessionWibLabel: '±14.00–23.00 WIB (London & New York)',
+    marketCharacter: 'Emas sideways bolak-balik di sekitar VWAP; grid micro 4 level lot sama menuju target basket.',
+    turnOffWhen: 'Matikan saat emas tren kuat satu arah atau berita besar — kelemahan utama grid adalah tren.',
+    baseVolumeLot: 0.01, maxDailyDrawdownPct: 3, maxSpreadPoints: 60, scannerForPro: true,
+  },
+  {
+    id: 'xauusd-momentum-ny', name: 'XAUUSD Momentum New York', strategyId: 'SUPERTREND_MOMENTUM',
+    symbol: 'XAUUSD', timeframe: 'M5', sessionWibLabel: '±19.00–24.00 WIB (sesi New York)',
+    marketCharacter: 'Momentum emas malam hari; entry saat Supertrend berbalik dengan ADX kuat.',
+    turnOffWhen: 'Matikan saat pasar sepi tanpa tren (ADX di bawah 20) — sinyalnya berbalik berulang.',
+    baseVolumeLot: 0.01, maxDailyDrawdownPct: 3, maxSpreadPoints: 60, scannerForPro: true,
+  },
+];
+
+/**
+ * Terapkan preset siap pakai ke formulir bot. Hanya mengisi formulir:
+ * pengguna tetap meninjau dan menekan buat/jalankan sendiri. Semua
+ * paket boleh memakai preset; scanner hanya menyala untuk Pro.
+ */
+export function applyBotReadyPreset(
+  config: BotConfig,
+  presetId: string,
+  planId: PlanId | string | null | undefined
+): BotConfig {
+  const ready = BOT_READY_PRESETS.find((p) => p.id === presetId) || BOT_READY_PRESETS[0];
+  const base = applyScalpingPreset(config, ready.strategyId);
+  return {
+    ...base,
+    name: `${ready.name} · ${scalpingPreset(ready.strategyId).name}`,
+    symbol: ready.symbol,
+    timeframe: ready.timeframe,
+    baseVolumeLot: ready.baseVolumeLot,
+    orderPerLevelLot: ready.baseVolumeLot,
+    maxDailyDrawdownPct: ready.maxDailyDrawdownPct,
+    maxSpreadPoints: ready.maxSpreadPoints,
+    scannerEnabled: ready.scannerForPro && scannerAllowedForPlan(planId),
+    scannerMode: normalizeScannerMode(config.scannerMode),
+  };
+}
+
 /** Konfigurasi bot scalping dari preset (dipakai form + nama bot). */
 export function applyScalpingPreset(config: BotConfig, strategyId: ScalpingStrategyId): BotConfig {
   const preset = scalpingPreset(strategyId);
@@ -1143,6 +1356,9 @@ export function applyScalpingPreset(config: BotConfig, strategyId: ScalpingStrat
     name: `${preset.defaultSymbol} ${preset.name}`,
     scannerEnabled: config.scannerEnabled !== false,
     scannerMode: normalizeScannerMode(config.scannerMode),
+    ...(preset.id === 'GRID_MICRO'
+      ? { gridLevels: GRID_MICRO_MAX_LEVELS, orderPerLevelLot: config.baseVolumeLot }
+      : {}),
   };
 }
 

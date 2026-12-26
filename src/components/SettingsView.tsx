@@ -284,6 +284,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     ['margin_warning', isId ? 'Peringatan margin / drawdown' : 'Margin / drawdown warning'],
     ['subscription_expiring', isId ? 'Langganan mau habis' : 'Subscription expiring'],
     ['scanner', isId ? 'AI Scanner Pro (snapshot chart + alasan)' : 'AI Scanner Pro (chart snapshot + reasons)'],
+    ['daily_summary', isId ? 'Ringkasan harian 05.30 WIB (sesudah sesi New York)' : 'Daily summary 05:30 WIB (after New York session)'],
   ];
 
   const planValidity = evaluatePlanValidity({

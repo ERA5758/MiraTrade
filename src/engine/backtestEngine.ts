@@ -10,10 +10,13 @@ import {
 } from '../types/trading';
 import { calculatePositionPnl } from './gridEngine';
 import {
+  GRID_MICRO_SL_ATR_MULT,
+  GRID_MICRO_STEP_ATR_MULT,
   evaluateScalpingGuardrails,
   evaluateScalpingSignalAtBar,
   prepareScalpingSeries,
   scalpingPreset,
+  shouldAddGridMicroLevel,
 } from './scalping';
 import {
   computeEMA,
@@ -204,6 +207,42 @@ function runSinglePass(
     // 3. Trigger New Entries (unless locked by Smart Protection News Blackout or cooldown)
     if (!isBlackoutWindow && i >= 20) {
       if (config.botType === 'SCALPING' && scalpingPrep) {
+        // GRID Micro backtest: level lanjutan lot sama, SL/TP basket
+        // sama, maksimal 4 level (anti-martingale).
+        if (
+          scalpingPreset(config.scalpingStrategyId).id === 'GRID_MICRO' &&
+          openPositions.length > 0
+        ) {
+          const first = openPositions[0];
+          const last = openPositions[openPositions.length - 1];
+          const stepDistance =
+            (Math.abs(first.entryPrice - first.stopLoss) * GRID_MICRO_STEP_ATR_MULT) /
+            GRID_MICRO_SL_ATR_MULT;
+          const add = shouldAddGridMicroLevel({
+            side: first.side,
+            openLevels: openPositions.length,
+            lastEntryPrice: last.entryPrice,
+            currentPrice: bar.close,
+            stepDistance,
+            lastOrderAtMs: last.openedAt,
+            cycleOpenedAtMs: first.openedAt,
+            nowMs: bar.time * 1000,
+          });
+          if (add.allowed) {
+            const fillPrice =
+              first.side === 'BUY' ? bar.close + spreadPrice * 0.5 : bar.close - spreadPrice * 0.5;
+            openPositions.push({
+              id: `bt-${i}-GM-L${openPositions.length + 1}-${useSmartProtection ? 'P' : 'U'}`,
+              side: first.side,
+              lot: config.baseVolumeLot,
+              entryPrice: fillPrice,
+              takeProfit: first.takeProfit,
+              stopLoss: first.stopLoss,
+              gridLevel: openPositions.length + 1,
+              openedAt: bar.time * 1000,
+            });
+          }
+        } else {
         // Sinyal dinilai pada candle tertutup sebelumnya, entry di
         // candle berjalan ini (close + setengah spread) supaya tidak
         // memakai informasi masa depan. Scanner Filter tidak dinilai
@@ -248,6 +287,7 @@ function runSinglePass(
             gridLevel: 1,
             openedAt: bar.time * 1000,
           });
+        }
         }
       } else if (config.botType === 'CUSTOM' && customSeries) {
         const signal = evaluateCustomEntryAtBar(candles, customSeries, i, customRule);
