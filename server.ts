@@ -18,6 +18,13 @@ import { GoogleGenAI } from '@google/genai';
 import webpush from 'web-push';
 import QRCode from 'qrcode';
 import { DemoEngine } from './server/demoEngine.ts';
+import { scannerSnapshotDataUrl } from './server/scannerSnapshotPng.ts';
+import {
+  formatScannerCaption,
+  normalizeScannerJournalEntry,
+  scannerAllowedForPlan,
+} from './src/engine/scalping.ts';
+import type { PlanId, ScannerJournalEntry } from './src/types/trading.ts';
 import { rateLimit } from './server/rateLimit.ts';
 import { authProxy } from './server/authProxy.ts';
 import { buildBrokerJournal, type BrokerDeal } from './server/brokerJournal.ts';
@@ -1310,7 +1317,8 @@ async function sendWaToGroup(
   record: WaUserRecord,
   message: string,
   idempotencyKey: string,
-  caller?: VerifiedFirebaseUser
+  caller?: VerifiedFirebaseUser,
+  image?: { imageDataUrl: string; kind?: string }
 ): Promise<{ ok: boolean; status: string; retryable: boolean; message: string }> {
   if (!isValidWaGroupId(record.groupId)) {
     const outcome = {
@@ -1338,7 +1346,8 @@ async function sendWaToGroup(
           groupId: record.groupId,
           message,
           idempotencyKey,
-          kind: 'miratrade_notification',
+          kind: image?.kind || 'miratrade_notification',
+          ...(image?.imageDataUrl ? { imageDataUrl: image.imageDataUrl } : {}),
         },
       });
       const rawStatus = data?.status || (data?.ok ? 'sent' : '');
@@ -1449,6 +1458,68 @@ function enqueueWaNotification(
   return true;
 }
 
+/**
+ * Notifikasi Mira AI Scanner Pro ke grup pelanggan: SATU pesan gambar
+ * snapshot B Lengkap + caption detail alasan, idempotency per kejadian
+ * scanner, kuota WA terpotong sekali per kiriman sukses di MiraHub.
+ * Gambar gagal dibuat/dikirim = status gagal jujur, tidak jatuh ke
+ * teks saja.
+ */
+function enqueueScannerWaNotification(
+  uid: string,
+  entry: ScannerJournalEntry,
+  onResult?: (result: { ok: boolean; status: string; message: string }) => void
+): { status: ScannerJournalEntry['waStatus']; error?: string } {
+  const record = waStore.get(uid);
+  if (!record?.enabled || !sanitizeWaPrefs(record.prefs).scanner) {
+    return { status: 'SKIPPED_PREF' };
+  }
+  if (!isValidWaGroupId(record.groupId) || !record.mirahub?.credentialsEnc) {
+    recordWaSendOutcome(
+      uid,
+      record,
+      'no_group',
+      'Grup WhatsApp tujuan belum dipilih / MiraHub belum terhubung. Snapshot scanner tidak dikirim.'
+    );
+    return {
+      status: 'SKIPPED_NO_GROUP',
+      error: 'Grup WhatsApp belum dipilih atau MiraHub belum terhubung.',
+    };
+  }
+  const dedupeKey = `scanner-${entry.id}`;
+  if (!shouldNotifyWa(record, 'scanner', dedupeKey, 24 * 60 * 60_000)) {
+    // Sudah pernah diantrekan (idempotent) atau batas jam tercapai.
+    const already = Boolean(record.lastEventKeys?.[dedupeKey]);
+    return already
+      ? { status: 'QUEUED' }
+      : { status: 'FAILED', error: 'Batas notifikasi WhatsApp per jam tercapai.' };
+  }
+  let imageDataUrl: string;
+  try {
+    imageDataUrl = scannerSnapshotDataUrl(entry);
+  } catch (err) {
+    const message = `Snapshot scanner gagal dibuat: ${err instanceof Error ? err.message : String(err)}`;
+    recordWaSendOutcome(uid, record, 'scanner_snapshot_failed', message);
+    onResult?.({ ok: false, status: 'scanner_snapshot_failed', message });
+    return { status: 'FAILED', error: message };
+  }
+  record.lastEventKeys = { ...(record.lastEventKeys || {}), [dedupeKey]: Date.now() };
+  waStore.set(uid, record);
+  waQueue.enqueueImage({
+    uid,
+    type: 'scanner',
+    lines: [],
+    firstAtMs: Date.now(),
+    attempts: 0,
+    idempotencyKey: waIdempotencyKey(uid, 'scanner', dedupeKey),
+    imageDataUrl,
+    caption: formatScannerCaption(entry),
+    scannerEntryId: entry.id,
+    onScannerResult: onResult,
+  });
+  return { status: 'QUEUED' };
+}
+
 let waQueueRunning = false;
 async function processWaQueue(): Promise<void> {
   if (waQueueRunning) return;
@@ -1456,12 +1527,23 @@ async function processWaQueue(): Promise<void> {
   try {
     for (const msg of waQueue.drainReady()) {
       const record = waStore.get(msg.uid);
-      if (!record?.enabled || !isValidWaGroupId(record.groupId)) continue;
+      if (!record?.enabled || !isValidWaGroupId(record.groupId)) {
+        msg.onScannerResult?.({
+          ok: false,
+          status: 'skipped_no_group',
+          message: 'Notifikasi WhatsApp grup belum aktif atau grup belum dipilih.',
+        });
+        continue;
+      }
       const outcome = await sendWaToGroup(
         msg.uid,
         record,
-        formatWaMessage(msg.type, msg.lines),
-        msg.idempotencyKey
+        msg.imageDataUrl ? msg.caption || '' : formatWaMessage(msg.type, msg.lines),
+        msg.idempotencyKey,
+        undefined,
+        msg.imageDataUrl
+          ? { imageDataUrl: msg.imageDataUrl, kind: 'miratrade_scanner' }
+          : undefined
       );
       if (outcome.ok) {
         record.sentAtMs = [...(record.sentAtMs || []).filter((t) => Date.now() - t < 60 * 60_000), Date.now()];
@@ -1475,7 +1557,9 @@ async function processWaQueue(): Promise<void> {
       } else {
         // not_paired/quota_exceeded/dll: berhenti, status jelas di panel.
         console.warn(`[wa-notif] gagal uid=${msg.uid.slice(0, 6)}… jenis=${msg.type} status=${outcome.status}`);
+        msg.onScannerResult?.(outcome);
       }
+      if (outcome.ok) msg.onScannerResult?.(outcome);
     }
   } finally {
     waQueueRunning = false;
@@ -3693,12 +3777,18 @@ const demoEngine = new DemoEngine({
     (await buildServerCandles(symbol, timeframe, limit)).candles,
   getNewsEvents: async () => buildServerNewsEvents(Date.now()),
   sendPush: async (uid, payload) => {
-    enqueueWaNotification(uid, 'order_close', `${payload.title}\n${payload.body}`, `demo-${payload.tag || payload.body}`, 24 * 60 * 60_000);
+    // Hanya push order tertutup yang juga jadi notifikasi WA teks;
+    // push scanner tidak boleh berubah jadi pesan order_close.
+    if (String(payload.tag || '').startsWith('miratrade-demo-close-')) {
+      enqueueWaNotification(uid, 'order_close', `${payload.title}\n${payload.body}`, `demo-${payload.tag || payload.body}`, 24 * 60 * 60_000);
+    }
     await sendPushToUser(uid, payload);
   },
   notifyWaEvent: (uid, type, line, dedupeKey) => {
     enqueueWaNotification(uid, type, line, dedupeKey, 24 * 60 * 60_000);
   },
+  notifyScannerEvent: (uid, entry, onResult) =>
+    enqueueScannerWaNotification(uid, entry, onResult),
 });
 demoEngine.start();
 
@@ -3745,9 +3835,17 @@ async function requireDemoCaller(
   return caller;
 }
 
+async function verifiedPlanForCaller(caller: VerifiedFirebaseUser): Promise<PlanId> {
+  const sub = await fetchCallerSubscription(caller);
+  return sub.status === 'EXPIRED' ? 'BASIC' : sub.planId;
+}
+
 app.get('/api/demo/state', async (req, res) => {
   const caller = await requireDemoCaller(req, res, false);
   if (!caller) return;
+  if (demoEngine.isLeader()) {
+    demoEngine.setVerifiedPlan(caller.uid, await verifiedPlanForCaller(caller));
+  }
   return res.json(demoStateResponse(caller.uid));
 });
 
@@ -3757,6 +3855,7 @@ app.post('/api/demo/migrate', async (req, res) => {
   const caller = await requireDemoCaller(req, res, true);
   if (!caller) return;
   try {
+    demoEngine.setVerifiedPlan(caller.uid, await verifiedPlanForCaller(caller));
     const { migrated } = demoEngine.migrate(caller.uid, (req.body || {}) as Record<string, unknown>);
     return res.json({ ...demoStateResponse(caller.uid), migrated });
   } catch (err) {
@@ -3770,6 +3869,7 @@ app.post('/api/demo/bots', async (req, res) => {
   const caller = await requireDemoCaller(req, res, true);
   if (!caller) return;
   try {
+    demoEngine.setVerifiedPlan(caller.uid, await verifiedPlanForCaller(caller));
     demoEngine.upsertBot(caller.uid, req.body?.bot, req.body?.timeframe);
     return res.json(demoStateResponse(caller.uid));
   } catch (err) {
@@ -3783,6 +3883,7 @@ app.put('/api/demo/bots/:botId', async (req, res) => {
   const caller = await requireDemoCaller(req, res, true);
   if (!caller) return;
   try {
+    demoEngine.setVerifiedPlan(caller.uid, await verifiedPlanForCaller(caller));
     demoEngine.updateBotConfig(caller.uid, String(req.params.botId), req.body?.config, req.body?.timeframe);
     return res.json(demoStateResponse(caller.uid));
   } catch (err) {
@@ -3831,6 +3932,52 @@ app.post('/api/demo/reset-balance', async (req, res) => {
   if (!caller) return;
   demoEngine.resetBalance(caller.uid, req.body?.balance ?? 10000);
   return res.json(demoStateResponse(caller.uid));
+});
+
+app.post('/api/demo/scanner/:entryId/resolve', async (req, res) => {
+  const caller = await requireDemoCaller(req, res, true);
+  if (!caller) return;
+  try {
+    const planId = await verifiedPlanForCaller(caller);
+    if (!scannerAllowedForPlan(planId)) {
+      return res.status(403).json({ ok: false, error: 'Mira AI Scanner hanya untuk paket Pro.' });
+    }
+    await demoEngine.resolveScannerApproval(
+      caller.uid,
+      String(req.params.entryId),
+      req.body?.approve === true,
+      planId
+    );
+    return res.json(demoStateResponse(caller.uid));
+  } catch (err) {
+    return res
+      .status(400)
+      .json({ ok: false, error: err instanceof Error ? err.message : 'Keputusan scanner gagal diproses.' });
+  }
+});
+
+// Kejadian scanner Real dari klien: paket Pro diverifikasi server,
+// snapshot PNG B Lengkap dibuat server, lalu satu pesan gambar+caption
+// ke grup WA pelanggan (idempotent per id kejadian scanner).
+app.post('/api/wa-notifications/scanner-event', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const planId = await verifiedPlanForCaller(caller);
+  if (!scannerAllowedForPlan(planId)) {
+    return res.status(403).json({ ok: false, error: 'Mira AI Scanner hanya untuk paket Pro.' });
+  }
+  const entry = normalizeScannerJournalEntry(req.body?.entry);
+  if (!entry || entry.candles.length < 5 || entry.entryPrice <= 0) {
+    return res.status(400).json({ ok: false, error: 'Data kejadian scanner tidak valid.' });
+  }
+  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
+  waStore.set(caller.uid, record);
+  const outcome = enqueueScannerWaNotification(caller.uid, entry);
+  return res.json({
+    ok: outcome.status === 'QUEUED',
+    waStatus: outcome.status,
+    error: outcome.error,
+  });
 });
 
 // ---------------------------------------------------------------------------

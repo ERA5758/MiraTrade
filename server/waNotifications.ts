@@ -17,6 +17,7 @@ export const WA_EVENT_TYPES = [
   'bot_error',
   'margin_warning',
   'subscription_expiring',
+  'scanner',
 ] as const;
 export type WaEventType = (typeof WA_EVENT_TYPES)[number];
 export type WaPrefs = Record<WaEventType, boolean>;
@@ -34,6 +35,9 @@ export function defaultWaPrefs(): WaPrefs {
     bot_error: true,
     margin_warning: true,
     subscription_expiring: true,
+    // Master WA tetap default mati; bila pengguna mengaktifkan grup,
+    // snapshot scanner ikut terkirim kecuali dimatikan di Pengaturan.
+    scanner: true,
   };
 }
 
@@ -147,6 +151,11 @@ export interface WaQueuedMessage {
   attempts: number;
   /** Stabil per kejadian: retry tidak memotong kuota WA dua kali. */
   idempotencyKey: string;
+  /** Pesan gambar+caption (scanner): tidak pernah digabung teks lain. */
+  imageDataUrl?: string;
+  caption?: string;
+  scannerEntryId?: string;
+  onScannerResult?: (result: { ok: boolean; status: string; message: string }) => void;
 }
 
 export function emptyWaRecord(now = Date.now()): WaUserRecord {
@@ -347,7 +356,7 @@ export class WaMergeQueue {
   drainReady(now = Date.now(), force = false): WaQueuedMessage[] {
     const ready: WaQueuedMessage[] = [];
     for (const [key, msg] of Array.from(this.queue.entries())) {
-      if (force || now - msg.firstAtMs >= WA_MERGE_WINDOW_MS) {
+      if (force || msg.imageDataUrl || now - msg.firstAtMs >= WA_MERGE_WINDOW_MS) {
         ready.push(msg);
         this.queue.delete(key);
       }
@@ -355,8 +364,19 @@ export class WaMergeQueue {
     return ready;
   }
 
+  enqueueImage(msg: WaQueuedMessage): WaQueuedMessage {
+    const key = `${msg.uid}:scanner:${msg.scannerEntryId || msg.idempotencyKey}`;
+    const existing = this.queue.get(key);
+    if (existing) return existing;
+    this.queue.set(key, msg);
+    return msg;
+  }
+
   requeue(msg: WaQueuedMessage): void {
-    this.queue.set(`${msg.uid}:${msg.type}`, msg);
+    const key = msg.imageDataUrl
+      ? `${msg.uid}:scanner:${msg.scannerEntryId || msg.idempotencyKey}`
+      : `${msg.uid}:${msg.type}`;
+    this.queue.set(key, msg);
   }
 
   get size(): number {
@@ -370,6 +390,7 @@ const WA_TITLES: Record<WaEventType, string> = {
   bot_error: 'Bot berhenti / error',
   margin_warning: 'Peringatan margin / drawdown',
   subscription_expiring: 'Langganan MiraTrade mau habis',
+  scanner: 'Mira AI Scanner Pro',
 };
 
 export function formatWaMessage(type: WaEventType, lines: string[]): string {
@@ -763,6 +784,11 @@ export function formatWaBotContextLines(raw: unknown): string[] {
   if (botType === 'CUSTOM') {
     const indicator = formatWaCustomIndicator(cfg.customRule);
     if (indicator) lines.push(`Indikator: ${indicator}`);
+  } else if (botType === 'SCALPING') {
+    const indicator = cleanWaBotText(cfg.scalpingIndicatorLabel, 120);
+    const strategy = cleanWaBotText(cfg.strategyName);
+    if (indicator) lines.push(`Indikator: ${indicator}`);
+    else if (strategy) lines.push(`Indikator: ${strategy}`);
   } else if (botType === 'GRID') {
     const direction =
       cfg.direction === 'TREND' ? 'Trend' : cfg.direction === 'NEUTRAL' ? 'Netral' : 'Reversal';

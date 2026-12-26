@@ -66,7 +66,93 @@ export function botSerialLabel(botId: string, serial?: string | null): string {
 }
 export type TradeDirection = 'REVERSAL' | 'TREND' | 'NEUTRAL';
 export type StrategyMode = 'CUSTOM' | 'CONSERVATIVE' | 'OPTIMAL' | 'AGGRESSIVE';
-export type BotType = 'GRID' | 'CUSTOM';
+export type BotType = 'GRID' | 'CUSTOM' | 'SCALPING';
+
+/** 12 EA scalping preset (27 Des 2026). Terbuka untuk semua paket. */
+export type ScalpingStrategyId =
+  | 'EMA_PULLBACK'
+  | 'SUPERTREND_MOMENTUM'
+  | 'ICHIMOKU_KUMO'
+  | 'BOLLINGER_SQUEEZE'
+  | 'DONCHIAN_BREAKOUT'
+  | 'LONDON_BREAKOUT'
+  | 'VWAP_REVERSION'
+  | 'RANGE_STOCHASTIC'
+  | 'MACD_ZERO'
+  | 'KELTNER_PULLBACK'
+  | 'CCI_EXTREME'
+  | 'NY_OPENING_RANGE';
+
+/** Mode Mira AI Scanner Pro (khusus paket Pro). */
+export type ScannerMode = 'FILTER' | 'INFO' | 'APPROVAL';
+
+export type ScannerDecisionStatus =
+  | 'PASSED'
+  | 'HELD'
+  | 'PENDING_APPROVAL'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'EXPIRED'
+  | 'ERROR';
+
+export interface ScannerCheck {
+  key: 'HTF_TREND' | 'REGIME_ADX' | 'ATR' | 'SPREAD' | 'NEWS' | 'SESSION' | 'CORRELATION' | 'RISK_LIMIT';
+  label: string;
+  status: 'PASS' | 'WARN' | 'FAIL';
+  detail: string;
+  points: number;
+  maxPoints: number;
+}
+
+export interface ChartAnnotation {
+  trendline: { x1: number; y1: number; x2: number; y2: number; direction: 'UP' | 'DOWN' | 'FLAT' } | null;
+  support: number | null;
+  resistance: number | null;
+  pattern: {
+    name: string;
+    points: Array<{ x: number; y: number }>;
+  } | null;
+  indicatorSeries: Array<{ label: string; color: string; values: Array<number | null> }>;
+  sessionRange: { high: number; low: number; label: string } | null;
+}
+
+/** Satu keputusan Mira AI Scanner Pro, disimpan di jurnal scanner. */
+export interface ScannerJournalEntry {
+  id: string;
+  botId: string;
+  botName: string;
+  strategyId: ScalpingStrategyId;
+  strategyName: string;
+  symbol: SymbolCode;
+  timeframe: Timeframe;
+  side: 'BUY' | 'SELL';
+  mode: ScannerMode;
+  status: ScannerDecisionStatus;
+  /** Skor kualitas sinyal 0-100, BUKAN peluang menang. */
+  score: number;
+  checks: ScannerCheck[];
+  reasons: string[];
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+  lot: number;
+  riskUsd: number;
+  executionMode: ExecutionMode;
+  signalBarTime: number;
+  createdAt: number;
+  expiresAt?: number;
+  decidedAt?: number;
+  /** Candle snapshot desain B (maks ~80) untuk render ulang jurnal/WA. */
+  candles: Candle[];
+  annotation: ChartAnnotation;
+  /** Status kirim snapshot ke grup WhatsApp pelanggan. */
+  waStatus?: 'QUEUED' | 'SENT' | 'FAILED' | 'SKIPPED_PREF' | 'SKIPPED_NO_GROUP';
+  waError?: string;
+  /** Hasil akhir posisi yang dibuka dari sinyal ini, bila sudah tertutup. */
+  outcomePnl?: number;
+  outcomeReason?: string;
+  positionId?: string;
+}
 export type IndicatorKind =
   | 'PRICE'
   | 'EMA'
@@ -160,6 +246,16 @@ export interface BotConfig {
    */
   timeframe?: Timeframe;
   customRule?: CustomIndicatorRule;
+  /** EA scalping preset terpilih (botType SCALPING). */
+  scalpingStrategyId?: ScalpingStrategyId;
+  /**
+   * Mira AI Scanner Pro: hanya berlaku paket Pro. Bot lama tanpa field
+   * ini dibaca FILTER (bawaan) tetapi scanner tetap tidak jalan untuk
+   * non-Pro. Pengguna Pro bisa memilih mode; scannerEnabled=false
+   * mematikan scanner walau Pro.
+   */
+  scannerEnabled?: boolean;
+  scannerMode?: ScannerMode;
   /** Id strategi tersimpan asal bot ini (perpustakaan strategi), bila ada. */
   strategyId?: string;
   strategyName?: string;

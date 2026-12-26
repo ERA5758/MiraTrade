@@ -74,6 +74,8 @@ import { fetchMarketCandlesResilient } from '../engine/marketDataFallback';
 import { buildBeginnerDemoPlan } from '../engine/beginnerMode';
 import { buildBotHumanStatus } from '../engine/botStatus';
 import { BotChartPreview } from './BotChartPreview';
+import { ScalpingCatalog, ScannerSettings } from './ScalpingScanner';
+import { applyScalpingPreset, scalpingConfigSummary, scalpingPreset } from '../engine/scalping';
 import { ConfirmationEditor } from './ConfirmationEditor';
 import { StrategyLibrary } from './StrategyLibrary';
 import { formatTimeUntilOpen, getMarketSessionStatus } from '../utils/marketHours';
@@ -458,7 +460,9 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   };
 
   const updateBotType = (nextType: BotType) => {
-    if (nextType === 'CUSTOM') {
+    if (nextType === 'SCALPING') {
+      onChange(applyScalpingPreset(config, config.scalpingStrategyId || 'EMA_PULLBACK'));
+    } else if (nextType === 'CUSTOM') {
       const rule = config.customRule || DEFAULT_CUSTOM_RULE;
       const nextCfg: BotConfig = {
         ...config,
@@ -604,10 +608,17 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   const maxTotalLot =
     config.botType === 'GRID'
       ? 2 * gridLevelLots.reduce((sum, lot) => sum + lot, 0)
-      : config.baseVolumeLot * (customRule.maxPositions ?? 1);
+      : config.botType === 'SCALPING'
+        ? config.baseVolumeLot
+        : config.baseVolumeLot * (customRule.maxPositions ?? 1);
   const maxOrders =
-    config.botType === 'GRID' ? 2 * config.gridLevels : customRule.maxPositions ?? 1;
-  const estimatedMaxLoss = config.stopLossPoints > 0 ? slMoney * maxOrders : null;
+    config.botType === 'GRID'
+      ? 2 * config.gridLevels
+      : config.botType === 'SCALPING'
+        ? 1
+        : customRule.maxPositions ?? 1;
+  const estimatedMaxLoss =
+    config.botType === 'SCALPING' ? null : config.stopLossPoints > 0 ? slMoney * maxOrders : null;
   const liveSignal =
     config.botType === 'CUSTOM'
       ? getLatestCustomIndicatorState(botCandles, customRule, activeMeta.decimals)
@@ -624,7 +635,11 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
     <div className="p-4 space-y-5 overflow-y-auto max-h-[calc(100vh-240px)]">
       <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
         <strong>{language === 'id' ? 'Total risiko bot ini: ' : 'Total risk of this bot: '}</strong>
-        {language === 'id'
+        {config.botType === 'SCALPING'
+          ? language === 'id'
+            ? `maksimal 1 posisi ${config.baseVolumeLot} lot. SL wajib dari ATR (${scalpingPreset(config.scalpingStrategyId).slAtrMult}×ATR) dan TP ${scalpingPreset(config.scalpingStrategyId).tpR}R dihitung saat sinyal muncul; nilai risiko pastinya tampil di pop-up scanner/jurnal. Tanpa martingale.`
+            : `maximum 1 position of ${config.baseVolumeLot} lot. Mandatory ATR stop loss (${scalpingPreset(config.scalpingStrategyId).slAtrMult}×ATR) and ${scalpingPreset(config.scalpingStrategyId).tpR}R take profit are computed when a signal appears. No martingale.`
+          : language === 'id'
           ? `lot terbesar yang bisa terbuka ${Number(maxTotalLot.toFixed(2))} lot (${maxOrders} order x ${moneyLot} lot). ${estimatedMaxLoss !== null ? `Perkiraan kerugian maksimum bila semua kena batas rugi: sekitar $${formatAccountMoney(estimatedMaxLoss)}.` : 'Batas rugi per order nonaktif, jadi kerugian maksimum tidak terbatas oleh SL order; hanya pengaman SL ekuitas yang membatasi.'} Lot dasar ${config.baseVolumeLot} adalah ukuran awal, yang dipertaruhkan per tingkat adalah ${moneyLot} lot.`
           : `maximum open lot ${Number(maxTotalLot.toFixed(2))} (${maxOrders} orders x ${moneyLot} lot). ${estimatedMaxLoss !== null ? `Estimated maximum loss if all hit the loss limit: about $${formatAccountMoney(estimatedMaxLoss)}.` : 'Per-order loss limit is off, so maximum loss is not capped by order SL; only the equity stop guard limits it.'} Base lot ${config.baseVolumeLot} is the starting size; per-level stake is ${moneyLot} lot.`}
       </div>
@@ -635,8 +650,8 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
               {t(language, 'typeLabel')}
             </label>
-            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
-              {(['GRID', 'CUSTOM'] as BotType[]).map((bt) => (
+            <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+              {(['GRID', 'SCALPING', 'CUSTOM'] as BotType[]).map((bt) => (
                 <button
                   key={bt}
                   type="button"
@@ -647,7 +662,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
-                  {bt === 'GRID' ? t(language, 'botTypeGrid') : t(language, 'botTypeCustom')}
+                  {bt === 'GRID' ? t(language, 'botTypeGrid') : bt === 'SCALPING' ? 'EA Scalping' : t(language, 'botTypeCustom')}
                 </button>
               ))}
             </div>
@@ -938,19 +953,25 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                 <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                   {t(language, 'maxOpenPosLabel')}
                 </label>
-                <input
-                  type="number"
-                  min="1"
-                  max="5"
-                  step="1"
-                  value={customRule.maxPositions}
-                  onChange={(e) =>
-                    updateCustomRule({
-                      maxPositions: Math.max(1, Math.min(5, Math.round(Number(e.target.value) || 1))),
-                    })
-                  }
-                  className={inputBase}
-                />
+                {config.botType === 'SCALPING' ? (
+                  <div className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                    1 posisi (tetap)
+                  </div>
+                ) : (
+                  <input
+                    type="number"
+                    min="1"
+                    max="5"
+                    step="1"
+                    value={customRule.maxPositions}
+                    onChange={(e) =>
+                      updateCustomRule({
+                        maxPositions: Math.max(1, Math.min(5, Math.round(Number(e.target.value) || 1))),
+                      })
+                    }
+                    className={inputBase}
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -1085,6 +1106,38 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               </div>
             </div>
           </>
+        ) : config.botType === 'SCALPING' ? (
+          <div className="space-y-3">
+            <ScalpingCatalog config={config} onChange={onChange} language={language} />
+            <ScannerSettings
+              config={config}
+              onChange={onChange}
+              planId={planId || 'BASIC'}
+              onOpenPlans={onOpenPlans}
+              language={language}
+            />
+            <div>
+              <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                {t(language, 'slEquityLabel')}
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                min="1"
+                max="50"
+                value={config.stopLossPercent}
+                onChange={(e) =>
+                  updateField('stopLossPercent', Math.max(1, Number(e.target.value) || 5))
+                }
+                className={inputBase}
+              />
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                {language === 'id'
+                  ? 'SL/TP EA dihitung dari ATR saat sinyal muncul, bukan dari isian poin manual.'
+                  : 'EA SL/TP are computed from ATR when a signal appears, not from manual point inputs.'}
+              </p>
+            </div>
+          </div>
         ) : (
           <div className="space-y-3">
             <h3 className="font-display font-semibold text-xs text-slate-900 dark:text-slate-100">
@@ -1412,6 +1465,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
           </div>
         )}
 
+        {config.botType !== 'SCALPING' && (
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50/70 dark:bg-[#0B0F17]/70 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
@@ -1497,6 +1551,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             </div>
           </div>
         </div>
+        )}
       </section>
 
       <hr className="border-slate-200 dark:border-slate-800" />
@@ -2718,7 +2773,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 {(() => {
                   const perOrderLot = bot.config.botType === 'GRID' ? bot.config.orderPerLevelLot : bot.config.baseVolumeLot;
                   // Grid dua sisi: order maksimum 2 x tingkat.
-                  const orders = bot.config.botType === 'GRID' ? 2 * bot.config.gridLevels : bot.config.customRule?.maxPositions ?? 1;
+                  const orders = bot.config.botType === 'GRID' ? 2 * bot.config.gridLevels : bot.config.botType === 'SCALPING' ? 1 : bot.config.customRule?.maxPositions ?? 1;
                   const levelLots = bot.config.botType === 'GRID'
                     ? Array.from({ length: bot.config.gridLevels }, () => bot.config.orderPerLevelLot)
                     : [perOrderLot];
@@ -2726,6 +2781,12 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     ? 2 * levelLots.reduce((sum, lot) => sum + lot, 0)
                     : perOrderLot * orders;
                   const slPerOrder = pointsToAccountMoney(bot.config.symbol, bot.config.stopLossPoints || 0, perOrderLot);
+                  if (bot.config.botType === 'SCALPING') {
+                    const preset = scalpingPreset(bot.config.scalpingStrategyId);
+                    return language === 'id'
+                      ? `Total risiko: maksimal 1 posisi ${perOrderLot} lot. SL ${preset.slAtrMult}×ATR, TP ${preset.tpR}R, sesi ${preset.sessionLabel}.`
+                      : `Total risk: maximum 1 position of ${perOrderLot} lot. SL ${preset.slAtrMult}×ATR, TP ${preset.tpR}R, session ${preset.sessionLabel}.`;
+                  }
                   return language === 'id'
                     ? `Total risiko: lot terbesar ${Number(maxLot.toFixed(2))} lot (${orders} order x ${perOrderLot} lot)${bot.config.stopLossPoints > 0 ? `, perkiraan kerugian maksimum sekitar $${formatAccountMoney(slPerOrder * orders)}` : ', batas rugi per order nonaktif'}.`
                     : `Total risk: max ${Number(maxLot.toFixed(2))} lots (${orders} orders x ${perOrderLot} lot)${bot.config.stopLossPoints > 0 ? `, estimated max loss about $${formatAccountMoney(slPerOrder * orders)}` : ', per-order loss limit off'}.`;
@@ -2752,12 +2813,16 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 <span className="text-slate-500 dark:text-slate-400">
                   {bot.config.botType === 'CUSTOM'
                     ? t(language, 'customRuleSummaryLabel')
-                    : t(language, 'directionLabel')}
+                    : bot.config.botType === 'SCALPING'
+                      ? 'EA Scalping'
+                      : t(language, 'directionLabel')}
                 </span>
                 <span className="font-medium font-mono-num text-slate-900 dark:text-slate-100 text-right truncate">
                   {bot.config.botType === 'CUSTOM'
                     ? formatCustomRuleSummary(bot.config.customRule || DEFAULT_CUSTOM_RULE)
-                    : getDirectionLabel(bot.config.direction)}
+                    : bot.config.botType === 'SCALPING'
+                      ? scalpingConfigSummary(bot.config)
+                      : getDirectionLabel(bot.config.direction)}
                 </span>
               </div>
               <div className="py-2 flex items-center justify-between">
@@ -2773,11 +2838,23 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
                   {bot.config.botType === 'CUSTOM'
                     ? `${bot.config.baseVolumeLot.toFixed(2)} lot (max ${bot.config.customRule?.maxPositions ?? 1})`
-                    : `${bot.config.orderPerLevelLot.toFixed(2)} lot (${bot.config.gridLevels} ${t(language, 'levelsUnit')})`}
+                    : bot.config.botType === 'SCALPING'
+                      ? `${bot.config.baseVolumeLot.toFixed(2)} lot (max 1)`
+                      : `${bot.config.orderPerLevelLot.toFixed(2)} lot (${bot.config.gridLevels} ${t(language, 'levelsUnit')})`}
                 </span>
               </div>
               <div className="py-2 flex items-center justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">TP / SL</span>
+                {bot.config.botType === 'SCALPING' ? (
+                  <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100 text-right">
+                    TP {scalpingPreset(bot.config.scalpingStrategyId).tpR}R / SL {scalpingPreset(bot.config.scalpingStrategyId).slAtrMult}×ATR
+                    <span className="block text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                      {planId === 'PRO' && bot.config.scannerEnabled !== false
+                        ? `AI Scanner Pro aktif (${bot.config.scannerMode || 'FILTER'})`
+                        : 'AI Scanner khusus Pro'}
+                    </span>
+                  </span>
+                ) : (
                 <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100 text-right">
                   +$
                   {formatAccountMoney(
@@ -2811,6 +2888,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     {bot.config.stopLossPoints > 0 ? ` / -${formatPointsUnitDetail(bot.config.symbol, bot.config.stopLossPoints)}` : ''}
                   </span>
                 </span>
+                )}
               </div>
               <div className="py-2 flex items-center justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">{t(language, 'openPositions')}</span>

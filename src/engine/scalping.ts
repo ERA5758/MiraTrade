@@ -1,0 +1,1140 @@
+// ---------------------------------------------------------------------------
+// 12 EA scalping preset + Mira AI Scanner Pro (27 Des 2026).
+//
+// Modul murni bersama: dipakai engine demo server, klien real, backtest,
+// pratinjau chart, pop-up scanner, dan snapshot WhatsApp supaya logika
+// sinyalnya satu, tidak bercabang per jalur.
+//
+// Keputusan pengguna:
+// - 12 EA terbuka untuk SEMUA paket (tidak dikunci Basic/Advanced/Pro).
+// - Mira AI Scanner hanya paket Pro, berjalan sebelum EA membuka posisi.
+// - Desain gambar B Lengkap saja: chart anotasi lengkap digambar sistem
+//   secara terukur dari data candle (trendline swing, support/resistance,
+//   indikator EA, pola hanya bila terdeteksi aturan, Entry/SL/TP).
+// - Skor scanner = skor kualitas sinyal, BUKAN peluang menang.
+// ---------------------------------------------------------------------------
+
+import type {
+  BotConfig,
+  Candle,
+  ChartAnnotation,
+  NewsEvent,
+  PlanId,
+  ScannerCheck,
+  ScannerJournalEntry,
+  ScannerMode,
+  ScalpingStrategyId,
+  Timeframe,
+} from '../types/trading.ts';
+import {
+  computeADXSeries,
+  computeATRSeries,
+  computeBollingerSeries,
+  computeCCISeries,
+  computeDonchianSeries,
+  computeEMA,
+  computeIchimokuSeries,
+  computeKeltnerSeries,
+  computeMACDSeries,
+  computeRSISeries,
+  computeStochasticSeries,
+  computeSupertrendSeries,
+  type IchimokuSeries,
+} from './indicators.ts';
+import { doesNewsAffectSymbol } from './gridEngine.ts';
+
+export type ScalpingSession = 'ASIA' | 'LONDON' | 'NEW_YORK' | 'NY_OPEN';
+
+export interface ScalpingPreset {
+  id: ScalpingStrategyId;
+  name: string;
+  category: string;
+  riskLabel: string;
+  /** 1 rendah, 2 sedang, 3 tinggi. */
+  riskLevel: 1 | 2 | 3;
+  description: string;
+  howItWorks: string;
+  weakness: string;
+  defaultSymbol: string;
+  defaultTimeframe: Timeframe;
+  sessionLabel: string;
+  sessions: ScalpingSession[];
+  maxTradesPerDay: number;
+  cooldownAfterLossMs: number;
+  slAtrMult: number;
+  tpR: number;
+  indicatorLabel: string;
+  /** 'TREND' mati saat sideways, 'REVERSION' mati saat tren kuat. */
+  regime: 'TREND' | 'BREAKOUT' | 'REVERSION';
+}
+
+export const SCALPING_PRESETS: ScalpingPreset[] = [
+  {
+    id: 'EMA_PULLBACK', name: 'Mira EMA Pullback', category: 'Ikut tren',
+    riskLabel: 'Sedang-rendah', riskLevel: 1,
+    description: 'Mengikuti tren yang sudah terbentuk, menunggu harga mundur sebentar ke EMA 20 lalu masuk lagi searah tren. Paling mudah dipahami pemula.',
+    howItWorks: 'Tren naik: EMA 20 di atas EMA 50 dan harga di atas EMA 200. BUY bila harga menyentuh EMA 20 lalu candle ditutup naik kembali di atasnya. SELL kebalikannya. RSI menyaring harga yang sudah terlalu jenuh.',
+    weakness: 'Sering salah sinyal saat pasar sideways karena EMA berpotongan bolak-balik.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 6, cooldownAfterLossMs: 15 * 60_000,
+    slAtrMult: 1, tpR: 1.2, indicatorLabel: 'EMA 20/50/200 + RSI(14)', regime: 'TREND',
+  },
+  {
+    id: 'SUPERTREND_MOMENTUM', name: 'Mira Supertrend Momentum', category: 'Ikut tren',
+    riskLabel: 'Sedang', riskLevel: 2,
+    description: 'Entry saat Supertrend berbalik arah dan momentum cukup kuat menurut ADX. Sinyalnya tegas, tidak terlalu sering.',
+    howItWorks: 'BUY bila Supertrend berbalik naik dan ADX di atas 25. SELL bila berbalik turun dan ADX di atas 25. ADX di bawah 20 berarti belum ada tren jelas, EA diam.',
+    weakness: 'Entry agak terlambat karena menunggu konfirmasi; di pasar sideways garisnya berbalik berulang.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 5, cooldownAfterLossMs: 15 * 60_000,
+    slAtrMult: 1.2, tpR: 1.5, indicatorLabel: 'Supertrend(10,3) + ADX(14)', regime: 'TREND',
+  },
+  {
+    id: 'ICHIMOKU_KUMO', name: 'Mira Ichimoku Kumo Scalp', category: 'Ikut tren',
+    riskLabel: 'Sedang', riskLevel: 2,
+    description: 'Hanya membeli di atas awan Kumo dan hanya menjual di bawah awan, dengan konfirmasi Tenkan/Kijun dan Chikou.',
+    howItWorks: 'BUY bila Tenkan memotong Kijun ke atas, harga di atas Kumo, dan Chikou bebas. SELL kebalikannya. Harga di dalam Kumo berarti arah belum jelas, tidak entry.',
+    weakness: 'Jumlah trade lebih sedikit dan tampilannya rumit bagi pemula.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 4, cooldownAfterLossMs: 20 * 60_000,
+    slAtrMult: 1, tpR: 1.3, indicatorLabel: 'Ichimoku Tenkan(9) × Kijun(26), Harga vs Kumo', regime: 'TREND',
+  },
+  {
+    id: 'BOLLINGER_SQUEEZE', name: 'Mira Bollinger Squeeze Breakout', category: 'Breakout',
+    riskLabel: 'Sedang-tinggi', riskLevel: 3,
+    description: 'Menunggu Bollinger Band menyempit saat pasar tenang, lalu masuk mengikuti arah penembusan band.',
+    howItWorks: 'Lebar band termasuk tersempit dalam 50 candle terakhir, lalu candle ditutup menembus band atas/bawah sementara ATR membesar.',
+    weakness: 'Breakout palsu cukup sering, terutama saat berita. Filter spread dan berita wajib aktif.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'Awal London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 4, cooldownAfterLossMs: 20 * 60_000,
+    slAtrMult: 0.9, tpR: 1.5, indicatorLabel: 'Bollinger(20,2) squeeze + ATR(14)', regime: 'BREAKOUT',
+  },
+  {
+    id: 'DONCHIAN_BREAKOUT', name: 'Mira Donchian Breakout', category: 'Breakout',
+    riskLabel: 'Sedang', riskLevel: 2,
+    description: 'Mengikuti penembusan harga tertinggi/terendah 20 candle searah tren besar EMA 200. Sangat sederhana dan objektif.',
+    howItWorks: 'BUY bila candle ditutup menembus high 20 candle sebelumnya dan harga di atas EMA 200. SELL kebalikannya.',
+    weakness: 'Entry terasa terlambat dan bisa rugi kecil beruntun saat harga bolak-balik menembus batas.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 5, cooldownAfterLossMs: 15 * 60_000,
+    slAtrMult: 1, tpR: 1.5, indicatorLabel: 'Donchian(20) + EMA 200', regime: 'BREAKOUT',
+  },
+  {
+    id: 'LONDON_BREAKOUT', name: 'Mira London Breakout', category: 'Breakout sesi',
+    riskLabel: 'Sedang', riskLevel: 2,
+    description: 'Menandai range sesi Asia yang tenang, lalu mengikuti arah harga keluar saat sesi London dibuka.',
+    howItWorks: 'Range Asia pukul 06.00-14.00 WIB dicatat. BUY/SELL bila candle awal London ditutup menembus batas range. Range Asia terlalu lebar berarti gerakan sudah terjadi, EA tidak entry.',
+    weakness: 'Penembusan pertama kadang hanya jebakan sebelum harga berbalik.',
+    defaultSymbol: 'EURUSD', defaultTimeframe: 'M5', sessionLabel: 'Awal sesi London',
+    sessions: ['LONDON'], maxTradesPerDay: 2, cooldownAfterLossMs: 30 * 60_000,
+    slAtrMult: 1, tpR: 1.5, indicatorLabel: 'Range sesi Asia + breakout London', regime: 'BREAKOUT',
+  },
+  {
+    id: 'VWAP_REVERSION', name: 'Mira VWAP Reversion', category: 'Sideways',
+    riskLabel: 'Sedang', riskLevel: 2,
+    description: 'Harga yang menjauh terlalu jauh dari VWAP sering kembali mendekat. EA mencari momen kelelahan itu menuju VWAP.',
+    howItWorks: 'SELL bila harga jauh di atas VWAP, RSI jenuh beli, lalu candle penolakan turun. BUY kebalikannya. Hanya aktif saat ADX rendah.',
+    weakness: 'Berbahaya melawan tren kuat karena harga bisa terus menjauh dari VWAP.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 6, cooldownAfterLossMs: 15 * 60_000,
+    slAtrMult: 0.8, tpR: 1, indicatorLabel: 'VWAP sesi + RSI(14) + ADX(14)', regime: 'REVERSION',
+  },
+  {
+    id: 'RANGE_STOCHASTIC', name: 'Mira Range Stochastic', category: 'Sideways',
+    riskLabel: 'Sedang-rendah', riskLevel: 1,
+    description: 'Membeli di dekat batas bawah range dan menjual di dekat batas atas saat Stochastic berbalik. Tidak mengejar harga di tengah.',
+    howItWorks: 'Batas range dari Donchian 20. BUY dekat batas bawah saat Stochastic naik dari bawah 20. SELL dekat batas atas saat Stochastic turun dari atas 80. Hanya saat ADX rendah.',
+    weakness: 'Satu breakout besar bisa menghapus beberapa kemenangan kecil; SL dan penghentian range jebol wajib.',
+    defaultSymbol: 'EURUSD', defaultTimeframe: 'M5', sessionLabel: 'Asia & awal London',
+    sessions: ['ASIA', 'LONDON'], maxTradesPerDay: 6, cooldownAfterLossMs: 15 * 60_000,
+    slAtrMult: 0.7, tpR: 1, indicatorLabel: 'Donchian(20) + Stochastic(14) + ADX(14)', regime: 'REVERSION',
+  },
+  {
+    id: 'MACD_ZERO', name: 'Mira MACD Zero Momentum', category: 'Momentum tren',
+    riskLabel: 'Sedang', riskLevel: 2,
+    description: 'Hanya mengambil perpotongan MACD yang searah posisi terhadap garis nol dan searah tren besar EMA 200.',
+    howItWorks: 'BUY bila MACD di atas garis nol, garis MACD memotong signal ke atas, harga di atas EMA 200. SELL kebalikannya.',
+    weakness: 'MACD indikator lambat, entry tidak di titik paling awal gerakan.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 5, cooldownAfterLossMs: 15 * 60_000,
+    slAtrMult: 1, tpR: 1.3, indicatorLabel: 'MACD(12,26,9) garis nol + EMA 200', regime: 'TREND',
+  },
+  {
+    id: 'KELTNER_PULLBACK', name: 'Mira Keltner Pullback', category: 'Ikut tren',
+    riskLabel: 'Sedang', riskLevel: 2,
+    description: 'Seperti EMA Pullback tetapi salurannya memakai ATR, jadi lebarnya menyesuaikan volatilitas. Adaptif untuk emas.',
+    howItWorks: 'Tren naik: garis tengah Keltner miring ke atas, harga di atas EMA 200, mundur ke garis tengah lalu candle ditutup naik lagi. SELL kebalikannya.',
+    weakness: 'Mirip EMA Pullback; jangan jalankan keduanya di pair sama tanpa sadar risiko gabungan.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 6, cooldownAfterLossMs: 15 * 60_000,
+    slAtrMult: 1, tpR: 1.2, indicatorLabel: 'Keltner(20,2) + EMA 200', regime: 'TREND',
+  },
+  {
+    id: 'CCI_EXTREME', name: 'Mira CCI Extreme Reversal', category: 'Reversal cepat',
+    riskLabel: 'Tinggi', riskLevel: 3,
+    description: 'Mencari harga yang bergerak terlalu cepat sampai CCI ekstrem, lalu mengambil reversal pendek saat tenaga habis. Paling agresif.',
+    howItWorks: 'SELL bila CCI melewati +100 lalu turun kembali ke bawah +100 dengan candle penolakan di resistance. BUY kebalikannya. Mati saat ADX sangat tinggi.',
+    weakness: 'Paling mudah terkena noise, spread, dan slippage, terutama di M1.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 8, cooldownAfterLossMs: 10 * 60_000,
+    slAtrMult: 0.7, tpR: 1, indicatorLabel: 'CCI(20) ekstrem + Donchian(20)', regime: 'REVERSION',
+  },
+  {
+    id: 'NY_OPENING_RANGE', name: 'Mira New York Opening Range', category: 'Breakout sesi',
+    riskLabel: 'Sedang-tinggi', riskLevel: 3,
+    description: 'Mencatat high/low 30 menit pertama pembukaan pasar Amerika, lalu mengikuti penembusannya. Pas untuk yang aktif malam WIB.',
+    howItWorks: 'Range pembukaan Amerika dicatat otomatis mengikuti daylight saving. BUY/SELL bila candle M5 ditutup menembus batas range. Range terlalu lebar berarti tidak entry.',
+    weakness: 'Gerakan awal bisa sangat liar karena berita Amerika sering dirilis di jam itu.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'Pembukaan Amerika',
+    sessions: ['NY_OPEN'], maxTradesPerDay: 2, cooldownAfterLossMs: 30 * 60_000,
+    slAtrMult: 1, tpR: 1.5, indicatorLabel: 'Opening range Amerika 30 menit', regime: 'BREAKOUT',
+  },
+];
+
+export const SCALPING_STRATEGY_IDS = SCALPING_PRESETS.map((p) => p.id);
+
+export function isScalpingStrategyId(raw: unknown): raw is ScalpingStrategyId {
+  return typeof raw === 'string' && (SCALPING_STRATEGY_IDS as string[]).includes(raw);
+}
+
+export function scalpingPreset(id: unknown): ScalpingPreset {
+  return SCALPING_PRESETS.find((p) => p.id === id) || SCALPING_PRESETS[0];
+}
+
+export function normalizeScannerMode(raw: unknown): ScannerMode {
+  return raw === 'INFO' || raw === 'APPROVAL' ? raw : 'FILTER';
+}
+
+/** Scanner hanya paket Pro; 12 EA-nya sendiri bebas semua paket. */
+export function scannerAllowedForPlan(planId: PlanId | string | null | undefined): boolean {
+  return String(planId || '').toUpperCase() === 'PRO';
+}
+
+// --- Sesi pasar dengan zona waktu asli (DST London/New York otomatis) ---
+
+const zonedFormatters = new Map<string, Intl.DateTimeFormat>();
+function zonedParts(timeZone: string, ms: number): { dateKey: string; minutes: number } {
+  let fmt = zonedFormatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hour12: false,
+    });
+    zonedFormatters.set(timeZone, fmt);
+  }
+  const parts = fmt.formatToParts(new Date(ms));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
+  const hour = Number(get('hour')) % 24;
+  return {
+    dateKey: `${get('year')}-${get('month')}-${get('day')}`,
+    minutes: hour * 60 + Number(get('minute')),
+  };
+}
+
+export function isScalpingSessionOpen(session: ScalpingSession, nowMs: number): boolean {
+  switch (session) {
+    case 'ASIA': {
+      const m = zonedParts('Asia/Jakarta', nowMs).minutes;
+      return m >= 6 * 60 && m < 14 * 60;
+    }
+    case 'LONDON': {
+      const m = zonedParts('Europe/London', nowMs).minutes;
+      return m >= 8 * 60 && m < 17 * 60;
+    }
+    case 'NEW_YORK': {
+      const m = zonedParts('America/New_York', nowMs).minutes;
+      return m >= 8 * 60 && m < 17 * 60;
+    }
+    case 'NY_OPEN': {
+      const m = zonedParts('America/New_York', nowMs).minutes;
+      return m >= 9 * 60 + 30 && m < 12 * 60;
+    }
+  }
+}
+
+export function presetSessionOpen(preset: ScalpingPreset, nowMs: number): boolean {
+  return preset.sessions.some((s) => isScalpingSessionOpen(s, nowMs));
+}
+
+// --- Seri indikator bersama -------------------------------------------------
+
+export interface PreparedScalping {
+  candles: Candle[];
+  closes: number[];
+  ema20: number[];
+  ema50: number[];
+  ema200: number[];
+  rsi: number[];
+  atr: number[];
+  adx: number[];
+  supertrend: number[];
+  ichimoku: IchimokuSeries;
+  bb: { upper: number[]; middle: number[]; lower: number[] };
+  donchian: { upper: number[]; middle: number[]; lower: number[] };
+  /** VWAP terikat hari Asia/Jakarta berjalan (reset tiap hari). */
+  vwap: number[];
+  stoch: { k: number[]; d: number[] };
+  macd: { line: number[]; signal: number[] };
+  keltner: { upper: number[]; middle: number[]; lower: number[] };
+  cci: number[];
+}
+
+function sessionVwapSeries(candles: Candle[]): number[] {
+  const out: number[] = [];
+  let dayKey = '';
+  let pv = 0;
+  let vol = 0;
+  for (const c of candles) {
+    const key = zonedParts('Asia/Jakarta', c.time * 1000).dateKey;
+    if (key !== dayKey) {
+      dayKey = key;
+      pv = 0;
+      vol = 0;
+    }
+    const typical = (c.high + c.low + c.close) / 3;
+    const w = c.volume > 0 ? c.volume : 1;
+    pv += typical * w;
+    vol += w;
+    out.push(vol > 0 ? pv / vol : NaN);
+  }
+  return out;
+}
+
+export function prepareScalpingSeries(candles: Candle[]): PreparedScalping {
+  const closes = candles.map((c) => c.close);
+  return {
+    candles,
+    closes,
+    ema20: computeEMA(closes, 20),
+    ema50: computeEMA(closes, 50),
+    ema200: computeEMA(closes, 200),
+    rsi: computeRSISeries(closes, 14),
+    atr: computeATRSeries(candles, 14),
+    adx: computeADXSeries(candles, 14).adx,
+    supertrend: computeSupertrendSeries(candles, 10, 3),
+    ichimoku: computeIchimokuSeries(candles, 26),
+    bb: computeBollingerSeries(closes, 20, 2),
+    donchian: computeDonchianSeries(candles, 20),
+    vwap: sessionVwapSeries(candles),
+    stoch: computeStochasticSeries(candles, 14),
+    macd: computeMACDSeries(closes, 12, 26, 9),
+    keltner: computeKeltnerSeries(candles, 20, 2),
+    cci: computeCCISeries(candles, 20),
+  };
+}
+
+export interface ScalpingSignal {
+  side: 'BUY' | 'SELL';
+  /** Waktu candle tertutup pemicu (unix detik). */
+  barTime: number;
+  barIndex: number;
+  referencePrice: number;
+  atr: number;
+  stopLossDistance: number;
+  takeProfitDistance: number;
+  reason: string;
+}
+
+const fin = (v: number | undefined): v is number =>
+  typeof v === 'number' && Number.isFinite(v);
+
+/** Range sesi dari candle-candle pada tanggal zona yang sama. */
+function computeSessionRange(
+  candles: Candle[],
+  barIndex: number,
+  timeZone: string,
+  fromMin: number,
+  toMin: number
+): { high: number; low: number; count: number } | null {
+  const target = zonedParts(timeZone, candles[barIndex].time * 1000);
+  let high = -Infinity;
+  let low = Infinity;
+  let count = 0;
+  for (let i = 0; i < barIndex; i++) {
+    const p = zonedParts(timeZone, candles[i].time * 1000);
+    if (p.dateKey !== target.dateKey) continue;
+    if (p.minutes < fromMin || p.minutes >= toMin) continue;
+    high = Math.max(high, candles[i].high);
+    low = Math.min(low, candles[i].low);
+    count += 1;
+  }
+  return count >= 3 && Number.isFinite(high) ? { high, low, count } : null;
+}
+
+/**
+ * Nilai sinyal satu EA pada candle tertutup `barIndex`. Mengembalikan
+ * null bila tidak ada sinyal sah — termasuk sesi salah, rezim pasar
+ * tidak cocok, atau data pemanasan belum cukup. SL/TP dari ATR candle
+ * itu, bukan poin tetap.
+ */
+export function evaluateScalpingSignalAtBar(
+  strategyId: ScalpingStrategyId,
+  prep: PreparedScalping,
+  barIndex: number
+): ScalpingSignal | null {
+  const preset = scalpingPreset(strategyId);
+  const { candles } = prep;
+  if (barIndex < 30 || barIndex >= candles.length) return null;
+  const bar = candles[barIndex];
+  const prev = candles[barIndex - 1];
+  const atr = prep.atr[barIndex];
+  if (!fin(atr) || atr <= 0) return null;
+  const barMs = bar.time * 1000;
+  if (!presetSessionOpen(preset, barMs)) return null;
+
+  const adx = prep.adx[barIndex];
+  const close = bar.close;
+  let side: 'BUY' | 'SELL' | null = null;
+  let reason = '';
+  let slDistance = preset.slAtrMult * atr;
+  let tpDistance = slDistance * preset.tpR;
+
+  switch (strategyId) {
+    case 'EMA_PULLBACK': {
+      if (!fin(adx) || adx < 18) return null;
+      const e20 = prep.ema20[barIndex];
+      const e50 = prep.ema50[barIndex];
+      const e200 = prep.ema200[barIndex];
+      const rsi = prep.rsi[barIndex];
+      const touchedBuy = bar.low <= e20 * 1.001 && prev.close >= prep.ema20[barIndex - 1] * 0.999;
+      const touchedSell = bar.high >= e20 * 0.999 && prev.close <= prep.ema20[barIndex - 1] * 1.001;
+      if (e20 > e50 && close > e200 && touchedBuy && close > e20 && bar.close > bar.open && rsi < 72) {
+        side = 'BUY'; reason = 'Tren naik EMA 20>50 di atas EMA 200, harga pullback ke EMA 20 lalu ditutup naik lagi.';
+      } else if (e20 < e50 && close < e200 && touchedSell && close < e20 && bar.close < bar.open && rsi > 28) {
+        side = 'SELL'; reason = 'Tren turun EMA 20<50 di bawah EMA 200, harga pullback ke EMA 20 lalu ditutup turun lagi.';
+      }
+      break;
+    }
+    case 'SUPERTREND_MOMENTUM': {
+      if (!fin(adx) || adx <= 25) return null;
+      const st = prep.supertrend[barIndex];
+      const stPrev = prep.supertrend[barIndex - 1];
+      if (!fin(st) || !fin(stPrev)) return null;
+      const wasUp = prev.close >= stPrev;
+      const isUp = close >= st;
+      if (!wasUp && isUp) {
+        side = 'BUY'; reason = `Supertrend berbalik naik, ADX ${adx.toFixed(0)} di atas 25.`;
+        slDistance = Math.min(Math.max(close - st, 0.5 * atr), 1.2 * atr);
+      } else if (wasUp && !isUp) {
+        side = 'SELL'; reason = `Supertrend berbalik turun, ADX ${adx.toFixed(0)} di atas 25.`;
+        slDistance = Math.min(Math.max(st - close, 0.5 * atr), 1.2 * atr);
+      }
+      tpDistance = slDistance * preset.tpR;
+      break;
+    }
+    case 'ICHIMOKU_KUMO': {
+      const { tenkan, kijun, senkouA, senkouB, chikou } = prep.ichimoku;
+      const t = tenkan[barIndex]; const k = kijun[barIndex];
+      const tPrev = tenkan[barIndex - 1]; const kPrev = kijun[barIndex - 1];
+      const a = senkouA[barIndex]; const b = senkouB[barIndex];
+      const ch = chikou[barIndex];
+      if (![t, k, tPrev, kPrev, a, b, ch].every(fin)) return null;
+      const kumoTop = Math.max(a, b);
+      const kumoBottom = Math.min(a, b);
+      if (tPrev <= kPrev && t > k && close > kumoTop && close > ch) {
+        side = 'BUY'; reason = 'Tenkan memotong Kijun ke atas, harga di atas Kumo, Chikou bebas.';
+        slDistance = Math.max(Math.min(close - k, 1.4 * atr), 0.6 * atr);
+      } else if (tPrev >= kPrev && t < k && close < kumoBottom && close < ch) {
+        side = 'SELL'; reason = 'Tenkan memotong Kijun ke bawah, harga di bawah Kumo, Chikou bebas.';
+        slDistance = Math.max(Math.min(k - close, 1.4 * atr), 0.6 * atr);
+      }
+      tpDistance = slDistance * preset.tpR;
+      break;
+    }
+    case 'BOLLINGER_SQUEEZE': {
+      const widths: number[] = [];
+      for (let i = Math.max(0, barIndex - 50); i < barIndex; i++) {
+        const w = prep.bb.upper[i] - prep.bb.lower[i];
+        if (fin(w)) widths.push(w);
+      }
+      if (widths.length < 30) return null;
+      const prevWidth = prep.bb.upper[barIndex - 1] - prep.bb.lower[barIndex - 1];
+      const sorted = [...widths].sort((x, y) => x - y);
+      const squeezeLimit = sorted[Math.floor(sorted.length * 0.2)];
+      const atrPrev = prep.atr[barIndex - 1];
+      if (!fin(prevWidth) || prevWidth > squeezeLimit || !fin(atrPrev) || atr <= atrPrev) return null;
+      if (close > prep.bb.upper[barIndex] && prev.close <= prep.bb.upper[barIndex - 1]) {
+        side = 'BUY'; reason = 'Bollinger squeeze lalu candle ditutup menembus band atas, ATR membesar.';
+      } else if (close < prep.bb.lower[barIndex] && prev.close >= prep.bb.lower[barIndex - 1]) {
+        side = 'SELL'; reason = 'Bollinger squeeze lalu candle ditutup menembus band bawah, ATR membesar.';
+      }
+      break;
+    }
+    case 'DONCHIAN_BREAKOUT': {
+      const upper = prep.donchian.upper[barIndex];
+      const lower = prep.donchian.lower[barIndex];
+      const e200 = prep.ema200[barIndex];
+      if (!fin(upper) || !fin(lower)) return null;
+      if (close > upper && prev.close <= prep.donchian.upper[barIndex - 1] && close > e200) {
+        side = 'BUY'; reason = 'Candle ditutup menembus high Donchian 20 searah EMA 200.';
+      } else if (close < lower && prev.close >= prep.donchian.lower[barIndex - 1] && close < e200) {
+        side = 'SELL'; reason = 'Candle ditutup menembus low Donchian 20 searah EMA 200.';
+      }
+      break;
+    }
+    case 'LONDON_BREAKOUT': {
+      const london = zonedParts('Europe/London', barMs);
+      if (london.minutes >= 11 * 60) return null; // hanya awal London
+      const range = computeSessionRange(candles, barIndex, 'Asia/Jakarta', 6 * 60, 14 * 60);
+      if (!range) return null;
+      const width = range.high - range.low;
+      if (width <= 0 || width > 3.5 * atr) return null;
+      if (close > range.high && prev.close <= range.high) {
+        side = 'BUY'; reason = 'Candle awal London ditutup menembus high range Asia.';
+        slDistance = Math.min(Math.max(close - (range.high + range.low) / 2, 0.5 * atr), atr);
+      } else if (close < range.low && prev.close >= range.low) {
+        side = 'SELL'; reason = 'Candle awal London ditutup menembus low range Asia.';
+        slDistance = Math.min(Math.max((range.high + range.low) / 2 - close, 0.5 * atr), atr);
+      }
+      tpDistance = Math.max(slDistance * preset.tpR, Math.min(width, slDistance * 2));
+      break;
+    }
+    case 'VWAP_REVERSION': {
+      if (!fin(adx) || adx >= 25) return null;
+      const vwap = prep.vwap[barIndex];
+      const rsi = prep.rsi[barIndex];
+      if (!fin(vwap)) return null;
+      const dist = close - vwap;
+      if (dist > 1.0 * atr && rsi >= 65 && bar.close < bar.open && bar.high >= prev.high) {
+        side = 'SELL'; reason = 'Harga jauh di atas VWAP, RSI jenuh beli, candle penolakan turun.';
+        tpDistance = Math.min(dist, slDistance);
+      } else if (dist < -1.0 * atr && rsi <= 35 && bar.close > bar.open && bar.low <= prev.low) {
+        side = 'BUY'; reason = 'Harga jauh di bawah VWAP, RSI jenuh jual, candle penolakan naik.';
+        tpDistance = Math.min(-dist, slDistance);
+      }
+      break;
+    }
+    case 'RANGE_STOCHASTIC': {
+      if (!fin(adx) || adx >= 22) return null;
+      const upper = prep.donchian.upper[barIndex];
+      const lower = prep.donchian.lower[barIndex];
+      const kNow = prep.stoch.k[barIndex]; const dNow = prep.stoch.d[barIndex];
+      const kPrev = prep.stoch.k[barIndex - 1]; const dPrev = prep.stoch.d[barIndex - 1];
+      if (![upper, lower, kNow, dNow, kPrev, dPrev].every(fin)) return null;
+      const width = upper - lower;
+      if (width < 1.2 * atr) return null;
+      const nearBottom = close <= lower + width * 0.25;
+      const nearTop = close >= upper - width * 0.25;
+      if (nearBottom && kPrev <= dPrev && kNow > dNow && kPrev < 25) {
+        side = 'BUY'; reason = 'Harga dekat batas bawah range, Stochastic berbalik naik dari jenuh jual.';
+        tpDistance = Math.min((upper + lower) / 2 - close, slDistance);
+      } else if (nearTop && kPrev >= dPrev && kNow < dNow && kPrev > 75) {
+        side = 'SELL'; reason = 'Harga dekat batas atas range, Stochastic berbalik turun dari jenuh beli.';
+        tpDistance = Math.min(close - (upper + lower) / 2, slDistance);
+      }
+      if (tpDistance <= 0) return null;
+      break;
+    }
+    case 'MACD_ZERO': {
+      const line = prep.macd.line[barIndex];
+      const signal = prep.macd.signal[barIndex];
+      const linePrev = prep.macd.line[barIndex - 1];
+      const signalPrev = prep.macd.signal[barIndex - 1];
+      const e200 = prep.ema200[barIndex];
+      const hist = line - signal;
+      const histPrev = linePrev - signalPrev;
+      if (line > 0 && linePrev <= signalPrev && line > signal && close > e200 && hist > histPrev) {
+        side = 'BUY'; reason = 'MACD di atas garis nol memotong signal ke atas searah EMA 200, histogram membesar.';
+      } else if (line < 0 && linePrev >= signalPrev && line < signal && close < e200 && hist < histPrev) {
+        side = 'SELL'; reason = 'MACD di bawah garis nol memotong signal ke bawah searah EMA 200, histogram membesar.';
+      }
+      break;
+    }
+    case 'KELTNER_PULLBACK': {
+      if (!fin(adx) || adx < 18) return null;
+      const mid = prep.keltner.middle[barIndex];
+      const midPrev = prep.keltner.middle[barIndex - 1];
+      const e200 = prep.ema200[barIndex];
+      const slopeUp = mid > prep.keltner.middle[barIndex - 5];
+      const slopeDown = mid < prep.keltner.middle[barIndex - 5];
+      if (slopeUp && close > e200 && bar.low <= mid * 1.001 && prev.close >= midPrev * 0.999 && close > mid && bar.close > bar.open) {
+        side = 'BUY'; reason = 'Garis tengah Keltner miring naik, harga pullback ke garis tengah lalu ditutup naik lagi.';
+        tpDistance = Math.max(prep.keltner.upper[barIndex] - close, slDistance * preset.tpR * 0.7);
+      } else if (slopeDown && close < e200 && bar.high >= mid * 0.999 && prev.close <= midPrev * 1.001 && close < mid && bar.close < bar.open) {
+        side = 'SELL'; reason = 'Garis tengah Keltner miring turun, harga pullback ke garis tengah lalu ditutup turun lagi.';
+        tpDistance = Math.max(close - prep.keltner.lower[barIndex], slDistance * preset.tpR * 0.7);
+      }
+      break;
+    }
+    case 'CCI_EXTREME': {
+      if (fin(adx) && adx >= 35) return null;
+      const cci = prep.cci[barIndex];
+      const cciPrev = prep.cci[barIndex - 1];
+      const upper = prep.donchian.upper[barIndex];
+      const lower = prep.donchian.lower[barIndex];
+      if (![cci, cciPrev, upper, lower].every(fin)) return null;
+      const nearResistance = bar.high >= upper - 0.35 * atr;
+      const nearSupport = bar.low <= lower + 0.35 * atr;
+      if (cciPrev > 100 && cci <= 100 && bar.close < bar.open && nearResistance) {
+        side = 'SELL'; reason = 'CCI turun kembali dari atas +100 di dekat resistance, candle penolakan turun.';
+      } else if (cciPrev < -100 && cci >= -100 && bar.close > bar.open && nearSupport) {
+        side = 'BUY'; reason = 'CCI naik kembali dari bawah -100 di dekat support, candle penolakan naik.';
+      }
+      break;
+    }
+    case 'NY_OPENING_RANGE': {
+      const range = computeSessionRange(candles, barIndex, 'America/New_York', 9 * 60 + 30, 10 * 60);
+      if (!range) return null;
+      const width = range.high - range.low;
+      if (width <= 0 || width > 3.5 * atr) return null;
+      if (close > range.high && prev.close <= range.high) {
+        side = 'BUY'; reason = 'Candle ditutup menembus high opening range Amerika 30 menit.';
+        slDistance = Math.min(Math.max(close - (range.high + range.low) / 2, 0.5 * atr), atr);
+      } else if (close < range.low && prev.close >= range.low) {
+        side = 'SELL'; reason = 'Candle ditutup menembus low opening range Amerika 30 menit.';
+        slDistance = Math.min(Math.max((range.high + range.low) / 2 - close, 0.5 * atr), atr);
+      }
+      tpDistance = slDistance * preset.tpR;
+      break;
+    }
+  }
+
+  if (!side || slDistance <= 0 || tpDistance <= 0) return null;
+  return {
+    side,
+    barTime: bar.time,
+    barIndex,
+    referencePrice: close,
+    atr,
+    stopLossDistance: slDistance,
+    takeProfitDistance: tpDistance,
+    reason,
+  };
+}
+
+/** Sinyal pada candle tertutup terakhir (candles terakhir = berjalan). */
+export function latestScalpingSignal(
+  strategyId: ScalpingStrategyId,
+  candles: Candle[]
+): ScalpingSignal | null {
+  if (candles.length < 40) return null;
+  const prep = prepareScalpingSeries(candles);
+  return evaluateScalpingSignalAtBar(strategyId, prep, candles.length - 2);
+}
+
+// --- Guardrail umum semua EA ------------------------------------------------
+
+export interface ScalpingGuardInput {
+  strategyId: ScalpingStrategyId;
+  nowMs: number;
+  openPositionsForBot: number;
+  tradesTodayForBot: number;
+  /** PnL terealisasi bot ini hari ini (USD). */
+  dailyPnlUsd: number;
+  balanceUsd: number;
+  maxDailyDrawdownPct: number;
+  lastLossAtMs?: number;
+  consecutiveLosses?: number;
+  spreadPoints?: number;
+  maxSpreadPoints?: number;
+}
+
+export function evaluateScalpingGuardrails(input: ScalpingGuardInput): {
+  allowed: boolean;
+  reasons: string[];
+} {
+  const preset = scalpingPreset(input.strategyId);
+  const reasons: string[] = [];
+  if (input.openPositionsForBot >= 1) reasons.push('Bot ini sudah punya 1 posisi terbuka (maksimal 1 per EA).');
+  if (input.tradesTodayForBot >= preset.maxTradesPerDay) {
+    reasons.push(`Batas ${preset.maxTradesPerDay} trade per hari untuk ${preset.name} tercapai.`);
+  }
+  const dailyLossLimit = (Math.max(0, input.balanceUsd) * Math.max(0, input.maxDailyDrawdownPct)) / 100;
+  if (dailyLossLimit > 0 && input.dailyPnlUsd <= -dailyLossLimit) {
+    reasons.push('Batas rugi harian tercapai, bot berhenti entry hari ini.');
+  }
+  const cooldown =
+    preset.id === 'CCI_EXTREME' && (input.consecutiveLosses || 0) >= 2
+      ? Math.max(preset.cooldownAfterLossMs, 30 * 60_000)
+      : preset.cooldownAfterLossMs;
+  if (input.lastLossAtMs && input.nowMs - input.lastLossAtMs < cooldown) {
+    reasons.push('Masih masa cooldown setelah loss.');
+  }
+  if (
+    fin(input.spreadPoints) && fin(input.maxSpreadPoints) &&
+    input.maxSpreadPoints > 0 && input.spreadPoints > input.maxSpreadPoints
+  ) {
+    reasons.push(`Spread ${Math.round(input.spreadPoints)} poin melewati batas ${Math.round(input.maxSpreadPoints)} poin.`);
+  }
+  if (!presetSessionOpen(preset, input.nowMs)) {
+    reasons.push(`Di luar sesi utama ${preset.name} (${preset.sessionLabel}).`);
+  }
+  return { allowed: reasons.length === 0, reasons };
+}
+
+// --- Mira AI Scanner Pro ------------------------------------------------------
+
+export interface ScannerInput {
+  strategyId: ScalpingStrategyId;
+  symbol: string;
+  side: 'BUY' | 'SELL';
+  /** Candle timeframe bot, candle terakhir boleh berjalan. */
+  candles: Candle[];
+  /** Candle timeframe lebih besar (mis. M15/H1) bila tersedia. */
+  higherCandles?: Candle[];
+  spreadPoints?: number;
+  maxSpreadPoints?: number;
+  newsEvents?: NewsEvent[];
+  nowMs: number;
+  /** Posisi terbuka lain: simbol + arah, untuk cek korelasi. */
+  otherPositions?: Array<{ symbol: string; side: 'BUY' | 'SELL' }>;
+  dailyPnlUsd?: number;
+  balanceUsd?: number;
+  maxDailyDrawdownPct?: number;
+  riskUsd?: number;
+}
+
+export interface ScannerResult {
+  score: number;
+  passed: boolean;
+  checks: ScannerCheck[];
+  reasons: string[];
+}
+
+/** Ambang lolos Filter Otomatis. Di bawah ini sinyal ditahan. */
+export const SCANNER_PASS_SCORE = 55;
+
+const CORRELATED_GROUPS: string[][] = [
+  ['XAUUSD', 'XAGUSD'],
+  ['EURUSD', 'GBPUSD', 'AUDUSD', 'NZDUSD'],
+  ['USDJPY', 'USDCHF', 'USDCAD'],
+  ['BTCUSD', 'ETHUSD', 'BTCUSDT', 'ETHUSDT'],
+  ['US30', 'NAS100', 'SPX500', 'US500'],
+];
+
+function correlatedSameDirection(
+  symbol: string,
+  side: 'BUY' | 'SELL',
+  others: Array<{ symbol: string; side: 'BUY' | 'SELL' }>
+): string | null {
+  const sym = symbol.toUpperCase();
+  for (const other of others) {
+    if (other.side !== side) continue;
+    const osym = other.symbol.toUpperCase();
+    if (osym === sym) return osym;
+    if (CORRELATED_GROUPS.some((g) => g.includes(sym) && g.includes(osym))) return osym;
+  }
+  return null;
+}
+
+/**
+ * Penilaian scanner berbasis aturan terukur (cepat, konsisten, hemat
+ * biaya). AI bahasa hanya menjelaskan hasil ini / analisis mendalam
+ * atas permintaan pengguna, bukan penentu lolos-tahan.
+ */
+export function evaluateScanner(input: ScannerInput): ScannerResult {
+  const preset = scalpingPreset(input.strategyId);
+  const checks: ScannerCheck[] = [];
+  const add = (
+    key: ScannerCheck['key'], label: string, maxPoints: number,
+    status: ScannerCheck['status'], detail: string, points: number
+  ) => checks.push({ key, label, status, detail, maxPoints, points: Math.round(points) });
+
+  const prep = prepareScalpingSeries(input.candles);
+  const idx = Math.max(0, input.candles.length - 2);
+  const adx = prep.adx[idx];
+  const atr = prep.atr[idx];
+  const dirSign = input.side === 'BUY' ? 1 : -1;
+
+  // 1) Tren timeframe lebih besar (20 poin)
+  const higher = input.higherCandles && input.higherCandles.length >= 55
+    ? input.higherCandles
+    : input.candles;
+  const hCloses = higher.map((c) => c.close);
+  const hEma20 = computeEMA(hCloses, 20);
+  const hEma50 = computeEMA(hCloses, 50);
+  const hIdx = higher.length - 2;
+  const hTrend = hIdx >= 0 && fin(hEma20[hIdx]) && fin(hEma50[hIdx])
+    ? Math.sign(hEma20[hIdx] - hEma50[hIdx])
+    : 0;
+  if (hTrend === dirSign) add('HTF_TREND', 'Tren timeframe besar', 20, 'PASS', `Tren timeframe besar searah ${input.side}.`, 20);
+  else if (hTrend === 0) add('HTF_TREND', 'Tren timeframe besar', 20, 'WARN', 'Tren timeframe besar belum jelas.', 10);
+  else add('HTF_TREND', 'Tren timeframe besar', 20, 'FAIL', `Tren timeframe besar melawan arah ${input.side}.`, 0);
+
+  // 2) Rezim ADX vs karakter EA (20 poin)
+  if (!fin(adx)) {
+    add('REGIME_ADX', 'Rezim pasar (ADX)', 20, 'WARN', 'ADX belum terbaca dari data candle.', 8);
+  } else if (preset.regime === 'TREND') {
+    if (adx >= 25) add('REGIME_ADX', 'Rezim pasar (ADX)', 20, 'PASS', `ADX ${adx.toFixed(0)}, tren cukup kuat untuk EA tren.`, 20);
+    else if (adx >= 18) add('REGIME_ADX', 'Rezim pasar (ADX)', 20, 'WARN', `ADX ${adx.toFixed(0)}, tren sedang terbentuk.`, 12);
+    else add('REGIME_ADX', 'Rezim pasar (ADX)', 20, 'FAIL', `ADX ${adx.toFixed(0)}, pasar sideways untuk EA tren.`, 2);
+  } else if (preset.regime === 'REVERSION') {
+    if (adx < 20) add('REGIME_ADX', 'Rezim pasar (ADX)', 20, 'PASS', `ADX ${adx.toFixed(0)}, pasar sideways cocok untuk mean reversion.`, 20);
+    else if (adx < 28) add('REGIME_ADX', 'Rezim pasar (ADX)', 20, 'WARN', `ADX ${adx.toFixed(0)}, mulai ada tren.`, 10);
+    else add('REGIME_ADX', 'Rezim pasar (ADX)', 20, 'FAIL', `ADX ${adx.toFixed(0)}, tren kuat melawan strategi sideways.`, 0);
+  } else {
+    if (adx >= 18) add('REGIME_ADX', 'Rezim pasar (ADX)', 20, 'PASS', `ADX ${adx.toFixed(0)}, ada tenaga untuk breakout.`, 18);
+    else add('REGIME_ADX', 'Rezim pasar (ADX)', 20, 'WARN', `ADX ${adx.toFixed(0)}, breakout bisa kekurangan tenaga.`, 10);
+  }
+
+  // 3) Volatilitas ATR (15 poin): bandingkan ATR sekarang vs rata-rata 50.
+  const atrSlice = prep.atr.slice(Math.max(0, idx - 50), idx + 1).filter(fin);
+  const atrAvg = atrSlice.length ? atrSlice.reduce((a, b) => a + b, 0) / atrSlice.length : NaN;
+  if (!fin(atr) || !fin(atrAvg) || atrAvg <= 0) {
+    add('ATR', 'Volatilitas (ATR)', 15, 'WARN', 'ATR belum terbaca dari data candle.', 6);
+  } else {
+    const ratio = atr / atrAvg;
+    if (ratio >= 0.7 && ratio <= 1.6) add('ATR', 'Volatilitas (ATR)', 15, 'PASS', `ATR normal (${ratio.toFixed(2)}x rata-rata).`, 15);
+    else if (ratio < 0.7) add('ATR', 'Volatilitas (ATR)', 15, 'WARN', `ATR sepi (${ratio.toFixed(2)}x rata-rata), gerakan bisa lambat.`, 8);
+    else add('ATR', 'Volatilitas (ATR)', 15, 'FAIL', `ATR liar (${ratio.toFixed(2)}x rata-rata), risiko slippage besar.`, 2);
+  }
+
+  // 4) Spread (15 poin)
+  if (!fin(input.spreadPoints) || !fin(input.maxSpreadPoints) || input.maxSpreadPoints <= 0) {
+    add('SPREAD', 'Spread', 15, 'WARN', 'Spread saat ini tidak terbaca.', 7);
+  } else if (input.spreadPoints <= input.maxSpreadPoints * 0.7) {
+    add('SPREAD', 'Spread', 15, 'PASS', `Spread ${Math.round(input.spreadPoints)} poin, normal.`, 15);
+  } else if (input.spreadPoints <= input.maxSpreadPoints) {
+    add('SPREAD', 'Spread', 15, 'WARN', `Spread ${Math.round(input.spreadPoints)} poin, mendekati batas.`, 9);
+  } else {
+    add('SPREAD', 'Spread', 15, 'FAIL', `Spread ${Math.round(input.spreadPoints)} poin melewati batas ${Math.round(input.maxSpreadPoints)} poin.`, 0);
+  }
+
+  // 5) Berita berdampak tinggi (15 poin)
+  const news = (input.newsEvents || []).filter(
+    (ev) => ev.impact === 'HIGH' && doesNewsAffectSymbol(input.symbol, ev.currency)
+  );
+  const nearNews = news.find((ev) => Math.abs(ev.timestamp - input.nowMs) <= 30 * 60_000);
+  const soonNews = news.find(
+    (ev) => ev.timestamp > input.nowMs && ev.timestamp - input.nowMs <= 2 * 3_600_000
+  );
+  if (nearNews) {
+    add('NEWS', 'Berita berdampak tinggi', 15, 'FAIL', `Berita besar dekat: ${nearNews.title} (${nearNews.currency}).`, 0);
+  } else if (soonNews) {
+    const mins = Math.round((soonNews.timestamp - input.nowMs) / 60_000);
+    add('NEWS', 'Berita berdampak tinggi', 15, 'WARN', `Berita besar ${mins} menit lagi: ${soonNews.title} (${soonNews.currency}).`, 8);
+  } else {
+    add('NEWS', 'Berita berdampak tinggi', 15, 'PASS', 'Tidak ada berita besar dalam 2 jam ke depan untuk pair ini.', 15);
+  }
+
+  // 6) Sesi (5 poin)
+  if (presetSessionOpen(preset, input.nowMs)) {
+    add('SESSION', 'Sesi pasar', 5, 'PASS', `Di dalam sesi utama ${preset.sessionLabel}.`, 5);
+  } else {
+    add('SESSION', 'Sesi pasar', 5, 'FAIL', `Di luar sesi utama ${preset.sessionLabel}.`, 0);
+  }
+
+  // 7) Korelasi posisi (5 poin)
+  const corr = correlatedSameDirection(input.symbol, input.side, input.otherPositions || []);
+  if (corr) {
+    add('CORRELATION', 'Korelasi posisi', 5, 'WARN', `Sudah ada posisi ${input.side} ${corr} yang berkorelasi, risiko gabungan naik.`, 1);
+  } else {
+    add('CORRELATION', 'Korelasi posisi', 5, 'PASS', 'Tidak ada posisi searah yang berkorelasi.', 5);
+  }
+
+  // 8) Batas risiko/rugi harian (5 poin)
+  const balance = input.balanceUsd || 0;
+  const limit = (balance * (input.maxDailyDrawdownPct || 0)) / 100;
+  const dailyPnl = input.dailyPnlUsd || 0;
+  if (limit > 0 && dailyPnl <= -limit) {
+    add('RISK_LIMIT', 'Batas risiko harian', 5, 'FAIL', 'Batas rugi harian sudah tercapai.', 0);
+  } else if (limit > 0 && dailyPnl < -limit * 0.6) {
+    add('RISK_LIMIT', 'Batas risiko harian', 5, 'WARN', 'Rugi hari ini sudah mendekati batas harian.', 2);
+  } else {
+    add('RISK_LIMIT', 'Batas risiko harian', 5, 'PASS', 'Risiko hari ini masih dalam batas.', 5);
+  }
+
+  const score = Math.max(0, Math.min(100, checks.reduce((a, c) => a + c.points, 0)));
+  const hardFail = checks.some(
+    (c) => c.status === 'FAIL' && (c.key === 'NEWS' || c.key === 'SPREAD' || c.key === 'RISK_LIMIT' || c.key === 'SESSION')
+  );
+  return {
+    score,
+    passed: !hardFail && score >= SCANNER_PASS_SCORE,
+    checks,
+    reasons: checks.map((c) => `${c.status === 'PASS' ? 'Lolos' : c.status === 'WARN' ? 'Waspada' : 'Gagal'} — ${c.label}: ${c.detail}`),
+  };
+}
+
+// --- Anotasi chart desain B Lengkap ------------------------------------------
+
+function swingPoints(candles: Candle[], window = 3): { highs: number[]; lows: number[] } {
+  const highs: number[] = [];
+  const lows: number[] = [];
+  for (let i = window; i < candles.length - window; i++) {
+    let isHigh = true;
+    let isLow = true;
+    for (let j = i - window; j <= i + window; j++) {
+      if (j === i) continue;
+      if (candles[j].high >= candles[i].high) isHigh = false;
+      if (candles[j].low <= candles[i].low) isLow = false;
+    }
+    if (isHigh) highs.push(i);
+    if (isLow) lows.push(i);
+  }
+  return { highs, lows };
+}
+
+function detectPattern(
+  candles: Candle[],
+  highs: number[],
+  lows: number[]
+): ChartAnnotation['pattern'] {
+  if (candles.length < 30) return null;
+  const atr = computeATRSeries(candles, 14)[candles.length - 1];
+  if (!fin(atr) || atr <= 0) return null;
+  const lastHighs = highs.slice(-2);
+  const lastLows = lows.slice(-2);
+  // Double top / double bottom: dua swing sejajar dalam 0,35 ATR.
+  if (lastHighs.length === 2) {
+    const [a, b] = lastHighs;
+    if (Math.abs(candles[a].high - candles[b].high) <= 0.35 * atr && b - a >= 5) {
+      return { name: 'Double top', points: [{ x: a, y: candles[a].high }, { x: b, y: candles[b].high }] };
+    }
+  }
+  if (lastLows.length === 2) {
+    const [a, b] = lastLows;
+    if (Math.abs(candles[a].low - candles[b].low) <= 0.35 * atr && b - a >= 5) {
+      return { name: 'Double bottom', points: [{ x: a, y: candles[a].low }, { x: b, y: candles[b].low }] };
+    }
+  }
+  // Segitiga: high menurun + low menaik (atau sebaliknya) dari 2 swing.
+  if (lastHighs.length === 2 && lastLows.length === 2) {
+    const [h1, h2] = lastHighs;
+    const [l1, l2] = lastLows;
+    const highsFalling = candles[h2].high < candles[h1].high - 0.2 * atr;
+    const lowsRising = candles[l2].low > candles[l1].low + 0.2 * atr;
+    if (highsFalling && lowsRising) {
+      return {
+        name: 'Segitiga menyempit',
+        points: [
+          { x: h1, y: candles[h1].high }, { x: h2, y: candles[h2].high },
+          { x: l1, y: candles[l1].low }, { x: l2, y: candles[l2].low },
+        ],
+      };
+    }
+    if (lowsRising && !highsFalling && Math.abs(candles[h2].high - candles[h1].high) <= 0.35 * atr) {
+      return {
+        name: 'Segitiga naik',
+        points: [
+          { x: h1, y: candles[h1].high }, { x: h2, y: candles[h2].high },
+          { x: l1, y: candles[l1].low }, { x: l2, y: candles[l2].low },
+        ],
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Geometri anotasi B Lengkap dari candle snapshot (indeks x = indeks
+ * candle di array yang diberikan). Pola null berarti tidak ada pola
+ * jelas — UI/caption wajib menuliskannya apa adanya.
+ */
+export function buildChartAnnotation(
+  strategyId: ScalpingStrategyId,
+  candles: Candle[]
+): ChartAnnotation {
+  const prep = prepareScalpingSeries(candles);
+  const { highs, lows } = swingPoints(candles);
+  const lastClose = candles[candles.length - 1]?.close ?? 0;
+  const prevClose = candles[Math.max(0, candles.length - 20)]?.close ?? lastClose;
+  const trendUp = lastClose >= prevClose;
+  const swingIdx = trendUp ? lows.slice(-2) : highs.slice(-2);
+  let trendline: ChartAnnotation['trendline'] = null;
+  if (swingIdx.length === 2) {
+    const [a, b] = swingIdx;
+    trendline = {
+      x1: a, y1: trendUp ? candles[a].low : candles[a].high,
+      x2: candles.length - 1,
+      y2: (trendUp ? candles[b].low : candles[b].high) +
+        (((trendUp ? candles[b].low : candles[b].high) - (trendUp ? candles[a].low : candles[a].high)) /
+          Math.max(1, b - a)) * (candles.length - 1 - b),
+      direction: trendUp ? 'UP' : 'DOWN',
+    };
+  }
+  const resistance = highs.length ? Math.max(...highs.slice(-4).map((i) => candles[i].high)) : null;
+  const support = lows.length ? Math.min(...lows.slice(-4).map((i) => candles[i].low)) : null;
+
+  const series: ChartAnnotation['indicatorSeries'] = [];
+  const push = (label: string, color: string, values: number[]) =>
+    series.push({ label, color, values: values.map((v) => (fin(v) ? v : null)) });
+  switch (strategyId) {
+    case 'EMA_PULLBACK':
+      push('EMA 20', '#f5c542', prep.ema20); push('EMA 50', '#38bdf8', prep.ema50); push('EMA 200', '#c084fc', prep.ema200);
+      break;
+    case 'SUPERTREND_MOMENTUM':
+      push('Supertrend', '#22c55e', prep.supertrend);
+      break;
+    case 'ICHIMOKU_KUMO':
+      push('Tenkan', '#38bdf8', prep.ichimoku.tenkan);
+      push('Kijun', '#ef4444', prep.ichimoku.kijun);
+      push('Senkou A', '#22c55e', prep.ichimoku.senkouA);
+      push('Senkou B', '#f472b6', prep.ichimoku.senkouB);
+      break;
+    case 'BOLLINGER_SQUEEZE':
+      push('BB atas', '#38bdf8', prep.bb.upper); push('BB tengah', '#f5c542', prep.bb.middle); push('BB bawah', '#38bdf8', prep.bb.lower);
+      break;
+    case 'DONCHIAN_BREAKOUT':
+    case 'RANGE_STOCHASTIC':
+    case 'CCI_EXTREME':
+      push('Donchian atas', '#38bdf8', prep.donchian.upper); push('Donchian bawah', '#38bdf8', prep.donchian.lower);
+      break;
+    case 'VWAP_REVERSION':
+      push('VWAP', '#f5c542', prep.vwap);
+      break;
+    case 'MACD_ZERO':
+      push('EMA 200', '#c084fc', prep.ema200);
+      break;
+    case 'KELTNER_PULLBACK':
+      push('Keltner atas', '#38bdf8', prep.keltner.upper); push('Keltner tengah', '#f5c542', prep.keltner.middle); push('Keltner bawah', '#38bdf8', prep.keltner.lower);
+      break;
+    default:
+      push('EMA 50', '#38bdf8', prep.ema50);
+  }
+
+  let sessionRange: ChartAnnotation['sessionRange'] = null;
+  const lastMs = (candles[candles.length - 1]?.time || 0) * 1000;
+  if (strategyId === 'LONDON_BREAKOUT') {
+    const r = computeSessionRange(candles, candles.length - 1, 'Asia/Jakarta', 6 * 60, 14 * 60);
+    if (r) sessionRange = { high: r.high, low: r.low, label: 'Range Asia' };
+  } else if (strategyId === 'NY_OPENING_RANGE') {
+    const r = computeSessionRange(candles, candles.length - 1, 'America/New_York', 9 * 60 + 30, 10 * 60);
+    if (r) sessionRange = { high: r.high, low: r.low, label: 'Opening range Amerika' };
+  }
+  void lastMs;
+
+  return {
+    trendline,
+    support,
+    resistance,
+    pattern: detectPattern(candles, highs, lows),
+    indicatorSeries: series,
+    sessionRange,
+  };
+}
+
+// --- Caption notifikasi scanner (pop-up, jurnal, WhatsApp grup) --------------
+
+export function scannerStatusLabel(status: ScannerJournalEntry['status']): string {
+  switch (status) {
+    case 'PASSED': return 'Sinyal Lolos';
+    case 'HELD': return 'Sinyal Ditahan';
+    case 'PENDING_APPROVAL': return 'Menunggu Persetujuan';
+    case 'APPROVED': return 'Disetujui Pengguna';
+    case 'REJECTED': return 'Dilewati Pengguna';
+    case 'EXPIRED': return 'Sinyal Hangus';
+    case 'ERROR': return 'Scanner Gagal — Sinyal Ditahan';
+  }
+}
+
+export function scannerModeLabel(mode: ScannerMode): string {
+  return mode === 'FILTER' ? 'Filter Otomatis' : mode === 'INFO' ? 'Info Saja' : 'Minta Persetujuan';
+}
+
+function fmtPrice(v: number): string {
+  if (!fin(v)) return '-';
+  const abs = Math.abs(v);
+  return abs >= 100 ? v.toFixed(2) : abs >= 10 ? v.toFixed(3) : v.toFixed(5);
+}
+
+export function formatScannerCaption(entry: ScannerJournalEntry): string {
+  const when = new Date(entry.createdAt).toLocaleString('id-ID', {
+    timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  });
+  const lines = [
+    `*Mira AI Scanner Pro — ${scannerStatusLabel(entry.status)}*`,
+    `${entry.strategyName} · ${entry.symbol} ${entry.timeframe} · ${entry.side} · ${entry.executionMode === 'demo' ? 'Demo' : 'Real'}`,
+    `Skor kualitas sinyal: ${entry.score}/100 (bukan peluang menang)`,
+    `Mode scanner: ${scannerModeLabel(entry.mode)} · ${when} WIB`,
+    '',
+    '*Alasan pemeriksaan:*',
+    ...entry.checks.map(
+      (c) => `${c.status === 'PASS' ? '✅' : c.status === 'WARN' ? '⚠️' : '⛔'} ${c.label}: ${c.detail}`
+    ),
+    '',
+    entry.annotation.pattern
+      ? `Pola terdeteksi: ${entry.annotation.pattern.name}. Trendline ${entry.annotation.trendline ? entry.annotation.trendline.direction.toLowerCase() : 'tidak jelas'}, support ${fmtPrice(entry.annotation.support ?? NaN)}, resistance ${fmtPrice(entry.annotation.resistance ?? NaN)}.`
+      : `Pola: tidak ada pola jelas. Trendline ${entry.annotation.trendline ? entry.annotation.trendline.direction.toLowerCase() : 'tidak jelas'}, support ${fmtPrice(entry.annotation.support ?? NaN)}, resistance ${fmtPrice(entry.annotation.resistance ?? NaN)}.`,
+    `Entry ${fmtPrice(entry.entryPrice)} · SL ${fmtPrice(entry.stopLoss)} · TP ${fmtPrice(entry.takeProfit)} · lot ${entry.lot} · risiko $${entry.riskUsd.toFixed(2)}`,
+    '',
+    'Snapshot chart B Lengkap terlampir. Penilaian kualitas sinyal, bukan janji profit. — MiraTrade',
+  ];
+  return lines.join('\n').slice(0, 4096);
+}
+
+/** Bersihkan entri jurnal scanner dari data tersimpan/API. */
+export function normalizeScannerJournalEntry(raw: unknown): ScannerJournalEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const e = raw as Record<string, unknown>;
+  const id = String(e.id || '').slice(0, 120);
+  if (!id || !isScalpingStrategyId(e.strategyId)) return null;
+  const candlesRaw = Array.isArray(e.candles) ? e.candles.slice(-80) : [];
+  const candles: Candle[] = candlesRaw
+    .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+    .map((c) => ({
+      time: Number(c.time) || 0,
+      open: Number(c.open) || 0,
+      high: Number(c.high) || 0,
+      low: Number(c.low) || 0,
+      close: Number(c.close) || 0,
+      volume: Number(c.volume) || 0,
+    }))
+    .filter((c) => c.close > 0);
+  const status = ['PASSED', 'HELD', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'EXPIRED', 'ERROR'].includes(String(e.status))
+    ? (e.status as ScannerJournalEntry['status'])
+    : 'HELD';
+  const annotation =
+    e.annotation && typeof e.annotation === 'object'
+      ? (e.annotation as ChartAnnotation)
+      : buildChartAnnotation(e.strategyId, candles);
+  return {
+    id,
+    botId: String(e.botId || '').slice(0, 80),
+    botName: String(e.botName || '').slice(0, 120),
+    strategyId: e.strategyId,
+    strategyName: String(e.strategyName || scalpingPreset(e.strategyId).name).slice(0, 120),
+    symbol: String(e.symbol || 'XAUUSD').slice(0, 20),
+    timeframe: (['M1', 'M5', 'M15', 'M30', 'H1', 'H4'].includes(String(e.timeframe))
+      ? e.timeframe
+      : 'M5') as Timeframe,
+    side: e.side === 'SELL' ? 'SELL' : 'BUY',
+    mode: normalizeScannerMode(e.mode),
+    status,
+    score: Math.max(0, Math.min(100, Math.round(Number(e.score) || 0))),
+    checks: Array.isArray(e.checks) ? (e.checks as ScannerCheck[]).slice(0, 12) : [],
+    reasons: Array.isArray(e.reasons) ? e.reasons.map(String).slice(0, 16) : [],
+    entryPrice: Number(e.entryPrice) || 0,
+    stopLoss: Number(e.stopLoss) || 0,
+    takeProfit: Number(e.takeProfit) || 0,
+    lot: Number(e.lot) || 0.01,
+    riskUsd: Number(e.riskUsd) || 0,
+    executionMode: e.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo',
+    signalBarTime: Number(e.signalBarTime) || 0,
+    createdAt: Number(e.createdAt) || Date.now(),
+    ...(Number(e.expiresAt) ? { expiresAt: Number(e.expiresAt) } : {}),
+    ...(Number(e.decidedAt) ? { decidedAt: Number(e.decidedAt) } : {}),
+    candles,
+    annotation,
+    ...(e.waStatus ? { waStatus: e.waStatus as ScannerJournalEntry['waStatus'] } : {}),
+    ...(e.waError ? { waError: String(e.waError).slice(0, 300) } : {}),
+    ...(fin(Number(e.outcomePnl)) && e.outcomePnl !== undefined
+      ? { outcomePnl: Number(e.outcomePnl) }
+      : {}),
+    ...(e.outcomeReason ? { outcomeReason: String(e.outcomeReason).slice(0, 120) } : {}),
+    ...(e.positionId ? { positionId: String(e.positionId).slice(0, 120) } : {}),
+  };
+}
+
+/** Konfigurasi bot scalping dari preset (dipakai form + nama bot). */
+export function applyScalpingPreset(config: BotConfig, strategyId: ScalpingStrategyId): BotConfig {
+  const preset = scalpingPreset(strategyId);
+  return {
+    ...config,
+    botType: 'SCALPING',
+    scalpingStrategyId: preset.id,
+    strategyName: preset.name,
+    symbol: preset.defaultSymbol,
+    timeframe: preset.defaultTimeframe,
+    strategyMode: 'CUSTOM',
+    name: `${preset.defaultSymbol} ${preset.name}`,
+    scannerEnabled: config.scannerEnabled !== false,
+    scannerMode: normalizeScannerMode(config.scannerMode),
+  };
+}
+
+export function scalpingConfigSummary(config: BotConfig): string {
+  const preset = scalpingPreset(config.scalpingStrategyId);
+  return `${preset.name} · ${preset.indicatorLabel} · sesi ${preset.sessionLabel}`;
+}

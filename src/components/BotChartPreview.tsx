@@ -10,6 +10,13 @@ import {
 } from '../types/trading';
 import { computeProjectedGridLevels } from '../engine/gridEngine';
 import {
+  buildChartAnnotation,
+  latestScalpingSignal,
+  prepareScalpingSeries,
+  scalpingPreset,
+} from '../engine/scalping';
+import { ScannerAnnotatedChart } from './ScalpingScanner';
+import {
   computeIndicatorSeries,
   evaluateConfirmationsAtBar,
   evaluateCustomEntryAtBar,
@@ -340,6 +347,89 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
   const title = id
     ? `Cuplikan chart ${config.symbol} · ${botTimeframe}`
     : `Chart preview ${config.symbol} · ${botTimeframe}`;
+
+  if (config.botType === 'SCALPING') {
+    const preset = scalpingPreset(config.scalpingStrategyId);
+    const clean = candles.filter((c) => c && c.close > 0);
+    if (clean.length < 40) {
+      return (
+        <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-[#0B0F17] p-3">
+          <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">{title}</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+            {loadState === 'error'
+              ? id ? 'Data candle gagal dimuat.' : 'Failed to load candles.'
+              : id ? 'Memuat candle untuk pratinjau EA…' : 'Loading candles for EA preview…'}
+          </p>
+          {loadState === 'error' && (
+            <button type="button" onClick={onRetry} className="mt-2 rounded-lg border border-slate-200 px-3 py-1.5 text-[11px] dark:border-slate-700">
+              {id ? 'Muat ulang' : 'Reload'}
+            </button>
+          )}
+        </div>
+      );
+    }
+    const snapshot = clean.slice(-80);
+    const snapshotStart = clean.length - snapshot.length;
+    const fullAnnotation = buildChartAnnotation(preset.id, clean);
+    const annotation = {
+      ...fullAnnotation,
+      trendline: fullAnnotation.trendline
+        ? {
+            ...fullAnnotation.trendline,
+            x1: Math.max(0, fullAnnotation.trendline.x1 - snapshotStart),
+            x2: Math.max(0, fullAnnotation.trendline.x2 - snapshotStart),
+          }
+        : null,
+      pattern: fullAnnotation.pattern
+        ? {
+            ...fullAnnotation.pattern,
+            points: fullAnnotation.pattern.points
+              .map((pt) => ({ x: pt.x - snapshotStart, y: pt.y }))
+              .filter((pt) => pt.x >= 0),
+          }
+        : null,
+      indicatorSeries: fullAnnotation.indicatorSeries.map((series) => ({
+        ...series,
+        values: series.values.slice(snapshotStart),
+      })),
+    };
+    if (annotation.pattern && annotation.pattern.points.length < 2) annotation.pattern = null;
+    const signal = latestScalpingSignal(preset.id, clean);
+    const prep = prepareScalpingSeries(clean);
+    const atr = prep.atr[clean.length - 2] || Math.abs(clean[clean.length - 1].close) * 0.001;
+    const side = signal?.side || 'BUY';
+    const entry = clean[clean.length - 1].close;
+    const slDistance = signal?.stopLossDistance || atr * preset.slAtrMult;
+    const tpDistance = signal?.takeProfitDistance || slDistance * preset.tpR;
+    return (
+      <div className="overflow-hidden rounded-lg border border-amber-500/30 bg-[#0B0F17] p-2">
+        <div className="flex items-center justify-between gap-2 px-1 pb-2">
+          <p className="text-[11px] font-semibold text-amber-300">{title}</p>
+          <p className="truncate text-[10px] text-slate-400">{preset.name} · {preset.indicatorLabel}</p>
+        </div>
+        <ScannerAnnotatedChart
+          candles={snapshot}
+          annotation={annotation}
+          side={side}
+          entryPrice={entry}
+          stopLoss={side === 'BUY' ? entry - slDistance : entry + slDistance}
+          takeProfit={side === 'BUY' ? entry + tpDistance : entry - tpDistance}
+          symbol={config.symbol}
+          timeframe={botTimeframe}
+          executionMode="demo"
+        />
+        <p className="px-1 pt-2 text-[10px] leading-snug text-slate-400">
+          {signal
+            ? id
+              ? `Sinyal ${signal.side} pada candle tertutup terakhir: ${signal.reason}`
+              : `${signal.side} signal on the last closed candle: ${signal.reason}`
+            : id
+              ? 'Belum ada sinyal EA pada candle tertutup terakhir. Garis Entry/SL/TP di atas hanya pratinjau hipotetis dari harga terakhir dan ATR, bukan sinyal aktif.'
+              : 'No EA signal on the last closed candle yet. Entry/SL/TP above are only a hypothetical preview from the last price and ATR, not an active signal.'}
+        </p>
+      </div>
+    );
+  }
 
   let body: React.ReactNode;
   if (!model) {

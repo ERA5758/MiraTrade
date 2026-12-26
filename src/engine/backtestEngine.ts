@@ -10,6 +10,12 @@ import {
 } from '../types/trading';
 import { calculatePositionPnl } from './gridEngine';
 import {
+  evaluateScalpingGuardrails,
+  evaluateScalpingSignalAtBar,
+  prepareScalpingSeries,
+  scalpingPreset,
+} from './scalping';
+import {
   computeEMA,
   computeRSISeries,
   evaluateCustomEntryAtBar,
@@ -60,10 +66,23 @@ function runSinglePass(
     config.botType === 'CUSTOM'
       ? prepareCustomSeries(candles, customRule)
       : null;
+  const scalpingPrep =
+    config.botType === 'SCALPING' ? prepareScalpingSeries(candles) : null;
+  let scalpingTradesToday = 0;
+  let scalpingDayKey = '';
+  let scalpingDailyPnl = 0;
+  let scalpingLastLossAtMs: number | undefined;
+  let scalpingConsecutiveLosses = 0;
 
   for (let i = 1; i < candles.length; i++) {
     const bar = candles[i];
     const prev = candles[i - 1];
+    const jakartaDayKey = new Date(bar.time * 1000 + 7 * 3_600_000).toISOString().slice(0, 10);
+    if (jakartaDayKey !== scalpingDayKey) {
+      scalpingDayKey = jakartaDayKey;
+      scalpingTradesToday = 0;
+      scalpingDailyPnl = 0;
+    }
     const tr = Math.max(
       bar.high - bar.low,
       Math.abs(bar.high - prev.close),
@@ -104,6 +123,11 @@ function runSinglePass(
       if (hitSl) {
         const pnl = calculatePositionPnl(config.symbol, pos.side, pos.lot, pos.entryPrice, pos.stopLoss);
         balance += pnl;
+        scalpingDailyPnl += pnl;
+        if (pnl < 0) {
+          scalpingLastLossAtMs = bar.time * 1000;
+          scalpingConsecutiveLosses += 1;
+        }
         lastTradeBar = i;
         trades.push({
           id: pos.id,
@@ -121,6 +145,8 @@ function runSinglePass(
       } else if (hitTp) {
         const pnl = calculatePositionPnl(config.symbol, pos.side, pos.lot, pos.entryPrice, pos.takeProfit);
         balance += pnl;
+        scalpingDailyPnl += pnl;
+        if (pnl > 0) scalpingConsecutiveLosses = 0;
         gridCyclesCompleted += 1;
         lastTradeBar = i;
         trades.push({
@@ -177,7 +203,53 @@ function runSinglePass(
 
     // 3. Trigger New Entries (unless locked by Smart Protection News Blackout or cooldown)
     if (!isBlackoutWindow && i >= 20) {
-      if (config.botType === 'CUSTOM' && customSeries) {
+      if (config.botType === 'SCALPING' && scalpingPrep) {
+        // Sinyal dinilai pada candle tertutup sebelumnya, entry di
+        // candle berjalan ini (close + setengah spread) supaya tidak
+        // memakai informasi masa depan. Scanner Filter tidak dinilai
+        // ulang di backtest karena berita historis tidak tersedia di
+        // data candle; hasil ini murni logika EA + guardrail.
+        const signal = evaluateScalpingSignalAtBar(
+          scalpingPreset(config.scalpingStrategyId).id,
+          scalpingPrep,
+          i - 1
+        );
+        const guard = evaluateScalpingGuardrails({
+          strategyId: scalpingPreset(config.scalpingStrategyId).id,
+          nowMs: bar.time * 1000,
+          openPositionsForBot: openPositions.length,
+          tradesTodayForBot: scalpingTradesToday,
+          dailyPnlUsd: scalpingDailyPnl,
+          balanceUsd: balance,
+          maxDailyDrawdownPct: config.maxDailyDrawdownPct,
+          lastLossAtMs: scalpingLastLossAtMs,
+          consecutiveLosses: scalpingConsecutiveLosses,
+          spreadPoints: meta.typicalSpreadPoints,
+          maxSpreadPoints: config.maxSpreadPoints,
+        });
+        if (signal && guard.allowed && openPositions.length === 0) {
+          const fillPrice =
+            signal.side === 'BUY' ? bar.close + spreadPrice * 0.5 : bar.close - spreadPrice * 0.5;
+          lastTradeBar = i;
+          scalpingTradesToday += 1;
+          openPositions.push({
+            id: `bt-${i}-SCALP-${signal.side}-${useSmartProtection ? 'P' : 'U'}`,
+            side: signal.side,
+            lot: config.baseVolumeLot,
+            entryPrice: fillPrice,
+            takeProfit:
+              signal.side === 'BUY'
+                ? fillPrice + signal.takeProfitDistance
+                : fillPrice - signal.takeProfitDistance,
+            stopLoss:
+              signal.side === 'BUY'
+                ? fillPrice - signal.stopLossDistance
+                : fillPrice + signal.stopLossDistance,
+            gridLevel: 1,
+            openedAt: bar.time * 1000,
+          });
+        }
+      } else if (config.botType === 'CUSTOM' && customSeries) {
         const signal = evaluateCustomEntryAtBar(candles, customSeries, i, customRule);
         const maxPos = Math.max(1, Math.min(5, customRule.maxPositions || 1));
         if (signal && openPositions.length < maxPos && i - lastTradeBar >= 1) {

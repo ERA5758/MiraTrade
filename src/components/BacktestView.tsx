@@ -12,6 +12,7 @@ import {
 } from '../types/trading';
 import { runDeepBacktest } from '../engine/backtestEngine';
 import { formatCustomRuleSummary } from '../engine/indicators';
+import { scalpingConfigSummary } from '../engine/scalping';
 import { fetchMarketCandlesResilient } from '../engine/marketDataFallback';
 import { t } from '../i18n/translations';
 
@@ -165,8 +166,17 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             {t(language, 'backtestSubtitle')} · {config.symbol} ·{' '}
             {config.botType === 'CUSTOM'
               ? `CUSTOM (${formatCustomRuleSummary(config.customRule || DEFAULT_CUSTOM_RULE)}) · ${config.baseVolumeLot} lot`
-              : `${config.direction} · ${config.gridLevels} ${t(language, 'levelsUnit')} (${config.baseVolumeLot} / ${config.orderPerLevelLot} lot)`}
+              : config.botType === 'SCALPING'
+                ? `${scalpingConfigSummary(config)} · ${config.baseVolumeLot} lot · maks 1 posisi`
+                : `${config.direction} · ${config.gridLevels} ${t(language, 'levelsUnit')} (${config.baseVolumeLot} / ${config.orderPerLevelLot} lot)`}
           </p>
+          {config.botType === 'SCALPING' && (
+            <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 max-w-xl">
+              {language === 'id'
+                ? 'Backtest EA scalping memakai logika sinyal + guardrail yang sama. Filter Mira AI Scanner Pro tidak dinilai ulang karena berita historis tidak tersedia di data candle; hasil bukan janji profit.'
+                : 'Scalping EA backtest uses the same signal logic + guardrails. The Mira AI Scanner Pro filter is not re-evaluated because historical news is not available in candle data; results are not a profit promise.'}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-end gap-3">
@@ -342,7 +352,9 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                       {cfg.symbol} ·{' '}
                       {cfg.botType === 'CUSTOM'
                         ? formatCustomRuleSummary(cfg.customRule || DEFAULT_CUSTOM_RULE)
-                        : `${cfg.direction} · ${cfg.gridLevels}L`}{' '}
+                        : cfg.botType === 'SCALPING'
+                          ? scalpingConfigSummary(cfg)
+                          : `${cfg.direction} · ${cfg.gridLevels}L`}{' '}
                       · {cfg.baseVolumeLot}L
                     </div>
                   </div>

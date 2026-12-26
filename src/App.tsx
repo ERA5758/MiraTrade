@@ -45,6 +45,7 @@ import {
   fetchDemoState,
   migrateDemoState,
   resetDemoBalance,
+  resolveDemoScannerApproval,
   setDemoGlobalTarget,
   updateDemoBotConfig,
   upsertDemoBot,
@@ -109,6 +110,7 @@ import {
   type ReferralVerificationRecord,
   type ReferralVerificationStatus,
   type RiskLogEntry,
+  type ScannerJournalEntry,
   type ServerReferralCheckResponse,
   type SubscriptionInvoice,
   type ThemeMode,
@@ -151,6 +153,18 @@ import {
   TF_SECONDS,
 } from './engine/marketDataFallback';
 import { dedupeClosedTrades } from './engine/tradeJournal';
+import {
+  buildChartAnnotation,
+  evaluateScalpingGuardrails,
+  evaluateScanner,
+  formatScannerCaption,
+  latestScalpingSignal,
+  normalizeScannerJournalEntry,
+  normalizeScannerMode,
+  scannerAllowedForPlan,
+  scalpingPreset,
+} from './engine/scalping';
+import { ScannerJournal, ScannerPopup } from './components/ScalpingScanner';
 import { t } from './i18n/translations';
 import { TradingChart } from './components/TradingChart';
 import { TradingViewSymbolPicker } from './components/TradingViewSymbolPicker';
@@ -209,7 +223,14 @@ function waBotContextPayload(bot: ActiveBot) {
   return {
     name: resolveDisplayBotName(cfg, { executionMode: bot.executionMode }),
     serial: botSerialLabel(bot.id, bot.serial),
-    strategyName: cfg.strategyName || '',
+    strategyName:
+      cfg.botType === 'SCALPING'
+        ? scalpingPreset(cfg.scalpingStrategyId).name
+        : cfg.strategyName || '',
+    scalpingIndicatorLabel:
+      cfg.botType === 'SCALPING'
+        ? scalpingPreset(cfg.scalpingStrategyId).indicatorLabel
+        : '',
     botType: cfg.botType,
     symbol: cfg.symbol,
     timeframe: resolveBotTimeframe(cfg),
@@ -369,6 +390,30 @@ export default function App() {
     }
   });
   const [riskLogs, setRiskLogs] = useState<RiskLogEntry[]>([]);
+  // Jurnal Mira AI Scanner Pro: demo dari server, Real persisten lokal.
+  const [demoScannerJournal, setDemoScannerJournal] = useState<ScannerJournalEntry[]>([]);
+  const [realScannerJournal, setRealScannerJournal] = useState<ScannerJournalEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem('miratrade_scanner_journal_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed
+            .map((e) => normalizeScannerJournalEntry(e))
+            .filter((e): e is ScannerJournalEntry => Boolean(e))
+            .slice(0, 100)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const [scannerPopupEntry, setScannerPopupEntry] = useState<ScannerJournalEntry | null>(null);
+  const [scannerAiText, setScannerAiText] = useState<string>('');
+  const [scannerAiLoading, setScannerAiLoading] = useState(false);
+  const seenScannerIdsRef = useRef<Set<string> | null>(null);
+  const lastScalpingSignalBarRef = useRef<Record<string, number>>({});
+  const pendingRealScannerRef = useRef<
+    Record<string, { approve: () => void; expiresAt: number }>
+  >({});
   const [savedConfigs, setSavedConfigs] = useState<BotConfig[]>([]);
   const [cloudBacktests, setCloudBacktests] = useState<Partial<BacktestResult>[]>([]);
 
@@ -762,6 +807,73 @@ export default function App() {
     [browserNotifEnabled, customTpAudioData, language, orderSoundEnabled, orderSoundPreset]
   );
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'miratrade_scanner_journal_v1',
+        JSON.stringify(realScannerJournal.slice(0, 100))
+      );
+    } catch {
+      /* penyimpanan lokal tidak tersedia */
+    }
+  }, [realScannerJournal]);
+
+  // Hasil akhir posisi Real dihubungkan ke jurnal scanner bila
+  // positionId broker cocok, atau bot+simbol+arah sama dan waktu buka
+  // dekat dengan keputusan scanner.
+  useEffect(() => {
+    setRealScannerJournal((prev) => {
+      let changed = false;
+      const next = prev.map((entry) => {
+        if (entry.outcomePnl !== undefined || !entry.positionId) return entry;
+        const trade = closedTrades.find(
+          (tr) =>
+            tr.mode === 'exness_bridge' &&
+            (tr.brokerPositionId === entry.positionId || tr.id === entry.positionId)
+        );
+        if (!trade) return entry;
+        changed = true;
+        return { ...entry, outcomePnl: trade.pnl, outcomeReason: trade.reason };
+      });
+      return changed ? next : prev;
+    });
+  }, [closedTrades]);
+
+  // Pending persetujuan Real yang lewat 45 detik hangus.
+  useEffect(() => {
+    const id = setInterval(() => {
+      const now = Date.now();
+      setRealScannerJournal((prev) => {
+        let changed = false;
+        const next = prev.map((entry) => {
+          if (entry.status === 'PENDING_APPROVAL' && entry.expiresAt && now > entry.expiresAt) {
+            changed = true;
+            delete pendingRealScannerRef.current[entry.id];
+            return { ...entry, status: 'EXPIRED' as const, decidedAt: now };
+          }
+          return entry;
+        });
+        return changed ? next : prev;
+      });
+      setScannerPopupEntry((prev) =>
+        prev?.status === 'PENDING_APPROVAL' && prev.expiresAt && now > prev.expiresAt
+          ? { ...prev, status: 'EXPIRED', decidedAt: now }
+          : prev
+      );
+    }, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const scannerJournal = useMemo(() => {
+    const byId = new Map<string, ScannerJournalEntry>();
+    for (const entry of [...realScannerJournal, ...demoScannerJournal]) {
+      if (!byId.has(entry.id)) byId.set(entry.id, entry);
+    }
+    return Array.from(byId.values())
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 100);
+  }, [demoScannerJournal, realScannerJournal]);
+
   // --- Server-side demo engine sync -------------------------------------
   // Demo bots/positions/balance/history are owned by the server now; this
   // only mirrors server state into the UI and notifies on newly closed
@@ -796,6 +908,32 @@ export default function App() {
           .slice(0, 300);
       });
       setGlobalDailyTargets((prev) => ({ ...prev, demo: state.globalDailyTarget }));
+      const journal = (state.scannerJournal || [])
+        .map((e) => normalizeScannerJournalEntry(e))
+        .filter((e): e is ScannerJournalEntry => Boolean(e));
+      setDemoScannerJournal(journal);
+      if (seenScannerIdsRef.current === null) {
+        seenScannerIdsRef.current = new Set(journal.map((e) => e.id));
+        const pending = journal.find(
+          (e) => e.status === 'PENDING_APPROVAL' && (!e.expiresAt || e.expiresAt > Date.now())
+        );
+        if (pending) setScannerPopupEntry((prev) => prev || pending);
+      } else {
+        const fresh = journal.filter((e) => !seenScannerIdsRef.current?.has(e.id));
+        for (const e of journal) seenScannerIdsRef.current.add(e.id);
+        const toShow =
+          fresh.find((e) => e.status === 'PENDING_APPROVAL') || fresh[0];
+        if (toShow) {
+          setScannerAiText('');
+          setScannerPopupEntry((prev) => prev || toShow);
+        } else {
+          // Perbarui pop-up demo yang sedang terbuka (status WA/hasil).
+          setScannerPopupEntry((prev) => {
+            if (!prev || prev.executionMode !== 'demo') return prev;
+            return journal.find((e) => e.id === prev.id) || prev;
+          });
+        }
+      }
       for (const [botId, runtime] of Object.entries(state.botRuntime || {})) {
         if (runtime?.cycleAnchor)
           cycleAnchorByBotRef.current[botId] = {
@@ -901,6 +1039,102 @@ export default function App() {
       return res;
     },
     [applyDemoServerState]
+  );
+
+
+  const handleScannerApprove = useCallback(
+    async (entry: ScannerJournalEntry) => {
+      if (entry.executionMode === 'demo') {
+        try {
+          await demoCommand((token) => resolveDemoScannerApproval(token, entry.id, true));
+          setScannerPopupEntry(null);
+          showToast('Sinyal scanner disetujui, posisi demo dibuka.');
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Persetujuan scanner gagal.');
+        }
+        return;
+      }
+      const pending = pendingRealScannerRef.current[entry.id];
+      if (!pending || Date.now() > pending.expiresAt) {
+        setRealScannerJournal((prev) =>
+          prev.map((e) =>
+            e.id === entry.id ? { ...e, status: 'EXPIRED' as const, decidedAt: Date.now() } : e
+          )
+        );
+        setScannerPopupEntry((prev) =>
+          prev?.id === entry.id ? { ...prev, status: 'EXPIRED', decidedAt: Date.now() } : prev
+        );
+        showToast('Sinyal scanner sudah hangus, posisi tidak dibuka.');
+        return;
+      }
+      delete pendingRealScannerRef.current[entry.id];
+      setRealScannerJournal((prev) =>
+        prev.map((e) =>
+          e.id === entry.id ? { ...e, status: 'APPROVED' as const, decidedAt: Date.now() } : e
+        )
+      );
+      setScannerPopupEntry(null);
+      pending.approve();
+    },
+    [demoCommand, showToast]
+  );
+
+  const handleScannerReject = useCallback(
+    async (entry: ScannerJournalEntry) => {
+      if (entry.executionMode === 'demo') {
+        try {
+          await demoCommand((token) => resolveDemoScannerApproval(token, entry.id, false));
+        } catch {
+          // Status akhir tetap terbaca dari polling state demo.
+        }
+        setScannerPopupEntry(null);
+        return;
+      }
+      delete pendingRealScannerRef.current[entry.id];
+      setRealScannerJournal((prev) =>
+        prev.map((e) =>
+          e.id === entry.id ? { ...e, status: 'REJECTED' as const, decidedAt: Date.now() } : e
+        )
+      );
+      setScannerPopupEntry(null);
+    },
+    [demoCommand]
+  );
+
+  const handleScannerAnalyzeAi = useCallback(
+    async (entry: ScannerJournalEntry) => {
+      setScannerAiLoading(true);
+      setScannerAiText('');
+      try {
+        const token =
+          firebaseTokenRef.current ||
+          (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
+        if (!token) throw new Error('Masuk dengan Google terlebih dahulu.');
+        const res = await fetch('/api/mira-assistant/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            text: `Jelaskan hasil Mira AI Scanner Pro ini dengan bahasa awam, tanpa janji profit dan tanpa menyebut skor sebagai peluang menang. Sebutkan risiko utamanya dan apa yang perlu diperhatikan sebelum entry.\n\n${formatScannerCaption(entry)}`,
+            history: [],
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || 'Analisis Mira AI gagal.');
+        }
+        setScannerAiText(String(data.reply || ''));
+      } catch (err) {
+        setScannerAiText(
+          err instanceof Error ? err.message : 'Analisis Mira AI gagal.'
+        );
+      } finally {
+        setScannerAiLoading(false);
+      }
+    },
+    []
   );
 
   // Apply Dark/Light, Language & Usage State to <html> / localStorage
@@ -1591,6 +1825,7 @@ export default function App() {
         demoServerSyncedRef.current = false;
         demoHydrationDoneRef.current = false;
         demoSeenClosedIdsRef.current = null;
+      seenScannerIdsRef.current = null;
         setReferralRecords([]);
         setServerReferralCheck(null);
         setReferralHydrated(false);
@@ -2819,6 +3054,7 @@ export default function App() {
         orderKind?: 'market' | 'limit' | 'stop';
         limitPrice?: number;
         attempt?: number;
+        onExecuted?: (positionId: string) => void;
       }
     ) => {
       // In-flight per bot+level+sisi: memasang 4 pending satu bot tidak
@@ -2852,7 +3088,11 @@ export default function App() {
             riskState: params.riskState,
             botId: bot.id,
             maxOpenOrders:
-              bot.config.botType === 'GRID' ? maxGridOpenOrders(bot.config) : undefined,
+              bot.config.botType === 'GRID'
+                ? maxGridOpenOrders(bot.config)
+                : bot.config.botType === 'SCALPING'
+                  ? 1
+                  : bot.config.customRule?.maxPositions ?? 1,
             botSerial: botSerialLabel(bot.id, bot.serial),
             botContext: waBotContextPayload(bot),
             clientSessionId: clientSessionIdRef.current,
@@ -2913,6 +3153,7 @@ export default function App() {
         }
 
         const brokerPosId = String(data.positionId || data.orderId || '');
+        if (brokerPosId) params.onExecuted?.(brokerPosId);
         pendingAttributionRef.current.push({
           accountId: targetAccount.id,
           symbol: params.symbol,
@@ -3260,7 +3501,11 @@ export default function App() {
         botDailyRealized,
         targetBal
       );
-      if (botProtection.isLocked) continue;
+      const scannerActive =
+        botCfg.botType === 'SCALPING' &&
+        botCfg.scannerEnabled !== false &&
+        scannerAllowedForPlan(planId);
+      if (botProtection.isLocked && !scannerActive) continue;
 
       // GRID broker: pasang pending limit/stop SUNGGUHAN di MT5 untuk
       // tiap level anchor terkunci yang belum terpasang. Dulu level
@@ -3375,6 +3620,269 @@ export default function App() {
           low: Math.min(lastC.low, symMid),
         },
       ];
+
+
+      if (botCfg.botType === 'SCALPING' && targetAccount) {
+        const preset = scalpingPreset(botCfg.scalpingStrategyId);
+        const signal = latestScalpingSignal(preset.id, liveCandles);
+        if (!signal) continue;
+        if (lastScalpingSignalBarRef.current[bot.id] === signal.barTime) continue;
+        const botClosed = closedTrades
+          .filter((tr) => tr.botId === bot.id && tr.mode === 'exness_bridge')
+          .sort((a, b) => b.closedAt - a.closedAt);
+        const closedToday = botClosed.filter((tr) => tr.closedAt >= todayStartMs);
+        let consecutiveLosses = 0;
+        for (const tr of botClosed) {
+          if (tr.pnl < 0) consecutiveLosses += 1;
+          else break;
+        }
+        const lastLoss = botClosed.find((tr) => tr.pnl < 0);
+        const guard = evaluateScalpingGuardrails({
+          strategyId: preset.id,
+          nowMs: now,
+          openPositionsForBot: botPositions.length + botPendingOrders.length,
+          tradesTodayForBot:
+            closedToday.length + botPositions.length + botPendingOrders.length,
+          dailyPnlUsd: botDailyRealized,
+          balanceUsd: targetBal,
+          maxDailyDrawdownPct: botCfg.maxDailyDrawdownPct,
+          lastLossAtMs: lastLoss?.closedAt,
+          consecutiveLosses,
+          spreadPoints: symSpread,
+          maxSpreadPoints: botCfg.maxSpreadPoints,
+        });
+        const softGuardOnly = guard.reasons.every(
+          (r) =>
+            r.startsWith('Spread') ||
+            r.startsWith('Di luar sesi') ||
+            r.startsWith('Batas rugi harian')
+        );
+        lastScalpingSignalBarRef.current[bot.id] = signal.barTime;
+        if (!guard.allowed && (!scannerActive || !softGuardOnly)) continue;
+        const entryPrice = signal.side === 'BUY' ? symAsk : symBid;
+        const stopLoss =
+          signal.side === 'BUY'
+            ? entryPrice - signal.stopLossDistance
+            : entryPrice + signal.stopLossDistance;
+        const takeProfit =
+          signal.side === 'BUY'
+            ? entryPrice + signal.takeProfitDistance
+            : entryPrice - signal.takeProfitDistance;
+        const lot = botCfg.baseVolumeLot;
+        const riskUsd = pointsToAccountMoney(
+          botCfg.symbol,
+          signal.stopLossDistance / botMeta.pointSize,
+          lot
+        );
+        const submitScalping = (scannerEntryId?: string) => {
+          lastOrderTimeByBotRef.current[bot.id] = Date.now();
+          void submitBrokerOrder(bot, targetAccount, {
+            symbol: botCfg.symbol,
+            side: signal.side,
+            lot,
+            price: entryPrice,
+            takeProfit,
+            stopLoss,
+            gridLevel: 1,
+            riskState: botProtection,
+            logMessage: `${preset.name} ${botCfg.symbol} ${signal.side}: ${signal.reason}`,
+            onExecuted: (positionId) => {
+              if (!scannerEntryId) return;
+              setRealScannerJournal((prev) =>
+                prev.map((e) => (e.id === scannerEntryId ? { ...e, positionId } : e))
+              );
+            },
+          });
+        };
+        if (!scannerActive) {
+          if (!botProtection.isLocked && guard.allowed) submitScalping();
+          continue;
+        }
+
+        const snapshot = liveCandles.slice(-80);
+        const snapshotStart = liveCandles.length - snapshot.length;
+        const fullAnnotation = buildChartAnnotation(preset.id, liveCandles);
+        const annotation: ScannerJournalEntry['annotation'] = {
+          ...fullAnnotation,
+          trendline: fullAnnotation.trendline
+            ? {
+                ...fullAnnotation.trendline,
+                x1: Math.max(0, fullAnnotation.trendline.x1 - snapshotStart),
+                x2: Math.max(0, fullAnnotation.trendline.x2 - snapshotStart),
+              }
+            : null,
+          pattern: fullAnnotation.pattern
+            ? {
+                ...fullAnnotation.pattern,
+                points: fullAnnotation.pattern.points
+                  .map((pt) => ({ x: pt.x - snapshotStart, y: pt.y }))
+                  .filter((pt) => pt.x >= 0),
+              }
+            : null,
+          indicatorSeries: fullAnnotation.indicatorSeries.map((series) => ({
+            ...series,
+            values: series.values.slice(snapshotStart),
+          })),
+        };
+        if (annotation.pattern && annotation.pattern.points.length < 2) {
+          annotation.pattern = null;
+        }
+        const mode = normalizeScannerMode(botCfg.scannerMode);
+        let entry: ScannerJournalEntry;
+        try {
+          const higherTf: Timeframe =
+            botTf === 'M1' || botTf === 'M5' ? 'M15' : botTf === 'M15' ? 'H1' : 'H4';
+          const higherCandles =
+            candlesBySymbolRef.current[`${botCfg.symbol}|${higherTf}`] || [];
+          const result = evaluateScanner({
+            strategyId: preset.id,
+            symbol: botCfg.symbol,
+            side: signal.side,
+            candles: liveCandles,
+            higherCandles: higherCandles.length >= 55 ? higherCandles : undefined,
+            spreadPoints: symSpread,
+            maxSpreadPoints: botCfg.maxSpreadPoints,
+            newsEvents: effectiveNewsEvents,
+            nowMs: now,
+            otherPositions: brokerPositions
+              .filter((pos) => pos.botId !== bot.id)
+              .map((pos) => ({ symbol: pos.symbol, side: pos.side })),
+            dailyPnlUsd: botDailyRealized,
+            balanceUsd: targetBal,
+            maxDailyDrawdownPct: botCfg.maxDailyDrawdownPct,
+            riskUsd,
+          });
+          const status: ScannerJournalEntry['status'] =
+            mode === 'APPROVAL' && !botProtection.isLocked && guard.allowed
+              ? 'PENDING_APPROVAL'
+              : result.passed && !botProtection.isLocked && guard.allowed
+                ? 'PASSED'
+                : 'HELD';
+          entry = {
+            id: `scan-${now}-${bot.id}-${signal.barTime}`,
+            botId: bot.id,
+            botName: resolveDisplayBotName(botCfg, { executionMode: bot.executionMode }),
+            strategyId: preset.id,
+            strategyName: preset.name,
+            symbol: botCfg.symbol,
+            timeframe: botTf,
+            side: signal.side,
+            mode,
+            status,
+            score: result.score,
+            checks: result.checks,
+            reasons: [
+              signal.reason,
+              ...result.reasons,
+              ...guard.reasons,
+              ...(botProtection.isLocked
+                ? [`Pengaman bot aktif (${botProtection.reasonCode}${botProtection.activeEventTitle ? `: ${botProtection.activeEventTitle}` : ''}), sinyal ditahan.`]
+                : []),
+            ],
+            entryPrice,
+            stopLoss,
+            takeProfit,
+            lot,
+            riskUsd: Number(riskUsd.toFixed(2)),
+            executionMode: 'exness_bridge',
+            signalBarTime: signal.barTime,
+            createdAt: now,
+            ...(status === 'PENDING_APPROVAL' ? { expiresAt: now + 45_000 } : {}),
+            candles: snapshot,
+            annotation,
+          };
+        } catch (err) {
+          entry = {
+            id: `scan-${now}-${bot.id}-${signal.barTime}`,
+            botId: bot.id,
+            botName: resolveDisplayBotName(botCfg, { executionMode: bot.executionMode }),
+            strategyId: preset.id,
+            strategyName: preset.name,
+            symbol: botCfg.symbol,
+            timeframe: botTf,
+            side: signal.side,
+            mode,
+            status: 'ERROR',
+            score: 0,
+            checks: [
+              {
+                key: 'RISK_LIMIT',
+                label: 'Scanner',
+                status: 'FAIL',
+                detail: 'Scanner gagal menilai sinyal, posisi tidak dibuka (fail-safe).',
+                points: 0,
+                maxPoints: 100,
+              },
+            ],
+            reasons: [
+              signal.reason,
+              `Scanner error: ${err instanceof Error ? err.message : String(err)}`,
+            ],
+            entryPrice,
+            stopLoss,
+            takeProfit,
+            lot,
+            riskUsd: Number(riskUsd.toFixed(2)),
+            executionMode: 'exness_bridge',
+            signalBarTime: signal.barTime,
+            createdAt: now,
+            candles: snapshot,
+            annotation,
+          };
+        }
+        setRealScannerJournal((prev) =>
+          [entry, ...prev.filter((e) => e.id !== entry.id)].slice(0, 100)
+        );
+        setScannerAiText('');
+        setScannerPopupEntry(entry);
+        // Snapshot + alasan ke grup WA pelanggan lewat server
+        // (paket Pro diverifikasi ulang server, satu pesan gambar).
+        void (async () => {
+          try {
+            const token =
+              firebaseTokenRef.current ||
+              (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
+            if (!token) throw new Error('Login diperlukan untuk notifikasi scanner.');
+            const res = await fetch('/api/wa-notifications/scanner-event', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ entry }),
+            });
+            const data = await res.json().catch(() => ({}));
+            const waStatus = (data?.waStatus || 'FAILED') as ScannerJournalEntry['waStatus'];
+            setRealScannerJournal((prev) =>
+              prev.map((e) =>
+                e.id === entry.id ? { ...e, waStatus, waError: data?.error } : e
+              )
+            );
+            setScannerPopupEntry((prev) =>
+              prev?.id === entry.id ? { ...prev, waStatus, waError: data?.error } : prev
+            );
+          } catch (err) {
+            const message = err instanceof Error ? err.message : 'Notifikasi scanner gagal.';
+            setRealScannerJournal((prev) =>
+              prev.map((e) =>
+                e.id === entry.id ? { ...e, waStatus: 'FAILED' as const, waError: message } : e
+              )
+            );
+          }
+        })();
+        if (entry.status === 'PENDING_APPROVAL') {
+          pendingRealScannerRef.current[entry.id] = {
+            expiresAt: entry.expiresAt || now + 45_000,
+            approve: () => submitScalping(entry.id),
+          };
+        } else if (
+          entry.status === 'PASSED' ||
+          (mode === 'INFO' && entry.status !== 'ERROR' && !botProtection.isLocked && guard.allowed)
+        ) {
+          submitScalping(entry.id);
+        }
+        continue;
+      }
 
       if (botCfg.botType === 'CUSTOM') {
         const rule = botCfg.customRule || DEFAULT_CUSTOM_RULE;
@@ -3551,6 +4059,7 @@ export default function App() {
     effectiveNewsEvents,
     isAccountUnlockedForReal,
     language,
+    planId,
     quotes,
     brokerMarket,
     resolveAccountSessionKey,
@@ -3871,7 +4380,7 @@ export default function App() {
       if (sameScope.length > 0) {
         const botRisk = (c: BotConfig) => {
           const perOrderLot = c.botType === 'GRID' ? c.orderPerLevelLot : c.baseVolumeLot;
-          const orders = c.botType === 'GRID' ? 2 * Math.max(1, c.gridLevels || 1) : c.customRule?.maxPositions ?? 1;
+          const orders = c.botType === 'GRID' ? 2 * Math.max(1, c.gridLevels || 1) : c.botType === 'SCALPING' ? 1 : c.customRule?.maxPositions ?? 1;
           return {
             maxLot: perOrderLot * orders,
             maxLoss: c.stopLossPoints > 0
@@ -4019,7 +4528,7 @@ export default function App() {
     void appendRiskLog(
       'BOT_START',
       'INFO',
-      `Bot diaktifkan: ${botAuditLabel(newBot)} [${accLabel}] (${cfg.botType === 'CUSTOM' ? formatCustomRuleSummary(cfg.customRule || DEFAULT_CUSTOM_RULE) : cfg.direction}, ${cfg.baseVolumeLot} lot / ${cfg.gridLevels} levels)${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
+      `Bot diaktifkan: ${botAuditLabel(newBot)} [${accLabel}] (${cfg.botType === 'CUSTOM' ? formatCustomRuleSummary(cfg.customRule || DEFAULT_CUSTOM_RULE) : cfg.botType === 'SCALPING' ? `${scalpingPreset(cfg.scalpingStrategyId).name}${cfg.scannerEnabled !== false && scannerAllowedForPlan(planId) ? ' + Mira AI Scanner Pro' : ''}` : cfg.direction}, ${cfg.baseVolumeLot} lot${cfg.botType === 'GRID' ? ` / ${cfg.gridLevels} levels` : cfg.botType === 'SCALPING' ? ' / maks 1 posisi' : ''})${!mktStatus.isOpen ? ' — Standby (Market Closed)' : ''}`
     );
   };
 
@@ -6372,7 +6881,7 @@ export default function App() {
                   for (const b of modeRunning) {
                     const c = b.config;
                     const perOrderLot = c.botType === 'GRID' ? c.orderPerLevelLot : c.baseVolumeLot;
-                    const orders = c.botType === 'GRID' ? 2 * Math.max(1, c.gridLevels || 1) : c.customRule?.maxPositions ?? 1;
+                    const orders = c.botType === 'GRID' ? 2 * Math.max(1, c.gridLevels || 1) : c.botType === 'SCALPING' ? 1 : c.customRule?.maxPositions ?? 1;
                     totalLot += perOrderLot * orders;
                     if (totalLoss !== null) {
                       totalLoss = c.stopLossPoints > 0
@@ -6441,6 +6950,16 @@ export default function App() {
                   dailyRealizedPnl={dailyRealizedPnl}
                   accountBalance={baseBalance}
                 />
+                <div className="mt-4">
+                  <ScannerJournal
+                    entries={scannerJournal}
+                    language={language}
+                    onOpenEntry={(entry) => {
+                      setScannerAiText('');
+                      setScannerPopupEntry(entry);
+                    }}
+                  />
+                </div>
               </div>
               </div>
             </div>
@@ -6477,15 +6996,15 @@ export default function App() {
                   timeframe: draft.timeframe as BotConfig['timeframe'],
                   strategyName: 'Baru dari Asisten Mira',
                   customRule: {
-                    fastIndicator: draft.fastIndicator as BotConfig['customRule']['fastIndicator'],
+                    fastIndicator: draft.fastIndicator as NonNullable<BotConfig['customRule']>['fastIndicator'],
                     fastPeriod: draft.fastPeriod,
-                    slowIndicator: draft.slowIndicator as BotConfig['customRule']['slowIndicator'],
+                    slowIndicator: draft.slowIndicator as NonNullable<BotConfig['customRule']>['slowIndicator'],
                     slowPeriod: draft.slowPeriod,
-                    crossDirection: draft.crossDirection as BotConfig['customRule']['crossDirection'],
+                    crossDirection: draft.crossDirection as NonNullable<BotConfig['customRule']>['crossDirection'],
                     rsiOversold: draft.rsiOversold,
                     rsiOverbought: draft.rsiOverbought,
                     maxPositions: draft.maxPositions,
-                    confirmations: (draft.confirmations || []) as BotConfig['customRule']['confirmations'],
+                    confirmations: (draft.confirmations || []) as NonNullable<BotConfig['customRule']>['confirmations'],
                   },
                   takeProfitPoints: draft.takeProfitPoints,
                   stopLossPoints: draft.stopLossPoints,
@@ -6788,6 +7307,18 @@ export default function App() {
       })()}
 
       {/* Real-time Order Close Notifications Stack */}
+      {scannerPopupEntry && (
+        <ScannerPopup
+          entry={scannerPopupEntry}
+          onClose={() => setScannerPopupEntry(null)}
+          onApprove={(entry) => void handleScannerApprove(entry)}
+          onReject={(entry) => void handleScannerReject(entry)}
+          onAnalyzeAi={(entry) => void handleScannerAnalyzeAi(entry)}
+          aiText={scannerAiText}
+          aiLoading={scannerAiLoading}
+        />
+      )}
+
       <OrderNotifications
         items={orderNotifications}
         onDismiss={dismissOrderNotification}

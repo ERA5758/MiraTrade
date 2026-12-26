@@ -283,6 +283,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     ['bot_error', isId ? 'Bot berhenti / error' : 'Bot stopped / error'],
     ['margin_warning', isId ? 'Peringatan margin / drawdown' : 'Margin / drawdown warning'],
     ['subscription_expiring', isId ? 'Langganan mau habis' : 'Subscription expiring'],
+    ['scanner', isId ? 'AI Scanner Pro (snapshot chart + alasan)' : 'AI Scanner Pro (chart snapshot + reasons)'],
   ];
 
   const planValidity = evaluatePlanValidity({

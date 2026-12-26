@@ -70,6 +70,7 @@ assert.deepEqual(defaultWaPrefs(), {
   bot_error: true,
   margin_warning: true,
   subscription_expiring: true,
+  scanner: true,
 });
 assert.equal(sanitizeWaPrefs({ order_open: false, asing: true }).order_open, false);
 assert.equal(sanitizeWaPrefs(null).order_close, true);
@@ -318,3 +319,47 @@ assert.equal(migrated.numberMasked, active.numberMasked);
 assert.ok(!serializeWaRecord(active).includes('kunci-uji'));
 
 console.log('waNotifications.test.mjs: semua tes lolos');
+
+
+// Scanner: satu pesan gambar+caption, tidak merge teks, idempotency antrean.
+const scannerQueue = new WaMergeQueue();
+const caption = 'Mira AI Scanner Pro\nKeputusan: LOLOS\nSkor kualitas sinyal: 80/100';
+const makeImg = (at) => ({
+  uid: 'uid1',
+  type: 'scanner',
+  lines: [caption],
+  caption,
+  imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+  scannerEntryId: 'scan-entry-1',
+  idempotencyKey: waIdempotencyKey('uid1', 'scanner', 'scanner-scan-entry-1'),
+  firstAt: at,
+  lastAt: at,
+  attempts: 0,
+});
+const img1 = scannerQueue.enqueueImage(makeImg(now));
+const img2 = scannerQueue.enqueueImage(makeImg(now + 1000));
+assert.equal(img1, img2);
+assert.equal(scannerQueue.size, 1);
+const scannerReady = scannerQueue.drainReady(now);
+assert.equal(scannerReady.length, 1);
+assert.equal(scannerReady[0].type, 'scanner');
+assert.equal(scannerReady[0].caption, caption);
+assert.ok(scannerReady[0].imageDataUrl.startsWith('data:image/png;base64,'));
+assert.equal(scannerReady[0].scannerEntryId, 'scan-entry-1');
+// Kunci idempotency scanner stabil per kejadian, beda per entry.
+assert.equal(
+  waIdempotencyKey('uid1', 'scanner', 'scanner-scan-entry-1'),
+  waIdempotencyKey('uid1', 'scanner', 'scanner-scan-entry-1')
+);
+assert.notEqual(
+  waIdempotencyKey('uid1', 'scanner', 'scanner-scan-entry-1'),
+  waIdempotencyKey('uid1', 'scanner', 'scanner-scan-entry-2')
+);
+// Pref scanner bisa dimatikan pengguna.
+assert.equal(sanitizeWaPrefs({ scanner: false }).scanner, false);
+assert.equal(shouldNotifyWa(active, 'scanner', 'scan-k1', 0, now), true);
+assert.equal(
+  shouldNotifyWa({ ...active, prefs: { ...active.prefs, scanner: false } }, 'scanner', 'scan-k2', 0, now),
+  false
+);
+console.log('waNotifications scanner: lolos');

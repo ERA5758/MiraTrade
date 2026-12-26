@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { normalizeConfirmations } from '../engine/indicators';
+import { isScalpingStrategyId, normalizeScannerMode } from '../engine/scalping';
 import {
   ADMIN_EMAIL,
   DEFAULT_CUSTOM_RULE,
@@ -158,7 +159,7 @@ export async function saveBotConfigToCloud(config: BotConfig): Promise<void> {
     const existingSnap = await getDoc(doc(db, 'users', uid, 'botConfigs', configId));
     const existingCreatedAt = existingSnap.exists() ? existingSnap.data().createdAt : null;
 
-    const safeBotType = config.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID';
+    const safeBotType = config.botType === 'CUSTOM' || config.botType === 'SCALPING' ? config.botType : 'GRID';
     const customRuleJson =
       safeBotType === 'CUSTOM'
         ? JSON.stringify(config.customRule || DEFAULT_CUSTOM_RULE).slice(0, 2400)
@@ -196,6 +197,9 @@ export async function saveBotConfigToCloud(config: BotConfig): Promise<void> {
       customRuleJson,
       strategyId: String(config.strategyId || '').slice(0, 80),
       strategyName: String(config.strategyName || '').slice(0, 80),
+      scalpingStrategyId: isScalpingStrategyId(config.scalpingStrategyId) ? config.scalpingStrategyId : '',
+      scannerEnabled: config.scannerEnabled !== false,
+      scannerMode: normalizeScannerMode(config.scannerMode),
       createdAt: existingCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -210,11 +214,18 @@ export async function saveBotConfigToCloud(config: BotConfig): Promise<void> {
         timeframe: _droppedTimeframe,
         strategyId: _droppedStrategyId,
         strategyName: _droppedStrategyName,
+        scalpingStrategyId: _droppedScalpingStrategyId,
+        scannerEnabled: _droppedScannerEnabled,
+        scannerMode: _droppedScannerMode,
         ...legacyPayload
       } = payload;
       const legacyRule = { ...(config.customRule || DEFAULT_CUSTOM_RULE), confirmations: [] };
       await setDoc(doc(db, 'users', uid, 'botConfigs', configId), {
         ...legacyPayload,
+        // Rules lama belum mengenal SCALPING: salinan cloud sementara
+        // tidak boleh mengubah bot lokal/demo; field lengkap tersimpan
+        // sesudah rules baru dipublish.
+        botType: safeBotType === 'SCALPING' ? 'GRID' : safeBotType,
         customRuleJson:
           safeBotType === 'CUSTOM' ? JSON.stringify(legacyRule).slice(0, 800) : '',
       });
@@ -247,7 +258,7 @@ export async function loadBotConfigsFromCloud(uid: string): Promise<BotConfig[]>
       return {
         id: docSnap.id,
         name: String(d.name),
-        botType: d.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
+        botType: d.botType === 'CUSTOM' || d.botType === 'SCALPING' ? d.botType : 'GRID',
         symbol: d.symbol,
         direction: d.direction,
         timeframe: isTimeframe(d.timeframe) ? d.timeframe : 'M15',
@@ -256,6 +267,9 @@ export async function loadBotConfigsFromCloud(uid: string): Promise<BotConfig[]>
           : DEFAULT_CUSTOM_RULE,
         strategyId: d.strategyId ? String(d.strategyId) : undefined,
         strategyName: d.strategyName ? String(d.strategyName) : undefined,
+        scalpingStrategyId: isScalpingStrategyId(d.scalpingStrategyId) ? d.scalpingStrategyId : undefined,
+        scannerEnabled: d.scannerEnabled !== false,
+        scannerMode: normalizeScannerMode(d.scannerMode),
         baseVolumeLot: Number(d.baseVolumeLot),
         strategyMode: d.strategyMode,
         dynamicGridEnabled: Boolean(d.dynamicGridEnabled),
@@ -519,7 +533,7 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
       startedAtMs: Math.max(0, Math.round(Number(bot.startedAt) || Date.now())),
       name: (cfg.name || `${cfg.symbol} ${cfg.botType}`).slice(0, 80),
       botSerial: botSerialLabel(bot.id, bot.serial),
-      botType: cfg.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
+      botType: cfg.botType === 'CUSTOM' || cfg.botType === 'SCALPING' ? cfg.botType : 'GRID',
       symbol: sanitizeSymbolForRules(cfg.symbol),
       timeframe: resolveBotTimeframe(cfg),
       direction:
@@ -565,6 +579,9 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
       customConfirmationsJson: JSON.stringify(normalizeConfirmations(rule.confirmations)).slice(0, 1600),
       strategyId: String(cfg.strategyId || '').slice(0, 80),
       strategyName: String(cfg.strategyName || '').slice(0, 80),
+      scalpingStrategyId: isScalpingStrategyId(cfg.scalpingStrategyId) ? cfg.scalpingStrategyId : '',
+      scannerEnabled: cfg.scannerEnabled !== false,
+      scannerMode: normalizeScannerMode(cfg.scannerMode),
       executionMode: bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo',
       brokerAccountId: bot.brokerAccountId ? sanitizeId(bot.brokerAccountId).slice(0, 64) : '',
       createdAt: existingCreatedAt || serverTimestamp(),
@@ -582,9 +599,15 @@ export async function saveActiveBotToCloud(bot: ActiveBot): Promise<void> {
         customConfirmationsJson: _droppedConfirmations,
         strategyId: _droppedStrategyId,
         strategyName: _droppedStrategyName,
+        scalpingStrategyId: _droppedScalpingStrategyId,
+        scannerEnabled: _droppedScannerEnabled,
+        scannerMode: _droppedScannerMode,
         ...legacyPayload
       } = payload;
-      await setDoc(doc(db, 'users', uid, 'activeBots', botId), legacyPayload);
+      await setDoc(doc(db, 'users', uid, 'activeBots', botId), {
+        ...legacyPayload,
+        botType: cfg.botType === 'SCALPING' ? 'GRID' : legacyPayload.botType,
+      });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -613,7 +636,7 @@ export async function loadActiveBotsFromCloud(uid: string): Promise<ActiveBot[]>
         config: {
           id: String(d.configId || docSnap.id),
           name: String(d.name),
-          botType: d.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
+          botType: d.botType === 'CUSTOM' || d.botType === 'SCALPING' ? d.botType : 'GRID',
           symbol: String(d.symbol),
           direction: d.direction,
           timeframe: isTimeframe(d.timeframe) ? d.timeframe : 'M15',
@@ -636,6 +659,9 @@ export async function loadActiveBotsFromCloud(uid: string): Promise<ActiveBot[]>
           },
           strategyId: d.strategyId ? String(d.strategyId) : undefined,
           strategyName: d.strategyName ? String(d.strategyName) : undefined,
+          scalpingStrategyId: isScalpingStrategyId(d.scalpingStrategyId) ? d.scalpingStrategyId : undefined,
+          scannerEnabled: d.scannerEnabled !== false,
+          scannerMode: normalizeScannerMode(d.scannerMode),
           baseVolumeLot: Number(d.baseVolumeLot),
           strategyMode: d.strategyMode,
           dynamicGridEnabled: Boolean(d.dynamicGridEnabled),

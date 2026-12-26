@@ -212,6 +212,11 @@ export function buildBotHumanStatus(input: BotHumanStatusInput): string {
         ? (input.closedCount ?? 0) > 0 ? 'Sinyal jual muncul. Bot bersiap membuka order berikutnya. Belum ada order terbuka.' : 'Sinyal jual muncul. Bot bersiap membuka order pertama. Belum ada order terbuka.' + anchorNote
         : 'A sell signal appeared. The bot is preparing to open the first order. No open orders yet.' + anchorNote;
   }
+  if (input.botType === 'SCALPING') {
+    return language === 'id'
+      ? 'EA scalping aktif memantau candle tertutup, sesi pasar, spread, dan guardrail risiko. Belum ada order terbuka.'
+      : 'The scalping EA is watching closed candles, market session, spread, and risk guardrails. No open orders yet.';
+  }
   if (input.botType === 'CUSTOM') {
     return context === 'draft'
       ? language === 'id'

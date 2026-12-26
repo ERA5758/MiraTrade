@@ -42,6 +42,17 @@ import {
   normalizeConfirmations,
 } from '../src/engine/indicators.ts';
 import { getMarketSessionStatus } from '../src/utils/marketHours.ts';
+import {
+  buildChartAnnotation,
+  evaluateScalpingGuardrails,
+  evaluateScanner,
+  isScalpingStrategyId,
+  latestScalpingSignal,
+  normalizeScannerJournalEntry,
+  normalizeScannerMode,
+  scannerAllowedForPlan,
+  scalpingPreset,
+} from '../src/engine/scalping.ts';
 import { formatWaBotContextLines, withWaBotContext } from './waNotifications.ts';
 import {
   DEFAULT_CUSTOM_RULE,
@@ -57,6 +68,8 @@ import {
   type MarketQuote,
   type NewsEvent,
   type OpenPosition,
+  type PlanId,
+  type ScannerJournalEntry,
   type Timeframe,
 } from '../src/types/trading.ts';
 
@@ -69,6 +82,12 @@ export interface DemoBotRuntime {
   hadOpenPos?: boolean;
   lastCustomSignalBar?: number;
   timeframe?: Timeframe;
+  lastScalpingSignalBar?: number;
+  scalpingTradesDayKey?: string;
+  scalpingTradesToday?: number;
+  lastLossAtMs?: number;
+  consecutiveLosses?: number;
+  pendingScannerEntryId?: string;
 }
 
 export interface DemoUserState {
@@ -79,6 +98,9 @@ export interface DemoUserState {
   openPositions: OpenPosition[];
   closedTrades: ClosedTrade[];
   globalDailyTarget: GlobalDailyTargetConfig;
+  /** Paket terverifikasi server untuk gerbang Mira AI Scanner Pro. */
+  scannerPlan?: PlanId;
+  scannerJournal?: ScannerJournalEntry[];
   migratedAt?: number;
   createdAt: number;
   updatedAt: number;
@@ -115,6 +137,12 @@ export interface DemoEngineDeps {
     line: string,
     dedupeKey: string
   ) => void;
+  /** Notifikasi scanner bergambar ke grup WA pelanggan (satu pesan). */
+  notifyScannerEvent?: (
+    uid: string,
+    entry: ScannerJournalEntry,
+    onResult: (result: { ok: boolean; status: string; message: string }) => void
+  ) => { status: ScannerJournalEntry['waStatus']; error?: string } | void;
   tickMs?: number;
   now?: () => number;
   log?: (msg: string) => void;
@@ -171,7 +199,7 @@ function sanitizeBotConfig(raw: unknown): BotConfig | null {
   return {
     id: String(c.id || `cfg-${symbol}-${Date.now()}`).slice(0, 80),
     name: String(c.name || `${symbol} Grid`).slice(0, 120),
-    botType: c.botType === 'CUSTOM' ? 'CUSTOM' : 'GRID',
+    botType: c.botType === 'CUSTOM' || c.botType === 'SCALPING' ? c.botType : 'GRID',
     symbol,
     direction,
     // Timeframe bot ini sendiri. Bot lama tanpa field ini dibiarkan kosong
@@ -199,6 +227,13 @@ function sanitizeBotConfig(raw: unknown): BotConfig | null {
     } as BotConfig['customRule'],
     ...(c.strategyId ? { strategyId: String(c.strategyId).slice(0, 80) } : {}),
     ...(c.strategyName ? { strategyName: String(c.strategyName).slice(0, 80) } : {}),
+    ...(isScalpingStrategyId(c.scalpingStrategyId)
+      ? { scalpingStrategyId: c.scalpingStrategyId }
+      : c.botType === 'SCALPING'
+        ? { scalpingStrategyId: 'EMA_PULLBACK' as const }
+        : {}),
+    scannerEnabled: c.scannerEnabled !== false,
+    scannerMode: normalizeScannerMode(c.scannerMode),
     baseVolumeLot: clampNum(c.baseVolumeLot, 0.01, 10, 0.02),
     strategyMode,
     dynamicGridEnabled: c.dynamicGridEnabled !== false,
@@ -458,6 +493,16 @@ export class DemoEngine {
         // supaya tampilan kartu bot sama dengan yang dijalankan server.
         // Tanpa runtime tercatat, bawaan M15.
         for (const userState of Object.values(this.store.users)) {
+          userState.scannerJournal = (Array.isArray(userState.scannerJournal)
+            ? userState.scannerJournal
+            : []
+          )
+            .map((e) => normalizeScannerJournalEntry(e))
+            .filter((e): e is ScannerJournalEntry => Boolean(e))
+            .slice(0, 100);
+          if (!['BASIC', 'ADVANCED', 'PRO'].includes(String(userState.scannerPlan))) {
+            delete userState.scannerPlan;
+          }
           for (const bot of userState.bots || []) {
             if (!isTimeframe(bot.config?.timeframe)) {
               bot.config.timeframe = sanitizeTimeframe(
@@ -595,6 +640,7 @@ export class DemoEngine {
         openPositions: [],
         closedTrades: [],
         globalDailyTarget: { enabled: false, unit: 'USD', usd: 100, pct: 2 },
+        scannerJournal: [],
         createdAt: now,
         updatedAt: now,
         version: 1,
@@ -727,10 +773,185 @@ export class DemoEngine {
 
   removeBot(uid: string, botId: string): DemoUserState {
     const state = this.ensureState(uid);
+    for (const entry of state.scannerJournal || []) {
+      if (entry.botId === botId && entry.status === 'PENDING_APPROVAL') {
+        entry.status = 'EXPIRED';
+        entry.decidedAt = this.now();
+      }
+    }
     state.bots = state.bots.filter((b) => b.id !== botId);
     delete state.botRuntime[botId];
     // Open demo positions of a stopped bot stay open and still close on
     // TP/SL (same as the client, where stopping a bot never closed them).
+    this.touch(state);
+    this.persist();
+    return state;
+  }
+
+
+  /** Simpan paket terverifikasi server (bukan dari body klien). */
+  setVerifiedPlan(uid: string, planId: PlanId): DemoUserState {
+    const state = this.ensureState(uid);
+    if (state.scannerPlan !== planId) {
+      state.scannerPlan = planId;
+      this.touch(state);
+      this.persist();
+    }
+    return state;
+  }
+
+  updateScannerWaStatus(
+    uid: string,
+    entryId: string,
+    status: ScannerJournalEntry['waStatus'],
+    error?: string
+  ): void {
+    const state = this.store.users[uid];
+    const entry = state?.scannerJournal?.find((e) => e.id === entryId);
+    if (!state || !entry) return;
+    entry.waStatus = status;
+    entry.waError = error ? String(error).slice(0, 300) : undefined;
+    this.touch(state);
+    this.persist();
+  }
+
+  private expireScannerApprovals(state: DemoUserState, now: number): boolean {
+    let mutated = false;
+    for (const entry of state.scannerJournal || []) {
+      if (entry.status === 'PENDING_APPROVAL' && entry.expiresAt && now > entry.expiresAt) {
+        entry.status = 'EXPIRED';
+        entry.decidedAt = now;
+        const runtime = state.botRuntime[entry.botId];
+        if (runtime?.pendingScannerEntryId === entry.id) delete runtime.pendingScannerEntryId;
+        mutated = true;
+      }
+    }
+    return mutated;
+  }
+
+  /**
+   * Keputusan pengguna atas pop-up scanner demo mode Minta Persetujuan.
+   * Paket Pro diverifikasi ulang pemanggil (server route) dan di sini.
+   */
+  async resolveScannerApproval(
+    uid: string,
+    entryId: string,
+    approve: boolean,
+    verifiedPlan: PlanId
+  ): Promise<DemoUserState> {
+    const state = this.ensureState(uid);
+    state.scannerPlan = verifiedPlan;
+    const now = this.now();
+    this.expireScannerApprovals(state, now);
+    const entry = (state.scannerJournal || []).find((e) => e.id === entryId);
+    if (!entry) throw new Error('Keputusan scanner tidak ditemukan.');
+    if (!scannerAllowedForPlan(verifiedPlan)) {
+      throw new Error('Mira AI Scanner hanya untuk paket Pro.');
+    }
+    if (entry.status !== 'PENDING_APPROVAL') {
+      this.touch(state);
+      this.persist();
+      return state;
+    }
+    const bot = state.bots.find((b) => b.id === entry.botId && b.running);
+    const runtime = state.botRuntime[entry.botId] || {};
+    state.botRuntime[entry.botId] = runtime;
+    if (!approve) {
+      entry.status = 'REJECTED';
+      entry.decidedAt = now;
+      if (runtime.pendingScannerEntryId === entry.id) delete runtime.pendingScannerEntryId;
+      this.touch(state);
+      this.persist();
+      return state;
+    }
+    if (!bot || bot.config.botType !== 'SCALPING') {
+      entry.status = 'EXPIRED';
+      entry.decidedAt = now;
+      entry.reasons = [...entry.reasons, 'Bot sudah tidak berjalan saat persetujuan diberikan.'];
+      if (runtime.pendingScannerEntryId === entry.id) delete runtime.pendingScannerEntryId;
+      this.touch(state);
+      this.persist();
+      return state;
+    }
+    if (state.openPositions.some((pos) => pos.botId === bot.id)) {
+      throw new Error('Bot ini sudah punya posisi terbuka.');
+    }
+    if (!getMarketSessionStatus(bot.config.symbol, now).isOpen) {
+      throw new Error(`Pasar ${bot.config.symbol} sedang tutup.`);
+    }
+    const quotes = await this.fetchQuotesMap([bot.config.symbol]);
+    const q = quotes.get(normalizeSymbolCode(bot.config.symbol));
+    const meta = getSymbolMeta(bot.config.symbol, q?.mid);
+    const spread = q?.spreadPoints ?? meta.typicalSpreadPoints;
+    const todayStartMs = startOfJakartaDayMs(now);
+    const botDailyRealized = state.closedTrades.reduce(
+      (acc, tr) => (tr.botId === bot.id && tr.closedAt >= todayStartMs ? acc + tr.pnl : acc),
+      0
+    );
+    const tradesToday =
+      state.closedTrades.filter((tr) => tr.botId === bot.id && tr.closedAt >= todayStartMs).length;
+    const guard = evaluateScalpingGuardrails({
+      strategyId: entry.strategyId,
+      nowMs: now,
+      openPositionsForBot: 0,
+      tradesTodayForBot: tradesToday,
+      dailyPnlUsd: botDailyRealized,
+      balanceUsd: state.balance,
+      maxDailyDrawdownPct: bot.config.maxDailyDrawdownPct,
+      lastLossAtMs: runtime.lastLossAtMs,
+      consecutiveLosses: runtime.consecutiveLosses,
+      spreadPoints: spread,
+      maxSpreadPoints: bot.config.maxSpreadPoints,
+    });
+    if (!guard.allowed) {
+      throw new Error(guard.reasons.join(' '));
+    }
+    const mid = q?.mid ?? entry.entryPrice;
+    const entryPrice = q ? (entry.side === 'BUY' ? q.ask : q.bid) : mid;
+    const slDistance = Math.abs(entry.entryPrice - entry.stopLoss);
+    const tpDistance = Math.abs(entry.takeProfit - entry.entryPrice);
+    const stopLoss = entry.side === 'BUY' ? entryPrice - slDistance : entryPrice + slDistance;
+    const takeProfit = entry.side === 'BUY' ? entryPrice + tpDistance : entryPrice - tpDistance;
+    const positionId = `pos-${now}-${entry.side}1-${randomUUID().slice(0, 8)}`;
+    const waBotContext = this.botContextLabel(state, bot.id);
+    state.openPositions.push({
+      id: positionId,
+      botId: bot.id,
+      strategyId: entry.strategyId,
+      ...(waBotContext ? { waBotContext } : {}),
+      symbol: bot.config.symbol,
+      side: entry.side,
+      lot: entry.lot,
+      entryPrice,
+      currentPrice: entryPrice,
+      takeProfit,
+      stopLoss,
+      gridLevel: 1,
+      unrealizedPnl: 0,
+      openedAt: now,
+      mode: 'demo',
+    });
+    entry.status = 'APPROVED';
+    entry.decidedAt = now;
+    entry.positionId = positionId;
+    entry.entryPrice = entryPrice;
+    entry.stopLoss = stopLoss;
+    entry.takeProfit = takeProfit;
+    if (runtime.pendingScannerEntryId === entry.id) delete runtime.pendingScannerEntryId;
+    runtime.lastOrderAt = now;
+    const dayKey = new Date(todayStartMs).toISOString();
+    runtime.scalpingTradesToday =
+      runtime.scalpingTradesDayKey === dayKey ? (runtime.scalpingTradesToday || 0) + 1 : 1;
+    runtime.scalpingTradesDayKey = dayKey;
+    this.deps.notifyWaEvent?.(
+      uid,
+      'order_open',
+      withWaBotContext(
+        `${bot.config.symbol} ${entry.side} ${entry.lot} lot dibuka @ ${entryPrice} (EA scalping, demo)`,
+        waBotContext
+      ),
+      `demo-open-${positionId}`
+    );
     this.touch(state);
     this.persist();
     return state;
@@ -793,7 +1014,13 @@ export class DemoEngine {
     if (snapshot) return snapshot;
     const bot = botId ? state.bots.find((b) => b.id === botId) : undefined;
     return bot
-      ? formatWaBotContextLines({ ...bot.config, serial: bot.serial }).join('\n')
+      ? formatWaBotContextLines({
+          ...bot.config,
+          serial: bot.serial,
+          ...(bot.config.botType === 'SCALPING'
+            ? { scalpingIndicatorLabel: scalpingPreset(bot.config.scalpingStrategyId).indicatorLabel }
+            : {}),
+        }).join('\n')
       : '';
   }
 
@@ -836,6 +1063,22 @@ export class DemoEngine {
     if (existing) return existing;
     state.balance = Number((state.balance + pnl).toFixed(2));
     state.closedTrades = [trade, ...state.closedTrades].slice(0, MAX_CLOSED_TRADES);
+    for (const entry of state.scannerJournal || []) {
+      if (entry.positionId === pos.id && entry.outcomePnl === undefined) {
+        entry.outcomePnl = pnl;
+        entry.outcomeReason = reason;
+      }
+    }
+    if (pos.botId && pnl < 0) {
+      const runtime = state.botRuntime[pos.botId] || {};
+      runtime.lastLossAtMs = now;
+      runtime.consecutiveLosses = (runtime.consecutiveLosses || 0) + 1;
+      state.botRuntime[pos.botId] = runtime;
+    } else if (pos.botId && pnl > 0) {
+      const runtime = state.botRuntime[pos.botId] || {};
+      runtime.consecutiveLosses = 0;
+      state.botRuntime[pos.botId] = runtime;
+    }
     return trade;
   }
 
@@ -871,6 +1114,12 @@ export class DemoEngine {
   async killSwitch(uid: string): Promise<{ state: DemoUserState; closed: ClosedTrade[]; heldClosedMarket: number }> {
     const state = this.ensureState(uid);
     const now = this.now();
+    for (const entry of state.scannerJournal || []) {
+      if (entry.status === 'PENDING_APPROVAL') {
+        entry.status = 'EXPIRED';
+        entry.decidedAt = now;
+      }
+    }
     state.bots = [];
     state.botRuntime = {};
     const closable = state.openPositions.filter(
@@ -1008,6 +1257,7 @@ export class DemoEngine {
     let mutated = false;
     let markChanged = false;
     const closed: ClosedTrade[] = [];
+    if (this.expireScannerApprovals(state, now)) mutated = true;
 
     // 1) Mark-to-market & TP/SL for demo positions (port of the client effect).
     if (state.openPositions.length > 0) {
@@ -1196,7 +1446,11 @@ export class DemoEngine {
       botDailyRealized,
       state.balance
     );
-    if (botProtection.isLocked) return false;
+    const scannerActive =
+      botCfg.botType === 'SCALPING' &&
+      botCfg.scannerEnabled !== false &&
+      scannerAllowedForPlan(state.scannerPlan);
+    if (botProtection.isLocked && !scannerActive) return false;
 
     // Sinyal masuk memakai candle timeframe bot ini, bukan TF chart.
     // Grid/TP/SL tetap berbasis harga tiap tick (3 detik). Bot lama yang
@@ -1246,11 +1500,18 @@ export class DemoEngine {
       const waBotContext = formatWaBotContextLines({
         ...botCfg,
         serial: bot.serial,
+        ...(botCfg.botType === 'SCALPING'
+          ? { scalpingIndicatorLabel: scalpingPreset(botCfg.scalpingStrategyId).indicatorLabel }
+          : {}),
       }).join('\n');
       state.openPositions.push({
         id: positionId,
         botId: bot.id,
-        ...(botCfg.strategyId ? { strategyId: botCfg.strategyId } : {}),
+        ...(botCfg.botType === 'SCALPING' && botCfg.scalpingStrategyId
+          ? { strategyId: botCfg.scalpingStrategyId }
+          : botCfg.strategyId
+            ? { strategyId: botCfg.strategyId }
+            : {}),
         ...(waBotContext ? { waBotContext } : {}),
         symbol: botCfg.symbol,
         side,
@@ -1279,6 +1540,283 @@ export class DemoEngine {
       );
       return true;
     };
+
+
+    if (botCfg.botType === 'SCALPING') {
+      const preset = scalpingPreset(botCfg.scalpingStrategyId);
+      const signal = latestScalpingSignal(preset.id, liveCandles);
+      if (!signal) return false;
+      if (runtime.lastScalpingSignalBar === signal.barTime) return false;
+      const ownPositions = state.openPositions.filter((pos) => pos.botId === bot.id);
+      const closedToday = state.closedTrades.filter(
+        (tr) => tr.botId === bot.id && tr.closedAt >= ctx.todayStartMs
+      );
+      const dayKey = new Date(ctx.todayStartMs).toISOString();
+      const runtimeTrades =
+        runtime.scalpingTradesDayKey === dayKey ? runtime.scalpingTradesToday || 0 : 0;
+      const tradesToday = Math.max(runtimeTrades, closedToday.length + ownPositions.length);
+      const guard = evaluateScalpingGuardrails({
+        strategyId: preset.id,
+        nowMs: now,
+        openPositionsForBot: ownPositions.length,
+        tradesTodayForBot: tradesToday,
+        dailyPnlUsd: botDailyRealized,
+        balanceUsd: state.balance,
+        maxDailyDrawdownPct: botCfg.maxDailyDrawdownPct,
+        lastLossAtMs: runtime.lastLossAtMs,
+        consecutiveLosses: runtime.consecutiveLosses,
+        spreadPoints: symSpread,
+        maxSpreadPoints: botCfg.maxSpreadPoints,
+      });
+      const softGuardOnly = guard.reasons.every(
+        (r) => r.startsWith('Spread') || r.startsWith('Di luar sesi') || r.startsWith('Batas rugi harian')
+      );
+      if (!guard.allowed && (!scannerActive || !softGuardOnly)) {
+        runtime.lastScalpingSignalBar = signal.barTime;
+        return false;
+      }
+      if (runtime.pendingScannerEntryId) {
+        runtime.lastScalpingSignalBar = signal.barTime;
+        return false;
+      }
+      runtime.lastScalpingSignalBar = signal.barTime;
+      const entryPrice = signal.side === 'BUY' ? symAsk : symBid;
+      const stopLoss =
+        signal.side === 'BUY'
+          ? entryPrice - signal.stopLossDistance
+          : entryPrice + signal.stopLossDistance;
+      const takeProfit =
+        signal.side === 'BUY'
+          ? entryPrice + signal.takeProfitDistance
+          : entryPrice - signal.takeProfitDistance;
+      const lot = botCfg.baseVolumeLot;
+      const riskUsd = Math.abs(
+        calculatePositionPnl(
+          botCfg.symbol,
+          signal.side,
+          lot,
+          entryPrice,
+          stopLoss,
+          this.quoteToUsdRate(botCfg.symbol, quotes)
+        )
+      );
+
+      const openScalping = (): string | null => {
+        if (state.openPositions.some((pos) => pos.botId === bot.id)) return null;
+        if (state.openPositions.length >= MAX_OPEN_POSITIONS) return null;
+        const positionId = `pos-${now}-${signal.side}1-${randomUUID().slice(0, 8)}`;
+        const waBotContext = this.botContextLabel(state, bot.id);
+        state.openPositions.push({
+          id: positionId,
+          botId: bot.id,
+          strategyId: preset.id,
+          ...(waBotContext ? { waBotContext } : {}),
+          symbol: botCfg.symbol,
+          side: signal.side,
+          lot,
+          entryPrice,
+          currentPrice: entryPrice,
+          takeProfit,
+          stopLoss,
+          gridLevel: 1,
+          unrealizedPnl: 0,
+          openedAt: now,
+          mode: 'demo',
+        });
+        runtime.lastOrderAt = now;
+        runtime.scalpingTradesDayKey = dayKey;
+        runtime.scalpingTradesToday = tradesToday + 1;
+        this.deps.notifyWaEvent?.(
+          state.uid,
+          'order_open',
+          withWaBotContext(
+            `${botCfg.symbol} ${signal.side} ${lot} lot dibuka @ ${entryPrice} (${preset.name}, demo)`,
+            waBotContext
+          ),
+          `demo-open-${positionId}`
+        );
+        this.log(
+          `demo scalping opened uid=${state.uid} bot=${bot.id} ${preset.id} ${botCfg.symbol} ${signal.side} ${lot} lot @ ${entryPrice} TP=${takeProfit} SL=${stopLoss}`
+        );
+        return positionId;
+      };
+
+      if (!scannerActive) {
+        if (botProtection.isLocked) return false;
+        return Boolean(openScalping());
+      }
+
+      // Mira AI Scanner Pro: nilai sebelum posisi dibuka.
+      const snapshot = liveCandles.slice(-80);
+      const snapshotStart = liveCandles.length - snapshot.length;
+      const fullAnnotation = buildChartAnnotation(preset.id, liveCandles);
+      const annotation: ScannerJournalEntry['annotation'] = {
+        ...fullAnnotation,
+        trendline: fullAnnotation.trendline
+          ? {
+              ...fullAnnotation.trendline,
+              x1: Math.max(0, fullAnnotation.trendline.x1 - snapshotStart),
+              x2: Math.max(0, fullAnnotation.trendline.x2 - snapshotStart),
+            }
+          : null,
+        pattern: fullAnnotation.pattern
+          ? {
+              ...fullAnnotation.pattern,
+              points: fullAnnotation.pattern.points
+                .map((pt) => ({ x: pt.x - snapshotStart, y: pt.y }))
+                .filter((pt) => pt.x >= 0),
+            }
+          : null,
+        indicatorSeries: fullAnnotation.indicatorSeries.map((series) => ({
+          ...series,
+          values: series.values.slice(snapshotStart),
+        })),
+      };
+      if (annotation.pattern && annotation.pattern.points.length < 2) annotation.pattern = null;
+      const mode = normalizeScannerMode(botCfg.scannerMode);
+      let entry: ScannerJournalEntry;
+      try {
+        const higherTf: Timeframe =
+          timeframe === 'M1' || timeframe === 'M5'
+            ? 'M15'
+            : timeframe === 'M15'
+              ? 'H1'
+              : 'H4';
+        const higherCandles = await this.getCandlesCached(botCfg.symbol, higherTf).catch(
+          () => [] as Candle[]
+        );
+        const result = evaluateScanner({
+          strategyId: preset.id,
+          symbol: botCfg.symbol,
+          side: signal.side,
+          candles: liveCandles,
+          higherCandles: higherCandles.length >= 55 ? higherCandles : undefined,
+          spreadPoints: symSpread,
+          maxSpreadPoints: botCfg.maxSpreadPoints,
+          newsEvents,
+          nowMs: now,
+          otherPositions: state.openPositions
+            .filter((pos) => pos.botId !== bot.id)
+            .map((pos) => ({ symbol: pos.symbol, side: pos.side })),
+          dailyPnlUsd: botDailyRealized,
+          balanceUsd: state.balance,
+          maxDailyDrawdownPct: botCfg.maxDailyDrawdownPct,
+          riskUsd,
+        });
+        const heldByProtection = botProtection.isLocked;
+        const status: ScannerJournalEntry['status'] =
+          mode === 'APPROVAL' && !heldByProtection && guard.allowed
+            ? 'PENDING_APPROVAL'
+            : result.passed && !heldByProtection && guard.allowed
+              ? 'PASSED'
+              : 'HELD';
+        entry = {
+          id: `scan-${now}-${bot.id}-${signal.barTime}`,
+          botId: bot.id,
+          botName: botCfg.name,
+          strategyId: preset.id,
+          strategyName: preset.name,
+          symbol: botCfg.symbol,
+          timeframe,
+          side: signal.side,
+          mode,
+          status,
+          score: result.score,
+          checks: result.checks,
+          reasons: [
+            signal.reason,
+            ...result.reasons,
+            ...guard.reasons,
+            ...(heldByProtection
+              ? [`Pengaman bot aktif (${botProtection.reasonCode}${botProtection.activeEventTitle ? `: ${botProtection.activeEventTitle}` : ''}), sinyal ditahan.`]
+              : []),
+          ],
+          entryPrice,
+          stopLoss,
+          takeProfit,
+          lot,
+          riskUsd: Number(riskUsd.toFixed(2)),
+          executionMode: 'demo',
+          signalBarTime: signal.barTime,
+          createdAt: now,
+          ...(status === 'PENDING_APPROVAL' ? { expiresAt: now + 45_000 } : {}),
+          candles: snapshot,
+          annotation,
+        };
+      } catch (err) {
+        entry = {
+          id: `scan-${now}-${bot.id}-${signal.barTime}`,
+          botId: bot.id,
+          botName: botCfg.name,
+          strategyId: preset.id,
+          strategyName: preset.name,
+          symbol: botCfg.symbol,
+          timeframe,
+          side: signal.side,
+          mode,
+          status: 'ERROR',
+          score: 0,
+          checks: [
+            {
+              key: 'RISK_LIMIT',
+              label: 'Scanner',
+              status: 'FAIL',
+              detail: 'Scanner gagal menilai sinyal, posisi tidak dibuka (fail-safe).',
+              points: 0,
+              maxPoints: 100,
+            },
+          ],
+          reasons: [
+            signal.reason,
+            `Scanner error: ${err instanceof Error ? err.message : String(err)}`,
+          ],
+          entryPrice,
+          stopLoss,
+          takeProfit,
+          lot,
+          riskUsd: Number(riskUsd.toFixed(2)),
+          executionMode: 'demo',
+          signalBarTime: signal.barTime,
+          createdAt: now,
+          candles: snapshot,
+          annotation,
+        };
+      }
+      state.scannerJournal = [entry, ...(state.scannerJournal || [])].slice(0, 100);
+      if (entry.status === 'PENDING_APPROVAL') runtime.pendingScannerEntryId = entry.id;
+      const waOutcome = this.deps.notifyScannerEvent?.(state.uid, entry, (result) => {
+        this.updateScannerWaStatus(
+          state.uid,
+          entry.id,
+          result.ok ? 'SENT' : 'FAILED',
+          result.ok ? undefined : result.message
+        );
+      });
+      // Hasil akhir sinkron (SENT/FAILED) tidak ditimpa status antrean.
+      if (waOutcome?.status && entry.waStatus !== 'SENT' && entry.waStatus !== 'FAILED') {
+        entry.waStatus = waOutcome.status;
+        entry.waError = waOutcome.error;
+      }
+      void this.deps
+        .sendPush(state.uid, {
+          title: `Mira AI Scanner Pro — ${entry.status === 'PASSED' ? 'Sinyal Lolos' : entry.status === 'PENDING_APPROVAL' ? 'Menunggu Persetujuan' : 'Sinyal Ditahan'}`,
+          body: `${preset.name} ${botCfg.symbol} ${timeframe} ${signal.side} skor kualitas sinyal ${entry.score}/100 (demo). Buka MiraTrade untuk chart B Lengkap dan alasannya.`,
+          tag: `miratrade-scanner-${entry.id}`,
+          url: '/',
+        })
+        .catch(() => undefined);
+      if (mode === 'INFO' && entry.status !== 'ERROR' && !botProtection.isLocked && guard.allowed) {
+        const positionId = openScalping();
+        if (positionId) entry.positionId = positionId;
+        return true;
+      }
+      if (entry.status === 'PASSED') {
+        const positionId = openScalping();
+        if (positionId) entry.positionId = positionId;
+        return true;
+      }
+      return true;
+    }
 
     if (botCfg.botType === 'CUSTOM') {
       const rule = botCfg.customRule || DEFAULT_CUSTOM_RULE;

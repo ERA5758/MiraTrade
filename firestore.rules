@@ -91,12 +91,12 @@ service cloud.firestore {
         'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
         'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
         'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
-        'dailyTargetUsd', 'dailyTargetPct', 'customRuleJson', 'timeframe', 'strategyId', 'strategyName', 'createdAt', 'updatedAt'
+        'dailyTargetUsd', 'dailyTargetPct', 'customRuleJson', 'timeframe', 'strategyId', 'strategyName', 'scalpingStrategyId', 'scannerEnabled', 'scannerMode', 'createdAt', 'updatedAt'
       ])
         && data.ownerId == userId
         && isValidId(data.ownerId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
-        && data.botType in ['GRID', 'CUSTOM']
+        && data.botType in ['GRID', 'CUSTOM', 'SCALPING']
         && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 16 && data.symbol.matches('^[A-Z0-9]+$')
         && data.direction in ['REVERSAL', 'TREND', 'NEUTRAL']
         && data.baseVolumeLot is number && data.baseVolumeLot >= 0.01 && data.baseVolumeLot <= 100
@@ -125,6 +125,9 @@ service cloud.firestore {
         && (!('timeframe' in data) || data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'])
         && (!('strategyId' in data) || (data.strategyId is string && data.strategyId.size() <= 80))
         && (!('strategyName' in data) || (data.strategyName is string && data.strategyName.size() <= 80))
+        && (!('scalpingStrategyId' in data) || data.scalpingStrategyId in ['EMA_PULLBACK', 'SUPERTREND_MOMENTUM', 'ICHIMOKU_KUMO', 'BOLLINGER_SQUEEZE', 'DONCHIAN_BREAKOUT', 'LONDON_BREAKOUT', 'VWAP_REVERSION', 'RANGE_STOCHASTIC', 'MACD_ZERO', 'KELTNER_PULLBACK', 'CCI_EXTREME', 'NY_OPENING_RANGE', ''])
+        && (!('scannerEnabled' in data) || data.scannerEnabled is bool)
+        && (!('scannerMode' in data) || data.scannerMode in ['FILTER', 'INFO', 'APPROVAL'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
@@ -213,7 +216,7 @@ service cloud.firestore {
         'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
         'dailyTargetUsd', 'dailyTargetPct', 'customFastIndicator', 'customFastPeriod',
         'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
-        'customRsiOverbought', 'customMaxPositions', 'customConfirmationsJson', 'strategyId', 'strategyName', 'executionMode', 'brokerAccountId', 'timeframe', 'botSerial', 'createdAt', 'updatedAt'
+        'customRsiOverbought', 'customMaxPositions', 'customConfirmationsJson', 'strategyId', 'strategyName', 'scalpingStrategyId', 'scannerEnabled', 'scannerMode', 'executionMode', 'brokerAccountId', 'timeframe', 'botSerial', 'createdAt', 'updatedAt'
       ])
         && data.ownerId == userId
         && isValidId(data.ownerId)
@@ -221,7 +224,7 @@ service cloud.firestore {
         && data.running is bool
         && data.startedAtMs is int && data.startedAtMs >= 0
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
-        && data.botType in ['GRID', 'CUSTOM']
+        && data.botType in ['GRID', 'CUSTOM', 'SCALPING']
         && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 16 && data.symbol.matches('^[A-Z0-9]+$')
         && data.direction in ['REVERSAL', 'TREND', 'NEUTRAL']
         && data.strategyMode in ['CUSTOM', 'CONSERVATIVE', 'OPTIMAL', 'AGGRESSIVE']
@@ -259,6 +262,9 @@ service cloud.firestore {
         && (!('customConfirmationsJson' in data) || (data.customConfirmationsJson is string && data.customConfirmationsJson.size() <= 1600))
         && (!('strategyId' in data) || (data.strategyId is string && data.strategyId.size() <= 80))
         && (!('strategyName' in data) || (data.strategyName is string && data.strategyName.size() <= 80))
+        && (!('scalpingStrategyId' in data) || data.scalpingStrategyId in ['EMA_PULLBACK', 'SUPERTREND_MOMENTUM', 'ICHIMOKU_KUMO', 'BOLLINGER_SQUEEZE', 'DONCHIAN_BREAKOUT', 'LONDON_BREAKOUT', 'VWAP_REVERSION', 'RANGE_STOCHASTIC', 'MACD_ZERO', 'KELTNER_PULLBACK', 'CCI_EXTREME', 'NY_OPENING_RANGE', ''])
+        && (!('scannerEnabled' in data) || data.scannerEnabled is bool)
+        && (!('scannerMode' in data) || data.scannerMode in ['FILTER', 'INFO', 'APPROVAL'])
         && (!('timeframe' in data) || data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'])
         && (!('botSerial' in data) || (data.botSerial is string && data.botSerial.matches('^BOT-[0-9]{3,4}$')))
         && data.createdAt is timestamp
@@ -549,7 +555,7 @@ service cloud.firestore {
             'smartProtectionEnabled', 'highImpactBeforeMin', 'highImpactAfterMin',
             'medImpactBeforeMin', 'medImpactAfterMin', 'noTradingBeforeMin', 'noTradingAfterMin',
             'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
-            'dailyTargetUsd', 'dailyTargetPct', 'customRuleJson', 'timeframe', 'strategyId', 'strategyName', 'updatedAt'
+            'dailyTargetUsd', 'dailyTargetPct', 'customRuleJson', 'timeframe', 'strategyId', 'strategyName', 'scalpingStrategyId', 'scannerEnabled', 'scannerMode', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(configId) && isOwner(userId);
       }
@@ -614,7 +620,7 @@ service cloud.firestore {
             'maxDailyDrawdownPct', 'maxSpreadPoints', 'dailyTargetEnabled', 'dailyTargetUnit',
             'dailyTargetUsd', 'dailyTargetPct', 'customFastIndicator', 'customFastPeriod',
             'customSlowIndicator', 'customSlowPeriod', 'customCrossDirection', 'customRsiOversold',
-            'customRsiOverbought', 'customMaxPositions', 'customConfirmationsJson', 'strategyId', 'strategyName', 'executionMode', 'brokerAccountId', 'timeframe', 'updatedAt'
+            'customRsiOverbought', 'customMaxPositions', 'customConfirmationsJson', 'strategyId', 'strategyName', 'scalpingStrategyId', 'scannerEnabled', 'scannerMode', 'executionMode', 'brokerAccountId', 'timeframe', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(botId) && isOwner(userId);
       }

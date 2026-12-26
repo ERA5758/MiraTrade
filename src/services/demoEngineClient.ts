@@ -10,6 +10,8 @@ import type {
   ClosedTrade,
   GlobalDailyTargetConfig,
   OpenPosition,
+  PlanId,
+  ScannerJournalEntry,
   Timeframe,
 } from '../types/trading';
 
@@ -22,6 +24,8 @@ export interface DemoServerBotRuntime {
   hadOpenPos?: boolean;
   lastCustomSignalBar?: number;
   timeframe?: Timeframe;
+  lastScalpingSignalBar?: number;
+  pendingScannerEntryId?: string;
 }
 
 export interface DemoServerState {
@@ -32,6 +36,8 @@ export interface DemoServerState {
   openPositions: OpenPosition[];
   closedTrades: ClosedTrade[];
   globalDailyTarget: GlobalDailyTargetConfig;
+  scannerPlan?: PlanId;
+  scannerJournal?: ScannerJournalEntry[];
   migratedAt?: number;
   createdAt: number;
   updatedAt: number;
@@ -153,5 +159,16 @@ export function resetDemoBalance(idToken: string, balance = 10000): Promise<Demo
   return demoFetch(idToken, '/api/demo/reset-balance', {
     method: 'POST',
     body: JSON.stringify({ balance }),
+  });
+}
+
+export function resolveDemoScannerApproval(
+  idToken: string,
+  entryId: string,
+  approve: boolean
+): Promise<DemoStateResponse> {
+  return demoFetch(idToken, `/api/demo/scanner/${encodeURIComponent(entryId)}/resolve`, {
+    method: 'POST',
+    body: JSON.stringify({ approve }),
   });
 }

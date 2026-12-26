@@ -44,7 +44,7 @@ export function stripBelajarFromBotName(name: string): string {
 }
 
 export function buildDefaultBotName(
-  cfg: Pick<BotConfig, 'symbol' | 'botType' | 'direction' | 'strategyMode' | 'customRule'>,
+  cfg: Pick<BotConfig, 'symbol' | 'botType' | 'direction' | 'strategyMode' | 'customRule' | 'strategyName'>,
   opts?: BotNameOptions
 ): string {
   const sym = String(cfg.symbol || 'XAUUSD')
@@ -56,6 +56,9 @@ export function buildDefaultBotName(
   if (cfg.botType === 'CUSTOM') {
     const ruleSummary = cfg.customRule ? formatCustomRuleSummary(cfg.customRule) : 'Custom Rule';
     return `${sym} ${ruleSummary}`.slice(0, 80);
+  }
+  if (cfg.botType === 'SCALPING') {
+    return `${sym} ${cfg.strategyName || 'EA Scalping'}`.slice(0, 80);
   }
 
   const modeWord =
@@ -80,7 +83,7 @@ export function buildDefaultBotName(
 
 export function isStaleOrAutoBotName(
   rawName: string | undefined,
-  cfg: Pick<BotConfig, 'symbol' | 'botType' | 'direction' | 'strategyMode' | 'customRule'>,
+  cfg: Pick<BotConfig, 'symbol' | 'botType' | 'direction' | 'strategyMode' | 'customRule' | 'strategyName'>,
   opts?: BotNameOptions
 ): boolean {
   const name = (rawName || '').trim();
