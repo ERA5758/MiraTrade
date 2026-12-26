@@ -190,6 +190,8 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { SplashScreen } from './components/SplashScreen';
 import { GuidedTour, type TourTab } from './components/GuidedTour';
 import { GoogleAuthGate } from './components/GoogleAuthGate';
+import { HelpTip } from './components/HelpTip';
+import { HELP_TOPICS } from './components/helpContent';
 import {
   dispatchSystemOrderNotification,
   OrderNotifications,
@@ -6702,27 +6704,28 @@ export default function App() {
             {isRealMode
               ? brokerProfile.accountType === 'TRIAL'
                 ? language === 'id'
-                  ? `MODE AKUN TRIAL — UANG VIRTUAL${brokerProfile.accountLogin ? ` · Exness Trial #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Saldo, bot, posisi, dan jurnal di bawah adalah akun Trial/demo, bukan uang asli.${brokerConnected ? '' : ' Koneksi sedang dipulihkan; saldo yang tampil adalah saldo terakhir yang diketahui.'}`
-                  : `TRIAL ACCOUNT MODE — VIRTUAL MONEY${brokerProfile.accountLogin ? ` · Exness Trial #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Balance, bots, positions, and journal below are the Trial/demo account, not real money.${brokerConnected ? '' : ' Connection is being restored; the balance shown is the last known balance.'}`
+                  ? `Trial · uang virtual${brokerProfile.accountLogin ? ` · #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}${brokerConnected ? '' : ' · offline'}`
+                  : `Trial · virtual money${brokerProfile.accountLogin ? ` · #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}${brokerConnected ? '' : ' · offline'}`
                 : brokerConnected
                 ? language === 'id'
-                  ? `MODE REAL — UANG ASLI${brokerProfile.accountLogin ? ` · Exness #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Saldo, bot, posisi, dan jurnal di bawah adalah akun real.`
-                  : `REAL MODE — REAL MONEY${brokerProfile.accountLogin ? ` · Exness #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}. Balance, bots, positions, and journal below are the real account.`
+                  ? `⚠ Real · uang asli${brokerProfile.accountLogin ? ` · #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}`
+                  : `⚠ Real · real money${brokerProfile.accountLogin ? ` · #${maskAccountLogin(brokerProfile.accountLogin)}` : ''}`
                 : language === 'id'
-                  ? `MODE REAL — UANG ASLI · Akun belum terhubung/offline${brokerBalance > 0 ? ', saldo yang tampil adalah saldo terakhir yang diketahui' : ', saldo tampil $0.00'}. Hubungkan di Akun → Akun Real & API (Lanjutan).`
-                  : `REAL MODE — REAL MONEY · Account not connected/offline${brokerBalance > 0 ? ', the balance shown is the last known balance' : ', balance shows $0.00'}. Connect it in Account → Real Account & API (Advanced).'`
+                  ? '⚠ Real · belum terhubung'
+                  : '⚠ Real · not connected'
               : language === 'id'
-                ? 'Mode Demo — uang virtual untuk belajar. Saldo, bot, posisi, dan jurnal di bawah hanya demo.'
-                : 'Demo mode — virtual money for learning. Balance, bots, positions, and journal below are demo only.'}
+                ? 'Demo · uang virtual'
+                : 'Demo · virtual money'}
           </p>
+          <HelpTip topic={HELP_TOPICS.modeRisk} />
         </div>
 
         {/* Peringatan risiko statis, terbaca penuh */}
         <div role="note" aria-label={language === 'id' ? 'Peringatan risiko trading' : 'Trading risk warning'} className="bg-amber-500/10 dark:bg-amber-500/[0.08] border-b border-amber-500/20 px-3 sm:px-4 py-2">
           <p className="text-[11px] leading-relaxed font-medium text-amber-800 dark:text-amber-300/90">
             {language === 'id'
-              ? 'PERINGATAN RISIKO: Trading dengan leverage berisiko tinggi dan tidak menjamin profit. Hasil demo bukan jaminan hasil real. Demo dulu, paham dulu, baru real.'
-              : 'RISK WARNING: Leveraged trading is high risk and does not guarantee profits. Demo results do not guarantee real results. Demo first, understand first, then real.'}
+              ? '⚠ Berisiko tinggi · bukan janji profit'
+              : '⚠ High risk · no profit guarantee'}
           </p>
         </div>
 
@@ -6791,10 +6794,8 @@ export default function App() {
                         <span className="font-mono-num text-[11px] text-emerald-600 dark:text-emerald-400">
                           {onboardingStepsCompleted}/4
                         </span>
+                        <HelpTip topic={HELP_TOPICS.onboarding} />
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        {t(language, 'quickGuideDesc')}
-                      </p>
                     </div>
                   </div>
                   <button
@@ -6923,13 +6924,12 @@ export default function App() {
               <div data-tour="bot-panel" className="order-1 xl:order-2 xl:col-span-4 2xl:col-span-3">
                 {activeMode === 'exness_bridge' && executorIsThisTab !== null && (
                   <div className={`mb-3 rounded-lg border px-3 py-2.5 text-xs leading-relaxed ${executorIsThisTab ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200' : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'}`}>
-                    {executorIsThisTab
-                      ? language === 'id'
-                        ? `Tab ini eksekutor bot (sesi ${clientSessionIdRef.current.slice(0, 13)}): pending limit dipasang dari sini.`
-                        : `This tab is the bot executor (session ${clientSessionIdRef.current.slice(0, 13)}).`
-                      : language === 'id'
-                        ? 'Bot sedang dieksekusi tab/sesi lain; tab yang terlihat akan mengambil alih otomatis dalam ±10 detik.'
-                        : 'Bots are executed by another tab/session; the visible tab takes over automatically within ~10 seconds.'}
+                    <span className="inline-flex items-center gap-1">
+                      {executorIsThisTab
+                        ? language === 'id' ? 'Tab ini eksekutor bot' : 'This tab executes bots'
+                        : language === 'id' ? '⚠ Eksekutor di tab lain' : '⚠ Executor in another tab'}
+                      <HelpTip topic={HELP_TOPICS.executorRisk} />
+                    </span>
                   </div>
                 )}
                 {(() => {
@@ -6954,8 +6954,9 @@ export default function App() {
                     <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
                       <strong>{language === 'id' ? `Total risiko ${modeRunning.length} bot aktif: ` : `Total risk of ${modeRunning.length} active bots: `}</strong>
                       {language === 'id'
-                        ? `lot terbesar gabungan ${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? `, perkiraan kerugian maksimum sekitar $${totalLoss.toFixed(2)} bila semua kena batas rugi` : ', ada bot tanpa batas rugi per order'}. Batas order dan atribusi tetap per bot.`
-                        : `combined maximum lot ${Number(totalLot.toFixed(2))}${totalLoss !== null ? `, estimated maximum loss about $${totalLoss.toFixed(2)} if all hit their loss limits` : ', at least one bot has no per-order loss limit'}. Order limits and attribution stay per bot.`}
+                        ? `${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? ` · rugi maks ±$${totalLoss.toFixed(2)}` : ' · ⚠ ada bot tanpa batas rugi'}`
+                        : `${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? ` · max loss ±$${totalLoss.toFixed(2)}` : ' · ⚠ a bot has no loss limit'}`}
+                      <HelpTip topic={HELP_TOPICS.executorRisk} />
                     </div>
                   );
                 })()}

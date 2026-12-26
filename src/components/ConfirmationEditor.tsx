@@ -8,6 +8,8 @@ import {
   type Language,
   type PlanId,
 } from '../types/trading';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 import {
   INDICATOR_OPTIONS,
   defaultIndicatorPeriod,
@@ -86,6 +88,7 @@ export const ConfirmationEditor: React.FC<ConfirmationEditorProps> = ({
           <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
             Advanced / Pro
           </span>
+          <HelpTip topic={HELP_TOPICS.confirmationEditor} />
         </div>
         <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
           {list.length}/{maxConf}
@@ -95,18 +98,18 @@ export const ConfirmationEditor: React.FC<ConfirmationEditorProps> = ({
       <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
         {maxConf === 0
           ? id
-            ? 'Paket Basic memakai 1 aturan entry di atas. Advanced bisa menambah sampai 2 syarat konfirmasi (mis. EMA 20×50 hanya entry bila RSI > 50), Pro sampai 4.'
-            : 'Basic uses the 1 entry rule above. Advanced can add up to 2 confirmation conditions (e.g. EMA 20×50 only enters when RSI > 50), Pro up to 4.'
+            ? 'Basic: 1 aturan entry saja.'
+            : 'Basic: 1 entry rule only.'
           : id
-            ? `Entry hanya dibuka bila aturan utama terpicu DAN semua konfirmasi arah itu terpenuhi pada candle tertutup yang sama. Bila konfirmasi belum terpenuhi saat perpotongan terjadi, entry dilewati. Paket ${quota.name}: maks ${maxConf} konfirmasi.`
-            : `Entry opens only when the main rule triggers AND every confirmation for that direction is met on the same closed candle. If a confirmation is not met at the crossover, the entry is skipped. ${quota.name}: up to ${maxConf} confirmations.`}
+            ? `Maks ${maxConf} konfirmasi · paket ${quota.name}`
+            : `Up to ${maxConf} confirmations · ${quota.name}`}
       </p>
 
       {list.length > maxConf && (
         <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] leading-snug text-amber-700 dark:text-amber-300">
           {id
-            ? `Bot ini punya ${list.length} konfirmasi dari paket sebelumnya. Bot aktif tidak dimatikan dan konfirmasinya tetap dipakai; hapus sampai ${maxConf} untuk menambah yang baru di paket ${quota.name}.`
-            : `This bot has ${list.length} confirmations from a previous plan. The running bot is not switched off and its confirmations still apply; delete down to ${maxConf} to add new ones on ${quota.name}.`}
+            ? `${list.length} konfirmasi lama tetap dipakai. Hapus ke ${maxConf} untuk menambah.`
+            : `${list.length} old confirmations still apply. Delete to ${maxConf} to add.`}
         </p>
       )}
 
@@ -356,11 +359,11 @@ export const ConfirmationEditor: React.FC<ConfirmationEditorProps> = ({
         <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
           {planId === 'ADVANCED'
             ? id
-              ? 'Sudah 2 konfirmasi (batas Advanced). Pro bisa sampai 4 konfirmasi.'
-              : 'Already 2 confirmations (Advanced limit). Pro allows up to 4.'
+              ? 'Batas 2 konfirmasi tercapai. Pro: sampai 4.'
+              : 'Limit of 2 confirmations reached. Pro: up to 4.'
             : id
-              ? 'Sudah 4 konfirmasi (batas Pro).'
-              : 'Already 4 confirmations (Pro limit).'}
+              ? 'Batas 4 konfirmasi tercapai.'
+              : 'Limit of 4 confirmations reached.'}
         </p>
       )}
     </div>

@@ -9,6 +9,8 @@ import {
   type SymbolCode,
 } from '../types/trading';
 import { t } from '../i18n/translations';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 import { calculatePositionPnl } from '../engine/gridEngine';
 import { getMarketSessionStatus } from '../utils/marketHours';
 import {
@@ -149,6 +151,7 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
             {language === 'id' ? 'Jurnal Hasil' : 'Results Journal'} ({uniqueClosed.length})
           </button>
         </div>
+        <HelpTip topic={HELP_TOPICS.journalLedger} />
       </div>
 
       <div className="overflow-x-auto">
@@ -156,8 +159,8 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800">
             <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
               {language === 'id'
-                ? `Order pending di broker (${pendingOrders.length}) — menunggu harga menyentuh levelnya`
-                : `Pending orders at broker (${pendingOrders.length}) — waiting for price to reach their level`}
+                ? `Order pending broker (${pendingOrders.length}) · menunggu harga`
+                : `Broker pending orders (${pendingOrders.length}) · waiting for price`}
             </div>
             <ul className="mt-1.5 space-y-1 text-xs font-mono-num text-slate-700 dark:text-slate-200">
               {pendingOrders.map((o) => (
@@ -179,7 +182,7 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
         {tab === 'open' && (
           openPositions.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              {t(language, 'noOpenPositions')}
+              {language === 'id' ? 'Belum ada posisi terbuka' : 'No open positions yet'}
             </div>
           ) : (
             <table className="w-full text-xs">
@@ -270,8 +273,8 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
           <>
           <p className="px-4 pt-3 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
             {language === 'id'
-              ? 'Level grid tiap bot terkunci di anchor siklusnya dan diam menunggu harga menyentuh — tidak mengikuti harga berjalan. Ini rencana tingkat grid; order pending broker sungguhan tampil terpisah di tab Posisi Terbuka dan harganya tidak diubah diam-diam.'
-              : 'This is a projection of planned grid levels from the bot settings, not orders already sent to the market.'}
+              ? 'Rencana level · bukan order broker'
+              : 'Planned levels · not broker orders'}
           </p>
           <table className="w-full text-xs">
             <thead>
@@ -311,16 +314,16 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
         {tab === 'history' && journalError && (
           <p className="px-4 pt-3 text-[11px] text-amber-600 dark:text-amber-400 leading-snug">
             {language === 'id'
-              ? 'Riwayat broker (MT5) gagal diambil saat ini, jadi jurnal real belum bisa ditampilkan. Angka dari deteksi aplikasi tidak dipakai agar tidak berbeda dengan MT5.'
-              : 'Broker (MT5) history could not be loaded right now, so the real journal cannot be shown yet. App-detected figures are not used, to avoid differing from MT5.'}
+              ? 'Riwayat MT5 gagal diambil · coba lagi nanti'
+              : 'MT5 history failed to load · try again later'}
           </p>
         )}
         {tab === 'history' && (
           uniqueClosed.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
               {language === 'id'
-                ? 'Belum ada order yang tertutup. Begitu ada order selesai, hasilnya tercatat di jurnal ini.'
-                : 'No closed orders yet. Once an order finishes, its result is recorded in this journal.'}
+                ? 'Belum ada order tertutup'
+                : 'No closed orders yet'}
             </div>
           ) : (
             <div className="px-3 py-3 space-y-3">
@@ -331,19 +334,19 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
                   {isDemo
                     ? language === 'id'
-                      ? 'Catatan order demo yang sudah tertutup. Ini hasil simulasi uang virtual, bukan janji hasil berikutnya.'
-                      : 'Record of closed demo orders. These are virtual-money simulation results, not a promise of future results.'
+                      ? 'Demo · uang virtual · bukan janji hasil'
+                      : 'Demo · virtual money · not a result promise'
                     : language === 'id'
-                      ? 'Dari riwayat broker (history deals MT5): satu posisi tertutup satu baris, hasil bersih termasuk swap/komisi. Hasil lalu bukan janji hasil berikutnya.'
-                      : 'From broker history (MT5 history deals): one closed position per row, net result including swap/commission. Past results are not a promise of future results.'}
+                      ? 'Riwayat MT5 · hasil bersih · bukan janji hasil'
+                      : 'MT5 history · net result · not a result promise'}
                 </p>
               </div>
 
               {duplicateCount > 0 && (
                 <p className="text-[10px] text-amber-600 dark:text-amber-400 leading-snug">
                   {language === 'id'
-                    ? `${duplicateCount} catatan ganda identik dari salinan lama digabung agar statistik tidak dobel.`
-                    : `${duplicateCount} identical duplicate records from old copies were merged so statistics are not doubled.`}
+                    ? `${duplicateCount} catatan ganda digabung`
+                    : `${duplicateCount} duplicate records merged`}
                 </p>
               )}
               <div className="grid grid-cols-2 gap-2">
@@ -389,9 +392,7 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
                           {when} · {formatCloseReasonHuman(tr.reason, language)} ·{' '}
                           {ownerLabel(tr.botId)}
                           {!tr.botId &&
-                            (language === 'id'
-                              ? ' — manual/bot lama, tidak masuk statistik bot aktif'
-                              : ' — manual/old bot, not in active bot statistics')}
+                            (language === 'id' ? ' — manual/bot lama' : ' — manual/old bot')}
                         </div>
                         <div className="text-[10px] font-mono-num text-slate-400 dark:text-slate-500">
                           {tr.lot.toFixed(2)} lot · {tr.entryPrice.toFixed(dec)} →{' '}
@@ -414,8 +415,8 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
               {sortedClosed.length > 30 && (
                 <p className="text-[10px] text-slate-400 dark:text-slate-500">
                   {language === 'id'
-                    ? `Menampilkan 30 order terakhir dari ${sortedClosed.length} order. Ringkasan di atas menghitung semuanya.`
-                    : `Showing the latest 30 of ${sortedClosed.length} orders. The summary above counts all of them.`}
+                    ? `30 terakhir dari ${sortedClosed.length} · ringkasan semua`
+                    : `Latest 30 of ${sortedClosed.length} · summary counts all`}
                 </p>
               )}
             </div>

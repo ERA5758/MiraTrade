@@ -10,6 +10,8 @@ import type {
 } from '../types/trading';
 import { t } from '../i18n/translations';
 import { formatTimeUntilOpen } from '../utils/marketHours';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 
 interface NewsProtectionBarProps {
   protection: ProtectionStatus;
@@ -162,6 +164,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
               )
             )}
           </div>
+          <HelpTip topic={HELP_TOPICS.newsProtection} className="-ml-1" />
         </div>
 
         {/* Action controls — wraps cleanly on narrow mobile viewports without clipping */}
@@ -250,8 +253,8 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                 {language === 'id'
-                  ? `Berlaku khusus akun ${accountScopeLabel} · ${activeAccountBotCount} bot aktif. Target tiap bot tetap dihitung terpisah.`
-                  : `Applies only to ${accountScopeLabel} · ${activeAccountBotCount} active bots. Each bot's own target is tracked separately.`}
+                  ? `Akun ${accountScopeLabel} · ${activeAccountBotCount} bot aktif`
+                  : `${accountScopeLabel} account · ${activeAccountBotCount} active bots`}
               </p>
             </div>
             <button
@@ -368,8 +371,8 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
         {visibleEvents.length === 0 ? (
           <span className="text-slate-500 dark:text-slate-400">
             {language === 'id'
-              ? 'Tidak ada rilis berdampak tinggi/menengah dalam waktu dekat.'
-              : 'No high/medium impact releases in the immediate window.'}
+              ? 'Tidak ada rilis berdampak dekat'
+              : 'No major releases soon'}
           </span>
         ) : (
           visibleEvents.map((ev) => (

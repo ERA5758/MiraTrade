@@ -16,6 +16,8 @@ import {
   scalpingPreset,
 } from '../engine/scalping';
 import { ScannerAnnotatedChart } from './ScalpingScanner';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 import {
   computeIndicatorSeries,
   evaluateConfirmationsAtBar,
@@ -131,8 +133,8 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
         config.takeProfitPoints > 0;
       if (!valid) {
         gridNote = id
-          ? 'Jarak grid/TP belum valid, jadi garis level tidak digambar.'
-          : 'Grid/TP distance is not valid yet, so level lines are not drawn.';
+          ? 'Jarak grid/TP belum valid.'
+          : 'Grid/TP distance not valid yet.';
       } else {
         const projection = computeProjectedGridLevels(config, lastClose, clean, []);
         priceLines.push({
@@ -186,8 +188,8 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
         }
         const stepPoints = Math.round(projection.effectiveStepPrice / meta.pointSize);
         gridNote = id
-          ? `Jarak antar level pada gambar: ${stepPoints.toLocaleString('id-ID')} poin. Titik tengah bisa bergeser sedikit mengikuti harga saat bot diaktifkan.`
-          : `Level spacing in this preview: ${stepPoints.toLocaleString('en-US')} points. The anchor may shift slightly with price when the bot starts.`;
+          ? `Jarak level: ${stepPoints.toLocaleString('id-ID')} poin`
+          : `Level spacing: ${stepPoints.toLocaleString('en-US')} points`;
       }
     } else if (rule) {
       const closes = clean.map((c) => c.close);
@@ -354,7 +356,10 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
     if (clean.length < 40) {
       return (
         <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-[#0B0F17] p-3">
-          <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">{title}</p>
+          <div className="flex items-center gap-1">
+            <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">{title}</p>
+            <HelpTip topic={HELP_TOPICS.botChartPreview} />
+          </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
             {loadState === 'error'
               ? id ? 'Data candle gagal dimuat.' : 'Failed to load candles.'
@@ -404,7 +409,10 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
     return (
       <div className="overflow-hidden rounded-lg border border-amber-500/30 bg-[#0B0F17] p-2">
         <div className="flex items-center justify-between gap-2 px-1 pb-2">
-          <p className="text-[11px] font-semibold text-amber-300">{title}</p>
+          <div className="flex items-center gap-1">
+            <p className="text-[11px] font-semibold text-amber-300">{title}</p>
+            <HelpTip topic={HELP_TOPICS.botChartPreview} />
+          </div>
           <p className="truncate text-[10px] text-slate-400">{preset.name} · {preset.indicatorLabel}</p>
         </div>
         <ScannerAnnotatedChart
@@ -421,11 +429,11 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
         <p className="px-1 pt-2 text-[10px] leading-snug text-slate-400">
           {signal
             ? id
-              ? `Sinyal ${signal.side} pada candle tertutup terakhir: ${signal.reason}`
-              : `${signal.side} signal on the last closed candle: ${signal.reason}`
+              ? `Sinyal ${signal.side}: ${signal.reason}`
+              : `${signal.side} signal: ${signal.reason}`
             : id
-              ? 'Belum ada sinyal EA pada candle tertutup terakhir. Garis Entry/SL/TP di atas hanya pratinjau hipotetis dari harga terakhir dan ATR, bukan sinyal aktif.'
-              : 'No EA signal on the last closed candle yet. Entry/SL/TP above are only a hypothetical preview from the last price and ATR, not an active signal.'}
+              ? 'Belum ada sinyal. Entry/SL/TP hanya pratinjau.'
+              : 'No signal yet. Entry/SL/TP are preview only.'}
         </p>
       </div>
     );
@@ -685,30 +693,22 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
   const explanation =
     config.botType === 'GRID'
       ? id
-        ? 'Garis hijau = level beli, garis merah muda = level jual yang akan dipasang dari titik tengah. Garis putus-putus TP/SL menunjukkan target untung dan batas rugi level terdekat; jaraknya sama untuk semua level.'
-        : 'Green lines are buy levels and pink lines are sell levels placed from the anchor. Dashed TP/SL lines show the nearest level profit target and loss limit; the distance is the same for every level.'
+        ? 'Level beli hijau · jual merah muda'
+        : 'Buy levels green · sell levels pink'
       : rule
         ? id
-          ? `Garis oranye = ${formatIndicatorLabel(rule.fastIndicator, rule.fastPeriod)}, garis biru = ${
+          ? `Oranye: ${formatIndicatorLabel(rule.fastIndicator, rule.fastPeriod)} · Biru: ${
               rule.fastIndicator === 'MACD_LINE'
                 ? 'Signal(9)'
                 : formatIndicatorLabel(rule.slowIndicator, rule.slowPeriod)
-            }. Lingkaran menandai perpotongan terakhir yang dibaca bot pada candle ${botTimeframe} tertutup.${
-              model?.hasOscillator
-                ? ' Indikator ini osilator, jadi digambar di panel kecil bawah, bukan di skala harga.'
-                : ''
             }`
-          : `Orange line = ${formatIndicatorLabel(rule.fastIndicator, rule.fastPeriod)}, blue line = ${
+          : `Orange: ${formatIndicatorLabel(rule.fastIndicator, rule.fastPeriod)} · Blue: ${
               rule.fastIndicator === 'MACD_LINE'
                 ? 'Signal(9)'
                 : formatIndicatorLabel(rule.slowIndicator, rule.slowPeriod)
-            }. The circle marks the latest crossover the bot reads on a closed ${botTimeframe} candle.${
-              model?.hasOscillator
-                ? ' This indicator is an oscillator, so it is drawn in the small lower panel, not on the price scale.'
-                : ''
             }`
         : '';
-  const confExplanation =
+  const confStatuses: string[] =
     model && model.confLines.length > 0
       ? (() => {
           const seen = new Set<string>();
@@ -719,20 +719,21 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
             if (!cl.label.includes('>') && !cl.label.includes('<')) continue;
             parts.push(
               id
-                ? `Konfirmasi ${cl.label}: ${cl.satisfied ? 'terpenuhi' : 'belum terpenuhi'} pada candle tertutup terakhir.`
-                : `Confirmation ${cl.label}: ${cl.satisfied ? 'met' : 'not met'} on the last closed candle.`
+                ? `${cl.label}: ${cl.satisfied ? 'terpenuhi' : 'belum terpenuhi'}`
+                : `${cl.label}: ${cl.satisfied ? 'met' : 'not met'}`
             );
           }
-          return parts.length
-            ? ` ${id ? 'Garis putus-putus berwarna adalah indikator konfirmasi.' : 'Colored dashed lines are confirmation indicators.'} ${parts.join(' ')}`
-            : '';
+          return parts;
         })()
-      : '';
+      : [];
 
   return (
     <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-[#0B0F17]">
       <div className="flex items-center justify-between gap-2 px-3 pt-2">
-        <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">{title}</p>
+        <div className="flex items-center gap-1">
+          <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">{title}</p>
+          <HelpTip topic={HELP_TOPICS.botChartPreview} />
+        </div>
         <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
           {config.botType === 'CUSTOM' && rule
             ? formatCustomRuleSummary(rule)
@@ -744,11 +745,15 @@ export const BotChartPreview: React.FC<BotChartPreviewProps> = ({
         </p>
       </div>
       {body}
-      <p className="px-3 pb-2.5 text-[10px] leading-snug text-slate-500 dark:text-slate-400">
-        {explanation}
-        {confExplanation}
-        {model?.gridNote ? ` ${model.gridNote}` : ''}
-      </p>
+      <div className="px-3 pb-2.5 text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+        <p>
+          {explanation}
+          {model?.gridNote ? ` · ${model.gridNote}` : ''}
+        </p>
+        {confStatuses.map((status) => (
+          <p key={status}>{status}</p>
+        ))}
+      </div>
     </div>
   );
 };

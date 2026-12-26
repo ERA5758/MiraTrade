@@ -11,6 +11,8 @@ import {
 } from '../types/trading';
 import { computeTechnicalSnapshot } from '../engine/indicators';
 import { t } from '../i18n/translations';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 
 interface AIAnalystViewProps {
   config: BotConfig;
@@ -55,11 +57,14 @@ export const AIAnalystView: React.FC<AIAnalystViewProps> = ({
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5">
         <div>
-          <h1 className="font-display font-bold text-lg text-slate-900 dark:text-slate-100">
-            {t(language, 'aiTitle')}
-          </h1>
+          <div className="flex items-center gap-1">
+            <h1 className="font-display font-bold text-lg text-slate-900 dark:text-slate-100">
+              {t(language, 'aiTitle')}
+            </h1>
+            <HelpTip topic={HELP_TOPICS.aiAnalyst} />
+          </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {t(language, 'aiSubtitle')} · {config.symbol} ({timeframe}) ·{' '}
+            {language === 'id' ? 'Bahan pertimbangan · bukan janji hasil' : 'For consideration · not a result promise'} · {config.symbol} ({timeframe}) ·{' '}
             <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
               {t(language, 'aiAgentUsageLabel')}: {aiAgentUsed} / {maxAiAgentUses}
             </span>
@@ -88,7 +93,7 @@ export const AIAnalystView: React.FC<AIAnalystViewProps> = ({
 
       {quotaExhausted && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-3">
-          <span>{t(language, 'limitReachedAi')}</span>
+          <span>{language === 'id' ? 'Kuota AI habis · tingkatkan paket' : 'AI quota used up · upgrade plan'}</span>
           <button
             onClick={onOpenPlans}
             className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-medium whitespace-nowrap shrink-0"
@@ -139,7 +144,7 @@ export const AIAnalystView: React.FC<AIAnalystViewProps> = ({
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-10 text-center space-y-3">
           <Brain className="w-8 h-8 text-emerald-500 mx-auto" />
           <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto">
-            {t(language, 'aiEmptyHint')}
+            {language === 'id' ? 'Tekan Jalankan Analisis AI Sekarang' : 'Press Run AI Analysis Now'}
           </p>
         </div>
       )}

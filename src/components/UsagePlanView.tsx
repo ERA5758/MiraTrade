@@ -22,6 +22,8 @@ import {
 } from '../types/trading';
 import { t } from '../i18n/translations';
 import { evaluatePlanValidity } from '../utils/planValidity';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 
 interface UsagePlanViewProps {
   planId: PlanId;
@@ -137,11 +139,14 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="font-display font-bold text-lg text-slate-900 dark:text-slate-100">
-              {t(language, 'choosePlanTitle')}
-            </h1>
+            <div className="flex items-center gap-1">
+              <h1 className="font-display font-bold text-lg text-slate-900 dark:text-slate-100">
+                {t(language, 'choosePlanTitle')}
+              </h1>
+              <HelpTip topic={HELP_TOPICS.usagePlan} />
+            </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {t(language, 'choosePlanSubtitle')}
+              {isId ? 'Kuota akun, bot, Agen AI, GRID.' : 'Account, bot, AI Agent, GRID quotas.'}
             </p>
           </div>
 
@@ -211,7 +216,21 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                 <span className="font-mono-num font-semibold">{planValidity.headline}</span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {planValidity.subline}
+                {planValidity.status === 'EXPIRED'
+                  ? isId
+                    ? 'Bot berhenti. Posisi terbuka tidak ditutup paksa.'
+                    : 'Bots stop. Open positions are not force-closed.'
+                  : planValidity.status === 'PENDING_LIVE'
+                    ? isId
+                      ? 'Mulai saat akun live pertama tersambung.'
+                      : 'Starts on first live account connection.'
+                    : planValidity.startsAtMs
+                      ? isId
+                        ? `Sejak koneksi live pertama: ${formatDate(planValidity.startsAtMs, language)}`
+                        : `Since first live connection: ${formatDate(planValidity.startsAtMs, language)}`
+                      : isId
+                        ? `Paket aktif ${planValidity.durationDays} hari.`
+                        : `${planValidity.durationDays}-day plan active.`}
               </p>
             </div>
 
@@ -254,7 +273,7 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
             })}
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            {t(language, 'freeDemoAccountNote')}.
+            {isId ? 'Akun demo memakai 1 slot kuota.' : 'Demo uses 1 account quota slot.'}
           </p>
         </div>
       </div>
@@ -282,6 +301,7 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                 <span>
                   {isId ? 'Tagihan QRIS GoPay Merchant' : 'GoPay Merchant QRIS Invoice'}
                 </span>
+                <HelpTip topic={HELP_TOPICS.usagePlanPayment} />
               </div>
               <div className="font-display font-bold text-base text-slate-900 dark:text-white">
                 {PLAN_QUOTAS[activeInvoice.planId].name} Plan ·{' '}
@@ -327,10 +347,10 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                 className="bg-white p-3 rounded-xl [&>svg]:w-[240px] [&>svg]:h-[240px]"
                 dangerouslySetInnerHTML={{ __html: activeInvoice.qrSvg }}
               />
-              <p className="text-xs text-slate-600 dark:text-slate-300 text-center leading-relaxed">
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-300 text-center leading-relaxed">
                 {isId
-                  ? `Scan dengan aplikasi apa pun dan bayar persis ${formatIdr(activeInvoice.amountIdr)} (termasuk kode unik ${activeInvoice.uniqueCode ?? 0}). Nominal berbeda tidak terdeteksi otomatis.`
-                  : `Scan with any app and pay exactly ${formatIdr(activeInvoice.amountIdr)} (includes unique code ${activeInvoice.uniqueCode ?? 0}). A different amount will not be detected automatically.`}
+                  ? `Bayar persis ${formatIdr(activeInvoice.amountIdr)} (kode unik ${activeInvoice.uniqueCode ?? 0}).`
+                  : `Pay exactly ${formatIdr(activeInvoice.amountIdr)} (unique code ${activeInvoice.uniqueCode ?? 0}).`}
               </p>
               {activeInvoice.expiresAtMs && (
                 <p className="text-[11px] text-amber-600 dark:text-amber-400">
@@ -454,9 +474,17 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                   {tagline}
                   {id === 'BASIC' && (
                     <span className="block mt-1 text-amber-600 dark:text-amber-400">
-                      {isId
-                        ? 'Promo pengguna baru Rp49.000 satu kali bulan pertama (1 demo + 1 real). Sesudahnya lanjut Basic reguler Rp309.000/bulan, bisa diperpanjang.'
-                        : 'New-user promo Rp49,000 once for the first month (1 demo + 1 real). Then continue on regular Basic Rp309,000/month, renewable.'}
+                      {isId ? (
+                        <>
+                          <span className="block">Promo baru: Rp49.000 bulan pertama (1 demo + 1 real).</span>
+                          <span className="block">Lanjut Basic reguler Rp309.000/bulan, bisa diperpanjang.</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="block">New-user promo: Rp49,000 first month (1 demo + 1 real).</span>
+                          <span className="block">Then regular Basic Rp309,000/month, renewable.</span>
+                        </>
+                      )}
                     </span>
                   )}
                 </p>
@@ -668,9 +696,10 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
         <CreditCard className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
         <span>
           {isId
-            ? 'Pembayaran QRIS masuk langsung ke GoPay Merchant MiraTrade; paket aktif otomatis setelah mutasi terdeteksi.'
-            : 'QRIS payments go directly to the MiraTrade GoPay Merchant; your plan activates automatically once the payment is detected.'}
+            ? 'QRIS ke GoPay Merchant MiraTrade. Paket aktif otomatis.'
+            : 'QRIS to MiraTrade GoPay Merchant. Plan activates automatically.'}
         </span>
+        <HelpTip topic={HELP_TOPICS.usagePlanPayment} />
       </div>
 
       {import.meta.env.VITE_MIRAPAY_WA_NUMBER ? (

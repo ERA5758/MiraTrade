@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   BarChart2,
   CandlestickChart,
-  HelpCircle,
   MoreHorizontal,
   Save,
   SlidersHorizontal,
@@ -34,6 +33,8 @@ import { computeProjectedGridLevels, resolveDisplayBotName } from '../engine/gri
 import { computeBotWinRate, formatBotWinRate } from '../utils/botWinRate';
 import { t } from '../i18n/translations';
 import { ConfigFields, ExecutionAccountPicker } from './GridConfigPanel';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 
 type ProfileTab = 'overview' | 'details';
 type ChartRange = '1h' | '7h' | '30h' | 'all';
@@ -143,7 +144,6 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
   const [tradesTab, setTradesTab] = useState<TradesSubTab>('open');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [showOptionsMenu, setShowOptionsMenu] = useState(false);
-  const [showProfitHint, setShowProfitHint] = useState(false);
 
   const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
   // Kata "Belajar" hanya untuk demo; bot Real/Trial tampil tanpa kata itu.
@@ -426,9 +426,12 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
             {/* Kinerja bot section */}
             <section className="space-y-3.5">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="font-display font-bold text-lg text-slate-900 dark:text-white">
-                  {isId ? 'Kinerja bot' : 'Bot performance'}
-                </h2>
+                <div className="flex items-center gap-1">
+                  <h2 className="font-display font-bold text-lg text-slate-900 dark:text-white">
+                    {isId ? 'Kinerja bot' : 'Bot performance'}
+                  </h2>
+                  <HelpTip topic={HELP_TOPICS.botProfile} />
+                </div>
                 <span
                   className={`text-xs font-mono-num font-semibold ${
                     botMode === 'exness_bridge'
@@ -441,17 +444,10 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
               </div>
 
               {/* Total P/L Summary Row */}
-              <div className="rounded-xl bg-white dark:bg-[#171921] border border-slate-200 dark:border-slate-800/80 px-4 py-3 flex items-center justify-between gap-2">
+              <div className="rounded-xl bg-white dark:bg-[#171921] border border-slate-200 dark:border-slate-800/80 px-4 py-3 space-y-1">
+                <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-sm text-slate-600 dark:text-slate-300">
                   <span>Total P/L</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowProfitHint((v) => !v)}
-                    aria-label={isId ? 'Info Total P/L' : 'Total P/L info'}
-                    className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                  >
-                    <HelpCircle className="w-4 h-4" />
-                  </button>
                 </div>
                 <div className="font-mono-num text-sm font-semibold">
                   <span className="text-slate-900 dark:text-white">
@@ -462,6 +458,12 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                     {roiPct.toFixed(2)}%
                   </span>
                 </div>
+                </div>
+                <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                  {isId ? 'Terealisasi' : 'Realized'} {formatMoney(realizedBotPnl)} ·{' '}
+                  {isId ? 'Mengambang' : 'Floating'} {formatMoney(floatingBotPnl)} ·{' '}
+                  {isId ? 'Margin' : 'Margin'} {formatMoney(roiCapitalBase)}
+                </div>
               </div>
 
               {/* Winrate Row */}
@@ -471,8 +473,8 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {winRateStats.total > 0
                       ? isId
-                        ? `Menang ${winRateStats.wins} · Kalah ${winRateStats.losses} · riwayat order ditutup, bukan janji hasil berikutnya`
-                        : `${winRateStats.wins} wins · ${winRateStats.losses} losses · closed-trade history, not a promise of future results`
+                        ? `Menang ${winRateStats.wins} · Kalah ${winRateStats.losses} · bukan janji hasil`
+                        : `${winRateStats.wins} wins · ${winRateStats.losses} losses · not a result promise`
                       : isId
                         ? 'Belum ada order ditutup'
                         : 'No closed trades yet'}
@@ -482,14 +484,6 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                   {winRateText}
                 </div>
               </div>
-
-              {showProfitHint && (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1 leading-relaxed">
-                  {isId
-                    ? `Menggabungkan profit/rugi terealisasi (${formatMoney(realizedBotPnl)}) dan mengambang (${formatMoney(floatingBotPnl)}) dibandingkan margin estimasi bot (${formatMoney(roiCapitalBase)}).`
-                    : `Combines realized (${formatMoney(realizedBotPnl)}) and floating (${formatMoney(floatingBotPnl)}) P&L against estimated bot margin (${formatMoney(roiCapitalBase)}).`}
-                </p>
-              )}
 
               {/* Profit bot Hero Value */}
               <div className="space-y-1">
@@ -694,9 +688,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
 
                 {windowClosedTrades.length === 0 && (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-0.5">
-                    {isId
-                      ? 'Grafik akan otomatis bertambah seiring order Take Profit / tutup posisi tercatat.'
-                      : 'Chart updates automatically as closed trades and Take Profit hits are recorded.'}
+                    {isId ? 'Belum ada order tertutup' : 'No closed trades yet'}
                   </p>
                 )}
               </div>
@@ -705,12 +697,15 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
             {/* Perdagangan / Trades Section matching screenshot */}
             <section className="space-y-3 pt-1">
               <div>
-                <h2 className="font-display font-bold text-lg text-slate-900 dark:text-white flex items-baseline gap-2">
-                  <span>{isId ? 'Perdagangan' : 'Trades'}</span>
-                  <span className="font-mono-num text-base font-normal text-slate-500 dark:text-slate-400">
-                    {totalTradesCount}
-                  </span>
-                </h2>
+                <div className="flex items-center gap-1">
+                  <h2 className="font-display font-bold text-lg text-slate-900 dark:text-white flex items-baseline gap-2">
+                    <span>{isId ? 'Perdagangan' : 'Trades'}</span>
+                    <span className="font-mono-num text-base font-normal text-slate-500 dark:text-slate-400">
+                      {totalTradesCount}
+                    </span>
+                  </h2>
+                  <HelpTip topic={HELP_TOPICS.botProfile} />
+                </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {isId ? 'Waktu perdagangan' : 'Trading duration'}:{' '}
                   <span className="font-mono-num text-slate-700 dark:text-slate-300">
@@ -765,7 +760,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
               {tradesTab === 'open' && (
                 botOpenPositions.length === 0 ? (
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#171921] p-4 text-xs text-slate-500 dark:text-slate-400 text-center">
-                    {t(language, 'noOpenPositions')}
+                    {isId ? 'Belum ada posisi terbuka' : 'No open positions yet'}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -870,7 +865,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
               {tradesTab === 'closed' && (
                 botClosedTrades.length === 0 ? (
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#171921] p-4 text-xs text-slate-500 dark:text-slate-400 text-center">
-                    {t(language, 'noTradeHistory')}
+                    {isId ? 'Belum ada riwayat tertutup' : 'No closed history yet'}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -943,8 +938,8 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {winRateStats.total > 0
                       ? isId
-                        ? `Menang ${winRateStats.wins} · Kalah ${winRateStats.losses} · riwayat order ditutup, bukan janji hasil berikutnya`
-                        : `${winRateStats.wins} wins · ${winRateStats.losses} losses · closed-trade history, not a promise of future results`
+                        ? `Menang ${winRateStats.wins} · Kalah ${winRateStats.losses} · bukan janji hasil`
+                        : `${winRateStats.wins} wins · ${winRateStats.losses} losses · not a result promise`
                       : isId
                         ? 'Belum ada order ditutup'
                         : 'No closed trades yet'}

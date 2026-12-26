@@ -3,6 +3,8 @@ import { AlertCircle, Eye, EyeOff, Loader2, ShieldAlert, X } from 'lucide-react'
 import authBackdropImg from '../assets/images/auth_alpine_backdrop_1797439428541.jpg';
 import type { Language } from '../types/trading';
 import { isValidEmail } from '../utils/passwordSecurity';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 
 interface GoogleAuthGateProps {
   language: Language;
@@ -161,9 +163,7 @@ export const GoogleAuthGate: React.FC<GoogleAuthGateProps> = ({
             </span>
           </div>
           <p className="text-sm text-slate-300/90 leading-relaxed">
-            {isId
-              ? 'Terminal AI Grid & Custom Indicator Autotrade dengan proteksi berita otomatis dan sinkronisasi cloud real-time.'
-              : 'AI Grid & Custom Indicator Autotrade terminal with automatic news protection and real-time cloud synchronization.'}
+            {isId ? 'Demo dulu, paham dulu, baru real.' : 'Demo first, understand first, then real.'}
           </p>
         </div>
       </div>
@@ -189,11 +189,12 @@ export const GoogleAuthGate: React.FC<GoogleAuthGateProps> = ({
             {isId ? 'Mulai perjalanan autotrading Anda' : 'Start your autotrading journey'}
           </h1>
 
-          <p className="mt-3 text-sm text-slate-400 text-center lg:text-left leading-relaxed">
-            {isId
-              ? 'Demo dulu, paham dulu, baru real. Masuk dengan Google, atau email + password bila sudah Anda tambahkan di Pengaturan.'
-              : 'Demo first, master it, then go real. Sign in with Google, or email + password if you added one in Settings.'}
-          </p>
+          <div className="mt-3 flex items-center justify-center gap-1 lg:justify-start">
+            <p className="text-sm text-slate-400 text-center lg:text-left leading-relaxed">
+              {isId ? 'Demo dulu, paham dulu, baru real.' : 'Demo first, understand first, then real.'}
+            </p>
+            <HelpTip topic={HELP_TOPICS.signIn} />
+          </div>
 
           {/* Primary Google Sign-In Button Only */}
           <div className="mt-8 space-y-3">
@@ -349,9 +350,7 @@ export const GoogleAuthGate: React.FC<GoogleAuthGateProps> = ({
 
               <div className="flex items-center justify-between gap-3">
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  {isId
-                    ? 'Belum punya password? Masuk dengan Google, lalu tambah password di Pengaturan.'
-                    : 'No password yet? Sign in with Google, then add one in Settings.'}
+                  {isId ? 'Belum punya password?' : 'No password yet?'}
                 </p>
                 <button
                   type="button"

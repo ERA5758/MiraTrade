@@ -137,16 +137,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const pushTestLockedReason = !browserNotifEnabled
     ? isId
-      ? 'Nyalakan toggle Notifikasi Browser / HP di atas dulu.'
-      : 'Turn on the Device Push Notifications toggle above first.'
+      ? 'Nyalakan Notifikasi Browser / HP dulu.'
+      : 'Turn on Device Push Notifications first.'
     : notifPermission !== 'granted' || !isPushSupported()
       ? isId
-        ? 'Izin notifikasi belum aktif. Izinkan notifikasi MiraTrade di pengaturan HP/browser dulu.'
-        : 'Notification permission is not active yet. Allow MiraTrade notifications in device/browser settings first.'
+        ? 'Izinkan notifikasi di pengaturan HP/browser dulu.'
+        : 'Allow notifications in device/browser settings first.'
       : !user?.getIdToken
         ? isId
-          ? 'Masuk dengan Google dulu supaya perangkat ini terdaftar ke akun Anda.'
-          : 'Sign in with Google first so this device is registered to your account.'
+          ? 'Masuk Google dulu untuk mendaftarkan perangkat.'
+          : 'Sign in with Google to register this device.'
         : null;
 
   const handleSendPushTest = async () => {
@@ -383,11 +383,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       return;
     }
     if (file.size > 512 * 1024) {
-      setUploadError(
-        isId
-          ? 'Ukuran file maksimal 512 KB agar tersimpan ringan di perangkat.'
-          : 'Maximum audio file size is 512 KB.'
-      );
+      setUploadError(isId ? 'File maksimal 512 KB.' : 'Maximum file size is 512 KB.');
       return;
     }
 
@@ -403,13 +399,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   return (
     <div className="space-y-4 pb-20 lg:max-w-3xl lg:mx-auto w-full">
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4">
-        <h1 className="font-display font-bold text-base text-slate-900 dark:text-white">
-          {isId ? 'Pengaturan' : 'Settings'}
-        </h1>
+        <div className="flex items-center gap-1">
+          <h1 className="font-display font-bold text-base text-slate-900 dark:text-white">
+            {isId ? 'Pengaturan' : 'Settings'}
+          </h1>
+          <HelpTip topic={HELP_TOPICS.settingsGeneral} />
+        </div>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          {isId
-            ? 'Sesuaikan akun, tema, bahasa, suara notifikasi, dan paket Anda'
-            : 'Manage account, theme, language, notification audio, and plan'}
+          {isId ? 'Akun, tema, bahasa, notifikasi, paket.' : 'Account, theme, language, notifications, plan.'}
         </p>
       </div>
 
@@ -465,9 +462,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Preferences Section */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
-        <h2 className="font-display font-semibold text-xs text-slate-400 uppercase tracking-wider">
-          {isId ? 'Preferensi Tampilan' : 'Preferences'}
-        </h2>
+        <div className="flex items-center gap-1">
+          <h2 className="font-display font-semibold text-xs text-slate-400 uppercase tracking-wider">
+            {isId ? 'Preferensi Tampilan' : 'Preferences'}
+          </h2>
+          <HelpTip topic={HELP_TOPICS.settingsPreferences} />
+        </div>
 
         <div className="flex items-center justify-between py-1">
           <div className="flex items-center gap-2.5">
@@ -514,9 +514,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {isId ? 'Notifikasi Browser / HP' : 'Device Push Notifications'}
               </div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                {isId
-                  ? 'Peringatan tutup order saat app diminimize'
-                  : 'System alert when order closes in background'}
+                {isId ? 'Peringatan tutup order di latar.' : 'Order-close alert in background.'}
               </div>
             </div>
           </div>
@@ -555,9 +553,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="py-1 border-t border-slate-100 dark:border-slate-800 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="text-[10px] text-slate-500 dark:text-slate-400">
-              {isId
-                ? 'Buktikan push masuk di luar aplikasi tanpa menunggu order tertutup.'
-                : 'Prove push arrives outside the app without waiting for an order to close.'}
+              {isId ? 'Uji push di luar aplikasi.' : 'Test push outside the app.'}
             </div>
             <button
               type="button"
@@ -593,9 +589,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {isId ? 'Tur Panduan' : 'Guided Tour'}
                 </div>
                 <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                  {isId
-                    ? 'Pengenalan aplikasi langkah demi langkah untuk pemula'
-                    : 'Step-by-step introduction to the app for beginners'}
+                  {isId ? 'Pengenalan aplikasi untuk pemula.' : 'App introduction for beginners.'}
                 </div>
               </div>
             </div>
@@ -856,13 +850,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Music2 className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-                {isId ? 'Suara Kustom Take Profit' : 'Custom Take Profit Sound'}
-              </h2>
+              <div className="flex items-center gap-1">
+                <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                  {isId ? 'Suara Kustom Take Profit' : 'Custom Take Profit Sound'}
+                </h2>
+                <HelpTip topic={HELP_TOPICS.settingsSound} />
+              </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isId
-                  ? 'Pilih jenis audio notifikasi saat posisi Take Profit (TP) tercapai'
-                  : 'Choose the notification audio chime played when Take Profit hits'}
+                {isId ? 'Suara saat Take Profit tercapai.' : 'Sound when Take Profit hits.'}
               </p>
             </div>
           </div>
@@ -915,8 +910,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <p className="text-[10px] text-slate-500 dark:text-slate-400">
             {orderSoundPreset === 'custom_file'
               ? isId
-                ? 'Audio unggahan Anda, diputar otomatis saat Take Profit tercapai'
-                : 'Your uploaded audio, played automatically when TP is hit'
+                ? 'Audio unggahan Anda saat TP tercapai.'
+                : 'Your uploaded audio when TP hits.'
               : (() => {
                   const opt = SOUND_PRESET_OPTIONS.find((o) => o.id === orderSoundPreset);
                   return opt ? (isId ? opt.descId : opt.descEn) : '';
@@ -978,13 +973,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <FileSpreadsheet className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-                {isId ? 'Ekspor Riwayat Trading (CSV)' : 'Export Closed Trades (CSV)'}
-              </h2>
+              <div className="flex items-center gap-1">
+                <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                  {isId ? 'Ekspor Riwayat Trading (CSV)' : 'Export Closed Trades (CSV)'}
+                </h2>
+                <HelpTip topic={HELP_TOPICS.settingsExport} />
+              </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isId
-                  ? 'Unduh seluruh riwayat posisi tertutup (Closed Trades) untuk audit & Excel'
-                  : 'Download closed trade history as an Excel-ready CSV file'}
+                {isId ? 'Riwayat posisi tertutup untuk Excel.' : 'Closed trades for Excel.'}
               </p>
             </div>
           </div>
@@ -1062,9 +1058,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Plan & Subscription Card */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
-        <h2 className="font-display font-semibold text-xs text-slate-400 uppercase tracking-wider">
-          {isId ? 'Paket Langganan & Masa Berlaku' : 'Subscription Plan & Validity'}
-        </h2>
+        <div className="flex items-center gap-1">
+          <h2 className="font-display font-semibold text-xs text-slate-400 uppercase tracking-wider">
+            {isId ? 'Paket Langganan & Masa Berlaku' : 'Subscription Plan & Validity'}
+          </h2>
+          <HelpTip topic={HELP_TOPICS.settingsPlan} />
+        </div>
         <div className="flex items-start justify-between gap-2">
           <div className="space-y-1 min-w-0">
             <div className="font-display font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
@@ -1085,7 +1084,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {planValidity.headline}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {planValidity.subline}
+              {planValidity.status === 'EXPIRED'
+                ? isId
+                  ? 'Bot berhenti. Posisi terbuka tidak ditutup paksa.'
+                  : 'Bots stop. Open positions are not force-closed.'
+                : planValidity.status === 'PENDING_LIVE'
+                  ? isId
+                    ? 'Mulai saat akun live pertama tersambung.'
+                    : 'Starts on first live account connection.'
+                  : planValidity.startsAtMs
+                    ? isId
+                      ? `Sejak koneksi live pertama: ${new Date(planValidity.startsAtMs).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}`
+                      : `Since first live connection: ${new Date(planValidity.startsAtMs).toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: 'numeric' })}`
+                    : isId
+                      ? `Paket aktif ${planValidity.durationDays} hari.`
+                      : `${planValidity.durationDays}-day plan active.`}
             </div>
           </div>
           <button
@@ -1107,11 +1120,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-300">
           <ShieldCheck className="w-4 h-4 text-emerald-500" />
           <span>MiraTrade AI SaaS v2.5 (Exness MT5 Cloud)</span>
+          <HelpTip topic={HELP_TOPICS.settingsSystem} />
         </div>
         <p>
           {isId
-            ? 'Sistem perlindungan cerdas, anti lonjakan berita, dan eksekusi MT5 Exness aktif.'
-            : 'Smart protection system, news blackout filter, and Exness MT5 execution active.'}
+            ? 'Perlindungan cerdas + eksekusi MT5 Exness aktif.'
+            : 'Smart protection + Exness MT5 execution active.'}
         </p>
       </div>
     </div>

@@ -13,6 +13,8 @@ import { formatCustomRuleSummary, normalizeConfirmations } from '../engine/indic
 import { summarizeStrategyHistory } from '../engine/tradeJournal';
 import { formatMoney } from '../utils/money';
 import { auth } from '../firebase';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 import {
   deleteCustomStrategyFromCloud,
   loadCustomStrategiesFromCloud,
@@ -111,11 +113,10 @@ export const StrategyLibrary: React.FC<StrategyLibraryProps> = ({
           <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
             Advanced / Pro
           </span>
+          <HelpTip topic={HELP_TOPICS.strategyLibrary} />
         </div>
         <p className="text-[11px] leading-snug text-slate-600 dark:text-slate-300">
-          {id
-            ? 'Paket Basic memakai 1 aturan entry. Advanced bisa menyimpan 5 strategi kustom dan menambah sampai 2 konfirmasi entry; Pro 25 strategi dan sampai 4 konfirmasi. Riwayat win rate tiap strategi ikut tercatat dari jurnal demo.'
-            : 'Basic uses 1 entry rule. Advanced can save 5 custom strategies with up to 2 entry confirmations; Pro saves 25 strategies with up to 4 confirmations. Each strategy win-rate history is tracked from the demo journal.'}
+          {id ? 'Basic: 1 aturan entry saja.' : 'Basic: 1 entry rule only.'}
         </p>
         <button
           type="button"
@@ -139,8 +140,8 @@ export const StrategyLibrary: React.FC<StrategyLibraryProps> = ({
     if (!existing && full) {
       setNote(
         id
-          ? `Perpustakaan penuh (${strategies.length}/${maxSaved} strategi paket ${quota.name}). Hapus satu strategi dulu${planId === 'ADVANCED' ? ', atau naik ke Pro untuk 25 strategi' : ''}.`
-          : `Library full (${strategies.length}/${maxSaved} strategies on ${quota.name}). Delete one first${planId === 'ADVANCED' ? ', or upgrade to Pro for 25' : ''}.`
+          ? `Penuh: ${strategies.length}/${maxSaved} strategi (${quota.name}). Hapus satu dulu${planId === 'ADVANCED' ? ', atau naik Pro (25)' : ''}.`
+          : `Full: ${strategies.length}/${maxSaved} strategies (${quota.name}). Delete one first${planId === 'ADVANCED' ? ', or upgrade to Pro (25)' : ''}.`
       );
       return;
     }
@@ -194,8 +195,8 @@ export const StrategyLibrary: React.FC<StrategyLibraryProps> = ({
     } catch {
       setNote(
         id
-          ? `Strategi "${strategyName}" tersimpan di perangkat ini; salinan cloud belum berhasil (periksa koneksi / firestore.rules).`
-          : `Strategy "${strategyName}" saved on this device; the cloud copy did not go through (check connection / firestore.rules).`
+          ? `"${strategyName}" tersimpan di perangkat; cloud gagal. Cek koneksi/rules.`
+          : `"${strategyName}" saved on device; cloud failed. Check connection/rules.`
       );
     } finally {
       setBusy(false);
@@ -218,11 +219,11 @@ export const StrategyLibrary: React.FC<StrategyLibraryProps> = ({
     setNote(
       trimmed.length < confirmations.length
         ? id
-          ? `Strategi "${strategy.name}" dimuat. Paket ${quota.name} memakai ${trimmed.length} konfirmasi pertama dari ${confirmations.length}; bot aktif lama tidak diubah.`
-          : `Strategy "${strategy.name}" loaded. ${quota.name} uses the first ${trimmed.length} of ${confirmations.length} confirmations; running bots are unchanged.`
+          ? `"${strategy.name}" dimuat · ${trimmed.length}/${confirmations.length} konfirmasi dipakai (${quota.name}).`
+          : `"${strategy.name}" loaded · ${trimmed.length}/${confirmations.length} confirmations used (${quota.name}).`
         : id
-          ? `Strategi "${strategy.name}" dimuat ke formulir. Periksa lot dan pengaman, lalu aktifkan botnya.`
-          : `Strategy "${strategy.name}" loaded into the form. Check lot and guards, then start the bot.`
+          ? `"${strategy.name}" dimuat. Periksa lot & pengaman.`
+          : `"${strategy.name}" loaded. Check lot & guards.`
     );
   };
 
@@ -239,8 +240,8 @@ export const StrategyLibrary: React.FC<StrategyLibraryProps> = ({
     }
     setNote(
       id
-        ? `Strategi "${strategy.name}" dihapus dari perpustakaan. Jurnal order lamanya tetap tersimpan.`
-        : `Strategy "${strategy.name}" deleted from the library. Its old order journal stays saved.`
+        ? `"${strategy.name}" dihapus. Jurnal lama tetap tersimpan.`
+        : `"${strategy.name}" deleted. Old journal stays saved.`
     );
     setBusy(false);
   };
@@ -251,6 +252,7 @@ export const StrategyLibrary: React.FC<StrategyLibraryProps> = ({
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
           <BookOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
           {id ? 'Perpustakaan Strategi Kustom' : 'Custom Strategy Library'}
+          <HelpTip topic={HELP_TOPICS.strategyLibrary} />
         </div>
         <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
           {strategies.length}/{maxSaved} · {quota.name}
@@ -289,9 +291,7 @@ export const StrategyLibrary: React.FC<StrategyLibraryProps> = ({
 
       {strategies.length === 0 ? (
         <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
-          {id
-            ? 'Belum ada strategi tersimpan. Atur bot kustom di formulir, beri nama, lalu Simpan Strategi. Strategi yang dimuat ulang melanjutkan riwayat win rate-nya.'
-            : 'No saved strategies yet. Set up a custom bot in the form, name it, then Save Strategy. Reloading a strategy continues its win-rate history.'}
+          {id ? 'Belum ada strategi tersimpan.' : 'No saved strategies yet.'}
         </p>
       ) : (
         <ul className="space-y-2">
@@ -336,8 +336,8 @@ export const StrategyLibrary: React.FC<StrategyLibraryProps> = ({
                 <p className="font-mono-num text-[11px] text-slate-700 dark:text-slate-200">
                   {history.total === 0
                     ? id
-                      ? 'Riwayat demo: belum ada order tertutup dari strategi ini.'
-                      : 'Demo history: no closed orders from this strategy yet.'
+                      ? 'Riwayat demo: belum ada order tertutup.'
+                      : 'Demo history: no closed orders yet.'
                     : id
                       ? `Riwayat demo: ${history.total} order · menang ${history.wins} · kalah ${history.losses} · win rate ${history.winRate}% dari ${history.total} order · P&L ${formatMoney(history.netPnl, { signed: true })}`
                       : `Demo history: ${history.total} orders · ${history.wins} wins · ${history.losses} losses · win rate ${history.winRate}% of ${history.total} orders · P&L ${formatMoney(history.netPnl, { signed: true })}`}
@@ -346,8 +346,8 @@ export const StrategyLibrary: React.FC<StrategyLibraryProps> = ({
                   <div className="flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2">
                     <p className="min-w-0 flex-1 text-[11px] leading-snug text-rose-700 dark:text-rose-300">
                       {id
-                        ? 'Hapus strategi ini? Jurnal order lamanya tidak ikut terhapus.'
-                        : 'Delete this strategy? Its old order journal is not deleted.'}
+                        ? 'Hapus strategi ini? Jurnal tetap tersimpan.'
+                        : 'Delete this strategy? Journal stays saved.'}
                     </p>
                     <button
                       type="button"
@@ -374,8 +374,8 @@ export const StrategyLibrary: React.FC<StrategyLibraryProps> = ({
 
       <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
         {id
-          ? 'Win rate adalah riwayat demo strategi ini, bukan janji hasil. Selalu lihat jumlah ordernya: 100% dari 3 order belum membuktikan apa-apa.'
-          : 'Win rate is this strategy demo history, not a promise of results. Always check the order count: 100% from 3 orders proves nothing yet.'}
+          ? 'Win rate riwayat demo, bukan janji hasil.'
+          : 'Demo win-rate history, not a promise.'}
       </p>
     </div>
   );

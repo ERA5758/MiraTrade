@@ -15,6 +15,8 @@ import { formatCustomRuleSummary } from '../engine/indicators';
 import { scalpingConfigSummary } from '../engine/scalping';
 import { fetchMarketCandlesResilient } from '../engine/marketDataFallback';
 import { t } from '../i18n/translations';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 
 interface BacktestViewProps {
   config: BotConfig;
@@ -159,11 +161,14 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
       {/* Control Header */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-display font-bold text-lg text-slate-900 dark:text-slate-100">
-            {t(language, 'backtestTitle')}
-          </h1>
+          <div className="flex items-center gap-1">
+            <h1 className="font-display font-bold text-lg text-slate-900 dark:text-slate-100">
+              {t(language, 'backtestTitle')}
+            </h1>
+            <HelpTip topic={HELP_TOPICS.backtest} />
+          </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {t(language, 'backtestSubtitle')} · {config.symbol} ·{' '}
+            {language === 'id' ? 'Simulasi riwayat · bukan janji hasil' : 'History simulation · not a result promise'} · {config.symbol} ·{' '}
             {config.botType === 'CUSTOM'
               ? `CUSTOM (${formatCustomRuleSummary(config.customRule || DEFAULT_CUSTOM_RULE)}) · ${config.baseVolumeLot} lot`
               : config.botType === 'SCALPING'
@@ -173,8 +178,8 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
           {config.botType === 'SCALPING' && (
             <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 max-w-xl">
               {language === 'id'
-                ? 'Backtest EA scalping memakai logika sinyal + guardrail yang sama. Filter Mira AI Scanner Pro tidak dinilai ulang karena berita historis tidak tersedia di data candle; hasil bukan janji profit.'
-                : 'Scalping EA backtest uses the same signal logic + guardrails. The Mira AI Scanner Pro filter is not re-evaluated because historical news is not available in candle data; results are not a profit promise.'}
+                ? 'EA scalping · Scanner Pro tidak dinilai ulang'
+                : 'Scalping EA · Scanner Pro not re-evaluated'}
             </p>
           )}
         </div>

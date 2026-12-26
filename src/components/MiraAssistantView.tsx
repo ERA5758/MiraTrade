@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Bot, Check, Copy, Lock, Send, Sparkles, Trash2, X } from 'lucide-react';
 import { MIRA_VIDEOS } from './miraVideos';
 import type { Language, PlanId } from '../types/trading';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 
 /**
  * Asisten Mira AI — chat di dalam aplikasi (pola Asisten Mira di
@@ -144,8 +146,8 @@ export function MiraAssistantView({
     ts: 0,
     role: 'assistant',
     text: id
-      ? 'Halo, saya Mira, AI quant kamu. Minta saya buatkan indikator/strategi Pine Script (mis. Ichimoku gold M5), draf bot custom, atau analisis backtest — draf bot tersimpan ke Robot Saya sesudah kamu menekan Setujui, demo dulu ya.'
-      : 'Hello, I am Mira, your AI quant. Ask me for Pine Script indicators/strategies (e.g. Ichimoku gold M5), a custom bot draft, or backtest analysis — approved drafts are saved to My Robots, demo first.',
+      ? 'Halo, saya Mira, AI quant kamu. Demo dulu ya.'
+      : 'Hello, I am Mira, your AI quant. Demo first.',
   };
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     const local = loadLocalHistory();
@@ -340,6 +342,7 @@ export function MiraAssistantView({
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-sm font-bold tracking-wide text-amber-200">
               Asisten Mira AI <Sparkles className="h-3.5 w-3.5" />
+              <HelpTip topic={HELP_TOPICS.miraAssistant} />
             </p>
             <p className="truncate text-[11px] text-slate-400">
               {locked
@@ -376,11 +379,10 @@ export function MiraAssistantView({
             <p className="text-base font-bold text-amber-100">
               {id ? 'Asisten Mira terkunci di paket Basic' : 'Mira Assistant is locked on Basic'}
             </p>
-            <p className="max-w-sm text-sm leading-relaxed text-slate-400">
-              {id
-                ? 'Halo, saya Mira. Saya bisa membantu menjawab soal fitur dan paket, membaca ringkasan akunmu, dan mengusulkan pengaturan bot GRID — tersedia di paket Advanced (500 balasan/bulan) dan Pro (2.000 balasan/bulan). Paket Basic, termasuk masa promo, belum termasuk Asisten Mira.'
-                : 'Hello, I am Mira. I can help with features and plans, read your account summary, and suggest GRID bot settings — available on Advanced (500 replies/month) and Pro (2,000 replies/month). Basic, including the promo period, does not include Mira Assistant.'}
-            </p>
+            <div className="max-w-sm space-y-1 text-sm leading-relaxed text-slate-400">
+              <p>{id ? 'Advanced: 500 balasan/bulan. Pro: 2.000/bulan.' : 'Advanced: 500 replies/month. Pro: 2,000/month.'}</p>
+              <p>{id ? 'Basic (termasuk promo) belum termasuk.' : 'Basic (including promo) is not included.'}</p>
+            </div>
             <button
               type="button"
               onClick={onOpenPlans}
@@ -429,7 +431,7 @@ export function MiraAssistantView({
                       ) : (
                         <p className="mt-1.5 text-[11px] font-semibold text-slate-400">
                           {m.customDraft.status === 'diterapkan'
-                            ? id ? '✓ Sudah diterapkan — bot draf tersimpan di Robot Saya (Baru dari Asisten Mira), periksa lalu aktifkan mode Belajar/demo' : '✓ Applied — draft bot saved in My Robots (New from Mira Assistant), review then start in demo'
+                            ? id ? '✓ Diterapkan — tersimpan di Robot Saya (demo dulu).' : '✓ Applied — saved in My Robots (demo first).'
                             : id ? 'Diabaikan' : 'Dismissed'}
                         </p>
                       )}
@@ -492,9 +494,7 @@ export function MiraAssistantView({
                       {id ? 'Mira sedang berpikir…' : 'Mira is thinking…'}
                     </p>
                     <p className="text-[11px] text-slate-400">
-                      {id
-                        ? 'Sedang membuatkan jawaban / draf bot untukmu, tunggu sebentar ya.'
-                        : 'Preparing your answer / bot draft, one moment.'}
+                      {id ? 'Membuat jawaban / draf bot…' : 'Preparing answer / bot draft…'}
                     </p>
                   </div>
                 </div>
@@ -504,8 +504,8 @@ export function MiraAssistantView({
             {status && !status.configured && (
               <p className="mx-3 mb-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                 {id
-                  ? 'Asisten Mira belum aktif di server (env OPENAI_API_KEY belum diisi pengelola di Railway).'
-                  : 'Mira Assistant is not active on the server yet (OPENAI_API_KEY env not set).'}
+                  ? 'Asisten Mira belum aktif di server.'
+                  : 'Mira Assistant is not active on the server yet.'}
               </p>
             )}
             {error && (
@@ -540,8 +540,8 @@ export function MiraAssistantView({
             </div>
             <p className="shrink-0 px-4 pb-2 text-center text-[10px] leading-relaxed text-slate-500">
               {id
-                ? 'Mira membantu edukasi & pengaturan. Bukan saran investasi, bukan janji profit — demo dulu, paham dulu, baru real.'
-                : 'Mira helps with education & settings. Not investment advice, no profit promise — demo first.'}
+                ? 'Edukasi saja. Bukan saran investasi / janji profit.'
+                : 'Education only. Not investment advice / profit promise.'}
             </p>
           </>
         )}

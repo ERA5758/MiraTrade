@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { Language } from '../types/trading';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 
 interface PWAInstallButtonProps {
   language: Language;
@@ -117,13 +119,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               className="w-10 h-10 rounded-xl border border-amber-500/30 object-cover shrink-0"
             />
             <div className="min-w-0">
-              <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-                {language === 'id' ? 'Aplikasi HP (PWA)' : 'Mobile App (PWA)'}
+              <div className="flex items-center gap-1">
+                <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                  {language === 'id' ? 'Aplikasi HP (PWA)' : 'Mobile App (PWA)'}
+                </div>
+                <HelpTip topic={HELP_TOPICS.pwaInstall} />
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {language === 'id'
-                  ? 'Buka menu browser (⋮) lalu pilih "Tambahkan ke layar utama / Install app".'
-                  : 'Open browser menu (⋮) and tap "Add to Home screen / Install app".'}
+                {language === 'id' ? 'Pasang lewat menu browser (⋮).' : 'Install via the browser menu (⋮).'}
               </p>
             </div>
           </div>
@@ -141,13 +144,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               className="w-10 h-10 rounded-xl border border-amber-500/30 object-cover shrink-0"
             />
             <div className="min-w-0">
-              <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-                {language === 'id' ? 'Pasang MiraTrade di HP' : 'Install MiraTrade App'}
+              <div className="flex items-center gap-1">
+                <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                  {language === 'id' ? 'Pasang MiraTrade di HP' : 'Install MiraTrade App'}
+                </div>
+                <HelpTip topic={HELP_TOPICS.pwaInstall} />
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {language === 'id'
-                  ? 'Akses cepat layar penuh langsung dari beranda HP Anda.'
-                  : 'Launch full-screen directly from your home screen.'}
+                {language === 'id' ? 'Layar penuh dari beranda HP.' : 'Full-screen from your home screen.'}
               </p>
             </div>
           </div>

@@ -18,6 +18,8 @@ import {
   loginMethodsLabel,
   validateNewPassword,
 } from '../utils/passwordSecurity';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 
 interface PasswordSecurityPanelProps {
   user: User | null;
@@ -126,9 +128,7 @@ export const PasswordSecurityPanel: React.FC<PasswordSecurityPanelProps> = ({
     }
     if (!email) {
       setError(
-        isId
-          ? 'Akun ini tidak punya alamat email, jadi password tidak bisa ditambahkan di sini. Hubungi dukungan.'
-          : 'This account has no email address, so a password cannot be added here. Contact support.'
+        isId ? 'Akun tanpa email — hubungi dukungan.' : 'No email on account — contact support.'
       );
       return;
     }
@@ -181,11 +181,11 @@ export const PasswordSecurityPanel: React.FC<PasswordSecurityPanelProps> = ({
       setFormOpen(false);
       const msg = addingPassword
         ? isId
-          ? 'Password berhasil ditambahkan. Sekarang Anda bisa masuk dengan email + password, atau tetap dengan Google.'
-          : 'Password added. You can now sign in with email + password, or keep using Google.'
+          ? 'Password ditambahkan — masuk email+password atau Google.'
+          : 'Password added — sign in with email+password or Google.'
         : isId
-          ? 'Password berhasil diubah. Perangkat ini tetap masuk; perangkat lain mungkin diminta masuk ulang.'
-          : 'Password changed. This device stays signed in; other devices may need to sign in again.';
+          ? 'Password diubah — perangkat ini tetap masuk.'
+          : 'Password changed — this device stays signed in.';
       setSuccess(msg);
       onNotify?.(msg);
     } catch (err) {
@@ -250,9 +250,12 @@ export const PasswordSecurityPanel: React.FC<PasswordSecurityPanelProps> = ({
           <ShieldCheck className="w-4 h-4" />
         </div>
         <div className="min-w-0">
-          <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-            {isId ? 'Keamanan & Password' : 'Security & Password'}
-          </h2>
+          <div className="flex items-center gap-1">
+            <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+              {isId ? 'Keamanan & Password' : 'Security & Password'}
+            </h2>
+            <HelpTip topic={HELP_TOPICS.passwordSecurity} />
+          </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
             {isId ? 'Metode masuk saat ini: ' : 'Current sign-in method: '}
             <span className="font-semibold text-slate-700 dark:text-slate-200">
@@ -267,14 +270,17 @@ export const PasswordSecurityPanel: React.FC<PasswordSecurityPanelProps> = ({
         {addingPassword
           ? methods.hasGoogle
             ? isId
-              ? 'Akun Anda masuk dengan Google dan belum punya password. Tambahkan password agar bisa masuk juga dengan email + password ke akun yang sama. Email tidak diganti.'
-              : 'Your account signs in with Google and has no password yet. Add one to also sign in with email + password to the same account. Your email stays the same.'
+              ? 'Belum punya password. Email tidak diganti.'
+              : 'No password yet. Email stays the same.'
             : isId
-              ? 'Akun ini belum punya password dan tidak terhubung ke Google, jadi password belum bisa ditambahkan dari sini. Hubungi dukungan.'
-              : 'This account has no password and is not linked to Google, so a password cannot be added here. Contact support.'
+              ? 'Password belum bisa ditambahkan di sini.'
+              : 'A password cannot be added here yet.'
           : isId
-            ? 'Ubah password akun email Anda. Demi keamanan Anda akan diminta konfirmasi identitas dulu; perangkat ini tetap masuk sesudahnya.'
-            : 'Change your email account password. You will confirm your identity first; this device stays signed in afterwards.'}
+            ? 'Konfirmasi identitas dulu sebelum mengubah password.'
+            : 'Confirm your identity before changing password.'}
+      </p>
+      <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+        {isId ? 'Jangan bagikan password ke siapa pun.' : 'Never share your password with anyone.'}
       </p>
 
       {success && (
@@ -395,11 +401,11 @@ export const PasswordSecurityPanel: React.FC<PasswordSecurityPanelProps> = ({
           <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
             {effectiveReauth === 'google'
               ? isId
-                ? 'Saat menyimpan, Anda akan diminta konfirmasi akun Google sekali lagi. Password hanya diproses layanan masuk yang aman, tidak disimpan di server MiraTrade.'
-                : 'When you save, you will confirm your Google account once more. Your password is only processed by the secure sign-in service, never stored on MiraTrade servers.'
+                ? 'Simpan = konfirmasi Google sekali lagi.'
+                : 'Saving asks for Google confirmation again.'
               : isId
-                ? 'Password hanya diproses layanan masuk yang aman, tidak disimpan di server MiraTrade.'
-                : 'Your password is only processed by the secure sign-in service, never stored on MiraTrade servers.'}
+                ? 'Password tidak disimpan di server MiraTrade.'
+                : 'Password is never stored on MiraTrade servers.'}
           </p>
 
           <div className="flex gap-2">

@@ -98,3 +98,25 @@ test('dock bawah ikon saja tanpa label teks terlihat', () => {
   assert.ok(dock.includes('h-12 w-14'), 'area sentuh tetap besar');
   assert.ok(dock.includes('aria-current'), 'ikon aktif jelas');
 });
+
+test('sisa UI: topik bantuan baru lengkap dan teks panjang pindah', () => {
+  const keys = ['modeRisk','onboarding','signIn','executorRisk','brokerAccount','realAccountRisk','mt5Connect','backtest','journalLedger','botProfile','newsProtection','aiAnalyst','settingsGeneral','settingsPreferences','settingsSound','settingsExport','settingsPlan','settingsSystem','passwordSecurity','usagePlan','usagePlanPayment','miraAssistant','pwaInstall','botRiskSummary','botMainSettings','gridForm','customForm','botTpSl','botTradeFilters','strategyLibrary','confirmationEditor','botChartPreview'];
+  for (const key of keys) {
+    assert.ok(HELP_TOPICS[key], `topik ${key} ada`);
+    assert.ok(HELP_TOPICS[key].points.length >= 2, `topik ${key} punya poin`);
+  }
+  assert.ok(HELP_TOPICS.modeRisk.points.join(' ').includes('uang asli'));
+  assert.ok(HELP_TOPICS.passwordSecurity.points.join(' ').includes('Jangan bagikan password'));
+  assert.ok(HELP_TOPICS.gridForm.points.join(' ').includes('tren kuat'));
+  assert.ok(HELP_TOPICS.backtest.points.join(' ').includes('bukan janji'));
+
+  const app = read('../App.tsx');
+  assert.ok(!app.includes('PERINGATAN RISIKO: Trading dengan leverage'), 'peringatan panjang pindah ke pop-up');
+  assert.ok(app.includes('bukan janji profit'), 'peringatan singkat tetap tampil');
+  assert.ok((app.match(/<HelpTip/g) || []).length >= 3);
+
+  for (const [file, min] of [['./GridConfigPanel.tsx',5],['./SettingsView.tsx',6],['./ExnessRiskView.tsx',5],['./UsagePlanView.tsx',2],['./PasswordSecurityPanel.tsx',1],['./BacktestView.tsx',1],['./PositionsLedger.tsx',1],['./StrategyLibrary.tsx',1],['./ConfirmationEditor.tsx',1],['./BotChartPreview.tsx',1],['./MiraAssistantView.tsx',1],['./GoogleAuthGate.tsx',1]]) {
+    const src = read(file);
+    assert.ok((src.match(/<HelpTip/g) || []).length >= min, `${file} punya tanda tanya`);
+  }
+});
