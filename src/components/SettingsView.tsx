@@ -33,6 +33,8 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { PasswordSecurityPanel } from './PasswordSecurityPanel';
 import { SOUND_PRESET_OPTIONS } from './OrderNotifications';
 import { evaluatePlanValidity } from '../utils/planValidity';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 import {
   isPushSupported,
   sendTestOrderPush,
@@ -617,13 +619,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <MessageCircle className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-                {isId ? 'Notifikasi WhatsApp MiraTrade' : 'MiraTrade WhatsApp Notifications'}
-              </h2>
+              <div className="flex items-center gap-1">
+                <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                  {isId ? 'Notifikasi WhatsApp' : 'WhatsApp Notifications'}
+                </h2>
+                <HelpTip topic={HELP_TOPICS.waNotifications} />
+              </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isId
-                  ? 'Dikirim ke grup WhatsApp buatan Anda sendiri lewat akun MiraHub Anda. Tiap kiriman memotong kuota WhatsApp MiraHub Anda. Default mati sampai grup dipilih.'
-                  : 'Sent to a WhatsApp group you created, through your own MiraHub account. Each message uses your MiraHub WhatsApp quota. Off until a group is chosen.'}
+                {isId ? 'Ke grup Anda lewat MiraHub sendiri.' : 'To your group via your own MiraHub.'}
               </p>
             </div>
           </div>

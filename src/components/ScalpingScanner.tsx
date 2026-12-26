@@ -20,6 +20,8 @@ import {
   scannerStatusLabel,
   scalpingPreset,
 } from '../engine/scalping';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS, eaHelpTopic, presetHelpTopic } from './helpContent';
 
 const cardClass =
   'rounded-xl border border-amber-500/30 bg-[#0B0F17] text-slate-100 shadow-xl';
@@ -42,45 +44,58 @@ export const ScalpingCatalog: React.FC<{
   const selected = scalpingPreset(config.scalpingStrategyId);
   return (
     <div className="space-y-3">
-      <div>
+      <div className="flex items-center gap-1">
         <h3 className="font-display font-semibold text-xs text-slate-900 dark:text-slate-100">
           {language === 'id' ? 'Katalog 13 EA Scalping' : '13 Scalping EA Catalog'}
         </h3>
-        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
-          {language === 'id'
-            ? 'Semua EA terbuka untuk semua paket. EA biasa maksimal 1 posisi; GRID Micro maksimal 4 level lot sama. SL dari ATR, tanpa martingale. Belum ada klaim winrate/profit — uji dulu di demo (Belajar).'
-            : 'All EAs are open on every plan. Regular EAs open at most 1 position; GRID Micro at most 4 equal-lot levels. ATR stop loss, no martingale. No win-rate/profit claims — test on demo first.'}
-        </p>
+        <HelpTip topic={HELP_TOPICS.eaCatalog} />
+        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+          {language === 'id' ? 'Semua paket · uji demo dulu' : 'All plans · demo first'}
+        </span>
       </div>
       <div className="space-y-2">
-        <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
-          {language === 'id' ? 'Preset Siap Pakai per Pair & Sesi' : 'Ready Presets by Pair & Session'}
+        <div className="flex items-center gap-1">
+          <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+            {language === 'id' ? 'Preset Siap Pakai' : 'Ready Presets'}
+          </div>
+          <HelpTip topic={HELP_TOPICS.readyPresets} />
         </div>
-        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-          {language === 'id'
-            ? 'Satu klik mengisi formulir bot demo ini (pair, timeframe, EA, risiko bawaan). Bot tidak langsung berjalan — tinjau dulu, lalu tekan buat/jalankan sendiri. Semua paket boleh memakai preset; kuota bot aktif paket Anda tetap berlaku. Scanner hanya menyala untuk Pro.'
-            : 'One click fills this demo bot form (pair, timeframe, EA, default risk). The bot does not start automatically — review first, then create/run it yourself. All plans may use presets; your plan bot quota still applies. Scanner only turns on for Pro.'}
-        </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {BOT_READY_PRESETS.map((ready) => (
-            <button
+            <div
               key={ready.id}
-              type="button"
-              onClick={() => onChange(applyBotReadyPreset(config, ready.id, planId))}
-              className="text-left rounded-lg border border-emerald-500/30 bg-emerald-500/5 hover:border-emerald-400 p-2.5 transition-colors"
+              className="relative rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2.5"
             >
-              <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 leading-snug">
+              <div className="absolute right-1 top-1">
+                <HelpTip
+                  topic={presetHelpTopic({
+                    name: ready.name,
+                    eaName: scalpingPreset(ready.strategyId).name,
+                    symbol: ready.symbol,
+                    timeframe: ready.timeframe,
+                    sessionWibLabel: ready.sessionWibLabel,
+                    marketCharacter: ready.marketCharacter,
+                    turnOffWhen: ready.turnOffWhen,
+                    baseVolumeLot: ready.baseVolumeLot,
+                    maxDailyDrawdownPct: ready.maxDailyDrawdownPct,
+                    maxSpreadPoints: ready.maxSpreadPoints,
+                  })}
+                />
+              </div>
+              <div className="pr-8 text-[11px] font-semibold text-slate-800 dark:text-slate-100 leading-snug">
                 {ready.name}
               </div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
                 {scalpingPreset(ready.strategyId).name} · {ready.symbol} {ready.timeframe} · {ready.sessionWibLabel}
               </div>
-              <p className="text-[10px] text-slate-600 dark:text-slate-300 leading-snug mt-1">{ready.marketCharacter}</p>
-              <p className="text-[10px] text-amber-600 dark:text-amber-400 leading-snug mt-1">⚠ {ready.turnOffWhen}</p>
-              <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-1">
-                Lot {ready.baseVolumeLot} · batas rugi harian {ready.maxDailyDrawdownPct}% · spread maks {ready.maxSpreadPoints} poin
-              </div>
-            </button>
+              <button
+                type="button"
+                onClick={() => onChange(applyBotReadyPreset(config, ready.id, planId))}
+                className="mt-2 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-emerald-500"
+              >
+                {language === 'id' ? 'Pakai preset' : 'Use preset'}
+              </button>
+            </div>
           ))}
         </div>
       </div>
@@ -88,58 +103,86 @@ export const ScalpingCatalog: React.FC<{
         {SCALPING_PRESETS.map((preset) => {
           const active = preset.id === selected.id;
           return (
-            <button
+            <div
               key={preset.id}
-              type="button"
-              onClick={() => onChange(applyScalpingPreset(config, preset.id))}
-              className={`text-left rounded-lg border p-2.5 transition-colors ${
+              className={`relative rounded-lg border p-2.5 transition-colors ${
                 active
                   ? 'border-amber-400 bg-amber-500/10'
-                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] hover:border-amber-500/50'
+                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17]'
               }`}
             >
-              <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 leading-snug">
-                {preset.name}
+              <div className="absolute right-1 top-1">
+                <HelpTip
+                  topic={eaHelpTopic({
+                    name: preset.name,
+                    sessionLabel: preset.sessionLabel,
+                    description: preset.description,
+                    howItWorks: preset.howItWorks,
+                    weakness: preset.weakness,
+                    indicatorLabel: preset.indicatorLabel,
+                    slAtrMult: preset.slAtrMult,
+                    tpR: preset.tpR,
+                    maxTradesPerDay: preset.maxTradesPerDay,
+                    maxPositions: maxOpenPositionsForStrategy(preset.id),
+                    isGridMicro: preset.id === 'GRID_MICRO',
+                  })}
+                />
               </div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                {preset.category} · {preset.defaultSymbol} {preset.defaultTimeframe}
-              </div>
-              <div
-                className={`text-[10px] font-medium mt-1 ${
-                  preset.riskLevel === 3
-                    ? 'text-rose-500'
-                    : preset.riskLevel === 2
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-emerald-600 dark:text-emerald-400'
-                }`}
+              <button
+                type="button"
+                onClick={() => onChange(applyScalpingPreset(config, preset.id))}
+                className="block w-full text-left"
+                aria-pressed={active}
               >
-                Risiko {preset.riskLabel}
-              </div>
-            </button>
+                <div className="pr-8 text-[11px] font-semibold text-slate-800 dark:text-slate-100 leading-snug">
+                  {preset.name}
+                </div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {preset.defaultSymbol} {preset.defaultTimeframe} · {preset.sessionLabel}
+                </div>
+                <div
+                  className={`text-[10px] font-medium mt-1 ${
+                    preset.riskLevel === 3
+                      ? 'text-rose-500'
+                      : preset.riskLevel === 2
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {language === 'id' ? 'Risiko' : 'Risk'} {preset.riskLabel}
+                  {active ? (language === 'id' ? ' · dipilih' : ' · selected') : ''}
+                </div>
+              </button>
+            </div>
           );
         })}
       </div>
-      <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 space-y-1.5">
-        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-          {selected.name} · {selected.sessionLabel}
+      <div className="flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2">
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+            {selected.name} · {selected.sessionLabel}
+          </div>
+          <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
+            SL {selected.slAtrMult}×ATR · TP {selected.tpR}R · maks {selected.maxTradesPerDay}{' '}
+            {selected.id === 'GRID_MICRO' ? 'siklus' : 'trade'}/hari
+            {selected.id === 'GRID_MICRO' ? ' · ⚠ tren kuat = risiko utama · data demo belum cukup' : ''}
+          </div>
         </div>
-        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-          {selected.description}
-        </p>
-        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-          <strong>Cara kerja:</strong> {selected.howItWorks}
-        </p>
-        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-          <strong>Kelemahan:</strong> {selected.weakness}
-        </p>
-        <p className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
-          Indikator: {selected.indicatorLabel} · SL {selected.slAtrMult}×ATR · TP {selected.tpR}R ·
-          maks {selected.maxTradesPerDay} {selected.id === 'GRID_MICRO' ? 'siklus' : 'trade'}/hari · maks{' '}
-          {maxOpenPositionsForStrategy(selected.id)} posisi
-          {selected.id === 'GRID_MICRO'
-            ? ' · lot sama tiap level (tanpa martingale) · riwayat demo: data belum cukup'
-            : ''}
-        </p>
+        <HelpTip
+          topic={eaHelpTopic({
+            name: selected.name,
+            sessionLabel: selected.sessionLabel,
+            description: selected.description,
+            howItWorks: selected.howItWorks,
+            weakness: selected.weakness,
+            indicatorLabel: selected.indicatorLabel,
+            slAtrMult: selected.slAtrMult,
+            tpR: selected.tpR,
+            maxTradesPerDay: selected.maxTradesPerDay,
+            maxPositions: maxOpenPositionsForStrategy(selected.id),
+            isGridMicro: selected.id === 'GRID_MICRO',
+          })}
+        />
       </div>
     </div>
   );
@@ -160,14 +203,13 @@ export const ScannerSettings: React.FC<{
   if (!isPro) {
     return (
       <div className="rounded-lg border border-amber-500/40 bg-[#0B0F17] p-3 space-y-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+        <div className="flex items-center gap-1 text-xs font-semibold text-amber-300">
           <Lock className="w-4 h-4" /> Mira AI Scanner Pro
           <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">PRO</span>
+          <HelpTip topic={HELP_TOPICS.scannerPro} />
         </div>
-        <p className="text-[11px] text-slate-300 leading-relaxed">
-          {language === 'id'
-            ? 'Khusus paket Pro: sebelum EA membuka posisi, scanner memeriksa tren timeframe besar, rezim pasar, volatilitas, spread, berita, sesi, korelasi, dan batas risiko — lalu menampilkan pop-up chart lengkap dengan skor kualitas sinyal dan alasannya. EA scalping-nya sendiri tetap bisa dipakai di paket Anda sekarang.'
-            : 'Pro only: before the EA opens a position, the scanner checks higher-timeframe trend, regime, volatility, spread, news, session, correlation, and risk limits — then shows a full annotated chart pop-up with a signal quality score and reasons. The scalping EAs themselves stay available on your current plan.'}
+        <p className="text-[11px] text-slate-400">
+          {language === 'id' ? 'Pemeriksa sinyal sebelum EA entry.' : 'Signal check before the EA enters.'}
         </p>
         {onOpenPlans && (
           <button
@@ -184,8 +226,9 @@ export const ScannerSettings: React.FC<{
   return (
     <div className="rounded-lg border border-amber-500/40 bg-[#0B0F17] p-3 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+        <div className="flex items-center gap-1 text-xs font-semibold text-amber-300">
           <ShieldCheck className="w-4 h-4" /> Mira AI Scanner Pro
+          <HelpTip topic={HELP_TOPICS.scannerPro} />
         </div>
         <button
           type="button"
@@ -197,12 +240,6 @@ export const ScannerSettings: React.FC<{
           {enabled ? 'Aktif' : 'Nonaktif'}
         </button>
       </div>
-      <p className="text-[11px] text-slate-300 leading-relaxed">
-        Scanner berjalan sebelum EA membuka posisi dan menampilkan pop-up chart B Lengkap:
-        trendline, support/resistance, indikator EA, pola bila terdeteksi, Entry/SL/TP,
-        skor kualitas sinyal, dan alasan pemeriksaan. Snapshot + alasan juga dikirim ke
-        grup WhatsApp pilihan Anda bila notifikasi scanner aktif di Pengaturan.
-      </p>
       <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-900 border border-slate-800">
         {(['FILTER', 'INFO', 'APPROVAL'] as ScannerMode[]).map((m) => (
           <button
@@ -218,12 +255,12 @@ export const ScannerSettings: React.FC<{
           </button>
         ))}
       </div>
-      <p className="text-[10px] text-slate-400 leading-snug">
+      <p className="text-[10px] text-slate-400">
         {mode === 'FILTER'
-          ? 'Filter Otomatis (bawaan): scanner meloloskan atau menahan sinyal sendiri, pop-up memberi tahu hasil dan alasannya.'
+          ? 'Scanner meloloskan/menahan sinyal otomatis.'
           : mode === 'INFO'
-            ? 'Info Saja: scanner memberi skor dan peringatan, EA tetap membuka posisi.'
-            : 'Minta Persetujuan: pop-up menunggu keputusan Anda sekitar 45 detik; lewat dari itu sinyal hangus.'}
+            ? 'Skor saja, EA tetap entry.'
+            : 'Menunggu keputusan Anda ±45 detik.'}
       </p>
     </div>
   );
@@ -481,14 +518,12 @@ export const ScannerJournal: React.FC<{
   if (entries.length === 0) return null;
   return (
     <div className="rounded-xl border border-amber-500/30 bg-[#0B0F17] text-slate-100 p-4 space-y-2">
-      <div className="text-sm font-bold text-amber-300">
-        {language === 'id' ? 'Jurnal Mira AI Scanner Pro' : 'Mira AI Scanner Pro Journal'}
+      <div className="flex items-center gap-1">
+        <div className="text-sm font-bold text-amber-300">
+          {language === 'id' ? 'Jurnal Scanner Pro' : 'Scanner Pro Journal'}
+        </div>
+        <HelpTip topic={HELP_TOPICS.scannerJournal} />
       </div>
-      <p className="text-[11px] text-slate-400">
-        {language === 'id'
-          ? 'Setiap keputusan scanner tercatat dengan snapshot chart B Lengkap dan alasannya.'
-          : 'Every scanner decision is recorded with its full annotated chart snapshot and reasons.'}
-      </p>
       <div className="space-y-1.5 max-h-72 overflow-y-auto">
         {entries.slice(0, 30).map((e) => (
           <button key={e.id} type="button" onClick={() => onOpenEntry(e)}

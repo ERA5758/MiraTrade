@@ -18,6 +18,8 @@ import {
   type ForwardTradeRecord,
 } from '../engine/eaAnalytics';
 import { scannerAllowedForPlan } from '../engine/scalping';
+import { HelpTip } from './HelpTip';
+import { HELP_TOPICS } from './helpContent';
 
 interface ForwardStatus {
   running: boolean;
@@ -120,13 +122,14 @@ export const EaPerformanceDashboard: React.FC<{
     <div className="rounded-xl border border-amber-500/30 bg-[#0B0F17] text-slate-100 p-4 space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <div className="text-sm font-bold text-amber-300">
-            {id ? 'Dashboard Performa EA Scalping' : 'Scalping EA Performance Dashboard'}
+          <div className="flex items-center gap-1">
+            <div className="text-sm font-bold text-amber-300">
+              {id ? 'Dashboard Performa EA' : 'EA Performance Dashboard'}
+            </div>
+            <HelpTip topic={HELP_TOPICS.eaDashboard} />
           </div>
-          <p className="text-[11px] text-slate-400 max-w-xl">
-            {id
-              ? 'Riwayat demo forward test sistem 24 jam (lot tetap 0,01, pair/sesi bawaan tiap EA). Bukan akunmu dan bukan janji profit — selalu baca bersama jumlah order-nya.'
-              : 'System 24h demo forward-test history (fixed 0.01 lot, each EA default pair/session). Not your account and not a profit promise — always read it with the order count.'}
+          <p className="text-[11px] text-slate-400">
+            {id ? 'Riwayat demo sistem · bukan janji profit' : 'System demo history · not a profit promise'}
           </p>
         </div>
         <label className="text-[11px] text-slate-400">
@@ -161,10 +164,10 @@ export const EaPerformanceDashboard: React.FC<{
             </span>
             <span>{data.status.activeEaCount} EA</span>
             <span>
-              {id ? 'Posisi demo terbuka' : 'Open demo positions'}: {data.status.openPositionCount}
+              {id ? 'Posisi demo' : 'Demo positions'}: {data.status.openPositionCount}
             </span>
             <span>
-              {id ? 'Order tertutup tercatat' : 'Recorded closed orders'}: {data.status.closedTradeCount}
+              {id ? 'Order tercatat' : 'Orders'}: {data.status.closedTradeCount}
             </span>
             <span>
               {id ? 'Evaluasi terakhir' : 'Last evaluated'}: {fmtWhen(data.status.lastEvaluatedAt)}
@@ -247,8 +250,11 @@ export const EaPerformanceDashboard: React.FC<{
       {/* Analitik jurnal Scanner Pro (khusus Pro) */}
       <div className="border-t border-slate-800 pt-3 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-sm font-bold text-amber-300">
-            {id ? 'Analitik Mira AI Scanner Pro' : 'Mira AI Scanner Pro Analytics'}
+          <div className="flex items-center gap-1">
+            <div className="text-sm font-bold text-amber-300">
+              {id ? 'Analitik Scanner Pro' : 'Scanner Pro Analytics'}
+            </div>
+            <HelpTip topic={HELP_TOPICS.scannerAnalytics} />
           </div>
           {scannerAllowed && (
             <div className="flex gap-1 text-[11px]">
@@ -271,11 +277,7 @@ export const EaPerformanceDashboard: React.FC<{
         </div>
         {!scannerAllowed ? (
           <div className="text-[12px] text-slate-400 space-y-2">
-            <p>
-              {id
-                ? 'Analitik lolos vs ditahan scanner khusus paket Pro. Dashboard performa EA di atas tetap terbuka untuk semua paket.'
-                : 'Scanner pass-vs-held analytics is Pro-only. The EA performance dashboard above stays open to all plans.'}
-            </p>
+            <p>{id ? 'Khusus paket Pro.' : 'Pro plan only.'}</p>
             <button
               type="button"
               onClick={onOpenPlans}
@@ -286,16 +288,14 @@ export const EaPerformanceDashboard: React.FC<{
           </div>
         ) : scanner.totalSignals === 0 ? (
           <p className="text-[12px] text-slate-400">
-            {id
-              ? `Belum ada sinyal scanner tercatat ${scannerDays} hari terakhir. Jalankan bot EA scalping demo dengan scanner aktif untuk mulai mengumpulkan jurnal.`
-              : `No scanner signals recorded in the last ${scannerDays} days yet.`}
+            {id ? 'Belum ada sinyal tercatat.' : 'No signals recorded yet.'}
           </p>
         ) : (
           <div className="space-y-2 text-[12px]">
             {!scanner.enoughData && (
               <span className="inline-block rounded bg-amber-500/15 text-amber-300 px-1.5 py-0.5 text-[11px]">
                 {id
-                  ? `data belum cukup (<${EA_MIN_SAMPLE} sinyal) — angka awal, jangan disimpulkan`
+                  ? `data belum cukup (<${EA_MIN_SAMPLE} sinyal)`
                   : `not enough data (<${EA_MIN_SAMPLE} signals)`}
               </span>
             )}
@@ -312,7 +312,7 @@ export const EaPerformanceDashboard: React.FC<{
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="rounded-lg border border-slate-800 p-2.5">
                 <div className="font-semibold text-emerald-300">
-                  {id ? 'Posisi yang dibuka (lolos/info)' : 'Opened positions (passed/info)'}
+                  {id ? 'Lolos · posisi dibuka' : 'Passed · opened'}
                 </div>
                 <div className="text-slate-400">
                   {scanner.openedOutcome.resolved}/{scanner.openedOutcome.signals}{' '}
@@ -327,7 +327,7 @@ export const EaPerformanceDashboard: React.FC<{
               </div>
               <div className="rounded-lg border border-slate-800 p-2.5">
                 <div className="font-semibold text-amber-300">
-                  {id ? 'Sinyal ditahan (shadow outcome)' : 'Held signals (shadow outcome)'}
+                  {id ? 'Ditahan · shadow outcome' : 'Held · shadow outcome'}
                 </div>
                 <div className="text-slate-400">
                   {scanner.heldShadowOutcome.resolved > 0 ? (
@@ -367,9 +367,7 @@ export const EaPerformanceDashboard: React.FC<{
               </div>
             )}
             <p className="text-[11px] text-slate-500">
-              {id
-                ? 'Skor adalah skor kualitas sinyal, bukan peluang menang. Shadow outcome adalah simulasi entry/SL/TP yang sama pada harga sesudah sinyal, bukan order sungguhan.'
-                : 'Score is signal quality, not win probability. Shadow outcome simulates the same entry/SL/TP on post-signal prices, not a real order.'}
+              {id ? 'Skor kualitas sinyal, bukan peluang menang.' : 'Signal quality score, not win probability.'}
             </p>
           </div>
         )}

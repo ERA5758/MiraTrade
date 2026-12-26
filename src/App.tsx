@@ -6541,23 +6541,30 @@ export default function App() {
           return (
             <button
               key={item.id}
+              type="button"
               data-tour={`nav-${item.id}`}
+              aria-label={item.label}
+              title={item.label}
+              aria-current={active ? 'page' : undefined}
               onClick={() => setActiveTab(item.id)}
-              className={`relative flex flex-col items-center justify-center gap-1 py-1 px-4 rounded-xl transition-colors ${
+              className={`relative flex h-12 w-14 flex-col items-center justify-center rounded-xl transition-colors ${
                 active
-                  ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               <div className="relative">
-                <Icon className="w-5 h-5" />
+                <Icon className="w-6 h-6" aria-hidden="true" />
                 {badgeCount > 0 && (
                   <span className="absolute -top-1.5 -right-2.5 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-bold font-mono-num shadow">
                     {badgeCount}
                   </span>
                 )}
               </div>
-              <span className="text-[10px] tracking-tight">{item.label}</span>
+              <span
+                aria-hidden="true"
+                className={`mt-1 h-1 w-1 rounded-full ${active ? 'bg-emerald-500' : 'bg-transparent'}`}
+              />
             </button>
           );
         })}
