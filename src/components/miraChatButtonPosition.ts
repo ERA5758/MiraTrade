@@ -6,8 +6,8 @@
 
 export const MIRA_CHAT_BUTTON_SIZE = 60;
 export const MIRA_CHAT_BUTTON_MARGIN = 12;
-/** Ruang bawah yang dicadangkan untuk dock navigasi (h-16 = 64px) + margin. */
-export const MIRA_CHAT_BUTTON_BOTTOM_RESERVE = 64 + MIRA_CHAT_BUTTON_MARGIN + 4;
+/** Ruang bawah: margin saja (dock navigasi bawah sudah dihapus). */
+export const MIRA_CHAT_BUTTON_BOTTOM_RESERVE = MIRA_CHAT_BUTTON_MARGIN + 4;
 export const MIRA_CHAT_BUTTON_DRAG_THRESHOLD = 6;
 export const MIRA_CHAT_BUTTON_STORAGE_KEY = 'miratrade-mira-chat-button-pos-v1';
 
@@ -28,7 +28,7 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), Math.max(min, max));
 }
 
-/** Jaga tombol tetap di dalam viewport dan di atas dock navigasi bawah. */
+/** Jaga tombol tetap di dalam viewport. */
 export function clampMiraChatButtonPosition(
   pos: MiraChatButtonPosition,
   viewportWidth: number,
@@ -69,7 +69,7 @@ export function snapMiraChatButtonPosition(
   return { ...snapped, side };
 }
 
-/** Posisi awal: kanan, di atas dock navigasi. */
+/** Posisi awal: kanan bawah. */
 export function defaultMiraChatButtonPosition(
   viewportWidth: number,
   viewportHeight: number,

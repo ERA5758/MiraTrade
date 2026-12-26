@@ -179,7 +179,7 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({ open, language, onNaviga
           const r = el.getBoundingClientRect();
           const isFixed = window.getComputedStyle(el).position === 'fixed';
           const inBottomDock = r.top > window.innerHeight * 0.75;
-          // Target di dock bawah / separuh bawah layar: kartu di atas.
+          // Target di separuh bawah layar: kartu di atas.
           // Target lain: kartu di bawah, target digulir ke separuh atas.
           const atTop = isFixed || inBottomDock;
           setCardAtTop(atTop);
@@ -259,11 +259,11 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({ open, language, onNaviga
         <div className="fixed inset-0 bg-[#020611]/60" />
       )}
 
-      {/* Kartu penjelasan: di bawah (di atas dock) atau di atas bila
-          targetnya di dock bawah, supaya tidak menutupi yang disorot */}
+      {/* Kartu penjelasan: di bawah atau di atas bila
+          targetnya di bawah, supaya tidak menutupi yang disorot */}
       <div
         ref={cardRef}
-        className={`fixed inset-x-3 sm:inset-x-0 sm:max-w-md sm:mx-auto ${cardAtTop ? 'top-4' : 'bottom-20'}`}
+        className={`fixed inset-x-3 sm:inset-x-0 sm:max-w-md sm:mx-auto ${cardAtTop ? 'top-4' : 'bottom-4'}`}
       >
         <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] shadow-2xl p-4 space-y-3">
           <div className="flex items-start justify-between gap-3">

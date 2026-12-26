@@ -422,7 +422,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
 
         {/* Scrollable Content */}
         {activeTab === 'overview' ? (
-          <div className="flex-1 overflow-y-auto px-4 pt-4 pb-24 space-y-5">
+          <div className="flex-1 overflow-y-auto px-4 pt-4 pb-8 space-y-5">
             {/* Kinerja bot section */}
             <section className="space-y-3.5">
               <div className="flex items-center justify-between gap-2">
@@ -935,7 +935,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
           </div>
         ) : (
           /* Rincian bot Tab */
-          <div className="flex-1 overflow-y-auto pb-24">
+          <div className="flex-1 overflow-y-auto pb-8">
             <div className="px-4 pt-4">
               <div className="rounded-xl bg-white dark:bg-[#171921] border border-slate-200 dark:border-slate-800/80 px-4 py-3 flex items-center justify-between gap-2">
                 <div className="text-sm text-slate-600 dark:text-slate-300">

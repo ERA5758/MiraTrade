@@ -16,13 +16,13 @@ import {
 const W = 390;
 const H = 844;
 
-test('default: kanan, di atas dock navigasi', () => {
+test('default: kanan bawah (tanpa dock)', () => {
   const pos = defaultMiraChatButtonPosition(W, H);
   assert.equal(pos.x, W - MIRA_CHAT_BUTTON_SIZE - MIRA_CHAT_BUTTON_MARGIN - 4);
-  assert.ok(pos.y + MIRA_CHAT_BUTTON_SIZE <= H - 64, 'tidak menutupi dock');
+  assert.ok(pos.y + MIRA_CHAT_BUTTON_SIZE <= H - MIRA_CHAT_BUTTON_MARGIN, 'di dalam viewport');
 });
 
-test('clamp: tidak keluar viewport dan tidak menutupi dock', () => {
+test('clamp: tidak keluar viewport', () => {
   assert.deepEqual(clampMiraChatButtonPosition({ x: -500, y: -500 }, W, H), {
     x: MIRA_CHAT_BUTTON_MARGIN,
     y: MIRA_CHAT_BUTTON_MARGIN,
@@ -30,7 +30,7 @@ test('clamp: tidak keluar viewport dan tidak menutupi dock', () => {
   const max = clampMiraChatButtonPosition({ x: 9999, y: 9999 }, W, H);
   assert.equal(max.x, W - MIRA_CHAT_BUTTON_SIZE - MIRA_CHAT_BUTTON_MARGIN);
   assert.equal(max.y, H - MIRA_CHAT_BUTTON_SIZE - MIRA_CHAT_BUTTON_BOTTOM_RESERVE);
-  assert.ok(max.y + MIRA_CHAT_BUTTON_SIZE <= H - 64);
+  assert.ok(max.y + MIRA_CHAT_BUTTON_SIZE <= H - MIRA_CHAT_BUTTON_MARGIN);
 });
 
 test('snap: tepi terdekat berdasarkan titik tengah', () => {
