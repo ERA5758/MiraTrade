@@ -71,26 +71,27 @@ import {
 import {
   WaMergeQueue,
   WaNotificationStore,
-  canSendWaCode,
-  decryptWaNumber,
   emptyWaRecord,
-  encryptWaNumber,
   formatWaBotContextLines,
-  formatWaCodeMessage,
   formatWaMessage,
-  hashWaCode,
-  maskWaNumber,
-  normalizeWaNumber,
   parseWaRecord,
-  pendingWaCodeState,
   publicWaSettings,
   sanitizeWaPrefs,
   serializeWaRecord,
   shouldNotifyWa,
-  waCodeMatches,
   withWaBotContext,
-  WA_CODE_MAX_ATTEMPTS,
-  WA_CODE_TTL_MS,
+  decryptWaSecret,
+  encryptWaSecret,
+  isValidWaGroupId,
+  mapMiraHubSendStatus,
+  miraHubExternalTenantId,
+  miraHubPlanForSubscription,
+  sanitizeWaGroups,
+  shouldReprovisionMiraHub,
+  waIdempotencyKey,
+  type MiraHubDesired,
+  type WaGroupOption,
+  type WaUserRecord,
   type WaEventType,
 } from './server/waNotifications.ts';
 
@@ -923,13 +924,16 @@ const exnessSessionKeysByUid = new Map<string, Set<string>>();
 
 
 // ---------------------------------------------------------------------------
-// Notifikasi WhatsApp MiraTrade dari nomor sistem (device bersama).
-// Default mati; pengguna mengisi + memverifikasi nomornya sendiri dan
-// memilih jenis notifikasi di Pengaturan. Pengiriman server-side lewat
-// gateway WhatsApp internal existing (env WHATSAPP_GATEWAY_URL +
-// WHATSAPP_DEVICE_ID yang sudah terpasang di Railway), antrean gabung,
-// retry terbatas, anti-spam per pengguna. Nomor tujuan terenkripsi di
-// volume server dan hanya tampil tersamar.
+// Notifikasi WhatsApp MiraTrade ke grup WhatsApp buatan pelanggan
+// sendiri, dikirim lewat akun MiraHub pelanggan (keputusan pengguna
+// 26 Des 2026: "Ubah ke akun MiraHub pelanggan" + "Notifikasi ke group
+// aja yg dibuat pelanggan"). Pairing nomor + kuota WA ada di sisi
+// pelanggan; tiap kiriman sukses memotong kuota WA-nya sekali.
+// TIDAK ada fallback ke nomor sistem/nomor pribadi: belum pairing /
+// belum pilih grup / kuota habis / koneksi otomatis belum tersedia =
+// gagal jelas tercatat di panel, tidak dikirim ke mana pun.
+// Default mati; pelanggan memilih grup dari device MiraHub-nya sendiri
+// (bukti kepemilikan, tanpa kode verifikasi nomor) + jenis notifikasi.
 // ---------------------------------------------------------------------------
 const waDataDir =
   (process.env.DEMO_ENGINE_DATA_DIR || '').trim() ||
@@ -938,56 +942,428 @@ const waDataDir =
 const waStore = new WaNotificationStore(waDataDir);
 const waQueue = new WaMergeQueue();
 
-function waGatewayConfig(): { baseUrl: string; deviceId: string } | null {
-  const deviceId = (process.env.WHATSAPP_DEVICE_ID || '').trim();
-  if (!deviceId) return null;
-  const baseUrl = (process.env.WHATSAPP_GATEWAY_URL || '').trim().replace(/\/+$/, '');
-  if (!baseUrl.startsWith('https://')) return null;
-  return { baseUrl, deviceId };
+const MIRAHUB_BASE_URL = (
+  (process.env.MIRAHUB_BASE_URL || '').trim() || 'https://hub.era5758.biz.id'
+).replace(/\/+$/, '');
+
+/** Secret provisioning server-only; kosong = koneksi otomatis belum tersedia. */
+function miraHubProvisioningSecret(): string {
+  return (process.env.MIRAHUB_PROVISIONING_SECRET || '').trim();
 }
 
+/**
+ * Kunci enkripsi kredensial MiraHub + data WA lama. Utamakan env
+ * MIRATRADE_WA_NOTIF_SECRET, lalu secret provisioning MiraHub
+ * (server-only). Fallback terakhir konstanta pengembangan — TIDAK
+ * aman untuk produksi, pasang salah satu env di atas di Railway;
+ * bila env baru dipasang sesudah kredensial terenkripsi konstanta,
+ * dekripsi gagal dan provisioning ulang otomatis menggantinya.
+ */
 function waEncryptionSecret(): string {
-  return (process.env.MIRATRADE_WA_NOTIF_SECRET || '').trim() || (process.env.WHATSAPP_DEVICE_ID || '').trim() || 'miratrade-wa-notif';
+  return (
+    (process.env.MIRATRADE_WA_NOTIF_SECRET || '').trim() ||
+    miraHubProvisioningSecret() ||
+    'miratrade-wa-notif'
+  );
 }
 
-async function sendWaRawDetailed(
-  number: string,
-  message: string
-): Promise<{ ok: boolean; reason: string }> {
-  const cfg = waGatewayConfig();
-  if (!cfg) return { ok: false, reason: 'gateway WhatsApp belum terkonfigurasi di server' };
+/** Dekripsi mencoba kunci env sekarang + fallback pengembangan lama. */
+function decryptWaValueAny(payload: string): string | null {
+  const candidates = [
+    waEncryptionSecret(),
+    (process.env.MIRATRADE_WA_NOTIF_SECRET || '').trim(),
+    miraHubProvisioningSecret(),
+    'miratrade-wa-notif',
+  ].filter(Boolean);
+  for (const secret of Array.from(new Set(candidates))) {
+    const value = decryptWaSecret(payload, secret);
+    if (value) return value;
+  }
+  return null;
+}
+
+interface MiraHubCredentials {
+  apiKey: string;
+  webhookSecret: string;
+}
+
+function miraHubCredentialsOf(record: WaUserRecord | null): MiraHubCredentials | null {
+  const enc = record?.mirahub?.credentialsEnc;
+  if (!enc) return null;
+  const plain = decryptWaValueAny(enc);
+  if (!plain) return null;
+  try {
+    const parsed = JSON.parse(plain) as Partial<MiraHubCredentials>;
+    if (!parsed.apiKey) return null;
+    return { apiKey: String(parsed.apiKey), webhookSecret: String(parsed.webhookSecret || '') };
+  } catch {
+    return null;
+  }
+}
+
+async function miraHubFetch(
+  pathName: string,
+  init: { method?: string; headers?: Record<string, string>; body?: unknown } = {}
+): Promise<{ httpStatus: number; data: any }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
-    const res = await fetch(`${cfg.baseUrl}/api/send`, {
-      method: 'POST',
+    const res = await fetch(`${MIRAHUB_BASE_URL}${pathName}`, {
+      method: init.method || 'GET',
       signal: controller.signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ device_id: cfg.deviceId, number, message }),
+      headers: { Accept: 'application/json', ...(init.headers || {}) },
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
     });
-    const data = (await res.json().catch(() => null)) as
-      | { status?: unknown; message?: unknown; error?: unknown }
-      | null;
-    if (!res.ok) {
-      return { ok: false, reason: `gateway menjawab ${res.status}` };
-    }
-    if (data?.status === false || data?.status === 'false') {
-      const detail = String(data.message || data.error || '').slice(0, 120);
-      return { ok: false, reason: detail ? `gateway menolak: ${detail}` : 'gateway menolak pengiriman' };
-    }
-    return { ok: true, reason: '' };
-  } catch (err) {
-    return {
-      ok: false,
-      reason: (err as Error)?.name === 'AbortError' ? 'gateway tidak menjawab (timeout)' : 'gateway tidak terjangkau',
-    };
+    const data = await res.json().catch(() => null);
+    return { httpStatus: res.status, data };
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function sendWaRaw(number: string, message: string): Promise<boolean> {
-  return (await sendWaRawDetailed(number, message)).ok;
+function recordWaSendOutcome(
+  uid: string,
+  record: WaUserRecord,
+  status: string,
+  message: string
+): void {
+  record.lastSendStatus = status;
+  record.lastSendError = status === 'sent' ? undefined : message.slice(0, 300);
+  record.lastSendAtMs = Date.now();
+  if (record.mirahub) {
+    record.mirahub.lastError = status === 'sent' ? undefined : message.slice(0, 300);
+    record.mirahub.lastErrorAtMs = Date.now();
+  }
+  waStore.set(uid, record);
+}
+
+// Provisioning per pengguna diserialkan: kredensial MiraHub berotasi
+// tiap panggilan sah, dua panggilan bersamaan bisa saling menimpa.
+const waProvisionInFlight = new Map<string, Promise<boolean>>();
+
+async function provisionMiraHubOnce(
+  uid: string,
+  record: WaUserRecord,
+  desired: MiraHubDesired & { ownerEmail: string; tenantName: string }
+): Promise<boolean> {
+  const secret = miraHubProvisioningSecret();
+  if (!secret) {
+    record.mirahub = {
+      ...(record.mirahub || {}),
+      lastError: 'Koneksi otomatis MiraHub belum tersedia.',
+      lastErrorAtMs: Date.now(),
+    };
+    waStore.set(uid, record);
+    return false;
+  }
+  try {
+    const { httpStatus, data } = await miraHubFetch('/api/provisioning/tenants', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-MiraHub-Provisioning-Secret': secret,
+      },
+      body: {
+        product: 'miratrade',
+        externalTenantId: miraHubExternalTenantId(uid),
+        tenantName: desired.tenantName,
+        ownerEmail: desired.ownerEmail,
+        plan: desired.plan,
+        quota: { whatsapp: desired.quotaWhatsapp, ai: 0 },
+      },
+    });
+    const apiKey = data?.credentials?.apiKey;
+    if (httpStatus < 200 || httpStatus >= 300 || !apiKey) {
+      record.mirahub = {
+        ...(record.mirahub || {}),
+        lastError:
+          httpStatus === 401 || httpStatus === 503
+            ? 'Koneksi otomatis MiraHub belum tersedia.'
+            : 'Koneksi otomatis MiraHub gagal. Coba buka panel ini lagi sebentar.',
+        lastErrorAtMs: Date.now(),
+      };
+      waStore.set(uid, record);
+      console.warn(`[wa-notif] provisioning MiraHub gagal http=${httpStatus} uid=${uid.slice(0, 6)}…`);
+      return false;
+    }
+    // Simpan atomik: kredensial baru + plan/kuota/email dalam satu record.
+    record.mirahub = {
+      ...(record.mirahub || {}),
+      credentialsEnc: encryptWaSecret(
+        JSON.stringify({
+          apiKey: String(apiKey),
+          webhookSecret: String(data.credentials.webhookSecret || ''),
+        }),
+        waEncryptionSecret()
+      ),
+      plan: desired.plan,
+      quotaWhatsapp: desired.quotaWhatsapp,
+      ownerEmail: desired.ownerEmail,
+      externalTenantId: miraHubExternalTenantId(uid),
+      provisionedAtMs: Date.now(),
+      lastError: undefined,
+    };
+    waStore.set(uid, record);
+    return true;
+  } catch {
+    record.mirahub = {
+      ...(record.mirahub || {}),
+      lastError: 'Koneksi otomatis MiraHub belum tersedia (MiraHub tidak terjangkau).',
+      lastErrorAtMs: Date.now(),
+    };
+    waStore.set(uid, record);
+    return false;
+  }
+}
+
+function provisionMiraHubSerialized(
+  uid: string,
+  record: WaUserRecord,
+  desired: MiraHubDesired & { ownerEmail: string; tenantName: string }
+): Promise<boolean> {
+  const existing = waProvisionInFlight.get(uid);
+  if (existing) return existing;
+  const run = provisionMiraHubOnce(uid, record, desired).finally(() => {
+    waProvisionInFlight.delete(uid);
+  });
+  waProvisionInFlight.set(uid, run);
+  return run;
+}
+
+/**
+ * Pastikan kredensial MiraHub ada sesuai paket/email sekarang.
+ * Provisioning ulang hanya bila belum ada, plan/kuota/email berubah,
+ * atau dipaksa sesudah 401. Langganan tidak terbaca (UNKNOWN) tidak
+ * menurunkan kuota yang sudah ada dari tebakan.
+ */
+async function ensureMiraHubCredentials(
+  caller: VerifiedFirebaseUser,
+  record: WaUserRecord,
+  forceAfter401 = false
+): Promise<{ desired: MiraHubDesired; subscriptionStatus: string }> {
+  const sub = await fetchCallerSubscription(caller);
+  const desired = miraHubPlanForSubscription(sub);
+  const full = {
+    ...desired,
+    ownerEmail: caller.email,
+    tenantName: (caller.displayName || caller.email.split('@')[0] || 'MiraTrade').slice(0, 80),
+  };
+  const hasUsable = Boolean(miraHubCredentialsOf(record));
+  const needs =
+    forceAfter401 ||
+    !hasUsable ||
+    shouldReprovisionMiraHub(record.mirahub, full);
+  if (needs && !(desired.reason === 'unknown' && hasUsable && !forceAfter401)) {
+    const ok = await provisionMiraHubSerialized(caller.uid, record, full);
+    if (ok) await saveWaRecord(caller, record);
+  }
+  return { desired, subscriptionStatus: sub.status };
+}
+
+/** Provisioning ulang dari data tersimpan (pengiriman latar tanpa token). */
+async function reprovisionMiraHubFromRecord(
+  uid: string,
+  record: WaUserRecord
+): Promise<boolean> {
+  const mh = record.mirahub;
+  if (!mh?.ownerEmail || !mh.plan) return false;
+  return provisionMiraHubSerialized(uid, record, {
+    plan: mh.plan,
+    quotaWhatsapp: mh.quotaWhatsapp ?? 0,
+    active: (mh.quotaWhatsapp ?? 0) > 0,
+    reason: 'active',
+    ownerEmail: mh.ownerEmail,
+    tenantName: mh.ownerEmail.split('@')[0] || 'MiraTrade',
+  });
+}
+
+interface MiraHubStatusResult {
+  ok: boolean;
+  unauthorized: boolean;
+  paired: boolean;
+  senderNumberMasked: string;
+  quota: { limit: number; used: number; remaining: number; periodKey: string } | null;
+  tenantStatus: string;
+  message: string;
+}
+
+async function fetchMiraHubStatus(record: WaUserRecord): Promise<MiraHubStatusResult> {
+  const creds = miraHubCredentialsOf(record);
+  if (!creds) {
+    return {
+      ok: false, unauthorized: false, paired: false, senderNumberMasked: '',
+      quota: null, tenantStatus: '',
+      message: miraHubProvisioningSecret()
+        ? 'Akun MiraHub belum terhubung otomatis.'
+        : 'Koneksi otomatis MiraHub belum tersedia.',
+    };
+  }
+  try {
+    const { httpStatus, data } = await miraHubFetch('/api/integrations/whatsapp-status', {
+      headers: { Authorization: `Bearer ${creds.apiKey}` },
+    });
+    if (httpStatus === 401 || httpStatus === 403) {
+      return {
+        ok: false, unauthorized: true, paired: false, senderNumberMasked: '',
+        quota: null, tenantStatus: '', message: 'Koneksi MiraHub ditolak.',
+      };
+    }
+    if (httpStatus < 200 || httpStatus >= 300 || !data) {
+      return {
+        ok: false, unauthorized: false, paired: Boolean(record.mirahub?.paired),
+        senderNumberMasked: record.mirahub?.senderNumberMasked || '',
+        quota: record.mirahub?.quota || null,
+        tenantStatus: record.mirahub?.tenantStatus || '',
+        message: 'Status MiraHub tidak terbaca. Coba lagi sebentar.',
+      };
+    }
+    const q = data.quota || {};
+    return {
+      ok: true,
+      unauthorized: false,
+      paired: Boolean(data.paired),
+      senderNumberMasked: String(data.senderNumberMasked || ''),
+      quota: {
+        limit: Math.max(0, Math.round(Number(q.limit) || 0)),
+        used: Math.max(0, Math.round(Number(q.used) || 0)),
+        remaining: Math.max(0, Math.round(Number(q.remaining) || 0)),
+        periodKey: String(q.periodKey || ''),
+      },
+      tenantStatus: String(data.tenantStatus || ''),
+      message: '',
+    };
+  } catch {
+    return {
+      ok: false, unauthorized: false, paired: Boolean(record.mirahub?.paired),
+      senderNumberMasked: record.mirahub?.senderNumberMasked || '',
+      quota: record.mirahub?.quota || null,
+      tenantStatus: record.mirahub?.tenantStatus || '',
+      message: 'MiraHub tidak terjangkau. Coba lagi sebentar.',
+    };
+  }
+}
+
+function applyMiraHubStatus(record: WaUserRecord, status: MiraHubStatusResult): void {
+  record.mirahub = {
+    ...(record.mirahub || {}),
+    paired: status.paired,
+    senderNumberMasked: status.senderNumberMasked,
+    quota: status.quota || record.mirahub?.quota,
+    tenantStatus: status.tenantStatus,
+    lastStatusAtMs: Date.now(),
+    lastError: status.ok
+      ? status.paired
+        ? record.mirahub?.lastError
+        : 'WhatsApp MiraHub Anda belum pairing.'
+      : status.message,
+    lastErrorAtMs: Date.now(),
+  };
+}
+
+async function fetchMiraHubGroups(
+  record: WaUserRecord
+): Promise<{ ok: boolean; unauthorized: boolean; paired: boolean; groups: WaGroupOption[]; message: string }> {
+  const creds = miraHubCredentialsOf(record);
+  if (!creds) {
+    return {
+      ok: false, unauthorized: false, paired: false, groups: [],
+      message: miraHubProvisioningSecret()
+        ? 'Akun MiraHub belum terhubung otomatis.'
+        : 'Koneksi otomatis MiraHub belum tersedia.',
+    };
+  }
+  try {
+    const { httpStatus, data } = await miraHubFetch('/api/integrations/whatsapp-groups', {
+      headers: { Authorization: `Bearer ${creds.apiKey}` },
+    });
+    if (httpStatus === 401 || httpStatus === 403) {
+      return { ok: false, unauthorized: true, paired: false, groups: [], message: 'Koneksi MiraHub ditolak.' };
+    }
+    if (httpStatus < 200 || httpStatus >= 300 || !data) {
+      return {
+        ok: false, unauthorized: false, paired: Boolean(record.mirahub?.paired), groups: [],
+        message: 'Daftar grup WhatsApp tidak terbaca. Coba muat ulang sebentar.',
+      };
+    }
+    return {
+      ok: true,
+      unauthorized: false,
+      paired: Boolean(data.paired),
+      groups: sanitizeWaGroups(data.groups),
+      message: data.paired ? '' : 'WhatsApp MiraHub Anda belum pairing.',
+    };
+  } catch {
+    return {
+      ok: false, unauthorized: false, paired: Boolean(record.mirahub?.paired), groups: [],
+      message: 'MiraHub tidak terjangkau. Coba muat ulang sebentar.',
+    };
+  }
+}
+
+/**
+ * Kirim satu pesan ke grup terpilih lewat MiraHub pelanggan.
+ * apiKey ditolak 401 -> provisioning ulang sekali lalu coba sekali lagi
+ * dengan idempotencyKey yang sama (kuota tidak terpotong dobel).
+ */
+async function sendWaToGroup(
+  uid: string,
+  record: WaUserRecord,
+  message: string,
+  idempotencyKey: string,
+  caller?: VerifiedFirebaseUser
+): Promise<{ ok: boolean; status: string; retryable: boolean; message: string }> {
+  if (!isValidWaGroupId(record.groupId)) {
+    const outcome = {
+      ok: false, status: 'no_group', retryable: false,
+      message: 'Grup WhatsApp tujuan belum dipilih. Pilih grup di Pengaturan dulu.',
+    };
+    recordWaSendOutcome(uid, record, outcome.status, outcome.message);
+    return outcome;
+  }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const creds = miraHubCredentialsOf(record);
+    if (!creds) {
+      const outcome = mapMiraHubSendStatus('unavailable', 503);
+      recordWaSendOutcome(uid, record, outcome.status, outcome.message);
+      return outcome;
+    }
+    try {
+      const { httpStatus, data } = await miraHubFetch('/api/integrations/send-whatsapp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${creds.apiKey}`,
+        },
+        body: {
+          groupId: record.groupId,
+          message,
+          idempotencyKey,
+          kind: 'miratrade_notification',
+        },
+      });
+      const rawStatus = data?.status || (data?.ok ? 'sent' : '');
+      const outcome = mapMiraHubSendStatus(rawStatus, httpStatus, data?.message);
+      if (outcome.status === 'unauthorized' && attempt === 0) {
+        const reprovisioned = caller
+          ? (await ensureMiraHubCredentials(caller, record, true), Boolean(miraHubCredentialsOf(record)))
+          : await reprovisionMiraHubFromRecord(uid, record);
+        if (reprovisioned) continue;
+      }
+      recordWaSendOutcome(uid, record, outcome.status, outcome.message);
+      if (caller) await saveWaRecord(caller, record).catch(() => null);
+      return outcome;
+    } catch {
+      const outcome = {
+        ok: false, status: 'error', retryable: true,
+        message: 'MiraHub tidak terjangkau. Notifikasi belum terkirim.',
+      };
+      recordWaSendOutcome(uid, record, outcome.status, outcome.message);
+      return outcome;
+    }
+  }
+  const outcome = mapMiraHubSendStatus('unauthorized', 401);
+  recordWaSendOutcome(uid, record, outcome.status, outcome.message);
+  return outcome;
 }
 
 // Record notifikasi WA disimpan persisten bersama di Firestore
@@ -1057,10 +1433,19 @@ function enqueueWaNotification(
   dedupeWindowMs = 0
 ): boolean {
   const record = waStore.get(uid);
-  if (!shouldNotifyWa(record, type, dedupeKey, dedupeWindowMs)) return false;
+  if (!shouldNotifyWa(record, type, dedupeKey, dedupeWindowMs)) {
+    // Gagal jelas tercatat bila pengguna mengaktifkan tetapi jalur
+    // grup/MiraHub belum siap — tidak dikirim ke mana pun.
+    if (record?.enabled && !isValidWaGroupId(record.groupId)) {
+      recordWaSendOutcome(uid, record, 'no_group', 'Grup WhatsApp tujuan belum dipilih. Pilih grup di Pengaturan dulu.');
+    } else if (record?.enabled && isValidWaGroupId(record.groupId) && !record.mirahub?.credentialsEnc) {
+      recordWaSendOutcome(uid, record, 'unavailable', 'Koneksi otomatis MiraHub belum tersedia. Notifikasi tidak dikirim ke mana pun.');
+    }
+    return false;
+  }
   record!.lastEventKeys = { ...(record!.lastEventKeys || {}), [dedupeKey]: Date.now() };
   waStore.set(uid, record!);
-  waQueue.enqueue(uid, type, line);
+  waQueue.enqueue(uid, type, line, Date.now(), waIdempotencyKey(uid, type, dedupeKey));
   return true;
 }
 
@@ -1071,20 +1456,25 @@ async function processWaQueue(): Promise<void> {
   try {
     for (const msg of waQueue.drainReady()) {
       const record = waStore.get(msg.uid);
-      if (!record?.enabled || !record.verified) continue;
-      const number = decryptWaNumber(record.numberEnc, waEncryptionSecret());
-      if (!number) continue;
-      const ok = await sendWaRaw(number, formatWaMessage(msg.type, msg.lines));
-      if (ok) {
+      if (!record?.enabled || !isValidWaGroupId(record.groupId)) continue;
+      const outcome = await sendWaToGroup(
+        msg.uid,
+        record,
+        formatWaMessage(msg.type, msg.lines),
+        msg.idempotencyKey
+      );
+      if (outcome.ok) {
         record.sentAtMs = [...(record.sentAtMs || []).filter((t) => Date.now() - t < 60 * 60_000), Date.now()];
         waStore.set(msg.uid, record);
-        console.log(`[wa-notif] terkirim uid=${msg.uid.slice(0, 6)}… ke=${maskWaNumber(number)} jenis=${msg.type}`);
-      } else if (msg.attempts < 2) {
+        console.log(`[wa-notif] terkirim ke grup uid=${msg.uid.slice(0, 6)}… grup=${record.groupName || '-'} jenis=${msg.type}`);
+      } else if (outcome.retryable && msg.attempts < 2) {
+        // Retry kunci idempotensi sama: kuota tidak terpotong dobel.
         msg.attempts += 1;
         msg.firstAtMs = Date.now();
         waQueue.requeue(msg);
       } else {
-        console.warn(`[wa-notif] gagal sesudah retry uid=${msg.uid.slice(0, 6)}… ke=${maskWaNumber(number)} jenis=${msg.type}`);
+        // not_paired/quota_exceeded/dll: berhenti, status jelas di panel.
+        console.warn(`[wa-notif] gagal uid=${msg.uid.slice(0, 6)}… jenis=${msg.type} status=${outcome.status}`);
       }
     }
   } finally {
@@ -1410,7 +1800,10 @@ let pushWatcherRunning = false;
 
 async function runOrderClosePushWatcher(): Promise<void> {
   if (pushWatcherRunning) return;
-  if (!getVapidConfig() && !waGatewayConfig()) return;
+  const anyWaActive = waStore
+    .entries()
+    .some(([, r]) => r.enabled && isValidWaGroupId(r.groupId) && r.mirahub?.credentialsEnc);
+  if (!getVapidConfig() && !anyWaActive) return;
   pushWatcherRunning = true;
   try {
     for (const [sessionKey, session] of Array.from(exnessSessions.entries())) {
@@ -1418,7 +1811,7 @@ async function runOrderClosePushWatcher(): Promise<void> {
       if (!uid) continue;
       // Only poll broker sessions whose owner enabled push or WhatsApp.
       const waRecord = waStore.get(uid);
-      const waActive = Boolean(waRecord?.enabled && waRecord?.verified);
+      const waActive = Boolean(waRecord?.enabled && isValidWaGroupId(waRecord?.groupId));
       if (!pushSubscriptionsByUid.get(uid)?.size && !waActive) {
         watchedPositionsBySession.delete(sessionKey);
         continue;
@@ -1569,119 +1962,135 @@ app.post('/api/push/unsubscribe', async (req, res) => {
   return res.json({ ok: true });
 });
 
+/**
+ * Panel dibuka / diaktifkan: provisioning MiraHub otomatis idempotent
+ * (hanya bila perlu), lalu status pairing + kuota dibaca segar.
+ * apiKey ditolak 401 -> provisioning ulang sekali, status dibaca lagi.
+ */
+async function waSettingsPayload(caller: VerifiedFirebaseUser) {
+  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
+  const { desired, subscriptionStatus } = await ensureMiraHubCredentials(caller, record);
+  let status = await fetchMiraHubStatus(record);
+  if (status.unauthorized) {
+    await ensureMiraHubCredentials(caller, record, true);
+    status = await fetchMiraHubStatus(record);
+  }
+  if (miraHubCredentialsOf(record)) {
+    applyMiraHubStatus(record, status);
+    await saveWaRecord(caller, record);
+  } else {
+    waStore.set(caller.uid, record);
+  }
+  return {
+    record,
+    payload: publicWaSettings(record, Boolean(miraHubProvisioningSecret()), Date.now(), {
+      autoConnectAvailable: Boolean(miraHubProvisioningSecret()),
+      subscriptionActive: desired.active,
+      subscriptionStatus,
+    }),
+  };
+}
+
 app.get('/api/wa-notifications/settings', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
-  const record = await loadWaRecord(caller);
-  return res.json({ ok: true, ...publicWaSettings(record, Boolean(waGatewayConfig())) });
+  const { payload } = await waSettingsPayload(caller);
+  return res.json({ ok: true, ...payload });
 });
 
+app.get('/api/wa-notifications/groups', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
+  await ensureMiraHubCredentials(caller, record);
+  let result = await fetchMiraHubGroups(record);
+  if (result.unauthorized) {
+    await ensureMiraHubCredentials(caller, record, true);
+    result = await fetchMiraHubGroups(record);
+  }
+  if (record.mirahub) {
+    record.mirahub.paired = result.paired;
+    if (!result.ok) record.mirahub.lastError = result.message;
+    await saveWaRecord(caller, record);
+  }
+  return res.json({
+    ok: result.ok,
+    paired: result.paired,
+    groups: result.groups,
+    selectedGroupId: isValidWaGroupId(record.groupId) ? record.groupId : '',
+    selectedGroupName: record.groupName || '',
+    message: result.message,
+  });
+});
+
+app.post('/api/wa-notifications/group', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const groupId = String(req.body?.groupId || '').trim();
+  if (!isValidWaGroupId(groupId)) {
+    return res.status(400).json({ ok: false, error: 'Grup WhatsApp tidak valid.' });
+  }
+  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
+  await ensureMiraHubCredentials(caller, record);
+  let result = await fetchMiraHubGroups(record);
+  if (result.unauthorized) {
+    await ensureMiraHubCredentials(caller, record, true);
+    result = await fetchMiraHubGroups(record);
+  }
+  if (!result.paired) {
+    const { payload } = await waSettingsPayload(caller);
+    return res.status(409).json({
+      ok: false,
+      code: 'WA_NOT_PAIRED',
+      error: 'WhatsApp MiraHub Anda belum pairing. Pairing dulu di hub.era5758.biz.id (login email yang sama).',
+      ...payload,
+    });
+  }
+  // Grup wajib ada di daftar device pelanggan sendiri (bukti kepemilikan).
+  const chosen = result.groups.find((g) => g.groupId === groupId);
+  if (!chosen) {
+    const { payload } = await waSettingsPayload(caller);
+    return res.status(400).json({
+      ok: false,
+      code: 'WA_GROUP_NOT_MEMBER',
+      error: 'Grup itu tidak ditemukan di WhatsApp MiraHub Anda. Pastikan nomor MiraHub Anda ada di grup itu, lalu muat ulang daftar grup.',
+      ...payload,
+    });
+  }
+  record.groupId = chosen.groupId;
+  record.groupName = chosen.name;
+  record.enabled = true;
+  record.lastSendError = undefined;
+  if (record.mirahub) record.mirahub.lastError = undefined;
+  await saveWaRecord(caller, record);
+  const { payload } = await waSettingsPayload(caller);
+  return res.json({
+    ok: true,
+    ...payload,
+    message: `Grup "${chosen.name}" dipilih. Sekarang notifikasi dikirim ke grup pilihanmu.`,
+  });
+});
+
+// Kode verifikasi nomor pribadi tidak lagi dipakai: tujuan sekarang
+// grup WhatsApp pilihan pelanggan dari device MiraHub-nya sendiri.
 app.post('/api/wa-notifications/request-code', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
-  if (!waGatewayConfig()) {
-    return res.status(503).json({ ok: false, error: 'Notifikasi WhatsApp belum terkonfigurasi di server.' });
-  }
-  const number = normalizeWaNumber(req.body?.number);
-  if (!number) return res.status(400).json({ ok: false, error: 'Nomor WhatsApp tidak valid. Pakai format 08xxxxxxxxxx.' });
-  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
-  if (!canSendWaCode(record)) {
-    return res.status(429).json({ ok: false, error: 'Terlalu sering meminta kode. Coba lagi dalam 1 jam.' });
-  }
-  const code = String(Math.floor(100000 + Math.random() * 900000));
-  record.pendingCodeHash = hashWaCode(caller.uid, number, code);
-  record.pendingNumberEnc = encryptWaNumber(number, waEncryptionSecret());
-  record.pendingNumberMasked = maskWaNumber(number);
-  record.pendingExpiresAtMs = Date.now() + WA_CODE_TTL_MS;
-  record.pendingAttempts = 0;
-  // Simpan hash kode SEBELUM mengirim, ke Firestore + cermin lokal, agar
-  // verifikasi tetap kedetek sesudah restart/redeploy. Bila dua-duanya
-  // gagal, jangan kirim kode yang tidak akan bisa diverifikasi.
-  const saved = await saveWaRecord(caller, record);
-  if (!saved.local && !saved.remote) {
-    return res.status(503).json({
-      ok: false,
-      code: 'WA_CODE_STORE_FAILED',
-      error: 'Server gagal menyimpan kode verifikasi. Coba lagi sebentar.',
-    });
-  }
-  const sent = await sendWaRawDetailed(number, formatWaCodeMessage(code));
-  if (!sent.ok) {
-    record.pendingCodeHash = undefined;
-    record.pendingNumberEnc = undefined;
-    record.pendingNumberMasked = undefined;
-    record.pendingExpiresAtMs = undefined;
-    record.pendingAttempts = 0;
-    await saveWaRecord(caller, record);
-    return res.status(502).json({
-      ok: false,
-      code: 'WA_CODE_SEND_FAILED',
-      error: `Kode gagal dikirim ke ${maskWaNumber(number)} (${sent.reason}). Periksa nomornya lalu coba lagi.`,
-      ...publicWaSettings(record, true),
-    });
-  }
-  record.codeSentAtMs = [...(record.codeSentAtMs || []).filter((t) => Date.now() - t < 60 * 60_000), Date.now()];
-  await saveWaRecord(caller, record);
-  return res.json({
-    ok: true,
-    ...publicWaSettings(record, true),
-    message: `Kode verifikasi terkirim ke ${record.pendingNumberMasked}. Masukkan kode 6 digit dari WhatsApp itu, berlaku 10 menit.`,
+  return res.status(410).json({
+    ok: false,
+    code: 'WA_CODE_REPLACED_BY_GROUP',
+    error: 'Verifikasi nomor tidak lagi dipakai. Pairing WhatsApp MiraHub Anda, lalu pilih grup WhatsApp tujuan di Pengaturan.',
   });
 });
 
 app.post('/api/wa-notifications/verify', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
-  const code = String(req.body?.code || '').replace(/\D/g, '');
-  const record = await loadWaRecord(caller);
-  const state = pendingWaCodeState(record);
-  if (state === 'none') {
-    return res.status(400).json({
-      ok: false,
-      code: 'WA_CODE_NOT_REQUESTED',
-      error: 'Belum ada kode yang diminta untuk akun ini. Tekan "Kirim kode" dulu, tunggu pesan WhatsApp-nya masuk, lalu verifikasi.',
-      ...publicWaSettings(record, Boolean(waGatewayConfig())),
-    });
-  }
-  if (state === 'expired') {
-    return res.status(400).json({
-      ok: false,
-      code: 'WA_CODE_EXPIRED',
-      error: 'Kode sudah kedaluwarsa (lebih dari 10 menit). Tekan "Kirim kode" untuk kode baru.',
-      ...publicWaSettings(record, Boolean(waGatewayConfig())),
-    });
-  }
-  if (state === 'locked') {
-    return res.status(429).json({
-      ok: false,
-      code: 'WA_CODE_LOCKED',
-      error: 'Terlalu banyak percobaan salah. Tekan "Kirim kode" untuk kode baru.',
-      ...publicWaSettings(record, Boolean(waGatewayConfig())),
-    });
-  }
-  const number = decryptWaNumber(record!.pendingNumberEnc!, waEncryptionSecret());
-  if (!number || !waCodeMatches(caller.uid, number, code, record!.pendingCodeHash!)) {
-    record!.pendingAttempts = (record!.pendingAttempts || 0) + 1;
-    await saveWaRecord(caller, record!);
-    const left = Math.max(0, WA_CODE_MAX_ATTEMPTS - record!.pendingAttempts);
-    return res.status(400).json({
-      ok: false,
-      code: 'WA_CODE_MISMATCH',
-      error: `Kode tidak cocok. Periksa kode terakhir di WhatsApp Anda (sisa percobaan: ${left}).`,
-      ...publicWaSettings(record, Boolean(waGatewayConfig())),
-    });
-  }
-  record!.numberEnc = record!.pendingNumberEnc!;
-  record!.numberMasked = record!.pendingNumberMasked || maskWaNumber(number);
-  record!.verified = true;
-  record!.enabled = true;
-  record!.pendingCodeHash = undefined;
-  record!.pendingNumberEnc = undefined;
-  record!.pendingNumberMasked = undefined;
-  record!.pendingExpiresAtMs = undefined;
-  record!.pendingAttempts = 0;
-  await saveWaRecord(caller, record!);
-  return res.json({ ok: true, ...publicWaSettings(record, Boolean(waGatewayConfig())), message: 'Nomor terverifikasi, notifikasi WhatsApp aktif.' });
+  return res.status(410).json({
+    ok: false,
+    code: 'WA_CODE_REPLACED_BY_GROUP',
+    error: 'Verifikasi nomor tidak lagi dipakai. Pairing WhatsApp MiraHub Anda, lalu pilih grup WhatsApp tujuan di Pengaturan.',
+  });
 });
 
 app.post('/api/wa-notifications/settings', async (req, res) => {
@@ -1689,26 +2098,55 @@ app.post('/api/wa-notifications/settings', async (req, res) => {
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
   const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
   if (typeof req.body?.enabled === 'boolean') {
-    if (req.body.enabled && !record.verified) {
-      return res.status(400).json({ ok: false, error: 'Verifikasi nomor WhatsApp dulu sebelum mengaktifkan.' });
+    if (req.body.enabled && !isValidWaGroupId(record.groupId)) {
+      const { payload } = await waSettingsPayload(caller);
+      return res.status(400).json({
+        ok: false,
+        error: 'Pilih grup WhatsApp tujuan dulu sebelum mengaktifkan.',
+        ...payload,
+      });
     }
     record.enabled = req.body.enabled;
+    if (req.body.enabled) await ensureMiraHubCredentials(caller, record);
   }
   if (req.body?.prefs) record.prefs = sanitizeWaPrefs(req.body.prefs);
   await saveWaRecord(caller, record);
-  return res.json({ ok: true, ...publicWaSettings(record, Boolean(waGatewayConfig())) });
+  const { payload } = await waSettingsPayload(caller);
+  return res.json({ ok: true, ...payload });
 });
 
 app.post('/api/wa-notifications/test', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
-  await loadWaRecord(caller);
-  const queued = enqueueWaNotification(caller.uid, 'order_close', 'Ini notifikasi uji MiraTrade. Notifikasi WhatsApp Anda sudah aktif.', `wa-test-${Date.now()}`, 0);
+  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
+  await ensureMiraHubCredentials(caller, record);
+  if (!isValidWaGroupId(record.groupId)) {
+    const { payload } = await waSettingsPayload(caller);
+    return res.status(400).json({
+      ok: false,
+      code: 'WA_NO_GROUP',
+      error: 'Pilih grup WhatsApp tujuan dulu, lalu kirim notifikasi uji ke grup itu.',
+      ...payload,
+    });
+  }
+  const outcome = await sendWaToGroup(
+    caller.uid,
+    record,
+    formatWaMessage('order_close', [
+      'Ini notifikasi uji MiraTrade. Notifikasi WhatsApp Anda sudah aktif di grup ini.',
+    ]),
+    waIdempotencyKey(caller.uid, 'test', `wa-test-${Date.now()}`),
+    caller
+  );
+  const { payload } = await waSettingsPayload(caller);
   return res.json({
-    ok: queued,
-    message: queued
-      ? 'Notifikasi uji masuk antrean dan akan terkirim ke WhatsApp Anda.'
-      : 'Aktifkan dan verifikasi nomor dulu, atau batas notifikasi per jam sudah tercapai.',
+    ok: outcome.ok,
+    status: outcome.status,
+    ...payload,
+    message: outcome.ok
+      ? `Notifikasi uji terkirim ke grup "${record.groupName || 'WhatsApp pilihan Anda'}".`
+      : outcome.message,
+    error: outcome.ok ? undefined : outcome.message,
   });
 });
 

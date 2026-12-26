@@ -193,8 +193,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const [waSettings, setWaSettings] = useState<any>(null);
-  const [waNumber, setWaNumber] = useState('');
-  const [waCode, setWaCode] = useState('');
+  const [waGroups, setWaGroups] = useState<any[]>([]);
+  const [waGroupsLoading, setWaGroupsLoading] = useState(false);
+  const [waGroupsMessage, setWaGroupsMessage] = useState<string | null>(null);
+  const [waShowGroupPicker, setWaShowGroupPicker] = useState(false);
   const [waBusy, setWaBusy] = useState(false);
   const [waMessage, setWaMessage] = useState<string | null>(null);
   const [waMessageOk, setWaMessageOk] = useState(false);
@@ -240,7 +242,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const waCodePending = Boolean(waSettings?.codePending);
+  const waMiraHub = waSettings?.mirahub || {};
+  const waPaired = Boolean(waMiraHub.paired);
+  const waHasGroup = Boolean(waSettings?.hasGroup);
+
+  const loadWaGroups = async () => {
+    if (!user?.getIdToken || waGroupsLoading) return;
+    setWaGroupsLoading(true);
+    setWaGroupsMessage(null);
+    try {
+      const data = await waApi('/api/wa-notifications/groups');
+      if (Array.isArray(data?.groups)) setWaGroups(data.groups);
+      if (!data?.ok && data?.message) setWaGroupsMessage(data.message);
+      const fresh = await waApi('/api/wa-notifications/settings').catch(() => null);
+      if (fresh?.ok) setWaSettings(fresh);
+    } catch {
+      setWaGroupsMessage(
+        isId
+          ? 'Gagal memuat daftar grup. Periksa koneksi lalu muat ulang.'
+          : 'Could not load the group list. Check your connection and reload.'
+      );
+    } finally {
+      setWaGroupsLoading(false);
+    }
+  };
+
+  // Sesudah pairing, daftar grup dari WhatsApp MiraHub pelanggan
+  // dimuat otomatis untuk dipilih.
+  useEffect(() => {
+    if (waPaired && waGroups.length === 0 && !waGroupsLoading) {
+      void loadWaGroups();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waPaired]);
 
   const WA_PREF_LABELS: Array<[string, string]> = [
     ['order_open', isId ? 'Order dibuka' : 'Order opened'],
@@ -567,7 +601,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
 
-      {/* Notifikasi WhatsApp MiraTrade dari nomor sistem */}
+      {/* Notifikasi WhatsApp ke grup pilihan pelanggan lewat MiraHub-nya sendiri */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -580,12 +614,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isId
-                  ? 'Dikirim otomatis dari nomor sistem MiraTrade ke WhatsApp Anda. Default mati sampai nomor terverifikasi.'
-                  : 'Sent automatically from the MiraTrade system number to your WhatsApp. Off until your number is verified.'}
+                  ? 'Dikirim ke grup WhatsApp buatan Anda sendiri lewat akun MiraHub Anda. Tiap kiriman memotong kuota WhatsApp MiraHub Anda. Default mati sampai grup dipilih.'
+                  : 'Sent to a WhatsApp group you created, through your own MiraHub account. Each message uses your MiraHub WhatsApp quota. Off until a group is chosen.'}
               </p>
             </div>
           </div>
-          {waSettings?.verified && (
+          {waHasGroup && (
             <button
               type="button"
               role="switch"
@@ -609,71 +643,162 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <p className="text-[11px] text-amber-600 dark:text-amber-400">
             {isId ? 'Masuk dengan Google dulu untuk mengaktifkan notifikasi WhatsApp.' : 'Sign in with Google first to enable WhatsApp notifications.'}
           </p>
-        ) : waSettings && waSettings.configured === false ? (
-          <p className="text-[11px] text-amber-600 dark:text-amber-400">
-            {isId ? 'Notifikasi WhatsApp belum terkonfigurasi di server.' : 'WhatsApp notifications are not configured on the server yet.'}
+        ) : !waSettings ? (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {isId ? 'Memuat status MiraHub…' : 'Loading MiraHub status…'}
           </p>
         ) : (
           <>
-            {waSettings?.verified && (
-              <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
-                {isId ? `Nomor terverifikasi: ${waSettings.numberMasked}` : `Verified number: ${waSettings.numberMasked}`}
+            {/* Status koneksi MiraHub pelanggan */}
+            {waMiraHub.status === 'unavailable' ? (
+              <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                {isId
+                  ? 'Koneksi otomatis MiraHub belum tersedia. Notifikasi tidak dikirim ke mana pun sampai koneksi ini tersedia.'
+                  : 'Automatic MiraHub connection is not available yet. Notifications are not sent anywhere until it is.'}
               </p>
-            )}
-            <div className="flex gap-2">
-              <input
-                type="tel"
-                inputMode="tel"
-                value={waNumber}
-                onChange={(e) => setWaNumber(e.target.value)}
-                placeholder="08xxxxxxxxxx"
-                aria-label={isId ? 'Nomor WhatsApp Anda' : 'Your WhatsApp number'}
-                className="min-w-0 flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200"
-              />
-              <button
-                type="button"
-                disabled={waBusy || waNumber.trim().length < 9}
-                onClick={() => waAction(() => waApi('/api/wa-notifications/request-code', { number: waNumber }))}
-                className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0"
-              >
-                {isId ? 'Kirim kode' : 'Send code'}
-              </button>
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                inputMode="numeric"
-                value={waCode}
-                onChange={(e) => setWaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                placeholder={isId ? 'Kode 6 digit dari WhatsApp' : '6-digit code from WhatsApp'}
-                aria-label={isId ? 'Kode verifikasi WhatsApp' : 'WhatsApp verification code'}
-                className="min-w-0 flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200"
-              />
-              <button
-                type="button"
-                disabled={waBusy || !waCodePending || waCode.length !== 6}
-                onClick={() => waAction(() => waApi('/api/wa-notifications/verify', { code: waCode }))}
-                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50 shrink-0"
-              >
-                {isId ? 'Verifikasi' : 'Verify'}
-              </button>
-            </div>
-            {waCodePending ? (
+            ) : waMiraHub.status === 'not_connected' ? (
+              <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                {isId
+                  ? 'Akun MiraHub Anda belum terhubung otomatis. Buka panel ini lagi sebentar untuk menghubungkan.'
+                  : 'Your MiraHub account is not connected yet. Reopen this panel shortly to connect.'}
+              </p>
+            ) : !waPaired ? (
+              <div className="space-y-2">
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                  {isId
+                    ? 'WhatsApp MiraHub Anda belum pairing. Pairing nomor WhatsApp Anda sendiri di hub.era5758.biz.id, login dengan email yang sama seperti akun MiraTrade ini, lalu kembali ke sini.'
+                    : 'Your MiraHub WhatsApp is not paired yet. Pair your own WhatsApp number at hub.era5758.biz.id, signing in with the same email as this MiraTrade account, then come back here.'}
+                </p>
+                <a
+                  href="https://hub.era5758.biz.id"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-block px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer"
+                >
+                  {isId ? 'Buka MiraHub untuk pairing' : 'Open MiraHub to pair'}
+                </a>
+              </div>
+            ) : (
               <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
                 {isId
-                  ? `Kode terkirim ke ${waSettings.pendingNumberMasked || 'nomor Anda'}, berlaku 10 menit. Masukkan kodenya lalu tekan Verifikasi.`
-                  : `Code sent to ${waSettings.pendingNumberMasked || 'your number'}, valid 10 minutes. Enter it and press Verify.`}
+                  ? `MiraHub terhubung${waMiraHub.senderNumberMasked ? `, nomor pengirim ${waMiraHub.senderNumberMasked}` : ''}.`
+                  : `MiraHub connected${waMiraHub.senderNumberMasked ? `, sender number ${waMiraHub.senderNumberMasked}` : ''}.`}
               </p>
-            ) : (
-              !waSettings?.verified && (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {isId
-                    ? 'Isi nomor lalu tekan "Kirim kode" dulu. Tombol Verifikasi aktif sesudah kode terkirim.'
-                    : 'Enter your number and press "Send code" first. Verify activates once the code is sent.'}
-                </p>
-              )
             )}
-            {waSettings?.verified && (
+
+            {/* Sisa kuota WA bulan ini */}
+            {waMiraHub.quota ? (
+              <p className={`text-[11px] ${waMiraHub.quota.remaining > 0 ? 'text-slate-500 dark:text-slate-400' : 'text-rose-500'}`}>
+                {isId
+                  ? `Sisa kuota WhatsApp bulan ini: ${waMiraHub.quota.remaining} dari ${waMiraHub.quota.limit}.${waMiraHub.quota.remaining <= 0 ? ' Kuota habis — notifikasi tidak dikirim.' : ''}`
+                  : `WhatsApp quota left this month: ${waMiraHub.quota.remaining} of ${waMiraHub.quota.limit}.${waMiraHub.quota.remaining <= 0 ? ' Quota exhausted — notifications are not sent.' : ''}`}
+              </p>
+            ) : typeof waMiraHub.quotaCap === 'number' ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isId
+                  ? waSettings.subscriptionActive === false
+                    ? 'Langganan MiraTrade tidak aktif, kuota WhatsApp 0. Perpanjang paket supaya notifikasi bisa dikirim.'
+                    : `Kuota WhatsApp paket Anda: ${waMiraHub.quotaCap} pesan/bulan.`
+                  : waSettings.subscriptionActive === false
+                    ? 'Your MiraTrade subscription is inactive, WhatsApp quota is 0. Renew to send notifications.'
+                    : `Your plan WhatsApp quota: ${waMiraHub.quotaCap} messages/month.`}
+              </p>
+            ) : null}
+
+            {waMiraHub.lastError && waPaired && (
+              <p className="text-[11px] text-rose-500">{waMiraHub.lastError}</p>
+            )}
+
+            {/* Migrasi pengaturan lama */}
+            {waSettings.numberMasked && !waHasGroup && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isId
+                  ? `Pengaturan lama Anda dipertahankan (nomor lama ${waSettings.numberMasked} + pilihan jenis notifikasi), tetapi sekarang notifikasi dikirim ke grup pilihanmu, bukan ke nomor pribadi. Pilih grup di bawah untuk melanjutkan.`
+                  : `Your previous settings are kept (old number ${waSettings.numberMasked} + notification choices), but notifications now go to your chosen group, not your personal number. Choose a group below to continue.`}
+              </p>
+            )}
+
+            {/* Grup terpilih / pemilih grup */}
+            {waPaired && (
+              <div className="space-y-2">
+                {waHasGroup && !waShowGroupPicker ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                      {isId
+                        ? `Grup tujuan: ${waSettings.groupName || 'Grup WhatsApp'}`
+                        : `Destination group: ${waSettings.groupName || 'WhatsApp group'}`}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={waBusy}
+                      onClick={() => { setWaShowGroupPicker(true); void loadWaGroups(); }}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      {isId ? 'Ganti grup' : 'Change group'}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <p className="text-[11px] font-medium text-slate-800 dark:text-slate-200">
+                      {isId ? 'Pilih grup WhatsApp tujuan:' : 'Choose the destination WhatsApp group:'}
+                    </p>
+                    {waGroupsLoading ? (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {isId ? 'Memuat daftar grup…' : 'Loading groups…'}
+                      </p>
+                    ) : waGroups.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {waGroups.map((g: any) => (
+                          <button
+                            key={g.groupId}
+                            type="button"
+                            disabled={waBusy}
+                            onClick={() =>
+                              waAction(async () => {
+                                const data = await waApi('/api/wa-notifications/group', { groupId: g.groupId });
+                                if (data?.ok) setWaShowGroupPicker(false);
+                                return data;
+                              })
+                            }
+                            className={`w-full text-left px-3 py-2 rounded-lg border text-xs cursor-pointer disabled:opacity-50 ${
+                              waSettings.groupId === g.groupId
+                                ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            {g.name}
+                            {g.participants ? (
+                              <span className="text-slate-500 dark:text-slate-400">
+                                {isId ? ` · ${g.participants} anggota` : ` · ${g.participants} members`}
+                              </span>
+                            ) : null}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {isId
+                          ? 'Belum ada grup yang terbaca. Buat grup WhatsApp (boleh dengan diri sendiri atau anggota lain), pastikan nomor MiraHub Anda ada di grup itu, lalu muat ulang daftar grup di sini.'
+                          : 'No groups found yet. Create a WhatsApp group (with yourself or others), make sure your MiraHub number is in it, then reload the group list here.'}
+                      </p>
+                    )}
+                    {waGroupsMessage && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400">{waGroupsMessage}</p>
+                    )}
+                    <button
+                      type="button"
+                      disabled={waGroupsLoading || waBusy}
+                      onClick={() => void loadWaGroups()}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                    >
+                      {isId ? 'Muat ulang daftar grup' : 'Reload group list'}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {waHasGroup && (
               <div className="space-y-1.5 pt-1">
                 {WA_PREF_LABELS.map(([key, label]) => (
                   <label key={key} className="flex items-center justify-between gap-2 text-xs text-slate-800 dark:text-slate-200">
@@ -695,11 +820,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 ))}
                 <button
                   type="button"
-                  disabled={waBusy || !waSettings.enabled}
+                  disabled={waBusy || !waPaired}
                   onClick={() => waAction(() => waApi('/api/wa-notifications/test', {}))}
                   className="mt-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50"
                 >
-                  {isId ? 'Kirim notifikasi uji' : 'Send test notification'}
+                  {isId ? 'Kirim notifikasi uji ke grup ini' : 'Send test notification to this group'}
                 </button>
               </div>
             )}

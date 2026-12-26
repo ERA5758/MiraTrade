@@ -24,6 +24,16 @@ import {
   withWaBotContext,
   WA_MAX_PER_HOUR,
   WA_CODE_TTL_MS,
+  encryptWaSecret,
+  decryptWaSecret,
+  miraHubPlanForSubscription,
+  miraHubExternalTenantId,
+  shouldReprovisionMiraHub,
+  isValidWaGroupId,
+  sanitizeWaGroups,
+  waIdempotencyKey,
+  mapMiraHubSendStatus,
+  MIRAHUB_WA_QUOTA_CAPS,
 } from './waNotifications.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -73,17 +83,26 @@ rec.codeSentAtMs = [now - 61 * 60_000];
 assert.equal(canSendWaCode(rec, now), true);
 
 // Gerbang kirim: harus aktif+terverifikasi+jenis dipilih, anti-spam per jam, dedupe.
+const credEnc = encryptWaSecret(JSON.stringify({ apiKey: 'kunci-uji', webhookSecret: 'rahasia-uji' }), 'secret-uji');
 const active = {
   ...emptyWaRecord(),
   enabled: true,
   verified: true,
   numberEnc: enc,
+  groupId: '120363012345678901@g.us',
+  groupName: 'Grup Notifikasi Saya',
+  mirahub: { credentialsEnc: credEnc, plan: 'basic', quotaWhatsapp: 500, ownerEmail: 'uji@example.com', paired: true },
   prefs: { ...defaultWaPrefs(), order_open: false },
 };
 assert.equal(shouldNotifyWa(active, 'order_close', 'k1', 60_000, now), true);
 assert.equal(shouldNotifyWa(active, 'order_open', 'k2', 60_000, now), false);
 assert.equal(shouldNotifyWa({ ...active, enabled: false }, 'order_close', 'k3', 0, now), false);
-assert.equal(shouldNotifyWa({ ...active, verified: false }, 'order_close', 'k4', 0, now), false);
+// Verifikasi nomor lama bukan gerbang lagi: grup terpilih yang menentukan.
+assert.equal(shouldNotifyWa({ ...active, verified: false, numberEnc: '' }, 'order_close', 'k4', 0, now), true);
+// Belum pilih grup / belum ada kredensial MiraHub: tidak kirim ke mana pun,
+// walau nomor pribadi lama terverifikasi (tidak jatuh ke nomor pribadi).
+assert.equal(shouldNotifyWa({ ...active, groupId: undefined }, 'order_close', 'k4b', 0, now), false);
+assert.equal(shouldNotifyWa({ ...active, mirahub: undefined }, 'order_close', 'k4c', 0, now), false);
 assert.equal(shouldNotifyWa(null, 'order_close', 'k5', 0, now), false);
 const deduped = { ...active, lastEventKeys: { sama: now - 1000 } };
 assert.equal(shouldNotifyWa(deduped, 'margin_warning', 'sama', 60_000, now), false);
@@ -193,5 +212,109 @@ assert.equal(formatWaIndicatorLabel('RSI', 14), 'RSI(14)');
 // Teks bebas tidak bisa menyuntikkan baris/format WA palsu.
 assert.ok(!formatWaBotContextLines({ name: 'Bot\n*MiraTrade palsu*', botType: 'GRID' })[0].includes('\n'));
 assert.ok(!formatWaBotContextLines({ name: 'Bot\n*MiraTrade palsu*', botType: 'GRID' })[0].includes('*'));
+
+
+// --- MiraHub pelanggan: pemetaan paket -> cap kuota WA ---
+assert.deepEqual(MIRAHUB_WA_QUOTA_CAPS, { trial: 500, basic: 500, advanced: 2000, pro: 10000 });
+assert.deepEqual(miraHubPlanForSubscription({ status: 'ACTIVE', planId: 'BASIC' }),
+  { plan: 'basic', quotaWhatsapp: 500, active: true, reason: 'active' });
+assert.equal(miraHubPlanForSubscription({ status: 'ACTIVE', planId: 'ADVANCED' }).quotaWhatsapp, 2000);
+assert.equal(miraHubPlanForSubscription({ status: 'ACTIVE', planId: 'PRO' }).quotaWhatsapp, 10000);
+assert.deepEqual(miraHubPlanForSubscription({ status: 'PENDING_LIVE', planId: 'BASIC' }),
+  { plan: 'trial', quotaWhatsapp: 500, active: true, reason: 'trial' });
+// Kedaluwarsa/tidak terbaca: kuota 0, bukan kuota gratis diam-diam.
+assert.equal(miraHubPlanForSubscription({ status: 'EXPIRED', planId: 'PRO' }).quotaWhatsapp, 0);
+assert.equal(miraHubPlanForSubscription({ status: 'EXPIRED', planId: 'PRO' }).active, false);
+assert.equal(miraHubPlanForSubscription({ status: 'UNKNOWN', planId: 'BASIC' }).quotaWhatsapp, 0);
+
+// externalTenantId stabil + charset aman.
+assert.equal(miraHubExternalTenantId('abcDEF123'), 'user-abcDEF123');
+assert.equal(miraHubExternalTenantId('a/b@c d'), 'user-a-b-c-d');
+assert.ok(/^[A-Za-z0-9._-]+$/.test(miraHubExternalTenantId('x/y@z')));
+
+// Keputusan provisioning ulang: hanya belum ada / plan-kuota-email berubah / 401.
+const desiredBasic = { ...miraHubPlanForSubscription({ status: 'ACTIVE', planId: 'BASIC' }), ownerEmail: 'uji@example.com' };
+assert.equal(shouldReprovisionMiraHub(undefined, desiredBasic), true);
+assert.equal(shouldReprovisionMiraHub(active.mirahub, desiredBasic), false);
+assert.equal(shouldReprovisionMiraHub(active.mirahub, { ...desiredBasic, ownerEmail: 'UJI@example.com' }), false);
+assert.equal(shouldReprovisionMiraHub(active.mirahub,
+  { ...miraHubPlanForSubscription({ status: 'ACTIVE', planId: 'PRO' }), ownerEmail: 'uji@example.com' }), true);
+assert.equal(shouldReprovisionMiraHub(active.mirahub,
+  { ...miraHubPlanForSubscription({ status: 'EXPIRED', planId: 'BASIC' }), ownerEmail: 'uji@example.com' }), true);
+assert.equal(shouldReprovisionMiraHub(active.mirahub, { ...desiredBasic, ownerEmail: 'lain@example.com' }), true);
+assert.equal(shouldReprovisionMiraHub(active.mirahub, desiredBasic, true), true);
+
+// Enkripsi kredensial MiraHub: bolak-balik, secret salah gagal, asli tidak tampil,
+// dan tidak bocor ke pengaturan publik.
+assert.equal(JSON.parse(decryptWaSecret(credEnc, 'secret-uji')).apiKey, 'kunci-uji');
+assert.equal(decryptWaSecret(credEnc, 'secret-lain'), null);
+assert.ok(!credEnc.includes('kunci-uji'));
+const pub = publicWaSettings(active, false, now, { autoConnectAvailable: false });
+assert.ok(!JSON.stringify(pub).includes('kunci-uji'));
+assert.ok(!JSON.stringify(pub).includes('rahasia-uji'));
+assert.equal(pub.mirahub.status, 'paired');
+assert.equal(pub.hasGroup, true);
+assert.equal(pub.groupName, 'Grup Notifikasi Saya');
+assert.equal(pub.enabled, true);
+// Belum ada kredensial + env belum terpasang: jujur belum tersedia.
+assert.equal(publicWaSettings(emptyWaRecord(now), false, now, { autoConnectAvailable: false }).mirahub.status, 'unavailable');
+assert.equal(publicWaSettings(emptyWaRecord(now), false, now, { autoConnectAvailable: false }).configured, false);
+assert.equal(publicWaSettings(emptyWaRecord(now), true, now, { autoConnectAvailable: true }).mirahub.status, 'not_connected');
+
+// Grup: validasi id + sanitasi daftar dari MiraHub.
+assert.ok(isValidWaGroupId('120363012345678901@g.us'));
+assert.ok(isValidWaGroupId('6281234567890-1234567890@g.us'));
+assert.ok(!isValidWaGroupId('6281234567890'));
+assert.ok(!isValidWaGroupId('grup@g.us'));
+assert.ok(!isValidWaGroupId(''));
+assert.deepEqual(sanitizeWaGroups([
+  { groupId: '120363012345678901@g.us', name: 'Grup Saya', participants: 3 },
+  { groupId: '120363012345678901@g.us', name: 'Duplikat', participants: 3 },
+  { groupId: 'bukan-grup', name: 'Salah', participants: 1 },
+  null,
+]), [{ groupId: '120363012345678901@g.us', name: 'Grup Saya', participants: 3 }]);
+
+// IdempotencyKey stabil per kejadian, beda kejadian beda kunci.
+assert.equal(waIdempotencyKey('uid1', 'order_close', 'close-1'), waIdempotencyKey('uid1', 'order_close', 'close-1'));
+assert.notEqual(waIdempotencyKey('uid1', 'order_close', 'close-1'), waIdempotencyKey('uid1', 'order_close', 'close-2'));
+const q2 = new WaMergeQueue();
+const m1 = q2.enqueue('uid1', 'order_open', 'baris', now, waIdempotencyKey('uid1', 'order_open', 'open-1'));
+assert.equal(m1.idempotencyKey, waIdempotencyKey('uid1', 'order_open', 'open-1'));
+
+// Pemetaan status kirim: penolakan pasti tidak retry, tanpa fallback.
+assert.deepEqual(
+  (({ ok, status, retryable }) => ({ ok, status, retryable }))(mapMiraHubSendStatus('sent', 200)),
+  { ok: true, status: 'sent', retryable: false });
+for (const st of ['not_paired', 'quota_exceeded', 'group_not_member', 'invalid_number']) {
+  const outcome = mapMiraHubSendStatus(st, 200);
+  assert.equal(outcome.ok, false, st);
+  assert.equal(outcome.status, st);
+  assert.equal(outcome.retryable, false, st);
+  assert.ok(outcome.message.length > 10, st);
+}
+assert.ok(mapMiraHubSendStatus('not_paired', 200).message.includes('hub.era5758.biz.id'));
+assert.ok(mapMiraHubSendStatus('quota_exceeded', 200).message.toLowerCase().includes('kuota'));
+assert.equal(mapMiraHubSendStatus('', 401).status, 'unauthorized');
+assert.equal(mapMiraHubSendStatus('', 503).status, 'unavailable');
+assert.equal(mapMiraHubSendStatus('error', 500).retryable, true);
+
+// Migrasi pengaturan lama: nomor+verifikasi+prefs dipertahankan di data,
+// tujuan kirim grup; recordJson bolak-balik membawa grup+kredensial terenkripsi.
+const legacy = {
+  ...emptyWaRecord(now),
+  enabled: true, verified: true, numberEnc: enc, numberMasked: maskWaNumber('6281234567890'),
+  prefs: { ...defaultWaPrefs(), margin_warning: false },
+};
+const legacyPub = publicWaSettings(legacy, true, now, { autoConnectAvailable: true });
+assert.equal(legacyPub.numberMasked, '6281••••••890');
+assert.equal(legacyPub.prefs.margin_warning, false);
+assert.equal(legacyPub.needsGroup, true);
+assert.equal(legacyPub.enabled, false); // belum pilih grup: tidak kirim
+const migrated = parseWaRecord(serializeWaRecord(active));
+assert.equal(migrated.groupId, '120363012345678901@g.us');
+assert.equal(migrated.groupName, 'Grup Notifikasi Saya');
+assert.equal(migrated.mirahub.credentialsEnc, credEnc);
+assert.equal(migrated.numberMasked, active.numberMasked);
+assert.ok(!serializeWaRecord(active).includes('kunci-uji'));
 
 console.log('waNotifications.test.mjs: semua tes lolos');
