@@ -208,7 +208,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
       : 'Exness-MT5Real10'
   );
   // Akun Trial dan Standard Cent dihapus: wajib Standard biasa Real.
-  const accountType = 'REAL' as const;
+  const [accountType, setAccountType] = useState<'REAL' | 'DEMO'>('REAL');
   const [mt5Password, setMt5Password] = useState('');
   const [showMt5Password, setShowMt5Password] = useState(false);
 
@@ -1825,7 +1825,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   {t(language, 'mt5ServerPresetLabel')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {['Exness-MT5Real10', 'Exness-MT5Real', 'Exness-MT5Real8'].map(
+                  {(isAdminUser ? ['Exness-MT5Trial17', 'Exness-MT5Real10', 'Exness-MT5Real', 'Exness-MT5Real8'] : ['Exness-MT5Real10', 'Exness-MT5Real', 'Exness-MT5Real8']).map(
                     (preset) => (
                       <button
                         key={preset}
@@ -1864,13 +1864,14 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                     {t(language, 'accountTypeLabel')}
                   </label>
-                  <input
-                    type="text"
-                    value="REAL — Standard biasa (bukan Cent)"
-                    readOnly
-                    aria-label={t(language, 'accountTypeLabel')}
-                    className={`${inputClass} opacity-80 cursor-not-allowed`}
-                  />
+                  {isAdminUser ? (
+                    <select value={accountType} onChange={(e) => setAccountType(e.target.value as 'REAL' | 'DEMO')} aria-label={t(language, 'accountTypeLabel')} className={inputClass}>
+                      <option value="REAL">REAL — Standard biasa (bukan Cent)</option>
+                      <option value="DEMO">DEMO — Exness MT5 Trial (khusus admin/LIVE)</option>
+                    </select>
+                  ) : (
+                    <input type="text" value="REAL — Standard biasa (bukan Cent)" readOnly aria-label={t(language, 'accountTypeLabel')} className={`${inputClass} opacity-80 cursor-not-allowed`} />
+                  )}
                 </div>
               </div>
 

@@ -5845,10 +5845,12 @@ app.post('/api/exness/connect', async (req, res) => {
     }
     // Akun Trial/demo broker dihapus: semua akun wajib Standard Real.
     // Mode Demo simulasi aplikasi tetap ada dan tidak lewat jalur ini.
+    const adminDemoConnect = Boolean(caller?.isAdmin) && (String(accountType || '').toUpperCase() === 'DEMO' || String(accountType || '').toUpperCase() === 'TRIAL' || cleanServer.toLowerCase().includes('trial'));
     if (
+      !adminDemoConnect && (
       String(accountType || '').toUpperCase() === 'TRIAL' ||
       String(accountType || '').toUpperCase() === 'DEMO' ||
-      cleanServer.toLowerCase().includes('trial')
+      cleanServer.toLowerCase().includes('trial'))
     ) {
       return res.status(400).json({
         connected: false,
@@ -6068,17 +6070,20 @@ app.post('/api/exness/connect', async (req, res) => {
 
       // Broker mengklasifikasikan akun ini demo/Trial: tolak, jangan
       // daftarkan sesi. Semua akun broker wajib Standard Real.
-      if (isDemo === true) {
+      if (isDemo === true && !adminDemoConnect) {
         return respond(400, {
           connected: false,
           error:
             'Akun ini terdeteksi Trial/demo oleh broker dan tidak lagi didukung. Gunakan akun Standard Real Exness; untuk latihan gunakan Mode Demo simulasi aplikasi.',
         });
       }
+      if (adminDemoConnect && isDemo !== true) {
+        return respond(400, { connected: false, error: 'Mode demo admin wajib akun demo Exness asli (server Trial); akun real ditolak di jalur ini.' });
+      }
       // Akun Standard Cent ditolak (keputusan pengguna 21 Des 2026):
       // hanya Standard biasa. Deteksi dari mata uang akun (USC) dan
       // simbol broker berakhiran c, bukan tebakan nama server.
-      const centAssessment = await assessTickerAllCent(tickerAllAccountId, tickerAllKey, detail);
+      const centAssessment = adminDemoConnect ? { isCent: false, verified: true } : await assessTickerAllCent(tickerAllAccountId, tickerAllKey, detail);
       if (centAssessment.isCent) {
         return respond(400, {
           connected: false,
@@ -6093,7 +6098,7 @@ app.post('/api/exness/connect', async (req, res) => {
           error: CENT_UNVERIFIED_MESSAGE,
         });
       }
-      const resolvedAccType: 'REAL' = 'REAL';
+      const resolvedAccType: 'REAL' | 'TRIAL' = adminDemoConnect ? 'TRIAL' : 'REAL';
       const accountCurrency = info?.currency || '';
 
       const balance = Number(info?.balance ?? fallbackBalance);
@@ -7629,8 +7634,9 @@ app.post('/api/exness/restore', async (req, res) => {
     });
   }
   if (
+    !caller.isAdmin && (
     String(req.body?.accountType || '').toUpperCase() === 'TRIAL' ||
-    cleanServer.toLowerCase().includes('trial')
+    cleanServer.toLowerCase().includes('trial'))
   ) {
     return res.json({
       connected: false,
@@ -7670,7 +7676,7 @@ app.post('/api/exness/restore', async (req, res) => {
   const found = findExnessSessionForCaller(caller.uid, rawSessionKey, cleanAccountId);
   const session = found?.session;
 
-  if (session && found && (session.method === 'exness_api' || session.accountType === 'TRIAL')) {
+  if (session && found && (session.method === 'exness_api' || (session.accountType === 'TRIAL' && !caller.isAdmin))) {
     return res.json({
       connected: false,
       reason: session.method === 'exness_api' ? 'EXNESS_API_DISABLED' : 'TRIAL_DISABLED',
@@ -7852,7 +7858,7 @@ app.post('/api/exness/restore', async (req, res) => {
               () => null
             );
             const info = detail?.info?.online ? detail.info : null;
-            if (matched.isDemo === true) {
+            if (matched.isDemo === true && !caller.isAdmin) {
               return res.json({
                 connected: false,
                 reason: 'TRIAL_DISABLED',
@@ -7875,7 +7881,7 @@ app.post('/api/exness/restore', async (req, res) => {
                 error: CENT_UNVERIFIED_MESSAGE,
               });
             }
-            const resolvedAccType: 'REAL' = 'REAL';
+            const resolvedAccType: 'REAL' | 'TRIAL' = matched.isDemo === true ? 'TRIAL' : 'REAL';
             const knownBalance = Number(req.body?.lastKnownBalance);
             const knownEquity = Number(req.body?.lastKnownEquity);
             const fallbackBalance =
