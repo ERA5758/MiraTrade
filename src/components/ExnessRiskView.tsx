@@ -483,7 +483,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
         setRegWarning('Gunakan nama server resmi Exness.');
         return;
       }
-      if (cleanServer.toLowerCase().includes('trial')) {
+      if (cleanServer.toLowerCase().includes('trial') && !(isAdminUser && accountType === 'DEMO')) {
         setRegWarning(
           language === 'id'
             ? 'Akun Trial Exness tidak lagi didukung. Semua akun broker wajib Standard biasa Real (bukan Cent, bukan Trial); latihan lewat Mode Demo simulasi aplikasi.'

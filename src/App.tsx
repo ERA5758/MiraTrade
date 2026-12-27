@@ -5654,7 +5654,7 @@ export default function App() {
       showToast(msg);
       return false;
     }
-    if (profile.accountType === 'TRIAL' || /trial/i.test(profile.serverName)) {
+    if (!isAdminUser && (profile.accountType === 'TRIAL' || /trial/i.test(profile.serverName))) {
       const msg =
         language === 'id'
           ? 'Akun Trial Exness tidak lagi didukung. Semua akun broker wajib Standard biasa Real (bukan Cent, bukan Trial); latihan lewat Mode Demo simulasi aplikasi.'
