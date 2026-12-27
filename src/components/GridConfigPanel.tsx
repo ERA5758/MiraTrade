@@ -13,6 +13,7 @@ import {
   Target,
   TrendingUp,
   ChevronRight,
+  ChevronDown,
   Wallet,
   Lock,
   Sparkles,
@@ -1961,6 +1962,31 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   const quota = PLAN_QUOTAS[planId];
   const canAddMoreAccounts = brokerAccounts.length < quota.maxTraderAccounts;
   const [showBeginnerSummary, setShowBeginnerSummary] = React.useState(false);
+  // Kartu bot ringkas: rincian lengkap hanya tampil bila dibuka pengguna.
+  // Keadaan buka/tutup per bot diingat selama sesi (sessionStorage) dan
+  // tidak reset saat data bot/posisi refresh.
+  const [openBotDetailIds, setOpenBotDetailIds] = React.useState<ReadonlySet<string>>(() => {
+    try {
+      const raw = sessionStorage.getItem('miratrade-open-bot-details');
+      const arr = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleBotDetails = (botId: string) => {
+    setOpenBotDetailIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(botId)) next.delete(botId);
+      else next.add(botId);
+      try {
+        sessionStorage.setItem('miratrade-open-bot-details', JSON.stringify([...next]));
+      } catch {
+        // sessionStorage tidak tersedia: keadaan tetap di memori sesi ini.
+      }
+      return next;
+    });
+  };
   const beginnerCardRef = React.useRef<HTMLDivElement | null>(null);
   // Batal ringkasan: jaga posisi kartu di layar agar halaman tidak melompat
   // jauh saat ringkasan yang tinggi menyusut kembali jadi satu tombol.
@@ -2516,6 +2542,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           );
         }
 
+        const detailsOpen = openBotDetailIds.has(bot.id);
         // Build mini cumulative profit curve points for sparkline preview
         const sortedClosed = [...botClosedTrades].sort((a, b) => a.closedAt - b.closedAt);
         const sparkVals: number[] = [0];
@@ -2539,58 +2566,113 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           .join(' ');
         const sparkColor = totalBotProfit >= 0 ? '#9381FF' : '#FB7185';
 
+        const botMarketNow = getMarketSessionStatus(bot.config.symbol);
+        const nonMarketLockNow =
+          protection.isLocked && protection.reasonCode !== 'MARKET_CLOSED';
+        const botTargetHitNow =
+          Boolean(bot.config.dailyTargetEnabled) &&
+          botTargetUsd > 0 &&
+          botDailyRealizedPnl >= botTargetUsd;
+        const botStatusLabel = !botMarketNow.isOpen
+          ? t(language, 'botStandbyMarketClosed')
+          : botTargetHitNow
+            ? t(language, 'botTargetReachedLabel')
+            : nonMarketLockNow
+              ? t(language, 'botPaused')
+              : botMarketNow.reason === 'OPEN_24_7'
+                ? `${t(language, 'botRunning')} · 24/7`
+                : t(language, 'botRunning');
+        const botStatusClass = !botMarketNow.isOpen
+          ? 'text-slate-500 dark:text-slate-400'
+          : nonMarketLockNow && !botTargetHitNow
+            ? 'text-amber-600 dark:text-amber-400'
+            : 'text-emerald-600 dark:text-emerald-400';
+        const botDisconnected = botMode === 'exness_bridge' && !botTargetAccount.connected;
+        const botAlertLabel = botDisconnected
+          ? language === 'id'
+            ? 'Akun terputus'
+            : 'Account disconnected'
+          : botMode === 'exness_bridge' && brokerPriceStale
+            ? language === 'id'
+              ? 'Harga broker basi'
+              : 'Broker price stale'
+            : null;
+
         return (
           <div
             key={bot.id}
-            className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden"
+            className={`flex flex-col rounded-xl border bg-white dark:bg-[#111827] overflow-hidden ${
+              botAlertLabel
+                ? 'border-rose-500/50'
+                : botOpenCount > 0
+                  ? 'border-emerald-500/40'
+                  : 'border-slate-200 dark:border-slate-800'
+            }`}
           >
-            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
-                  {resolveDisplayBotName(bot.config, { executionMode: botMode }) || `${t(language, 'activeBotSummary')} #${idx + 1}`}
-                </h2>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {botSerialLabel(bot.id, bot.serial)} · {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
-                  {(() => {
-                    const botMarket = getMarketSessionStatus(bot.config.symbol);
-                    const nonMarketLock =
-                      protection.isLocked && protection.reasonCode !== 'MARKET_CLOSED';
-                    const botEffectiveUsd = resolveDailyTargetUsd(bot.config, botAccountBalance);
-                    const botTargetHit =
-                      Boolean(bot.config.dailyTargetEnabled) &&
-                      botEffectiveUsd > 0 &&
-                      botDailyRealizedPnl >= botEffectiveUsd;
-                    return (
-                      <span
-                        className={
-                          !botMarket.isOpen
-                            ? 'text-slate-500 dark:text-slate-400 font-medium'
-                            : botTargetHit
-                              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                              : nonMarketLock
-                                ? 'text-amber-600 dark:text-amber-400 font-medium'
-                                : 'text-emerald-600 dark:text-emerald-400 font-medium'
-                        }
-                      >
-                        {!botMarket.isOpen
-                          ? t(language, 'botStandbyMarketClosed')
-                          : botTargetHit
-                            ? t(language, 'botTargetReachedLabel')
-                            : nonMarketLock
-                              ? t(language, 'botPaused')
-                              : botMarket.reason === 'OPEN_24_7'
-                                ? `${t(language, 'botRunning')} · 24/7`
-                                : t(language, 'botRunning')}
-                      </span>
-                    );
-                  })()}
-                </p>
+            {/* Kartu ringkas: info terpenting sekilas, rincian di bawah bila dibuka */}
+            <div className="px-3.5 pt-3 pb-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
+                    {resolveDisplayBotName(bot.config, { executionMode: botMode }) || `${t(language, 'activeBotSummary')} #${idx + 1}`}
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {botSerialLabel(bot.id, bot.serial)} · {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
+                    <span className={`font-medium ${botStatusClass}`}>{botStatusLabel}</span>
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <div
+                    className={`font-mono-num font-bold text-sm leading-tight ${
+                      totalBotProfit >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-500'
+                    }`}
+                  >
+                    {formatMoney(totalBotProfit, { signed: true })}
+                  </div>
+                  <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
+                    {botClosedTrades.length + botOpenCount}{' '}
+                    {language === 'id' ? 'perdagangan' : 'trades'} · #{idx + 1}
+                  </div>
+                </div>
               </div>
-              <span className="font-mono-num text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
-                #{idx + 1}
-              </span>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] font-mono-num">
+                <span
+                  className={`px-2 py-0.5 rounded-full border ${
+                    botMode === 'exness_bridge'
+                      ? 'border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {botAccountLabel}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full border ${
+                    botOpenCount > 0
+                      ? 'border-emerald-500/50 bg-emerald-500/10 font-semibold text-emerald-700 dark:text-emerald-300'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {t(language, 'openPositions')}: {botOpenCount}
+                  {botOpenCount > 0 &&
+                    ` (${formatMoney(floatingBotPnl, { signed: true })})`}
+                </span>
+                <span className="px-2 py-0.5 rounded-full border border-slate-300 dark:border-slate-700">
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{closedWinCount} Win</span>
+                  <span className="text-slate-400 mx-1">·</span>
+                  <span className="text-rose-500 font-semibold">{closedLossCount} Loss</span>
+                </span>
+                {botAlertLabel && (
+                  <span className="px-2 py-0.5 rounded-full border border-rose-500/50 bg-rose-500/10 font-semibold text-rose-600 dark:text-rose-400">
+                    {botAlertLabel}
+                  </span>
+                )}
+              </div>
             </div>
 
+            {detailsOpen && (
+              <>
             {/* Interactive Kinerja Bot Sparkline Card -> Opens Bot Profile Overview */}
             <button
               type="button"
@@ -2907,15 +2989,37 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 })()}
             </div>
 
-            <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F] grid grid-cols-2 gap-2">
+              </>
+            )}
+
+            <div className={`px-3.5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D131F] grid ${detailsOpen ? 'grid-cols-3' : 'grid-cols-2'} gap-2`}>
               <button
                 type="button"
-                onClick={() => onOpenBotProfile(bot.id, 'details')}
+                onClick={() => toggleBotDetails(bot.id)}
+                aria-expanded={detailsOpen}
                 className="py-2 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>{t(language, 'botDetailsBtn')}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${detailsOpen ? 'rotate-180' : ''}`}
+                />
+                <span>
+                  {detailsOpen
+                    ? t(language, 'hideDetailsBtn')
+                    : language === 'id'
+                      ? 'Rincian'
+                      : 'Details'}
+                </span>
               </button>
+              {detailsOpen && (
+                <button
+                  type="button"
+                  onClick={() => onOpenBotProfile(bot.id, 'details')}
+                  className="py-2 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{t(language, 'botDetailsBtn')}</span>
+                </button>
+              )}
 
               <button
                 onClick={() => onStopBot(bot.id)}
