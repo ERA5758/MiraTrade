@@ -558,11 +558,13 @@ export interface MiraHubReconnectOutcome {
  */
 export function mapMiraHubReconnectOutcome(input: {
   provisioned: boolean;
+  /** Status sesudah provisioning tetap terputus (kredensial ditolak lagi). */
+  disconnected?: boolean;
   paired?: boolean;
   senderNumberMasked?: string;
   lastError?: string;
 }): MiraHubReconnectOutcome {
-  if (!input.provisioned) {
+  if (!input.provisioned || input.disconnected) {
     return {
       ok: false,
       code: 'RECONNECT_FAILED',

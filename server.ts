@@ -2121,6 +2121,7 @@ app.post('/api/wa-notifications/reconnect-mirahub', async (req, res) => {
   const { payload } = await waSettingsPayload(caller);
   const outcome = mapMiraHubReconnectOutcome({
     provisioned: provisioned === true,
+    disconnected: payload.mirahub?.status === 'disconnected',
     paired: Boolean(payload.mirahub?.paired),
     senderNumberMasked: payload.mirahub?.senderNumberMasked || '',
     lastError: record.mirahub?.lastError || payload.mirahub?.lastError || '',

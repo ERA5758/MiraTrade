@@ -293,6 +293,11 @@ assert.equal(reconnectNotPaired.ok, true);
 assert.equal(reconnectNotPaired.code, 'RECONNECTED_NOT_PAIRED');
 assert.match(reconnectNotPaired.message, /belum pairing/);
 assert.match(reconnectNotPaired.message, /hub\.era5758\.biz\.id/);
+const reconnectStillDisconnected = mapMiraHubReconnectOutcome({
+  provisioned: true, disconnected: true, paired: false, lastError: 'Koneksi MiraHub ditolak.',
+});
+assert.equal(reconnectStillDisconnected.ok, false);
+assert.equal(reconnectStillDisconnected.code, 'RECONNECT_FAILED');
 const reconnectFailed = mapMiraHubReconnectOutcome({
   provisioned: false, paired: false, lastError: 'Koneksi otomatis MiraHub belum tersedia.',
 });
