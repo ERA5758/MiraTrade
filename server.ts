@@ -27,6 +27,11 @@ import {
 } from './src/engine/scalping.ts';
 import type { PlanId, ScannerJournalEntry } from './src/types/trading.ts';
 import { rateLimit } from './server/rateLimit.ts';
+import {
+  checkSuperappsSecret,
+  fetchMiratradeProfiles,
+  summarizeMiratradeProfiles,
+} from './server/superappsSummary.ts';
 import { authProxy } from './server/authProxy.ts';
 import { buildBrokerJournal, type BrokerDeal } from './server/brokerJournal.ts';
 import {
@@ -1975,6 +1980,44 @@ const pushWatcherTimer = setInterval(() => {
   void runOrderClosePushWatcher();
 }, 30_000);
 pushWatcherTimer.unref?.();
+
+// Ringkasan agregat read-only SuperApps ERA5758 (Sprint 1).
+// Header x-superapps-secret vs env SUPERAPPS_SUMMARY_SECRET
+// (konstan-waktu via hash). Env kosong = 503, secret salah = 401.
+// Hanya angka agregat pengguna/langganan, tanpa data pribadi/akun
+// trading/saldo, tanpa mutasi. Agregat lintas pengguna butuh env
+// service account Firebase (lihat server/superappsSummary.ts);
+// belum terpasang = 503 jujur, bukan angka karangan.
+app.get('/api/internal/superapps-summary', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = checkSuperappsSecret(
+    req.header('x-superapps-secret'),
+    process.env.SUPERAPPS_SUMMARY_SECRET
+  );
+  if (auth === 'disabled') {
+    return res.status(503).json({ error: 'Ringkasan SuperApps belum aktif di server ini.' });
+  }
+  if (auth !== 'ok') {
+    return res.status(401).json({ error: 'Tidak berwenang.' });
+  }
+  try {
+    const { projectId, firestoreDatabaseId } = getFirebaseConfig();
+    const profiles = await fetchMiratradeProfiles({
+      firestoreDatabaseId,
+      fallbackProjectId: projectId,
+    });
+    if (!profiles) {
+      return res.status(503).json({
+        error: 'Sumber data ringkasan belum terkonfigurasi di server ini.',
+        code: 'SUMMARY_DATA_NOT_CONFIGURED',
+      });
+    }
+    return res.json(summarizeMiratradeProfiles(profiles));
+  } catch (error) {
+    console.error('Gagal membuat ringkasan SuperApps MiraTrade:', error);
+    return res.status(500).json({ error: 'Gagal membuat ringkasan.' });
+  }
+});
 
 app.get('/api/push/vapid-public-key', (_req, res) => {
   const cfg = getVapidConfig();
