@@ -4204,27 +4204,30 @@ async function buildExnessDemoLiveFeed(symbol: string) {
     dropMiraLiveExnessSession('sesi demo MT5 terputus');
     return null;
   }
-  if (!brokerQuote || candles.length === 0) {
-    // Quote/candle broker kosong: jangan tampilkan chart basi seolah live.
-    return null;
-  }
+  const marketClosed = !brokerQuote || candles.length === 0;
+  const quote = brokerQuote || {
+    bid: SYMBOL_BASE[symbol]?.price || 0,
+    ask: SYMBOL_BASE[symbol]?.price || 0,
+    mid: SYMBOL_BASE[symbol]?.price || 0,
+    timestamp: Date.now(),
+  };
   const dealRows =
     dealsRes && dealsRes.ok && dealsRes.data && !Array.isArray(dealsRes.data)
       ? ((dealsRes.data as Record<string, unknown>).deals as unknown[])
       : Array.isArray(dealsRes?.data)
         ? dealsRes.data
         : [];
-  const firstOpen = candles[0]?.open || brokerQuote.mid;
+  const firstOpen = candles[0]?.open || quote.mid;
   return buildLiveFeedPayload({
     symbol,
     quote: {
-      bid: brokerQuote.bid,
-      ask: brokerQuote.ask,
-      mid: brokerQuote.mid,
+      bid: quote.bid,
+      ask: quote.ask,
+      mid: quote.mid,
       change24hPct:
-        firstOpen > 0 ? ((brokerQuote.mid - firstOpen) / firstOpen) * 100 : 0,
-      source: 'exness_demo_mt5',
-      timestamp: brokerQuote.timestamp,
+        firstOpen > 0 ? ((quote.mid - firstOpen) / firstOpen) * 100 : 0,
+      source: marketClosed ? 'exness_demo_mt5_market_closed' : 'exness_demo_mt5',
+      timestamp: quote.timestamp,
     },
     candles,
     state: null,
