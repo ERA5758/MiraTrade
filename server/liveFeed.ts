@@ -234,12 +234,16 @@ export interface LiveFeedSourceConfig {
 }
 
 /**
- * Nama server MT5 demo wajib mengandung "Demo" (case-insensitive).
- * Ini pagar pertama anti akun real; pagar kedua verifikasi isDemo dari
- * broker di server.ts sebelum sesi LIVE diterima.
+ * Nama server MT5 demo wajib mengandung "Demo" atau "Trial"
+ * (case-insensitive) — server demo Exness lazim bernama pola
+ * Exness-MT5TrialXX. Nama mengandung "Real" selalu ditolak.
+ * Ini pagar pertama anti akun real; pagar kedua (utama) verifikasi
+ * isDemo === true dari broker di server.ts sebelum sesi LIVE diterima.
  */
 export function isDemoServerName(serverName: string | null | undefined): boolean {
-  return /demo/i.test(String(serverName || ''));
+  const name = String(serverName || '');
+  if (/real/i.test(name)) return false;
+  return /(demo|trial)/i.test(name);
 }
 
 /**

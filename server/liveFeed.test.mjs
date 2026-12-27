@@ -210,7 +210,10 @@ assert.equal(resolveLiveFeedSource({ MIRALIVE_SOURCE: 'aneh' }).configured, fals
 assert.equal(isDemoServerName('Exness-MT5Demo'), true);
 assert.equal(isDemoServerName('exness-mt5demo17'), true);
 assert.equal(isDemoServerName('Exness-MT5Real17'), false);
-assert.equal(isDemoServerName('Exness-MT5Trial17'), false);
+assert.equal(isDemoServerName('Exness-MT5Trial17'), true);
+assert.equal(isDemoServerName('exness-mt5trial9'), true);
+assert.equal(isDemoServerName('Exness-MT5RealTrial'), false);
+assert.equal(isDemoServerName('ServerAcak123'), false);
 assert.equal(isDemoServerName(''), false);
 const exnessEnv = {
   MIRALIVE_SOURCE: 'exness_demo',
@@ -223,8 +226,13 @@ assert.deepEqual(resolveLiveFeedSource(exnessEnv), {
   configured: true,
   reason: '',
 });
-// Server non-demo (real/trial) DITOLAK walau env lengkap.
-for (const server of ['Exness-MT5Real17', 'Exness-MT5Trial17', 'Exness-MT5']) {
+// Server Trial (pola demo Exness) DITERIMA.
+assert.deepEqual(
+  resolveLiveFeedSource({ ...exnessEnv, MIRALIVE_EXNESS_SERVER: 'Exness-MT5Trial17' }),
+  { source: 'exness_demo', configured: true, reason: '' },
+);
+// Server non-demo (real/acak) DITOLAK walau env lengkap.
+for (const server of ['Exness-MT5Real17', 'Exness-MT5', 'ServerAcak123']) {
   const cfg = resolveLiveFeedSource({ ...exnessEnv, MIRALIVE_EXNESS_SERVER: server });
   assert.equal(cfg.configured, false, `server ${server} harus ditolak`);
 }
