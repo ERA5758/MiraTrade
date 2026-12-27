@@ -28,6 +28,12 @@ import {
 import type { PlanId, ScannerJournalEntry } from './src/types/trading.ts';
 import { rateLimit } from './server/rateLimit.ts';
 import {
+  buildLiveFeedPayload,
+  checkLiveFeedToken,
+  liveFeedCorsOrigin,
+  resolveLiveFeedSymbol,
+} from './server/liveFeed.ts';
+import {
   checkSuperappsSecret,
   fetchMiratradeProfiles,
   summarizeMiratradeProfiles,
@@ -4013,6 +4019,81 @@ function demoStateResponse(uid: string) {
     serverTime: Date.now(),
   };
 }
+
+// ---------------------------------------------------------------------------
+// MiraLive AI: feed read-only akun DEMO khusus LIVE (lihat server/liveFeed.ts).
+// GET /api/live-feed?symbol=BTCUSD, header X-MiraLive-Token = env
+// MIRALIVE_FEED_TOKEN, akun sumber env MIRALIVE_DEMO_UID. Env belum diisi =
+// 503; token salah = 401. Respons tersanitasi (tanpa uid/akun broker/config),
+// cache 3 detik per simbol, CORS hanya origin MiraLive + localhost dev.
+// Rate limit global per IP (server/rateLimit.ts) sudah mencakup GET /api/*.
+// ---------------------------------------------------------------------------
+
+const liveFeedCache = new Map<string, { fetchedAt: number; payload: unknown }>();
+
+function setLiveFeedCors(req: express.Request, res: express.Response) {
+  const origin = liveFeedCorsOrigin(req.header('origin'));
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+}
+
+app.options('/api/live-feed', (req, res) => {
+  setLiveFeedCors(req, res);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'X-MiraLive-Token, Content-Type');
+  res.setHeader('Access-Control-Max-Age', '600');
+  return res.status(204).end();
+});
+
+app.get('/api/live-feed', async (req, res) => {
+  setLiveFeedCors(req, res);
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = checkLiveFeedToken(
+    req.header('x-miralive-token'),
+    process.env.MIRALIVE_FEED_TOKEN
+  );
+  const demoUid = (process.env.MIRALIVE_DEMO_UID || '').trim();
+  if (auth === 'disabled' || !demoUid) {
+    return res
+      .status(503)
+      .json({ ok: false, error: 'live feed belum dikonfigurasi' });
+  }
+  if (auth !== 'ok') {
+    return res.status(401).json({ ok: false, error: 'Tidak berwenang.' });
+  }
+  const symbol = resolveLiveFeedSymbol(
+    String(req.query.symbol || 'BTCUSD'),
+    Object.keys(SYMBOL_BASE)
+  );
+  if (!symbol) {
+    return res.status(400).json({ ok: false, error: 'Simbol tidak didukung.' });
+  }
+  const cached = liveFeedCache.get(symbol);
+  if (cached && Date.now() - cached.fetchedAt < 3000) {
+    return res.json(cached.payload);
+  }
+  try {
+    const [{ quotes, serverTime }, { candles }] = await Promise.all([
+      buildServerQuotes([symbol]),
+      buildServerCandles(symbol, 'M5', 120),
+    ]);
+    const payload = buildLiveFeedPayload({
+      symbol,
+      quote: quotes.find((quote) => quote.symbol === symbol) || quotes[0] || null,
+      candles,
+      state: demoEngine.getState(demoUid),
+      serverTime,
+    });
+    liveFeedCache.set(symbol, { fetchedAt: Date.now(), payload });
+    return res.json(payload);
+  } catch {
+    return res
+      .status(503)
+      .json({ ok: false, error: 'live feed sementara tidak tersedia' });
+  }
+});
 
 async function requireDemoCaller(
   req: express.Request,
