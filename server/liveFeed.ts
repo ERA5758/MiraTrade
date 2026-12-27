@@ -15,6 +15,13 @@
  * brokerAccountId, brokerPositionId, waBotContext, config bot mentah)
  * TIDAK PERNAH ikut keluar; posisi/bot mode non-demo disaring habis.
  * Token hanya dipegang backend/proxy MiraLive, jangan di JS publik.
+ *
+ * Sumber data (env MIRALIVE_SOURCE):
+ *   demo_engine (default) — demo engine MiraTrade, akun MIRALIVE_DEMO_UID.
+ *   exness_demo — akun DEMO MT5 Exness asli superadmin via TickerAll
+ *   (kredensial env MIRALIVE_EXNESS_LOGIN/PASSWORD/SERVER, hanya server
+ *   demo; chart/posisi/saldo persis MT5). Akun real TIDAK PERNAH
+ *   dihubungkan ke feed publik ini.
  */
 
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -181,6 +188,10 @@ export function buildLiveFeedPayload(args: {
   candles: LiveFeedCandleLike[];
   state: DemoUserState | null;
   serverTime: number;
+  /** Bagian demo siap pakai (sumber exness_demo); mengalahkan state. */
+  demo?: ReturnType<typeof sanitizeExnessDemo>;
+  /** Label sumber feed: demo_engine | exness_demo. */
+  feedSource?: LiveFeedSource;
 }) {
   return {
     ok: true,
@@ -203,6 +214,175 @@ export function buildLiveFeedPayload(args: {
       low: num(candle.low),
       close: num(candle.close),
     })),
-    demo: sanitizeLiveFeedDemo(args.state),
+    demo: args.demo || sanitizeLiveFeedDemo(args.state),
+    source: args.feedSource || 'demo_engine',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Sumber exness_demo: akun DEMO MT5 Exness superadmin via TickerAll.
+// ---------------------------------------------------------------------------
+
+export type LiveFeedSource = 'demo_engine' | 'exness_demo';
+
+export interface LiveFeedSourceConfig {
+  source: LiveFeedSource | null;
+  /** true bila env sumber terpilih lengkap dan aman dipakai. */
+  configured: boolean;
+  /** Alasan tidak terkonfigurasi (tanpa nilai kredensial). */
+  reason: string;
+}
+
+/**
+ * Nama server MT5 demo wajib mengandung "Demo" (case-insensitive).
+ * Ini pagar pertama anti akun real; pagar kedua verifikasi isDemo dari
+ * broker di server.ts sebelum sesi LIVE diterima.
+ */
+export function isDemoServerName(serverName: string | null | undefined): boolean {
+  return /demo/i.test(String(serverName || ''));
+}
+
+/**
+ * Tentukan sumber feed dari env. Default demo_engine (perilaku lama).
+ * Mode exness_demo hanya terkonfigurasi bila login/password/server
+ * lengkap DAN nama server demo; selain itu configured=false dan rute
+ * menjawab 503 — tidak pernah jatuh diam-diam ke sumber lain.
+ */
+export function resolveLiveFeedSource(env: {
+  MIRALIVE_SOURCE?: string;
+  MIRALIVE_DEMO_UID?: string;
+  MIRALIVE_EXNESS_LOGIN?: string;
+  MIRALIVE_EXNESS_PASSWORD?: string;
+  MIRALIVE_EXNESS_SERVER?: string;
+}): LiveFeedSourceConfig {
+  const raw = String(env.MIRALIVE_SOURCE || '').trim().toLowerCase();
+  if (!raw || raw === 'demo_engine') {
+    return String(env.MIRALIVE_DEMO_UID || '').trim()
+      ? { source: 'demo_engine', configured: true, reason: '' }
+      : { source: 'demo_engine', configured: false, reason: 'MIRALIVE_DEMO_UID kosong' };
+  }
+  if (raw !== 'exness_demo') {
+    return { source: null, configured: false, reason: 'MIRALIVE_SOURCE tidak dikenal' };
+  }
+  const login = String(env.MIRALIVE_EXNESS_LOGIN || '').trim();
+  const password = String(env.MIRALIVE_EXNESS_PASSWORD || '');
+  const server = String(env.MIRALIVE_EXNESS_SERVER || '').trim();
+  if (!login || !password || !server) {
+    return {
+      source: 'exness_demo',
+      configured: false,
+      reason: 'env akun demo Exness belum lengkap',
+    };
+  }
+  if (!isDemoServerName(server)) {
+    return {
+      source: 'exness_demo',
+      configured: false,
+      reason: 'nama server bukan server demo',
+    };
+  }
+  return { source: 'exness_demo', configured: true, reason: '' };
+}
+
+/** Simbol broker (BTCUSDm) -> nama tampil LIVE (BTCUSD). */
+export function brokerDisplaySymbol(symbol: string): string {
+  return String(symbol || '')
+    .trim()
+    .toUpperCase()
+    .replace(/(M|C|Z)$/, '');
+}
+
+export interface ExnessDemoAccountLike {
+  balance: number;
+  equity: number;
+  online: boolean;
+}
+
+export interface ExnessDemoPositionLike {
+  symbol: string;
+  type: string;
+  volume: number;
+  openPrice: number;
+  currentPrice: number;
+  takeProfit: number;
+  stopLoss: number;
+  unrealizedProfit: number;
+  time: string;
+  comment?: string;
+}
+
+export interface ExnessDemoDealLike {
+  type: string;
+  entryType: string;
+  symbol: string;
+  volume: number;
+  price: number;
+  profit: number;
+  commission: number;
+  swap: number;
+  time: string;
+}
+
+function epochMs(value: string): number {
+  const t = Date.parse(String(value || ''));
+  return Number.isFinite(t) ? t : 0;
+}
+
+/**
+ * Sanitisi data akun demo MT5 (sudah dinormalkan adapter TickerAll)
+ * menjadi bagian `demo` kontrak live-feed yang sama dengan demo engine.
+ * ID posisi/deal, login, dan komentar order broker tidak ikut keluar;
+ * nama bot tidak diketahui dari MT5 sehingga dilabeli jujur.
+ */
+export function sanitizeExnessDemo(args: {
+  account: ExnessDemoAccountLike;
+  positions: ExnessDemoPositionLike[];
+  deals: ExnessDemoDealLike[];
+}) {
+  const positions = (args.positions || []).map((pos) => ({
+    symbol: brokerDisplaySymbol(pos.symbol),
+    side: String(pos.type || '').toUpperCase().includes('SELL') ? 'SELL' : 'BUY',
+    lot: num(pos.volume),
+    entryPrice: num(pos.openPrice),
+    currentPrice: num(pos.currentPrice),
+    takeProfit: numOrNull(pos.takeProfit),
+    stopLoss: numOrNull(pos.stopLoss),
+    unrealizedPnl: num(pos.unrealizedProfit),
+    openedAt: epochMs(pos.time),
+    bot: 'EA MiraTrade (MT5 demo)',
+  }));
+  const floatingPnl = positions.reduce((sum, pos) => sum + pos.unrealizedPnl, 0);
+  const outDeals = (args.deals || []).filter(
+    (deal) => String(deal.entryType || '').toUpperCase() === 'DEAL_ENTRY_OUT',
+  );
+  const dealPnl = (deal: ExnessDemoDealLike) =>
+    num(deal.profit) + num(deal.commission) + num(deal.swap);
+  const closedTrades = [...outDeals]
+    .sort((a, b) => epochMs(b.time) - epochMs(a.time))
+    .slice(0, 10)
+    .map((deal) => ({
+      symbol: brokerDisplaySymbol(deal.symbol),
+      side: String(deal.type || '').toUpperCase().includes('SELL') ? 'BUY' : 'SELL',
+      lot: num(deal.volume),
+      entryPrice: 0,
+      exitPrice: num(deal.price),
+      pnl: dealPnl(deal),
+      openedAt: 0,
+      closedAt: epochMs(deal.time),
+      reason: 'MT5_DEMO_CLOSE',
+      bot: 'EA MiraTrade (MT5 demo)',
+    }));
+  return {
+    balance: num(args.account?.balance),
+    equity: num(args.account?.equity),
+    floatingPnl,
+    positions,
+    closedTrades,
+    bots: [] as Array<{ name: string; running: boolean }>,
+    session: {
+      wins: outDeals.filter((deal) => dealPnl(deal) > 0).length,
+      losses: outDeals.filter((deal) => dealPnl(deal) < 0).length,
+      pnl: outDeals.reduce((sum, deal) => sum + dealPnl(deal), 0),
+    },
   };
 }

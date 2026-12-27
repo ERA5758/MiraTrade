@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import {
+  brokerDisplaySymbol,
   buildLiveFeedPayload,
   checkLiveFeedToken,
+  isDemoServerName,
   liveFeedCorsOrigin,
   liveFeedDisplaySymbol,
+  resolveLiveFeedSource,
   resolveLiveFeedSymbol,
+  sanitizeExnessDemo,
   sanitizeLiveFeedDemo,
 } from './liveFeed.ts';
 
@@ -184,5 +188,114 @@ assert.deepEqual(empty, {
   bots: [],
   session: { wins: 0, losses: 0, pnl: 0 },
 });
+
+// --- sumber feed: default demo_engine tidak berubah -------------------------
+assert.deepEqual(resolveLiveFeedSource({}), {
+  source: 'demo_engine',
+  configured: false,
+  reason: 'MIRALIVE_DEMO_UID kosong',
+});
+assert.equal(
+  resolveLiveFeedSource({ MIRALIVE_DEMO_UID: 'uid-live' }).configured,
+  true,
+);
+assert.equal(
+  resolveLiveFeedSource({ MIRALIVE_SOURCE: 'demo_engine', MIRALIVE_DEMO_UID: 'x' })
+    .source,
+  'demo_engine',
+);
+assert.equal(resolveLiveFeedSource({ MIRALIVE_SOURCE: 'aneh' }).configured, false);
+
+// --- sumber exness_demo: hanya server demo, env lengkap ---------------------
+assert.equal(isDemoServerName('Exness-MT5Demo'), true);
+assert.equal(isDemoServerName('exness-mt5demo17'), true);
+assert.equal(isDemoServerName('Exness-MT5Real17'), false);
+assert.equal(isDemoServerName('Exness-MT5Trial17'), false);
+assert.equal(isDemoServerName(''), false);
+const exnessEnv = {
+  MIRALIVE_SOURCE: 'exness_demo',
+  MIRALIVE_EXNESS_LOGIN: '12345678',
+  MIRALIVE_EXNESS_PASSWORD: 'rahasia-uji',
+  MIRALIVE_EXNESS_SERVER: 'Exness-MT5Demo',
+};
+assert.deepEqual(resolveLiveFeedSource(exnessEnv), {
+  source: 'exness_demo',
+  configured: true,
+  reason: '',
+});
+// Server non-demo (real/trial) DITOLAK walau env lengkap.
+for (const server of ['Exness-MT5Real17', 'Exness-MT5Trial17', 'Exness-MT5']) {
+  const cfg = resolveLiveFeedSource({ ...exnessEnv, MIRALIVE_EXNESS_SERVER: server });
+  assert.equal(cfg.configured, false, `server ${server} harus ditolak`);
+}
+// Env tidak lengkap = belum terkonfigurasi, alasan tanpa nilai kredensial.
+for (const key of ['MIRALIVE_EXNESS_LOGIN', 'MIRALIVE_EXNESS_PASSWORD', 'MIRALIVE_EXNESS_SERVER']) {
+  const cfg = resolveLiveFeedSource({ ...exnessEnv, [key]: '' });
+  assert.equal(cfg.configured, false);
+  assert.ok(!cfg.reason.includes('rahasia-uji'));
+}
+
+// --- sanitasi akun demo MT5 ---------------------------------------------------
+assert.equal(brokerDisplaySymbol('BTCUSDm'), 'BTCUSD');
+assert.equal(brokerDisplaySymbol('XAUUSDm'), 'XAUUSD');
+const exnessDemo = sanitizeExnessDemo({
+  account: { balance: 100, equity: 101.5, online: true },
+  positions: [
+    {
+      id: 'POS-MT5-RAHASIA',
+      symbol: 'BTCUSDm',
+      type: 'POSITION_TYPE_BUY',
+      volume: 0.01,
+      openPrice: 49800,
+      currentPrice: 49950,
+      takeProfit: 50100,
+      stopLoss: 49600,
+      unrealizedProfit: 1.5,
+      profit: 1.5,
+      time: '2026-12-27T16:00:00.000Z',
+      comment: 'KOMENTAR-RAHASIA',
+    },
+  ],
+  deals: [
+    {
+      id: 'DEAL-RAHASIA',
+      type: 'DEAL_TYPE_SELL',
+      entryType: 'DEAL_ENTRY_OUT',
+      symbol: 'BTCUSDm',
+      volume: 0.01,
+      price: 49900,
+      profit: 2,
+      commission: -0.1,
+      swap: 0,
+      time: '2026-12-27T15:00:00.000Z',
+      positionId: 'POS-MT5-RAHASIA',
+      comment: 'KOMENTAR-RAHASIA',
+    },
+    {
+      type: 'DEAL_TYPE_BUY',
+      entryType: 'DEAL_ENTRY_IN',
+      symbol: 'BTCUSDm',
+      volume: 0.01,
+      price: 49700,
+      profit: 0,
+      commission: 0,
+      swap: 0,
+      time: '2026-12-27T14:00:00.000Z',
+    },
+  ],
+});
+assert.equal(exnessDemo.balance, 100);
+assert.equal(exnessDemo.equity, 101.5);
+assert.equal(exnessDemo.floatingPnl, 1.5);
+assert.equal(exnessDemo.positions[0].symbol, 'BTCUSD');
+assert.equal(exnessDemo.positions[0].side, 'BUY');
+assert.deepEqual(exnessDemo.bots, []);
+assert.equal(exnessDemo.closedTrades.length, 1);
+assert.equal(exnessDemo.closedTrades[0].side, 'BUY');
+assert.equal(exnessDemo.session.wins, 1);
+const exnessSerialized = JSON.stringify(exnessDemo);
+for (const forbidden of ['POS-MT5-RAHASIA', 'DEAL-RAHASIA', 'KOMENTAR-RAHASIA', '12345678']) {
+  assert.ok(!exnessSerialized.includes(forbidden), `demo MT5 tidak boleh memuat ${forbidden}`);
+}
 
 console.log('liveFeed.test.mjs: semua tes lolos');

@@ -30,8 +30,11 @@ import { rateLimit } from './server/rateLimit.ts';
 import {
   buildLiveFeedPayload,
   checkLiveFeedToken,
+  isDemoServerName,
   liveFeedCorsOrigin,
+  resolveLiveFeedSource,
   resolveLiveFeedSymbol,
+  sanitizeExnessDemo,
 } from './server/liveFeed.ts';
 import {
   checkSuperappsSecret,
@@ -4039,6 +4042,202 @@ function setLiveFeedCors(req: express.Request, res: express.Response) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Sesi LIVE khusus superadmin ke akun DEMO MT5 Exness via TickerAll
+// (MIRALIVE_SOURCE=exness_demo). Terpisah total dari sesi pengguna
+// (exnessSessions): tidak terdaftar di sana, tidak bisa dipakai order,
+// hanya dibaca rute live-feed. Kredensial hanya dari env Railway dan
+// tidak pernah ditulis ke log/respons. Pagar anti akun real berlapis:
+// (1) nama server wajib mengandung "Demo" (resolveLiveFeedSource),
+// (2) broker wajib mengklasifikasikan akun isDemo === true, selain itu
+// sesi ditolak dan tidak dipakai. Login ulang otomatis dengan backoff
+// eksponensial (30 dtk -> maks 10 menit) agar tidak spam login.
+// ---------------------------------------------------------------------------
+
+type MiraLiveExnessSession = Extract<ExnessSession, { method: 'tickerall' }>;
+
+let miraLiveExnessSession: MiraLiveExnessSession | null = null;
+let miraLiveExnessLoginPromise: Promise<MiraLiveExnessSession | null> | null = null;
+let miraLiveExnessNextLoginAt = 0;
+let miraLiveExnessFailures = 0;
+
+function miraLiveExnessBackoff(reason: string) {
+  miraLiveExnessFailures += 1;
+  const waitMs = Math.min(600_000, 30_000 * 2 ** Math.min(5, miraLiveExnessFailures - 1));
+  miraLiveExnessNextLoginAt = Date.now() + waitMs;
+  // Log tanpa kredensial/nomor akun: hanya alasan umum + jeda.
+  console.warn(
+    `[live-feed] sesi demo MT5 belum tersedia (${reason}); coba lagi dalam ${Math.round(waitMs / 1000)} detik.`
+  );
+}
+
+async function loginMiraLiveExnessDemo(): Promise<MiraLiveExnessSession | null> {
+  const login = (process.env.MIRALIVE_EXNESS_LOGIN || '').trim();
+  const password = process.env.MIRALIVE_EXNESS_PASSWORD || '';
+  const serverName = (process.env.MIRALIVE_EXNESS_SERVER || '').trim();
+  const apiKey = getTickerAllApiKey();
+  if (!login || !password || !isDemoServerName(serverName) || !apiKey) {
+    miraLiveExnessBackoff('konfigurasi env belum lengkap');
+    return null;
+  }
+  try {
+    let sessionRes: TickerAllFetchResult | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      sessionRes = await tickerAllFetchJson(
+        '/v1/sessions',
+        apiKey,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            broker: 'mt5',
+            server: serverName,
+            account: Number(login),
+            password,
+          }),
+        },
+        60000
+      );
+      const details = ((sessionRes.data || {}) as Record<string, unknown>).details as
+        | Record<string, unknown>
+        | undefined;
+      if (
+        sessionRes.code === 'BROKER_AUTH_FAILED' &&
+        String(details?.reason || '') === 'ACCOUNT_NOT_READY' &&
+        attempt < 1
+      ) {
+        const waitSec = Math.min(15, Math.max(3, Number(details?.retryAfterSeconds ?? 5)));
+        await new Promise((r) => setTimeout(r, waitSec * 1000));
+        continue;
+      }
+      break;
+    }
+    if (!sessionRes || !sessionRes.ok || !sessionRes.data || Array.isArray(sessionRes.data)) {
+      miraLiveExnessBackoff('login TickerAll ditolak/gagal');
+      return null;
+    }
+    const sd = sessionRes.data as Record<string, unknown>;
+    const tickerAllAccountId = String(sd.accountId || sd.id || '');
+    if (!tickerAllAccountId) {
+      miraLiveExnessBackoff('TickerAll tidak mengembalikan ID akun');
+      return null;
+    }
+    // Pagar kedua: broker wajib menyatakan akun ini demo. isDemo false
+    // ATAU tidak diketahui = tolak; akun real tidak pernah masuk feed.
+    let isDemo = typeof sd.isDemo === 'boolean' ? sd.isDemo : null;
+    const detail = await fetchTickerAllAccountDetail(tickerAllAccountId, apiKey, 20000).catch(
+      () => null
+    );
+    if (detail && detail.isDemo !== null) isDemo = detail.isDemo;
+    if (isDemo !== true) {
+      miraLiveExnessBackoff('akun tidak terverifikasi demo oleh broker');
+      return null;
+    }
+    const info = detail?.info?.online ? detail.info : null;
+    miraLiveExnessFailures = 0;
+    miraLiveExnessNextLoginAt = 0;
+    console.log('[live-feed] sesi akun demo MT5 Exness terhubung untuk MiraLive.');
+    return {
+      method: 'tickerall',
+      bridgeEndpoint: TICKERALL_BASE,
+      tickerAllAccountId,
+      accountLogin: login,
+      serverName,
+      accountType: 'TRIAL',
+      currency: info?.currency || '',
+      apiToken: apiKey,
+      connectedAt: Date.now(),
+      lastBalance: Number(info?.balance ?? 0),
+      lastEquity: Number(info?.equity ?? 0),
+    };
+  } catch {
+    miraLiveExnessBackoff('gangguan jaringan TickerAll');
+    return null;
+  }
+}
+
+async function ensureMiraLiveExnessSession(): Promise<MiraLiveExnessSession | null> {
+  if (miraLiveExnessSession) return miraLiveExnessSession;
+  if (Date.now() < miraLiveExnessNextLoginAt) return null;
+  if (!miraLiveExnessLoginPromise) {
+    miraLiveExnessLoginPromise = loginMiraLiveExnessDemo()
+      .then((session) => {
+        miraLiveExnessSession = session;
+        return session;
+      })
+      .finally(() => {
+        miraLiveExnessLoginPromise = null;
+      });
+  }
+  return miraLiveExnessLoginPromise;
+}
+
+function dropMiraLiveExnessSession(reason: string) {
+  miraLiveExnessSession = null;
+  miraLiveExnessBackoff(reason);
+}
+
+/**
+ * Payload live-feed dari akun demo MT5: quote + candle broker (persis
+ * MT5), saldo/equity/posisi/riwayat tersanitasi. Gagal di titik mana
+ * pun = null; rute menjawab 503 jujur, TIDAK fallback diam-diam ke
+ * demo engine (penonton tidak boleh mengira data MT5 padahal bukan).
+ */
+async function buildExnessDemoLiveFeed(symbol: string) {
+  const session = await ensureMiraLiveExnessSession();
+  if (!session) return null;
+  const displaySymbol = symbol.endsWith('USDT') ? symbol.slice(0, -1) : symbol;
+  const brokerSymbol = await resolveTickerAllBrokerSymbol(session, displaySymbol);
+  const [detail, brokerQuote, candles, dealsRes] = await Promise.all([
+    fetchTickerAllAccountDetail(session.tickerAllAccountId, session.apiToken, 12000).catch(
+      () => null
+    ),
+    fetchTickerAllBrokerQuote(session, displaySymbol, brokerSymbol, null).catch(() => null),
+    fetchTickerAllBrokerCandles(session, brokerSymbol, 'M5', 120).catch(() => []),
+    tickerAllFetchJson(
+      `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/deals-history?limit=200`,
+      session.apiToken,
+      { method: 'GET' },
+      12000
+    ).catch(() => null),
+  ]);
+  if (!detail || !detail.info?.online || detail.isDemo === false) {
+    dropMiraLiveExnessSession('sesi demo MT5 terputus');
+    return null;
+  }
+  if (!brokerQuote || candles.length === 0) {
+    // Quote/candle broker kosong: jangan tampilkan chart basi seolah live.
+    return null;
+  }
+  const dealRows =
+    dealsRes && dealsRes.ok && dealsRes.data && !Array.isArray(dealsRes.data)
+      ? ((dealsRes.data as Record<string, unknown>).deals as unknown[])
+      : Array.isArray(dealsRes?.data)
+        ? dealsRes.data
+        : [];
+  const firstOpen = candles[0]?.open || brokerQuote.mid;
+  return buildLiveFeedPayload({
+    symbol,
+    quote: {
+      bid: brokerQuote.bid,
+      ask: brokerQuote.ask,
+      mid: brokerQuote.mid,
+      change24hPct:
+        firstOpen > 0 ? ((brokerQuote.mid - firstOpen) / firstOpen) * 100 : 0,
+      source: 'exness_demo_mt5',
+      timestamp: brokerQuote.timestamp,
+    },
+    candles,
+    state: null,
+    demo: sanitizeExnessDemo({
+      account: detail.info,
+      positions: detail.positions,
+      deals: normalizeTickerAllDeals(dealRows),
+    }),
+    feedSource: 'exness_demo',
+    serverTime: Date.now(),
+  });
+}
+
 app.options('/api/live-feed', (req, res) => {
   setLiveFeedCors(req, res);
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -4054,8 +4253,11 @@ app.get('/api/live-feed', async (req, res) => {
     req.header('x-miralive-token'),
     process.env.MIRALIVE_FEED_TOKEN
   );
-  const demoUid = (process.env.MIRALIVE_DEMO_UID || '').trim();
-  if (auth === 'disabled' || !demoUid) {
+  const sourceConfig = resolveLiveFeedSource(process.env);
+  if (auth === 'disabled' || !sourceConfig.configured) {
+    if (auth !== 'disabled' && sourceConfig.reason) {
+      console.warn(`[live-feed] belum terkonfigurasi: ${sourceConfig.reason}.`);
+    }
     return res
       .status(503)
       .json({ ok: false, error: 'live feed belum dikonfigurasi' });
@@ -4070,11 +4272,23 @@ app.get('/api/live-feed', async (req, res) => {
   if (!symbol) {
     return res.status(400).json({ ok: false, error: 'Simbol tidak didukung.' });
   }
-  const cached = liveFeedCache.get(symbol);
+  const cacheKey = `${sourceConfig.source}:${symbol}`;
+  const cached = liveFeedCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < 3000) {
     return res.json(cached.payload);
   }
   try {
+    if (sourceConfig.source === 'exness_demo') {
+      const payload = await buildExnessDemoLiveFeed(symbol);
+      if (!payload) {
+        return res
+          .status(503)
+          .json({ ok: false, error: 'feed demo MT5 belum tersedia' });
+      }
+      liveFeedCache.set(cacheKey, { fetchedAt: Date.now(), payload });
+      return res.json(payload);
+    }
+    const demoUid = (process.env.MIRALIVE_DEMO_UID || '').trim();
     const [{ quotes, serverTime }, { candles }] = await Promise.all([
       buildServerQuotes([symbol]),
       buildServerCandles(symbol, 'M5', 120),
@@ -4084,9 +4298,10 @@ app.get('/api/live-feed', async (req, res) => {
       quote: quotes.find((quote) => quote.symbol === symbol) || quotes[0] || null,
       candles,
       state: demoEngine.getState(demoUid),
+      feedSource: 'demo_engine',
       serverTime,
     });
-    liveFeedCache.set(symbol, { fetchedAt: Date.now(), payload });
+    liveFeedCache.set(cacheKey, { fetchedAt: Date.now(), payload });
     return res.json(payload);
   } catch {
     return res
