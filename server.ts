@@ -33,6 +33,7 @@ import {
   summarizeMiratradeProfiles,
 } from './server/superappsSummary.ts';
 import { authProxy } from './server/authProxy.ts';
+import { AUTH_REQUIRED_MESSAGE, callerFromFirebaseLookup } from './server/firebaseCallerAuth.ts';
 import { buildBrokerJournal, type BrokerDeal } from './server/brokerJournal.ts';
 import {
   TICKERALL_BASE,
@@ -275,6 +276,7 @@ interface VerifiedFirebaseUser {
   email: string;
   displayName: string;
   idToken: string;
+  emailVerified: boolean;
   isAdmin: boolean;
 }
 
@@ -307,20 +309,15 @@ async function verifyFirebaseCaller(req: express.Request): Promise<VerifiedFireb
         email?: string;
         displayName?: string;
         emailVerified?: boolean;
+        disabled?: boolean;
       }>;
     };
-    const user = json.users?.[0];
-    if (!user?.localId || !user.email || user.emailVerified !== true) {
-      return null;
-    }
-    const email = String(user.email);
-    return {
-      uid: String(user.localId),
-      email,
-      displayName: String(user.displayName || email.split('@')[0] || 'MiraTrade User'),
-      idToken,
-      isAdmin: email.trim().toLowerCase() === ADMIN_EMAIL,
-    };
+    // Token sah = pemilik uid, Google maupun email/password. Email belum
+    // terverifikasi bukan alasan menolak checkout; hak admin tetap hanya
+    // untuk email terverifikasi (lihat firebaseCallerAuth.ts).
+    const caller = callerFromFirebaseLookup(json.users?.[0], ADMIN_EMAIL);
+    if (!caller) return null;
+    return { ...caller, idToken };
   } catch {
     clearTimeout(timer);
     return null;
@@ -2027,7 +2024,7 @@ app.get('/api/push/vapid-public-key', (_req, res) => {
 app.post('/api/push/subscribe', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
-    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+    return res.status(401).json({ ok: false, error: AUTH_REQUIRED_MESSAGE });
   }
   const sub = req.body?.subscription as PushSubscriptionRecord | undefined;
   const endpoint = String(sub?.endpoint || '');
@@ -2050,7 +2047,7 @@ app.post('/api/push/subscribe', async (req, res) => {
 app.post('/api/push/test', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
-    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+    return res.status(401).json({ ok: false, error: AUTH_REQUIRED_MESSAGE });
   }
   const result = await sendPushToUser(caller.uid, {
     title: 'MiraTrade',
@@ -2086,7 +2083,7 @@ app.post('/api/push/test', async (req, res) => {
 app.post('/api/push/unsubscribe', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
-    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+    return res.status(401).json({ ok: false, error: AUTH_REQUIRED_MESSAGE });
   }
   const endpoint = String(req.body?.endpoint || '');
   const subs = pushSubscriptionsByUid.get(caller.uid);
@@ -4024,7 +4021,7 @@ async function requireDemoCaller(
 ): Promise<VerifiedFirebaseUser | null> {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
-    res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+    res.status(401).json({ ok: false, error: AUTH_REQUIRED_MESSAGE });
     return null;
   }
   if (mutation && !demoEngine.isLeader()) {
@@ -6457,7 +6454,7 @@ function claimBotExecLease(
 app.post('/api/bots/executor-lease', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
-    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+    return res.status(401).json({ ok: false, error: AUTH_REQUIRED_MESSAGE });
   }
   const { clientSessionId, sessionKey, symbol, botIds, bots, takeover } = req.body || {};
   const cleanSession = String(clientSessionId || '').trim().slice(0, 80);
@@ -6521,7 +6518,7 @@ app.post('/api/bots/executor-lease', async (req, res) => {
 app.get('/api/bots/tombstones', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
-    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+    return res.status(401).json({ ok: false, error: AUTH_REQUIRED_MESSAGE });
   }
   return res.json({
     ok: true,
@@ -6532,7 +6529,7 @@ app.get('/api/bots/tombstones', async (req, res) => {
 app.post('/api/bots/tombstone', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
-    return res.status(401).json({ ok: false, error: 'Masuk dengan Google terlebih dahulu.' });
+    return res.status(401).json({ ok: false, error: AUTH_REQUIRED_MESSAGE });
   }
   const botIds = (Array.isArray(req.body?.botIds) ? req.body.botIds : [req.body?.botId])
     .map((b: unknown) => String(b || '').trim().slice(0, 80))
@@ -6642,7 +6639,7 @@ app.post('/api/exness/order', async (req, res) => {
     return res.status(401).json({
       executed: false,
       blockedBy: 'BOT_EXECUTOR_UNAUTHENTICATED',
-      error: 'Order ditolak: masuk dengan Google terlebih dahulu.',
+      error: `Order ditolak: ${AUTH_REQUIRED_MESSAGE}`,
     });
   }
   if (session.uid && session.uid !== orderCaller.uid && !orderCaller.isAdmin) {
@@ -7712,7 +7709,7 @@ app.get('/api/billing/fintar/config', (req, res) => {
 app.post('/api/billing/fintar/checkout', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
-    return res.status(401).json({ error: 'Authentication required. Please sign in with Google first.' });
+    return res.status(401).json({ error: 'AUTH_REQUIRED', message: AUTH_REQUIRED_MESSAGE });
   }
 
   const rawPlan = String(req.body?.planId || '').toUpperCase();
@@ -8161,7 +8158,7 @@ app.get('/api/billing/qris/config', (_req, res) => {
 app.post('/api/billing/qris/checkout', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
-    return res.status(401).json({ error: 'Authentication required. Please sign in with Google first.' });
+    return res.status(401).json({ error: 'AUTH_REQUIRED', message: AUTH_REQUIRED_MESSAGE });
   }
   const rawPlan = String(req.body?.planId || '').toUpperCase();
   const rawCycle = String(req.body?.billingCycle || '').toUpperCase();
@@ -8430,7 +8427,7 @@ app.post('/api/admin/billing/gopay/session', async (req, res) => {
 app.post('/api/exness/verify-referral', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
-    return res.status(401).json({ error: 'Authentication required. Please sign in with Google first.' });
+    return res.status(401).json({ error: 'AUTH_REQUIRED', message: AUTH_REQUIRED_MESSAGE });
   }
 
   const exnessEmail = String(req.body?.exnessEmail || caller.email || '').trim().toLowerCase();

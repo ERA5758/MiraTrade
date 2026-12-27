@@ -15,8 +15,11 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    // Pemilik = uid token cocok, apa pun metode masuknya (Google maupun
+    // email/password belum terverifikasi). Verifikasi email hanya wajib
+    // untuk hak admin (isAdmin), bukan untuk mengakses data sendiri.
     function isOwner(userId) {
-      return isVerified() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isAdmin() {
@@ -420,10 +423,10 @@ service cloud.firestore {
     }
 
     match /referralVerifications/{docId} {
-      allow get: if isValidId(docId) && (isAdmin() || (isVerified() && isOwnReferralDocId(docId, request.auth.uid)));
-      allow list: if isAdmin() || (isVerified() && existing().ownerId == request.auth.uid);
+      allow get: if isValidId(docId) && (isAdmin() || (isSignedIn() && isOwnReferralDocId(docId, request.auth.uid)));
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
       allow create: if isValidId(docId)
-        && isVerified()
+        && isSignedIn()
         && isOwnReferralDocId(docId, request.auth.uid)
         && isOwner(incoming().ownerId)
         && parentUserExists(request.auth.uid)

@@ -1039,7 +1039,7 @@ export default function App() {
       const token =
         firebaseTokenRef.current ||
         (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
-      if (!token) throw new Error('Masuk dengan Google terlebih dahulu.');
+      if (!token) throw new Error('Sesi login tidak terbaca. Masuk ulang ke akun MiraTrade (Google atau email/password), lalu coba lagi.');
       const res = await fn(token);
       if (res.state) applyDemoServerState(res.state, true);
       return res;
@@ -1115,7 +1115,7 @@ export default function App() {
         const token =
           firebaseTokenRef.current ||
           (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
-        if (!token) throw new Error('Masuk dengan Google terlebih dahulu.');
+        if (!token) throw new Error('Sesi login tidak terbaca. Masuk ulang ke akun MiraTrade (Google atau email/password), lalu coba lagi.');
         const res = await fetch('/api/mira-assistant/chat', {
           method: 'POST',
           headers: {
@@ -5176,7 +5176,7 @@ export default function App() {
         : '';
       const result = idToken
         ? await subscribeToOrderPushDetailed(idToken)
-        : { ok: false, error: language === 'id' ? 'Masuk dengan Google dulu.' : 'Sign in with Google first.' };
+        : { ok: false, error: language === 'id' ? 'Masuk ke akun MiraTrade dulu (Google atau email/password).' : 'Sign in to your MiraTrade account first (Google or email/password).' };
       if (!result.ok) {
         setBrowserNotifEnabled(false);
         localStorage.setItem('miratrade_browser_notif', '0');
@@ -5214,7 +5214,7 @@ export default function App() {
       : '';
     const result = idToken
       ? await subscribeToOrderPushDetailed(idToken)
-      : { ok: false, error: language === 'id' ? 'Masuk dengan Google dulu.' : 'Sign in with Google first.' };
+      : { ok: false, error: language === 'id' ? 'Masuk ke akun MiraTrade dulu (Google atau email/password).' : 'Sign in to your MiraTrade account first (Google or email/password).' };
     if (!result.ok) {
       setBrowserNotifEnabled(false);
       localStorage.setItem('miratrade_browser_notif', '0');
@@ -5234,8 +5234,8 @@ export default function App() {
         if (!silent) {
           showToast(
             language === 'id'
-              ? 'Masuk dengan Google terlebih dahulu untuk memeriksa status pembayaran.'
-              : 'Please sign in with Google first to check payment status.'
+              ? 'Masuk ke akun MiraTrade dulu (Google atau email/password) untuk memeriksa status pembayaran.'
+              : 'Sign in to your MiraTrade account first (Google or email/password) to check payment status.'
           );
         }
         return;
@@ -5441,8 +5441,8 @@ export default function App() {
     if (!auth.currentUser) {
       showToast(
         language === 'id'
-          ? 'Masuk dengan Google terlebih dahulu untuk melakukan pembayaran langganan.'
-          : 'Please sign in with Google first to subscribe.'
+          ? 'Masuk ke akun MiraTrade dulu (Google atau email/password) untuk melakukan pembayaran langganan.'
+          : 'Sign in to your MiraTrade account first (Google or email/password) to subscribe.'
       );
       return;
     }
