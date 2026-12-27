@@ -100,6 +100,8 @@ import {
   miraHubPlanForSubscription,
   sanitizeWaGroups,
   shouldReprovisionMiraHub,
+  miraHubReconnectCooldownRemainingMs,
+  mapMiraHubReconnectOutcome,
   waIdempotencyKey,
   type MiraHubDesired,
   type WaGroupOption,
@@ -1113,6 +1115,7 @@ async function provisionMiraHubOnce(
       ownerEmail: desired.ownerEmail,
       externalTenantId: miraHubExternalTenantId(uid),
       provisionedAtMs: Date.now(),
+      unauthorized: undefined,
       lastError: undefined,
     };
     waStore.set(uid, record);
@@ -1152,7 +1155,7 @@ async function ensureMiraHubCredentials(
   caller: VerifiedFirebaseUser,
   record: WaUserRecord,
   forceAfter401 = false
-): Promise<{ desired: MiraHubDesired; subscriptionStatus: string }> {
+): Promise<{ desired: MiraHubDesired; subscriptionStatus: string; provisioned: boolean | null }> {
   const sub = await fetchCallerSubscription(caller);
   const desired = miraHubPlanForSubscription(sub);
   const full = {
@@ -1165,11 +1168,12 @@ async function ensureMiraHubCredentials(
     forceAfter401 ||
     !hasUsable ||
     shouldReprovisionMiraHub(record.mirahub, full);
+  let provisioned: boolean | null = null;
   if (needs && !(desired.reason === 'unknown' && hasUsable && !forceAfter401)) {
-    const ok = await provisionMiraHubSerialized(caller.uid, record, full);
-    if (ok) await saveWaRecord(caller, record);
+    provisioned = await provisionMiraHubSerialized(caller.uid, record, full);
+    if (provisioned) await saveWaRecord(caller, record);
   }
-  return { desired, subscriptionStatus: sub.status };
+  return { desired, subscriptionStatus: sub.status, provisioned };
 }
 
 /** Provisioning ulang dari data tersimpan (pengiriman latar tanpa token). */
@@ -1262,6 +1266,7 @@ function applyMiraHubStatus(record: WaUserRecord, status: MiraHubStatusResult): 
     senderNumberMasked: status.senderNumberMasked,
     quota: status.quota || record.mirahub?.quota,
     tenantStatus: status.tenantStatus,
+    unauthorized: status.unauthorized || undefined,
     lastStatusAtMs: Date.now(),
     lastError: status.ok
       ? status.paired
@@ -2085,6 +2090,49 @@ app.get('/api/wa-notifications/settings', async (req, res) => {
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
   const { payload } = await waSettingsPayload(caller);
   return res.json({ ok: true, ...payload });
+});
+
+// Tombol "Hubungkan ulang MiraHub": provisioning ulang idempotent untuk
+// akun yang login itu sendiri (tanpa tempel API key; secret tetap
+// server-side). Berbeda dari pairing nomor WhatsApp: provisioning
+// menyambungkan koneksi MiraHub, pairing dilakukan pelanggan di
+// hub.era5758.biz.id. Cooldown per pengguna mencegah spam rotasi
+// kredensial dari tekan berulang.
+const waReconnectLastAttemptAtMs = new Map<string, number>();
+
+app.post('/api/wa-notifications/reconnect-mirahub', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const cooldownMs = miraHubReconnectCooldownRemainingMs(
+    waReconnectLastAttemptAtMs.get(caller.uid)
+  );
+  if (cooldownMs > 0) {
+    const { payload } = await waSettingsPayload(caller);
+    return res.status(429).json({
+      ok: false,
+      code: 'MIRAHUB_RECONNECT_TOO_SOON',
+      error: `Baru saja dicoba. Tunggu ${Math.ceil(cooldownMs / 1000)} detik lalu tekan Hubungkan ulang MiraHub lagi.`,
+      ...payload,
+    });
+  }
+  waReconnectLastAttemptAtMs.set(caller.uid, Date.now());
+  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
+  const { provisioned } = await ensureMiraHubCredentials(caller, record, true);
+  const { payload } = await waSettingsPayload(caller);
+  const outcome = mapMiraHubReconnectOutcome({
+    provisioned: provisioned === true,
+    paired: Boolean(payload.mirahub?.paired),
+    senderNumberMasked: payload.mirahub?.senderNumberMasked || '',
+    lastError: record.mirahub?.lastError || payload.mirahub?.lastError || '',
+  });
+  return res.status(outcome.ok ? 200 : 502).json({
+    ok: outcome.ok,
+    code: outcome.code,
+    reconnected: outcome.ok,
+    ...payload,
+    message: outcome.ok ? outcome.message : undefined,
+    error: outcome.ok ? undefined : outcome.message,
+  });
 });
 
 app.get('/api/wa-notifications/groups', async (req, res) => {

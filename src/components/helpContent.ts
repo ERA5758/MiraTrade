@@ -86,6 +86,17 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
       'Grup tujuan boleh berisi diri sendiri saja. Pastikan nomor MiraHub Anda ada di grup itu.',
       'Ringkasan harian 05.30 WIB: satu pesan sesudah sesi New York berisi bot demo berjalan, order dan hasil demo 24 jam, sinyal scanner, dan EA forward test terbaik/terburuk hari itu.',
       'Bila tidak ada aktivitas demo/scanner, ringkasan tidak dikirim supaya tidak jadi pesan kosong.',
+      'Koneksi MiraHub putus? Tekan Hubungkan ulang MiraHub di panel ini — menyambungkan lagi otomatis tanpa tempel API key.',
+      'Nomor WhatsApp logout/belum pairing itu beda: pairing ulang nomor Anda di hub.era5758.biz.id, bukan tombol Hubungkan ulang.',
+    ],
+  },
+  waReconnectMiraHub: {
+    title: 'Hubungkan Ulang MiraHub',
+    points: [
+      'Menyambungkan ulang koneksi MiraHub akun Anda otomatis, tanpa menempel API key.',
+      'Aman ditekan ulang: akun MiraHub yang sama dipakai lagi, tidak membuat akun dobel, kuota mengikuti paket Anda.',
+      'Kalau sesudahnya status belum pairing, pairing nomor WhatsApp Anda sendiri di hub.era5758.biz.id dengan email yang sama.',
+      'Kalau gagal, pesan sebabnya tampil di panel ini. Tunggu sebentar lalu tekan lagi.',
     ],
   },
   glossary: {

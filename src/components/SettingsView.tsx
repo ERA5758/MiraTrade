@@ -18,6 +18,7 @@ import {
   FileSpreadsheet,
   Compass,
   MessageCircle,
+  RefreshCw,
 } from 'lucide-react';
 import {
   getSymbolMeta,
@@ -201,6 +202,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [waGroupsMessage, setWaGroupsMessage] = useState<string | null>(null);
   const [waShowGroupPicker, setWaShowGroupPicker] = useState(false);
   const [waBusy, setWaBusy] = useState(false);
+  const [waReconnecting, setWaReconnecting] = useState(false);
   const [waMessage, setWaMessage] = useState<string | null>(null);
   const [waMessageOk, setWaMessageOk] = useState(false);
 
@@ -241,6 +243,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setWaMessageOk(false);
       setWaMessage('Gagal menghubungi server. Periksa koneksi lalu coba lagi.');
     } finally {
+      setWaBusy(false);
+    }
+  };
+
+  // Tombol Hubungkan ulang MiraHub: provisioning ulang idempotent di
+  // server untuk akun ini sendiri (tanpa tempel API key). Beda dari
+  // pairing nomor WhatsApp yang dilakukan di hub.era5758.biz.id.
+  const reconnectMiraHub = async () => {
+    if (waBusy || waReconnecting) return;
+    setWaBusy(true);
+    setWaReconnecting(true);
+    setWaMessage(null);
+    try {
+      const data = await waApi('/api/wa-notifications/reconnect-mirahub', {});
+      if (data?.prefs) setWaSettings(data);
+      setWaMessageOk(Boolean(data?.ok));
+      setWaMessage(
+        data?.message ||
+          data?.error ||
+          (data?.ok
+            ? isId
+              ? 'MiraHub terhubung ulang.'
+              : 'MiraHub reconnected.'
+            : isId
+              ? 'Hubungkan ulang MiraHub gagal. Coba lagi sebentar.'
+              : 'Reconnecting MiraHub failed. Try again shortly.')
+      );
+      const fresh = await waApi('/api/wa-notifications/settings').catch(() => null);
+      if (fresh?.ok) setWaSettings(fresh);
+    } catch {
+      setWaMessageOk(false);
+      setWaMessage(
+        isId
+          ? 'Gagal menghubungi server. Periksa koneksi lalu tekan Hubungkan ulang MiraHub lagi.'
+          : 'Could not reach the server. Check your connection, then press Reconnect MiraHub again.'
+      );
+    } finally {
+      setWaReconnecting(false);
       setWaBusy(false);
     }
   };
@@ -664,15 +704,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             ) : waMiraHub.status === 'not_connected' ? (
               <p className="text-[11px] text-amber-600 dark:text-amber-400">
                 {isId
-                  ? 'Akun MiraHub Anda belum terhubung otomatis. Buka panel ini lagi sebentar untuk menghubungkan.'
-                  : 'Your MiraHub account is not connected yet. Reopen this panel shortly to connect.'}
+                  ? 'Akun MiraHub Anda belum terhubung. Tekan Hubungkan ulang MiraHub di bawah untuk menyambungkannya.'
+                  : 'Your MiraHub account is not connected yet. Press Reconnect MiraHub below to connect it.'}
+              </p>
+            ) : waMiraHub.status === 'disconnected' ? (
+              <p className="text-[11px] text-rose-500">
+                {isId
+                  ? 'Koneksi MiraHub terputus. Tekan Hubungkan ulang MiraHub di bawah untuk menyambungkan lagi.'
+                  : 'Your MiraHub connection is disconnected. Press Reconnect MiraHub below to reconnect.'}
               </p>
             ) : !waPaired ? (
               <div className="space-y-2">
                 <p className="text-[11px] text-amber-600 dark:text-amber-400">
                   {isId
-                    ? 'WhatsApp MiraHub Anda belum pairing. Pairing nomor WhatsApp Anda sendiri di hub.era5758.biz.id, login dengan email yang sama seperti akun MiraTrade ini, lalu kembali ke sini.'
-                    : 'Your MiraHub WhatsApp is not paired yet. Pair your own WhatsApp number at hub.era5758.biz.id, signing in with the same email as this MiraTrade account, then come back here.'}
+                    ? 'Koneksi MiraHub terhubung, WhatsApp Anda belum pairing. Pairing nomor WhatsApp Anda sendiri di hub.era5758.biz.id, login dengan email yang sama seperti akun MiraTrade ini, lalu kembali ke sini.'
+                    : 'MiraHub is connected, your WhatsApp is not paired yet. Pair your own WhatsApp number at hub.era5758.biz.id, signing in with the same email as this MiraTrade account, then come back here.'}
                 </p>
                 <a
                   href="https://hub.era5758.biz.id"
@@ -690,6 +736,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   : `MiraHub connected${waMiraHub.senderNumberMasked ? `, sender number ${waMiraHub.senderNumberMasked}` : ''}.`}
               </p>
             )}
+
+            {/* Hubungkan ulang MiraHub (provisioning ulang, bukan pairing) */}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={waBusy || waReconnecting}
+                onClick={() => void reconnectMiraHub()}
+                aria-busy={waReconnecting}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-xs font-medium text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${waReconnecting ? 'animate-spin' : ''}`} />
+                {waReconnecting
+                  ? isId
+                    ? 'Menghubungkan ulang…'
+                    : 'Reconnecting…'
+                  : isId
+                    ? 'Hubungkan ulang MiraHub'
+                    : 'Reconnect MiraHub'}
+              </button>
+              <HelpTip topic={HELP_TOPICS.waReconnectMiraHub} />
+            </div>
 
             {/* Sisa kuota WA bulan ini */}
             {waMiraHub.quota ? (
@@ -710,7 +777,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </p>
             ) : null}
 
-            {waMiraHub.lastError && waPaired && (
+            {waMiraHub.lastError && (waPaired || waMiraHub.status === 'disconnected') && (
               <p className="text-[11px] text-rose-500">{waMiraHub.lastError}</p>
             )}
 

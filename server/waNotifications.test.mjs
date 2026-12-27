@@ -37,6 +37,9 @@ import {
   sanitizeWaGroups,
   waIdempotencyKey,
   mapMiraHubSendStatus,
+  mapMiraHubReconnectOutcome,
+  miraHubReconnectCooldownRemainingMs,
+  MIRAHUB_RECONNECT_COOLDOWN_MS,
   MIRAHUB_WA_QUOTA_CAPS,
 } from './waNotifications.ts';
 import fs from 'node:fs';
@@ -266,6 +269,36 @@ assert.equal(pub.enabled, true);
 assert.equal(publicWaSettings(emptyWaRecord(now), false, now, { autoConnectAvailable: false }).mirahub.status, 'unavailable');
 assert.equal(publicWaSettings(emptyWaRecord(now), false, now, { autoConnectAvailable: false }).configured, false);
 assert.equal(publicWaSettings(emptyWaRecord(now), true, now, { autoConnectAvailable: true }).mirahub.status, 'not_connected');
+// Kredensial ditolak MiraHub: status terputus, bukan "belum pairing".
+const disconnected = {
+  ...active,
+  mirahub: { ...active.mirahub, paired: false, unauthorized: true, lastError: 'Koneksi MiraHub ditolak.' },
+};
+const disconnectedPub = publicWaSettings(disconnected, true, now, { autoConnectAvailable: true });
+assert.equal(disconnectedPub.mirahub.status, 'disconnected');
+assert.equal(disconnectedPub.mirahub.connected, false);
+
+// Tombol Hubungkan ulang: hasil dari keadaan nyata + cooldown anti spam.
+assert.equal(miraHubReconnectCooldownRemainingMs(undefined, now), 0);
+assert.equal(miraHubReconnectCooldownRemainingMs(now, now), MIRAHUB_RECONNECT_COOLDOWN_MS);
+assert.equal(miraHubReconnectCooldownRemainingMs(now - MIRAHUB_RECONNECT_COOLDOWN_MS, now), 0);
+const reconnectPaired = mapMiraHubReconnectOutcome({
+  provisioned: true, paired: true, senderNumberMasked: '6281••••••890',
+});
+assert.equal(reconnectPaired.ok, true);
+assert.equal(reconnectPaired.code, 'RECONNECTED_PAIRED');
+assert.match(reconnectPaired.message, /terhubung ulang/);
+const reconnectNotPaired = mapMiraHubReconnectOutcome({ provisioned: true, paired: false });
+assert.equal(reconnectNotPaired.ok, true);
+assert.equal(reconnectNotPaired.code, 'RECONNECTED_NOT_PAIRED');
+assert.match(reconnectNotPaired.message, /belum pairing/);
+assert.match(reconnectNotPaired.message, /hub\.era5758\.biz\.id/);
+const reconnectFailed = mapMiraHubReconnectOutcome({
+  provisioned: false, paired: false, lastError: 'Koneksi otomatis MiraHub belum tersedia.',
+});
+assert.equal(reconnectFailed.ok, false);
+assert.equal(reconnectFailed.code, 'RECONNECT_FAILED');
+assert.match(reconnectFailed.message, /belum tersedia/);
 
 // Grup: validasi id + sanitasi daftar dari MiraHub.
 assert.ok(isValidWaGroupId('120363012345678901@g.us'));

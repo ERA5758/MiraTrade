@@ -118,6 +118,8 @@ export interface WaMiraHubState {
   senderNumberMasked?: string;
   quota?: { limit: number; used: number; remaining: number; periodKey: string };
   tenantStatus?: string;
+  /** Kredensial ditolak MiraHub (401/403) pada cek status terakhir. */
+  unauthorized?: boolean;
   lastError?: string;
   lastErrorAtMs?: number;
   lastStatusAtMs?: number;
@@ -209,9 +211,11 @@ export function publicWaSettings(
     ? autoConnectAvailable
       ? 'not_connected'
       : 'unavailable'
-    : mh.paired
-      ? 'paired'
-      : 'not_paired';
+    : mh.unauthorized
+      ? 'disconnected'
+      : mh.paired
+        ? 'paired'
+        : 'not_paired';
   return {
     // configured = jalur MiraHub pelanggan bisa dipakai (sudah ada
     // kredensial, atau koneksi otomatis tersedia untuk provisioning).
@@ -235,7 +239,8 @@ export function publicWaSettings(
     subscriptionStatus: extra.subscriptionStatus || '',
     mirahub: {
       status: mirahubStatus,
-      connected: hasCredentials,
+      connected: hasCredentials && !mh.unauthorized,
+      provisionedAtMs: mh.provisionedAtMs || 0,
       paired: Boolean(mh.paired),
       senderNumberMasked: mh.senderNumberMasked || '',
       plan: mh.plan || '',
@@ -526,6 +531,59 @@ export function shouldReprovisionMiraHub(
   if (state.quotaWhatsapp !== desired.quotaWhatsapp) return true;
   if ((state.ownerEmail || '').toLowerCase() !== desired.ownerEmail.toLowerCase()) return true;
   return false;
+}
+
+/** Jeda minimum antar tekan tombol Hubungkan ulang (anti spam rotasi kredensial). */
+export const MIRAHUB_RECONNECT_COOLDOWN_MS = 15000;
+
+export function miraHubReconnectCooldownRemainingMs(
+  lastAttemptAtMs: number | undefined,
+  now = Date.now()
+): number {
+  if (!lastAttemptAtMs) return 0;
+  return Math.max(0, MIRAHUB_RECONNECT_COOLDOWN_MS - (now - lastAttemptAtMs));
+}
+
+export interface MiraHubReconnectOutcome {
+  ok: boolean;
+  code: 'RECONNECTED_PAIRED' | 'RECONNECTED_NOT_PAIRED' | 'RECONNECT_FAILED';
+  message: string;
+}
+
+/**
+ * Hasil tombol Hubungkan ulang dari keadaan nyata sesudah provisioning:
+ * provisioning gagal = gagal jelas; provisioning sukses tapi WhatsApp
+ * belum pairing = koneksi MiraHub beres, langkah berikutnya pairing
+ * (bukan provisioning lagi); sukses + pairing = terhubung penuh.
+ */
+export function mapMiraHubReconnectOutcome(input: {
+  provisioned: boolean;
+  paired?: boolean;
+  senderNumberMasked?: string;
+  lastError?: string;
+}): MiraHubReconnectOutcome {
+  if (!input.provisioned) {
+    return {
+      ok: false,
+      code: 'RECONNECT_FAILED',
+      message:
+        input.lastError ||
+        'Hubungkan ulang MiraHub gagal. Periksa koneksi internet lalu coba lagi sebentar.',
+    };
+  }
+  if (!input.paired) {
+    return {
+      ok: true,
+      code: 'RECONNECTED_NOT_PAIRED',
+      message:
+        'MiraHub terhubung ulang. WhatsApp Anda belum pairing — pairing nomor WhatsApp Anda sendiri di hub.era5758.biz.id (login email yang sama), lalu kembali ke sini.',
+    };
+  }
+  return {
+    ok: true,
+    code: 'RECONNECTED_PAIRED',
+    message: `MiraHub terhubung ulang${input.senderNumberMasked ? `, nomor pengirim ${input.senderNumberMasked}` : ''}. Notifikasi siap dikirim ke grup pilihan Anda.`,
+  };
 }
 
 export function isValidWaGroupId(raw: unknown): boolean {
