@@ -3,11 +3,12 @@
 // Edukasi + demo: layar ini tidak mengeksekusi order apa pun.
 
 import React from 'react';
-import { Hourglass, Lock, Play, RefreshCw, Save, ShieldCheck, ShieldX, SkipForward, X } from 'lucide-react';
+import { Hourglass, Lock, Play, RefreshCw, Save, ShieldCheck, ShieldX, SkipForward, Trash2, X } from 'lucide-react';
 import type { LiveAnalysis, TimeframeAnalysis } from '../engine/daytradeAnalysis';
 import type { DayTradeCandle } from '../engine/daytrade';
 import {
   DAYTRADE_SETUPS,
+  canDeleteDayTradeEntry,
   evaluateDayTradeRisk,
   isDayTradeSessionOpen,
   jakartaDayKey,
@@ -57,6 +58,10 @@ const LIVE_STAGE_MS: Record<LiveMode, [number, number, number]> = {
   cepat: [3000, 3000, 4000],
   langsung: [0, 0, 0],
 };
+// Penyajian hasil Time Machine maksimal ±10 detik (permintaan pengguna
+// 30 Des 2026): fan chart digambar, angka muncul bertahap, lalu verdict.
+// Replay tetap 10.000 kali; yang dipangkas hanya animasi penyajiannya.
+const TM_REVEAL_MS = 6000;
 
 interface TimeMachineResponse {
   ok: boolean;
@@ -392,6 +397,10 @@ export const DayTradeView: React.FC<{
   const [saving, setSaving] = React.useState(false);
   const [tmLoading, setTmLoading] = React.useState(false);
   const [tm, setTm] = React.useState<TimeMachineResponse | null>(null);
+  const [tmReveal, setTmReveal] = React.useState(1);
+  const tmRevealTimer = React.useRef<number | null>(null);
+  const [deleteTarget, setDeleteTarget] = React.useState<DayTradeJournalEntry | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
   const [resultInputs, setResultInputs] = React.useState<Record<string, string>>({});
   const [liveMode, setLiveMode] = React.useState<LiveMode>(() => {
     try {
@@ -426,6 +435,28 @@ export const DayTradeView: React.FC<{
     liveTimers.current = [];
   }, []);
   React.useEffect(() => clearLiveTimers, [clearLiveTimers]);
+
+  const startTmReveal = React.useCallback(() => {
+    if (tmRevealTimer.current) window.clearInterval(tmRevealTimer.current);
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) { setTmReveal(1); return; }
+    setTmReveal(0);
+    const started = Date.now();
+    tmRevealTimer.current = window.setInterval(() => {
+      const p = Math.min(1, (Date.now() - started) / TM_REVEAL_MS);
+      setTmReveal(p);
+      if (p >= 1 && tmRevealTimer.current) window.clearInterval(tmRevealTimer.current);
+    }, 50);
+  }, []);
+  const skipTmReveal = React.useCallback(() => {
+    if (tmRevealTimer.current) window.clearInterval(tmRevealTimer.current);
+    setTmReveal(1);
+  }, []);
+  React.useEffect(() => () => {
+    if (tmRevealTimer.current) window.clearInterval(tmRevealTimer.current);
+  }, []);
 
   const authedFetch = React.useCallback(
     async (path: string, init?: RequestInit) => {
@@ -580,6 +611,7 @@ export const DayTradeView: React.FC<{
         }),
       });
       setTm(data);
+      if (data.result) startTmReveal();
     } catch (err) {
       setTm({ ok: false, error: err instanceof Error ? err.message : 'Time Machine gagal.' });
     } finally {
@@ -656,6 +688,7 @@ export const DayTradeView: React.FC<{
                 });
                 setTm(data);
                 setTmPopup({ status: 'done' });
+                if (data.result) startTmReveal();
               } catch (err) {
                 const message = err instanceof Error ? err.message : 'Time Machine gagal.';
                 setTm({ ok: false, error: message });
@@ -756,6 +789,23 @@ export const DayTradeView: React.FC<{
     }
   };
 
+  const deleteEntry = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const data: JournalResponse = await authedFetch(`/api/daytrade/plans/${deleteTarget.id}`, {
+        method: 'DELETE',
+      });
+      setJournal(data);
+      setDeleteTarget(null);
+      showToast(id ? 'Rencana terhapus dari jurnal.' : 'Plan deleted from the journal.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menghapus rencana.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const inputCls =
     'w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F1521] px-3 py-2.5 text-sm font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500/60';
   const labelCls = 'block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1';
@@ -790,10 +840,31 @@ export const DayTradeView: React.FC<{
     return (
 
         <div className="mt-4 space-y-4">
+          {tmReveal < 1 && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                {id ? 'Menggambar hasil replay 10.000 kali...' : 'Drawing the 10,000-replay result...'}
+              </span>
+              <button
+                type="button"
+                onClick={skipTmReveal}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-600 dark:border-slate-700 dark:text-slate-300"
+              >
+                {id ? 'Lewati animasi' : 'Skip animation'}
+              </button>
+            </div>
+          )}
           <svg viewBox="0 0 340 160" className="w-full rounded-xl bg-[#0B0F17]" role="img" aria-label="Fan chart Time Machine">
-            <polygon points={fanBand(0, 4)} fill="rgba(232,185,62,0.14)" />
-            <polygon points={fanBand(1, 3)} fill="rgba(232,185,62,0.28)" />
-            <polyline points={fanPath(2)} fill="none" stroke="#e8b93e" strokeWidth="2.5" />
+            <defs>
+              <clipPath id="tm-fan-clip">
+                <rect x="0" y="0" height="160" width={340 * drawFrac(tmReveal, 0, 0.45)} />
+              </clipPath>
+            </defs>
+            <g clipPath="url(#tm-fan-clip)">
+              <polygon points={fanBand(0, 4)} fill="rgba(232,185,62,0.14)" />
+              <polygon points={fanBand(1, 3)} fill="rgba(232,185,62,0.28)" />
+              <polyline points={fanPath(2)} fill="none" stroke="#e8b93e" strokeWidth="2.5" />
+            </g>
           </svg>
           <div className="space-y-2">
             {(
@@ -806,15 +877,23 @@ export const DayTradeView: React.FC<{
               <div key={label}>
                 <div className="flex justify-between text-xs">
                   <span className="text-slate-600 dark:text-slate-300">{label}</span>
-                  <b className="text-slate-900 dark:text-white">{String(pct).replace('.', ',')}%</b>
+                  <b className="text-slate-900 dark:text-white">
+                    {String(Math.round(pct * drawFrac(tmReveal, 0.4, 0.75) * 10) / 10).replace('.', ',')}%
+                  </b>
                 </div>
                 <div className="mt-1 h-2.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                  <div className={`h-full rounded-full ${cls}`} style={{ width: `${pct}%` }} />
+                  <div
+                    className={`h-full rounded-full ${cls}`}
+                    style={{ width: `${pct * drawFrac(tmReveal, 0.4, 0.75)}%` }}
+                  />
                 </div>
               </div>
             ))}
           </div>
-          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-center">
+          <div
+            className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-center"
+            style={{ opacity: drawFrac(tmReveal, 0.7, 0.92) }}
+          >
             <p className="text-sm font-black text-amber-600 dark:text-amber-400">{result.verdict}</p>
             <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
               {id ? 'Rata-rata' : 'Average'} {result.avgR >= 0 ? '+' : ''}
@@ -830,7 +909,10 @@ export const DayTradeView: React.FC<{
                 ` · ${id ? 'rata-rata' : 'avg'} ${result.history.avgR >= 0 ? '+' : ''}${String(result.history.avgR).replace('.', ',')}R`}
             </p>
           </div>
-          <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+          <p
+            className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400"
+            style={{ opacity: drawFrac(tmReveal, 0.88, 1) }}
+          >
             {id ? 'Data' : 'Data'}: {tm.candleCoverage?.candles.toLocaleString('id-ID')} candle M5,{' '}
             {fmtDate(tm.candleCoverage?.fromMs || 0)} – {fmtDate(tm.candleCoverage?.toMs || 0)},{' '}
             {result.coverage.sessionsUsed} {id ? 'sesi lengkap terpakai' : 'complete sessions used'}.{' '}
@@ -1429,6 +1511,17 @@ export const DayTradeView: React.FC<{
                     >
                       {e.verdict} · {e.status}
                     </span>
+                    {canDeleteDayTradeEntry(e) && (
+                      <button
+                        type="button"
+                        aria-label={id ? `Hapus rencana ${e.side} ${fmt(e.entry)}` : `Delete ${e.side} plan`}
+                        title={id ? 'Hapus rencana dilewati/BLOCK' : 'Delete skipped/blocked plan'}
+                        onClick={() => setDeleteTarget(e)}
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rose-500/40 text-rose-500"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                   <div className="mt-1 text-slate-500 dark:text-slate-400">
                     {DAYTRADE_SETUPS.find((s) => s.id === e.setup)?.label} · SL {fmt(e.stopLoss)} · TP{' '}
@@ -1470,6 +1563,53 @@ export const DayTradeView: React.FC<{
             </ul>
           </section>
         </>
+      )}
+
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={id ? 'Konfirmasi hapus rencana' : 'Confirm plan deletion'}
+        >
+          <div className="w-full max-w-md rounded-t-3xl bg-white p-4 shadow-2xl dark:bg-[#111827] sm:rounded-3xl">
+            <h3 className="text-sm font-black text-slate-900 dark:text-white">
+              {id ? 'Hapus rencana ini?' : 'Delete this plan?'}
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              <b className={deleteTarget.side === 'BUY' ? 'text-emerald-500' : 'text-rose-500'}>
+                {deleteTarget.side}
+              </b>{' '}
+              {fmt(deleteTarget.entry)} ·{' '}
+              {DAYTRADE_SETUPS.find((x) => x.id === deleteTarget.setup)?.label} · SL{' '}
+              {fmt(deleteTarget.stopLoss)} · TP {fmt(deleteTarget.takeProfit)} ·{' '}
+              {deleteTarget.verdict} · {deleteTarget.status} · {deleteTarget.dayKey}
+            </p>
+            <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              {id
+                ? 'Rencana dilewati/BLOCK terhapus permanen dari jurnal dan ringkasan. Rencana PASS yang diambil dan yang selesai tidak bisa dihapus, demi integritas jurnal.'
+                : 'Skipped/blocked plans are permanently removed from the journal and summary. Taken PASS and finished plans cannot be deleted.'}
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void deleteEntry()}
+                className="rounded-xl bg-rose-500 py-3 text-sm font-black text-white disabled:opacity-50"
+              >
+                {deleting ? (id ? 'Menghapus...' : 'Deleting...') : id ? 'Ya, hapus' : 'Yes, delete'}
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-xl border border-slate-300 py-3 text-sm font-bold text-slate-700 dark:border-slate-700 dark:text-slate-200 disabled:opacity-50"
+              >
+                {id ? 'Batal' : 'Cancel'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {tmPopup && (

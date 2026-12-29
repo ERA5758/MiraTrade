@@ -4725,6 +4725,22 @@ app.patch('/api/daytrade/plans/:id', async (req, res) => {
   return res.json({ ...dayTradeJournalResponse(caller.uid), ok: true, entry: updated });
 });
 
+app.delete('/api/daytrade/plans/:id', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const removed = dayTradeJournalStore.remove(caller.uid, String(req.params.id));
+  if (!removed.ok) {
+    return removed.reason === 'not_found'
+      ? res.status(404).json({ ok: false, error: 'Rencana tidak ditemukan.' })
+      : res.status(403).json({
+          ok: false,
+          error:
+            'Rencana PASS yang tersimpan/diambil dan rencana selesai tidak bisa dihapus, demi integritas jurnal. Hanya rencana dilewati atau BLOCK yang bisa dihapus.',
+        });
+  }
+  return res.json({ ...dayTradeJournalResponse(caller.uid), ok: true, deleted: removed.entry });
+});
+
 // Time Machine khusus Pro: gating server-side sejajar Mira AI Scanner Pro.
 app.post('/api/daytrade/timemachine', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);

@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { canDeleteDayTradeEntry } from '../src/engine/daytrade.ts';
 import type {
   DayTradeCandle,
   DayTradeJournalEntry,
@@ -63,6 +64,22 @@ export class DayTradeJournalStore {
     this.records.set(uid, mine.slice(-500));
     writeJsonAtomic(this.filePath, Object.fromEntries(this.records));
     return { entry, created: true };
+  }
+
+  /** Hapus permanen rencana milik uid sendiri, hanya lewati/BLOCK. */
+  remove(
+    uid: string,
+    id: string
+  ): { ok: true; entry: DayTradeJournalEntry } | { ok: false; reason: 'not_found' | 'not_deletable' } {
+    const mine = this.records.get(uid) || [];
+    const idx = mine.findIndex((e) => e.id === id);
+    if (idx < 0) return { ok: false, reason: 'not_found' };
+    const entry = mine[idx];
+    if (!canDeleteDayTradeEntry(entry)) return { ok: false, reason: 'not_deletable' };
+    mine.splice(idx, 1);
+    this.records.set(uid, mine);
+    writeJsonAtomic(this.filePath, Object.fromEntries(this.records));
+    return { ok: true, entry };
   }
 
   update(

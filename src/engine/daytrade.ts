@@ -335,6 +335,15 @@ export interface DayTradeSetupSummary {
   avgR: number | null;
 }
 
+/** Hapus jurnal hanya rencana tidak dieksekusi: dilewati atau BLOCK.
+ * Rencana PASS tersimpan/diambil dan yang selesai tidak bisa dihapus,
+ * demi integritas jurnal edukasi (anti cherry-picking hasil). */
+export function canDeleteDayTradeEntry(
+  entry: Pick<DayTradeJournalEntry, 'verdict' | 'status'>
+): boolean {
+  return entry.status !== 'selesai' && (entry.status === 'lewati' || entry.verdict === 'BLOCK');
+}
+
 export function summarizeDayTradeJournal(
   entries: DayTradeJournalEntry[]
 ): DayTradeSetupSummary[] {
