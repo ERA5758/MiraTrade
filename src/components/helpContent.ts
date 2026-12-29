@@ -506,14 +506,14 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
   daytrade: {
     title: 'Mira DayTrade',
     points: [
-      'Mode ketiga MiraTrade: 1–3 rencana berkualitas per sesi, manusia yang memutuskan. Bukan bot: eksekusi demo hanya sesudah approval Anda per rencana.',
-      'Lot dihitung dari max loss: Anda menentukan batas rugi per trade (maks 1% ekuitas demo), lot menyesuaikan jarak stop loss.',
+      'Mode ketiga MiraTrade: 1–3 rencana berkualitas per sesi, manusia yang memutuskan. Bukan bot: eksekusi demo/real hanya sesudah approval Anda per rencana (Advanced & Pro; Basic Analisis Live + jurnal).',
+      'Lot dihitung dari max loss: Anda menentukan batas rugi per trade (maks 1% ekuitas rencana), lot menyesuaikan jarak stop loss.',
       'Risk gate memeriksa SL, reward:risk minimal 1,2, jumlah rencana hari ini, duplikat arah, batas rugi harian, total risiko EA+GRID+DayTrade, jendela sesi, spread, dan berita besar. BLOCK berarti rencana ditahan beserta alasannya.',
       'Semua rencana tersimpan di jurnal, termasuk yang ditahan, supaya disiplin bisa dinilai dari data.',
-      'Label jurnal: "Tidak diambil" dan BLOCK berarti tidak dieksekusi; "Rencana tersimpan" berarti lolos risk gate tetapi belum dieksekusi; "Dieksekusi · akun demo" berarti order sudah terkirim ke akun demo Exness Anda. Rencana tidak diambil tetap tercatat untuk evaluasi, tidak memblokir rencana baru searah, tidak memakan kuota harian, dan bisa dihapus bila trader mau; rencana BLOCK juga bisa dihapus, rencana yang diambil/selesai/tereksekusi tidak.',
-      'Eksekusi demo (khusus Pro): tombol di tab Jurnal pada rencana PASS tersimpan, lalu dialog konfirmasi menyebut arah, setup, entry, SL, TP, lot, dan max rugi. Tanpa ketukan konfirmasi itu tidak ada order. Server memeriksa ulang risk gate, harga, dan pagar akun demo — akun real selalu ditolak, satu rencana hanya dieksekusi sekali.',
+      'Label jurnal: "Tidak diambil" dan BLOCK berarti tidak dieksekusi; "Rencana tersimpan" berarti lolos risk gate tetapi belum dieksekusi; "Dieksekusi · akun demo/real" berarti order sudah terkirim ke akun Exness sesuai labelnya — real berarti uang asli. Rencana tidak diambil tetap tercatat untuk evaluasi, tidak memblokir rencana baru searah, tidak memakan kuota harian, dan bisa dihapus bila trader mau; rencana BLOCK juga bisa dihapus, rencana yang diambil/selesai/tereksekusi tidak.',
+      'Eksekusi demo/real (Advanced & Pro): tombol di tab Jurnal pada rencana PASS tersimpan, pilih akun tujuan Demo (default) atau Real, dialog menyebut arah, setup, entry, SL, TP, lot, max rugi $ dan % ekuitas. Target Real berlabel merah AKUN REAL — uang asli dan wajib centang persetujuan risiko sebelum tombol aktif. Tanpa konfirmasi itu tidak ada order. Server memeriksa ulang paket, risk gate, harga segar, dan klasifikasi akun (demo/TRIAL untuk demo; Standard real terverifikasi untuk real; Cent/tak terverifikasi ditolak), satu rencana hanya dieksekusi sekali, tidak ada eksekusi otomatis.',
       'Sesudah eksekusi berhasil, snapshot chart + rencana dikirim satu pesan gambar+caption ke grup WhatsApp buatan Anda sendiri dari nomor MiraHub Anda (bila notifikasi grup aktif), memotong kuota WA Anda. Belum memilih grup = status jujur belum terkirim di jurnal.',
-      'Edukasi dan demo. Bukan saran investasi dan bukan janji profit.',
+      'Edukasi, demo, dan real dengan risiko uang asli. Bukan saran investasi dan bukan janji profit; demo dulu, paham dulu, baru real.',
     ],
   },
   analisislive: {
@@ -526,9 +526,9 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
     ],
   },
   timemachine: {
-    title: 'Mira Time Machine (Pro)',
+    title: 'Mira Time Machine (Advanced & Pro)',
     points: [
-      'Khusus paket Pro. Rencana Anda di-replay 10.000 kali memakai candle M5 emas sesi yang sama dari data historis yang tersimpan di server.',
+      'Paket Advanced & Pro (Basic melihat teaser terkunci). Rencana Anda di-replay 10.000 kali memakai candle M5 emas sesi yang sama dari data historis yang tersimpan di server.',
       'Hasilnya peluang TP kena duluan, SL kena duluan, atau belum kena sampai jam flat-by, plus rata-rata R dan historis asli setup yang sama.',
       'Satu candle menyentuh TP dan SL sekaligus dihitung SL duluan, dan spread dipotong dari hasil — sengaja konservatif.',
       'Seed ditampilkan supaya hasil yang sama bisa diulang persis. Rencana berubah, hasil dihitung ulang.',

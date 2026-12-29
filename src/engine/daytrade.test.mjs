@@ -5,6 +5,9 @@ import {
   calcDayTradeLot,
   canDeleteDayTradeEntry,
   countsTowardDayTradeLimits,
+  dayTradePremiumAllowedForPlan,
+  demoConnectAllowedForPlan,
+  isDayTradeRealAccount,
   dayTradeLimitEntriesToday,
   dayTradePlanFingerprint,
   evaluateDayTradeRisk,
@@ -420,5 +423,22 @@ assert.ok(threadPaths.tp === '' || threadPaths.tp.startsWith('M'));
 assert.ok(threadPaths.sl === '' || threadPaths.sl.startsWith('M'));
 // Payload terbatas
 assert.ok(JSON.stringify(tmNy.threads).length < 300_000);
+
+
+// Gerbang paket DayTrade: Basic terkunci, Advanced/Pro terbuka.
+assert.equal(dayTradePremiumAllowedForPlan('BASIC'), false);
+assert.equal(dayTradePremiumAllowedForPlan('ADVANCED'), true);
+assert.equal(dayTradePremiumAllowedForPlan('PRO'), true);
+assert.equal(dayTradePremiumAllowedForPlan('advanced'), true);
+assert.equal(dayTradePremiumAllowedForPlan(null), false);
+assert.equal(demoConnectAllowedForPlan('BASIC', false), false);
+assert.equal(demoConnectAllowedForPlan('BASIC', true), true);
+assert.equal(demoConnectAllowedForPlan('ADVANCED', false), true);
+assert.equal(demoConnectAllowedForPlan('PRO', false), true);
+// Pagar real: hanya Standard real terverifikasi, bukan demo/Cent/unknown.
+assert.equal(isDayTradeRealAccount({ accountType: 'REAL', isDemo: false }), true);
+assert.equal(isDayTradeRealAccount({ accountType: 'REAL', isDemo: false, isCent: true }), false);
+assert.equal(isDayTradeRealAccount({ accountType: 'TRIAL', isDemo: true }), false);
+assert.equal(isDayTradeRealAccount({ accountType: 'REAL', isDemo: null }), false);
 
 console.log('daytrade.test.mjs OK');

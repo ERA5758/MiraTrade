@@ -556,6 +556,54 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                   </li>
                   <li className="flex items-center gap-3">
                     <span className="w-6 flex justify-end">
+                      <Check className="w-4 h-4 text-emerald-500" />
+                    </span>
+                    <span className="text-slate-700 dark:text-slate-200">
+                      {language === 'id'
+                        ? 'Mira DayTrade: Analisis Live 3 chart + jurnal'
+                        : 'Mira DayTrade: 3-chart Live Analysis + journal'}
+                    </span>
+                  </li>
+                  <li className="flex items-center gap-3">
+                    <span className="w-6 flex justify-end">
+                      {id !== 'BASIC' ? (
+                        <Check className="w-4 h-4 text-emerald-500" />
+                      ) : (
+                        <X className="w-4 h-4 text-slate-400" />
+                      )}
+                    </span>
+                    <span
+                      className={
+                        id !== 'BASIC'
+                          ? 'text-slate-700 dark:text-slate-200'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }
+                    >
+                      {language === 'id'
+                        ? 'Time Machine + eksekusi demo/real per approval + snapshot WA'
+                        : 'Time Machine + demo/real execution per approval + WA snapshot'}
+                    </span>
+                  </li>
+                  <li className="flex items-center gap-3">
+                    <span className="w-6 flex justify-end">
+                      {id === 'PRO' ? (
+                        <Check className="w-4 h-4 text-emerald-500" />
+                      ) : (
+                        <X className="w-4 h-4 text-slate-400" />
+                      )}
+                    </span>
+                    <span
+                      className={
+                        id === 'PRO'
+                          ? 'text-slate-700 dark:text-slate-200'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }
+                    >
+                      Mira AI Scanner Pro
+                    </span>
+                  </li>
+                  <li className="flex items-center gap-3">
+                    <span className="w-6 flex justify-end">
                       {plan.canConnectAnyBroker ? (
                         <Check className="w-4 h-4 text-emerald-500" />
                       ) : (

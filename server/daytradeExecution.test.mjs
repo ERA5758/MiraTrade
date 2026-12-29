@@ -36,12 +36,13 @@ const mkEntry = (patch = {}) => {
   return store.get('user-a', e.id);
 };
 const deps = (entry, over = {}) => ({
-  isPro: true,
-  demoSession: { accountType: 'TRIAL', isDemo: true },
+  canExecute: true,
+  target: 'demo',
+  accountSession: { accountType: 'TRIAL', isDemo: true },
   currentPrice: entry.entry + 0.4,
   riskVerdict: 'PASS',
   claim: () => {
-    const c = store.claimExecution('user-a', entry.id, 1000);
+    const c = store.claimExecution('user-a', entry.id, 1000, over.target || 'demo');
     return c.ok ? { ok: true, entry: c.entry } : { ok: false, entry: c.entry };
   },
   record: (patch) => store.updateExecution('user-a', entry.id, patch),
@@ -58,12 +59,12 @@ assert.equal(isDayTradeDemoAccount({ accountType: 'TRIAL', isDemo: false }), fal
 assert.equal(isDayTradeDemoAccount({ accountType: 'TRIAL', isDemo: null }), true);
 assert.equal(isDayTradeDemoAccount({ accountType: 'REAL', isDemo: true }), true);
 
-// Non-Pro 403, order tidak dikirim.
+// Basic (canExecute false) 403, order tidak dikirim.
 {
   const e = mkEntry();
   let orders = 0;
   const r = await executeDayTradeDemoPlan(e, deps(e, {
-    isPro: false,
+    canExecute: false,
     placeOrder: async () => { orders += 1; return { kind: 'filled' }; },
   }));
   assert.equal(r.httpStatus, 403);
@@ -76,7 +77,7 @@ assert.equal(isDayTradeDemoAccount({ accountType: 'REAL', isDemo: true }), true)
   const e = mkEntry();
   let orders = 0;
   const r = await executeDayTradeDemoPlan(e, deps(e, {
-    demoSession: { accountType: 'REAL', isDemo: false },
+    accountSession: { accountType: 'REAL', isDemo: false },
     placeOrder: async () => { orders += 1; return { kind: 'filled' }; },
   }));
   assert.equal(r.httpStatus, 403);
@@ -86,7 +87,7 @@ assert.equal(isDayTradeDemoAccount({ accountType: 'REAL', isDemo: true }), true)
 // Tanpa akun demo terhubung: jujur, tidak pura-pura terkirim.
 {
   const e = mkEntry();
-  const r = await executeDayTradeDemoPlan(e, deps(e, { demoSession: null }));
+  const r = await executeDayTradeDemoPlan(e, deps(e, { accountSession: null }));
   assert.equal(r.httpStatus, 409);
   assert.match(r.error, /belum terhubung/);
 }
@@ -229,6 +230,60 @@ assert.equal(isDayTradeDemoAccount({ accountType: 'REAL', isDemo: true }), true)
   assert.equal(q.size, 1);
   assert.equal(defaultWaPrefs().daytrade, true);
   assert.equal(sanitizeWaPrefs({ daytrade: false }).daytrade, false);
+}
+
+
+// Target real: tanpa persetujuan risiko ditolak, order tidak dikirim.
+{
+  const e = mkEntry();
+  let orders = 0;
+  const r = await executeDayTradeDemoPlan(e, deps(e, {
+    target: 'real',
+    accountSession: { accountType: 'REAL', isDemo: false },
+    placeOrder: async () => { orders += 1; return { kind: 'filled' }; },
+  }));
+  assert.equal(r.httpStatus, 403);
+  assert.match(r.error, /uang asli/);
+  assert.equal(orders, 0);
+}
+// Target real dengan akun demo/Cent ditolak walau sudah centang risiko.
+for (const sess of [
+  { accountType: 'TRIAL', isDemo: true },
+  { accountType: 'REAL', isDemo: false, isCent: true },
+  { accountType: 'REAL', isDemo: null },
+]) {
+  const e = mkEntry();
+  const r = await executeDayTradeDemoPlan(e, deps(e, {
+    target: 'real', riskConsent: true, accountSession: sess,
+  }));
+  assert.equal(r.httpStatus, 403);
+}
+// Target real sah (mock): tereksekusi berlabel real, caption AKUN REAL.
+{
+  const e = mkEntry();
+  const r = await executeDayTradeDemoPlan(e, deps(e, {
+    target: 'real', riskConsent: true,
+    accountSession: { accountType: 'REAL', isDemo: false },
+  }));
+  assert.equal(r.ok, true);
+  assert.equal(r.entry.execution.accountKind, 'real');
+  const caption = formatDayTradeWaCaption(store.get('user-a', e.id));
+  assert.match(caption, /AKUN REAL/);
+  assert.match(caption, /uang asli bisa rugi/);
+  assert.doesNotMatch(caption, /AKUN DEMO/);
+}
+// Snapshot PNG real terbentuk (banner AKUN REAL).
+{
+  const candles = Array.from({ length: 40 }, (_, i) => {
+    const c = 3548 + i * 0.1;
+    return { open: c, high: c + 0.4, low: c - 0.4, close: c + 0.1 };
+  });
+  const url = dayTradeSnapshotDataUrl({
+    side: 'BUY', setupLabel: 'EMA Pullback', sessionLabel: 'New York',
+    entry: 3551.9, stopLoss: 3546.9, takeProfit: 3559.4,
+    lot: 0.1, maxLossUsd: 50, fillPrice: 3552.4, accountKind: 'real', candles,
+  });
+  assert.ok(url.startsWith('data:image/png;base64,'));
 }
 
 fs.rmSync(dir, { recursive: true, force: true });

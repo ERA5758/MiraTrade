@@ -361,6 +361,7 @@ export interface DayTradeSnapshotInput {
   lot: number;
   maxLossUsd: number;
   fillPrice?: number;
+  accountKind?: 'demo' | 'real';
   candles: Array<{ open: number; high: number; low: number; close: number }>;
 }
 
@@ -386,8 +387,12 @@ export function renderDayTradeSnapshotPng(input: DayTradeSnapshotInput): Buffer 
   const x = (i: number) => padL + (i / Math.max(1, n - 1)) * plotW;
   const y = (p: number) => padT + ((maxP - p) / range) * plotH;
 
-  canvas.rect(0, 0, W, 64, GOLD);
-  canvas.text('MIRA DAYTRADE - AKUN DEMO', 24, 18, [20, 16, 0], 4);
+  const real = input.accountKind === 'real';
+  canvas.rect(0, 0, W, 64, real ? RED : GOLD);
+  canvas.text(
+    real ? 'MIRA DAYTRADE - AKUN REAL - UANG ASLI' : 'MIRA DAYTRADE - AKUN DEMO',
+    24, 18, real ? [255, 255, 255] : [20, 16, 0], 4
+  );
   canvas.text(
     `XAUUSD ${input.side} - ${input.setupLabel} - SESI ${input.sessionLabel}`,
     24, 84, WHITE, 3
@@ -435,11 +440,13 @@ export function renderDayTradeSnapshotPng(input: DayTradeSnapshotInput): Buffer 
   canvas.circle(x(n - 1), y(input.fillPrice || input.entry), 12, GOLD, 3);
 
   canvas.text(
-    `LOT ${input.lot.toFixed(2)} - MAX RUGI $${input.maxLossUsd.toFixed(2)} - AKUN DEMO`,
+    `LOT ${input.lot.toFixed(2)} - MAX RUGI $${input.maxLossUsd.toFixed(2)} - ${real ? 'AKUN REAL' : 'AKUN DEMO'}`,
     24, H - 58, WHITE, 2
   );
   canvas.text(
-    'DEMO DULU, PAHAM DULU, BARU REAL - BUKAN JANJI PROFIT',
+    real
+      ? 'UANG ASLI BISA RUGI SAMPAI MAX LOSS - BUKAN JANJI PROFIT'
+      : 'DEMO DULU, PAHAM DULU, BARU REAL - BUKAN JANJI PROFIT',
     24, H - 32, MUTED, 2
   );
   return encodePng(canvas);

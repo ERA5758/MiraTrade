@@ -170,6 +170,7 @@ import {
 } from './engine/scalping';
 import { ScannerJournal, ScannerPopup } from './components/ScalpingScanner';
 import { DayTradeView } from './components/DayTradeView';
+import { dayTradePremiumAllowedForPlan, demoConnectAllowedForPlan } from './engine/daytrade';
 import { EaPerformanceDashboard } from './components/EaPerformanceDashboard';
 import { t } from './i18n/translations';
 import { TradingChart } from './components/TradingChart';
@@ -5664,11 +5665,14 @@ export default function App() {
       showToast(msg);
       return false;
     }
-    if (!isAdminUser && (profile.accountType === 'TRIAL' || /trial/i.test(profile.serverName))) {
+    if (
+      !demoConnectAllowedForPlan(planId, isAdminUser) &&
+      (profile.accountType === 'TRIAL' || /trial/i.test(profile.serverName))
+    ) {
       const msg =
         language === 'id'
-          ? 'Akun Trial Exness tidak lagi didukung. Semua akun broker wajib Standard biasa Real (bukan Cent, bukan Trial); latihan lewat Mode Demo simulasi aplikasi.'
-          : 'Exness Trial accounts are no longer supported. All broker accounts must be regular Standard Real (not Cent, not Trial); practice in the app Demo simulation.';
+          ? 'Koneksi akun demo Exness untuk paket Advanced & Pro (slot demo DayTrade). Paket Basic memakai akun Standard biasa Real (bukan Cent); upgrade ke Advanced untuk menghubungkan akun demo.'
+          : 'Exness demo account connection is for Advanced & Pro plans (DayTrade demo slot). Basic uses a regular Standard Real account; upgrade to Advanced to connect a demo account.';
       setExnessError(msg);
       showToast(msg);
       return false;
@@ -5817,19 +5821,20 @@ export default function App() {
 
       if (
         data.connectionMethod === 'exness_api' ||
-        data.accountType === 'TRIAL' ||
+        (data.accountType === 'TRIAL' && !demoConnectAllowedForPlan(planId, isAdminUser)) ||
         isCentCurrency(data.currency)
       ) {
         const msg =
           language === 'id'
-            ? 'Koneksi ditolak: jalur Exness API, akun Trial, dan akun Standard Cent tidak didukung. Gunakan akun Standard biasa Real via Login MT5.'
-            : 'Connection rejected: the Exness API path, Trial accounts, and Standard Cent accounts are not supported. Use a regular Standard Real account via MT5 Login.';
+            ? 'Koneksi ditolak: jalur Exness API dan akun Standard Cent tidak didukung; akun demo Exness hanya untuk paket Advanced & Pro. Gunakan akun Standard biasa Real via Login MT5.'
+            : 'Connection rejected: the Exness API path and Standard Cent accounts are not supported; Exness demo accounts are Advanced & Pro only. Use a regular Standard Real account via MT5 Login.';
         setExnessError(msg);
         showToast(msg);
         return false;
       }
       const resolvedMethod: 'tickerall' = 'tickerall';
-      const resolvedAccountType: 'REAL' = 'REAL';
+      const resolvedAccountType: 'REAL' | 'TRIAL' =
+        data.accountType === 'TRIAL' ? 'TRIAL' : 'REAL';
       const targetVerificationDoc = getAccountVerificationRecord(cleanLogin);
       const isPerAccountManualApproved = Boolean(
         isAdditionalConnect &&
@@ -5837,7 +5842,10 @@ export default function App() {
           targetVerificationDoc.status === 'APPROVED' &&
           targetVerificationDoc.verificationMethod === 'ADMIN_MANUAL'
       );
-      const canActivateRealNow = isAdditionalConnect
+      const canActivateRealNow =
+        resolvedAccountType === 'TRIAL'
+          ? true // slot demo Advanced/Pro: tidak membuka Trade Real
+          : isAdditionalConnect
         ? isAdminUser ||
           isPerAccountManualApproved ||
           Boolean(partnerVerification?.autoVerified)
@@ -7122,7 +7130,7 @@ export default function App() {
             <DayTradeView
               language={language}
               demoEquityUsd={Number((demoBalance + demoFloatingPnl).toFixed(2))}
-              isPro={scannerAllowedForPlan(planId)}
+              canDayTradePremium={dayTradePremiumAllowedForPlan(planId)}
               spreadPoints={config.symbol === 'XAUUSD' ? currentSpread : null}
               openPositions={displayedOpenPositions}
               getIdToken={async () =>

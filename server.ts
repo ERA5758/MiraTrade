@@ -43,6 +43,8 @@ import {
 import type { PlanId, ScannerJournalEntry } from './src/types/trading.ts';
 import {
   dayTradeLimitEntriesToday,
+  dayTradePremiumAllowedForPlan,
+  demoConnectAllowedForPlan,
   dayTradePlanFingerprint,
   evaluateDayTradeRisk,
   isDayTradeSessionOpen,
@@ -4548,7 +4550,7 @@ app.get('/api/ea-performance', async (req, res) => {
 // ---------------------------------------------------------------------------
 // Mira DayTrade Sprint 1 + 2 (30 Des 2026): kartu rencana XAUUSD, lot dari
 // max loss, risk gate PASS/BLOCK, jurnal per pengguna, dan Time Machine
-// Monte Carlo khusus Pro. Edukasi + demo: TIDAK ada eksekusi order di sini.
+// Monte Carlo Advanced & Pro. Eksekusi ada di endpoint execute terpisah.
 // Verdict risk gate dihitung ulang di server; angka klien hanya konteks
 // (ekuitas demo, spread, risiko broker) dan selalu di-clamp.
 // ---------------------------------------------------------------------------
@@ -4758,15 +4760,15 @@ app.delete('/api/daytrade/plans/:id', async (req, res) => {
   return res.json({ ...dayTradeJournalResponse(caller.uid), ok: true, deleted: removed.entry });
 });
 
-// Time Machine khusus Pro: gating server-side sejajar Mira AI Scanner Pro.
+// Time Machine Advanced & Pro: gating server-side (AI Scanner tetap Pro).
 app.post('/api/daytrade/timemachine', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
   const planId = await verifiedPlanForCaller(caller);
-  if (!scannerAllowedForPlan(planId)) {
+  if (!dayTradePremiumAllowedForPlan(planId)) {
     return res
       .status(403)
-      .json({ ok: false, error: 'Mira Time Machine hanya untuk paket Pro.' });
+      .json({ ok: false, error: 'Mira Time Machine untuk paket Advanced & Pro. Upgrade ke Advanced untuk membuka.' });
   }
   const plan = normalizeDayTradePlan(req.body?.plan);
   if (!plan) return res.status(400).json({ ok: false, error: 'Data rencana tidak valid.' });
@@ -4852,24 +4854,27 @@ app.post('/api/daytrade/analyze', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Mira DayTrade Sprint 4: eksekusi semi-otomatis AKUN DEMO + snapshot WA.
-// Satu rencana satu approval manusia (dialog konfirmasi di UI). Server
-// memeriksa ulang semuanya: Pro, rencana PASS tersimpan milik pemanggil,
-// risk gate saat itu juga, harga belum bergerak jauh, dan akun tujuan
-// wajib demo Exness terverifikasi (real selalu ditolak, tidak ada jalur
-// real). Kunci idempoten persisten sebelum order; hasil tidak diketahui
-// = perlu cek manual, tidak dikirim ulang buta.
+// Mira DayTrade: eksekusi semi-otomatis demo/real Advanced & Pro +
+// snapshot WA. Satu rencana satu approval manusia (dialog konfirmasi
+// di UI, default Demo; Real berlabel merah + centang persetujuan
+// risiko). Server memeriksa ulang semuanya: paket, rencana PASS milik
+// pemanggil, risk gate, harga segar, akun tujuan sesuai pilihan dan
+// terklasifikasi jelas broker. Kunci idempoten sebelum order.
 // ---------------------------------------------------------------------------
 
 type TickerAllSession = Extract<ExnessSession, { method: 'tickerall' }>;
 
-function findDayTradeBrokerSession(uid: string): TickerAllSession | null {
+function findDayTradeBrokerSession(
+  uid: string,
+  target: 'demo' | 'real' = 'demo'
+): TickerAllSession | null {
   const mine = Array.from(exnessSessions.values()).filter(
     (s): s is TickerAllSession => s.method === 'tickerall' && s.uid === uid
   );
-  // Akun demo didahulukan; bila hanya akun real yang terhubung, sesi itu
-  // tetap dikembalikan supaya pagar demo menolaknya dengan pesan jelas.
-  return mine.find((s) => s.accountType === 'TRIAL') || mine[0] || null;
+  const wanted = target === 'real' ? 'REAL' : 'TRIAL';
+  // Sesi sesuai target didahulukan; bila hanya jenis lain yang
+  // terhubung, sesi itu dikembalikan supaya pagar menolak jujur.
+  return mine.find((s) => s.accountType === wanted) || mine[0] || null;
 }
 
 /**
@@ -4918,6 +4923,7 @@ function enqueueDayTradeWaNotification(
       lot: entry.lot,
       maxLossUsd: entry.maxLossUsd,
       fillPrice: entry.execution?.fillPrice,
+      accountKind: entry.execution?.accountKind || 'demo',
       candles: dayTradeCandleStore.all().slice(-80),
     });
   } catch (err) {
@@ -4956,7 +4962,9 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
 
   const now = Date.now();
   const planIdTier = await verifiedPlanForCaller(caller);
-  const session = findDayTradeBrokerSession(caller.uid);
+  const target: 'demo' | 'real' = req.body?.target === 'real' ? 'real' : 'demo';
+  const riskConsent = req.body?.riskConsent === true;
+  const session = findDayTradeBrokerSession(caller.uid, target);
 
   // Keadaan akun + harga broker segar dari sesi pengguna sendiri.
   let isDemo: boolean | null = null;
@@ -5045,13 +5053,17 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
   );
 
   const result = await executeDayTradeDemoPlan(entry, {
-    isPro: scannerAllowedForPlan(planIdTier),
-    demoSession: session ? { accountType: session.accountType, isDemo } : null,
+    canExecute: dayTradePremiumAllowedForPlan(planIdTier),
+    target,
+    riskConsent,
+    accountSession: session
+      ? { accountType: session.accountType, isDemo, isCent: isCentCurrency(session.currency) }
+      : null,
     currentPrice,
     riskVerdict: verdict.verdict,
     riskBlockReason: verdict.blockReason,
     claim: () => {
-      const claimed = dayTradeJournalStore.claimExecution(caller.uid, planId, Date.now());
+      const claimed = dayTradeJournalStore.claimExecution(caller.uid, planId, Date.now(), target);
       return claimed.ok
         ? { ok: true, entry: claimed.entry }
         : { ok: false, entry: claimed.entry };
@@ -5059,7 +5071,7 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
     record: (patch) => dayTradeJournalStore.updateExecution(caller.uid, planId, patch),
     placeOrder: async (plan): Promise<DayTradeOrderOutcome> => {
       if (!session || !brokerQuote) {
-        return { kind: 'rejected', error: 'Sesi akun demo tidak tersedia saat order dikirim.' };
+        return { kind: 'rejected', error: `Sesi akun ${target} tidak tersedia saat order dikirim.` };
       }
       const adjustedStops = adjustStopsToBrokerMinimum({
         side: plan.side,
@@ -5112,10 +5124,15 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
             error: 'Order terkirim ke broker tetapi jawabannya tidak sampai dan belum terbukti di posisi.',
           };
         }
-        const rawMsg = tradeResult.message || tradeResult.stringCode || 'Order demo ditolak broker';
+        const rawMsg = tradeResult.message || tradeResult.stringCode || `Order ${target} ditolak broker`;
+        const freeTierBlocked =
+          target === 'real' &&
+          /FREE_TIER|free tier|tier/i.test(`${tradeResult.stringCode || ''} ${rawMsg}`);
         return {
           kind: 'rejected',
-          error: `Order demo ditolak broker (${resolvedSymbol}): ${formatBrokerOrderError(rawMsg, session.lastBalance)}${tradeResult.stringCode ? ` [${tradeResult.stringCode}]` : ''}`,
+          error: freeTierBlocked
+            ? 'Jalur real TickerAll masih terhalang paket Free (live butuh Trader/Pro), jadi order real tidak terkirim. Admin perlu menaikkan paket TickerAll dulu.'
+            : `Order ${target} ditolak broker (${resolvedSymbol}): ${formatBrokerOrderError(rawMsg, session.lastBalance)}${tradeResult.stringCode ? ` [${tradeResult.stringCode}]` : ''}`,
         };
       }
       const ticket = tradeResult.positionId || tradeResult.orderId || '';
@@ -5140,8 +5157,8 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
   });
 });
 
-// Pemantauan hasil eksekusi demo saat jurnal dimuat: posisi ticket yang
-// sudah tidak terbuka di akun demo dicatat jujur; hasil R tidak dikarang
+// Pemantauan hasil eksekusi saat jurnal dimuat: posisi ticket yang
+// sudah tidak terbuka di akun tujuannya dicatat jujur; hasil R tidak dikarang
 // (diisi manual trader atau tetap kosong). Tanpa sesi demo, tidak ada
 // kesimpulan apa pun.
 async function refreshDayTradeExecutionOutcomes(uid: string): Promise<void> {
@@ -5154,22 +5171,25 @@ async function refreshDayTradeExecutionOutcomes(uid: string): Promise<void> {
       Date.now() - (e.execution.executedAtMs || 0) > 120_000
   );
   if (!open.length) return;
-  const session = findDayTradeBrokerSession(uid);
-  if (!session || session.accountType !== 'TRIAL') return;
-  const detail = await fetchTickerAllAccountDetail(
-    session.tickerAllAccountId,
-    session.apiToken,
-    8000
-  ).catch(() => null);
-  if (!detail || !detail.info?.online) return;
-  const openTickets = new Set(detail.positions.map((p) => p.id));
-  for (const e of open) {
-    if (!openTickets.has(e.execution!.ticket!)) {
-      dayTradeJournalStore.updateExecution(uid, e.id, {
-        outcomeNote:
-          'Posisi sudah tidak terbuka di akun demo (TP/SL/manual). Hasil R belum terbaca otomatis; isi manual di jurnal bila mau.',
-        outcomeCheckedAtMs: Date.now(),
-      });
+  for (const kind of ['demo', 'real'] as const) {
+    const mine = open.filter((e) => (e.execution?.accountKind || 'demo') === kind);
+    if (!mine.length) continue;
+    const session = findDayTradeBrokerSession(uid, kind);
+    if (!session || session.accountType !== (kind === 'real' ? 'REAL' : 'TRIAL')) continue;
+    const detail = await fetchTickerAllAccountDetail(
+      session.tickerAllAccountId,
+      session.apiToken,
+      8000
+    ).catch(() => null);
+    if (!detail || !detail.info?.online) continue;
+    const openTickets = new Set(detail.positions.map((p) => p.id));
+    for (const e of mine) {
+      if (!openTickets.has(e.execution!.ticket!)) {
+        dayTradeJournalStore.updateExecution(uid, e.id, {
+          outcomeNote: `Posisi sudah tidak terbuka di akun ${kind} (TP/SL/manual). Hasil R belum terbaca otomatis; isi manual di jurnal bila mau.`,
+          outcomeCheckedAtMs: Date.now(),
+        });
+      }
     }
   }
 }
@@ -6622,19 +6642,21 @@ app.post('/api/exness/connect', async (req, res) => {
         error: 'Platform ini khusus broker Exness. Gunakan server Standard resmi seperti Exness-MT5Real10.',
       });
     }
-    // Akun Trial/demo broker dihapus: semua akun wajib Standard Real.
-    // Mode Demo simulasi aplikasi tetap ada dan tidak lewat jalur ini.
-    const adminDemoConnect = Boolean(caller?.isAdmin) && (String(accountType || '').toUpperCase() === 'DEMO' || String(accountType || '').toUpperCase() === 'TRIAL' || cleanServer.toLowerCase().includes('trial'));
-    if (
-      !adminDemoConnect && (
-      String(accountType || '').toUpperCase() === 'TRIAL' ||
+    // Akun demo Exness (Trial/isDemo): admin + pelanggan Advanced/Pro
+    // dalam slot demo paketnya (keputusan 30 Des 2026, untuk eksekusi
+    // demo DayTrade). Basic tetap Standard Real saja.
+    const wantsDemoConnect =
       String(accountType || '').toUpperCase() === 'DEMO' ||
-      cleanServer.toLowerCase().includes('trial'))
-    ) {
+      String(accountType || '').toUpperCase() === 'TRIAL' ||
+      cleanServer.toLowerCase().includes('trial');
+    const callerPlanTier = caller ? await verifiedPlanForCaller(caller) : 'BASIC';
+    const demoConnect =
+      wantsDemoConnect && demoConnectAllowedForPlan(callerPlanTier, Boolean(caller?.isAdmin));
+    if (wantsDemoConnect && !demoConnect) {
       return res.status(400).json({
         connected: false,
         error:
-          'Akun Trial Exness tidak lagi didukung. Semua akun broker wajib Standard Real; untuk latihan gunakan Mode Demo simulasi aplikasi.',
+          'Koneksi akun demo Exness untuk paket Advanced & Pro (slot demo DayTrade). Paket Basic memakai akun Standard Real; upgrade ke Advanced untuk menghubungkan akun demo.',
       });
     }
     if (!caller) {
@@ -6646,7 +6668,7 @@ app.post('/api/exness/connect', async (req, res) => {
     // ID akun terverifikasi pendaftaran ($100) terkunci: akun pertama
     // wajib memakai ID itu. ID lain hanya boleh sebagai akun tambahan
     // (jalur persetujuan Admin per akun), tidak menggantikan akun utama.
-    if (!caller.isAdmin) {
+    if (!caller.isAdmin && !demoConnect) {
       const lockPolicy = await resolveAccountVerificationPolicy(
         caller,
         cleanAccountId,
@@ -6847,22 +6869,22 @@ app.post('/api/exness/connect', async (req, res) => {
       const fallbackEquity =
         Number.isFinite(knownEquity) && knownEquity > 0 ? knownEquity : fallbackBalance;
 
-      // Broker mengklasifikasikan akun ini demo/Trial: tolak, jangan
-      // daftarkan sesi. Semua akun broker wajib Standard Real.
-      if (isDemo === true && !adminDemoConnect) {
+      // Broker mengklasifikasikan akun ini demo/Trial tetapi jalur ini
+      // bukan koneksi demo yang diizinkan paket: tolak, jangan daftarkan sesi.
+      if (isDemo === true && !demoConnect) {
         return respond(400, {
           connected: false,
           error:
-            'Akun ini terdeteksi Trial/demo oleh broker dan tidak lagi didukung. Gunakan akun Standard Real Exness; untuk latihan gunakan Mode Demo simulasi aplikasi.',
+            'Akun ini terdeteksi Trial/demo oleh broker. Koneksi demo hanya untuk paket Advanced & Pro lewat pilihan akun demo; selain itu gunakan akun Standard Real Exness.',
         });
       }
-      if (adminDemoConnect && isDemo !== true) {
-        return respond(400, { connected: false, error: 'Mode demo admin wajib akun demo Exness asli (server Trial); akun real ditolak di jalur ini.' });
+      if (demoConnect && isDemo !== true) {
+        return respond(400, { connected: false, error: 'Jalur demo wajib akun demo Exness asli (server Trial); akun real ditolak di jalur ini.' });
       }
       // Akun Standard Cent ditolak (keputusan pengguna 21 Des 2026):
       // hanya Standard biasa. Deteksi dari mata uang akun (USC) dan
       // simbol broker berakhiran c, bukan tebakan nama server.
-      const centAssessment = adminDemoConnect ? { isCent: false, verified: true } : await assessTickerAllCent(tickerAllAccountId, tickerAllKey, detail);
+      const centAssessment = demoConnect ? { isCent: false, verified: true } : await assessTickerAllCent(tickerAllAccountId, tickerAllKey, detail);
       if (centAssessment.isCent) {
         return respond(400, {
           connected: false,
@@ -6877,7 +6899,7 @@ app.post('/api/exness/connect', async (req, res) => {
           error: CENT_UNVERIFIED_MESSAGE,
         });
       }
-      const resolvedAccType: 'REAL' | 'TRIAL' = adminDemoConnect ? 'TRIAL' : 'REAL';
+      const resolvedAccType: 'REAL' | 'TRIAL' = demoConnect ? 'TRIAL' : 'REAL';
       const accountCurrency = info?.currency || '';
 
       const balance = Number(info?.balance ?? fallbackBalance);
@@ -8412,8 +8434,13 @@ app.post('/api/exness/restore', async (req, res) => {
         'Jalur Exness API Resmi sudah dinonaktifkan. Hubungkan ulang akun Standard lewat Login MT5 (TickerAll).',
     });
   }
+  const restorePlanTier = await verifiedPlanForCaller(caller);
+  const demoRestoreAllowed = demoConnectAllowedForPlan(
+    restorePlanTier,
+    Boolean(caller.isAdmin)
+  );
   if (
-    !caller.isAdmin && (
+    !demoRestoreAllowed && (
     String(req.body?.accountType || '').toUpperCase() === 'TRIAL' ||
     cleanServer.toLowerCase().includes('trial'))
   ) {
@@ -8421,7 +8448,7 @@ app.post('/api/exness/restore', async (req, res) => {
       connected: false,
       reason: 'TRIAL_DISABLED',
       error:
-        'Akun Trial Exness tidak lagi didukung. Gunakan akun Standard Real; latihan lewat Mode Demo simulasi aplikasi.',
+        'Koneksi akun demo Exness untuk paket Advanced & Pro (slot demo DayTrade). Paket Basic memakai akun Standard Real.',
     });
   }
 
@@ -8455,14 +8482,14 @@ app.post('/api/exness/restore', async (req, res) => {
   const found = findExnessSessionForCaller(caller.uid, rawSessionKey, cleanAccountId);
   const session = found?.session;
 
-  if (session && found && (session.method === 'exness_api' || (session.accountType === 'TRIAL' && !caller.isAdmin))) {
+  if (session && found && (session.method === 'exness_api' || (session.accountType === 'TRIAL' && !demoRestoreAllowed))) {
     return res.json({
       connected: false,
       reason: session.method === 'exness_api' ? 'EXNESS_API_DISABLED' : 'TRIAL_DISABLED',
       error:
         session.method === 'exness_api'
           ? 'Jalur Exness API Resmi sudah dinonaktifkan. Hubungkan ulang akun Standard lewat Login MT5 (TickerAll).'
-          : 'Akun Trial Exness tidak lagi didukung. Gunakan akun Standard Real; latihan lewat Mode Demo simulasi aplikasi.',
+          : 'Koneksi akun demo Exness untuk paket Advanced & Pro. Paket Basic memakai akun Standard Real.',
     });
   }
   if (session && found && session.method === 'tickerall' && isCentCurrency(session.currency)) {
@@ -8637,12 +8664,12 @@ app.post('/api/exness/restore', async (req, res) => {
               () => null
             );
             const info = detail?.info?.online ? detail.info : null;
-            if (matched.isDemo === true && !caller.isAdmin) {
+            if (matched.isDemo === true && !demoRestoreAllowed) {
               return res.json({
                 connected: false,
                 reason: 'TRIAL_DISABLED',
                 error:
-                  'Akun Trial Exness tidak lagi didukung. Gunakan akun Standard Real; latihan lewat Mode Demo simulasi aplikasi.',
+                  'Koneksi akun demo Exness untuk paket Advanced & Pro. Paket Basic memakai akun Standard Real.',
               });
             }
             const reattachCent = await assessTickerAllCent(matched.id, tickerAllKey, detail);

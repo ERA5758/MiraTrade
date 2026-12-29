@@ -1,7 +1,7 @@
 // Mira DayTrade: kartu rencana XAUUSD, lot dari max loss, risk gate
-// PASS/BLOCK, jurnal, Time Machine khusus Pro, Analisis Live, dan
-// eksekusi semi-otomatis AKUN DEMO khusus Pro (Sprint 4, satu rencana
-// satu approval manusia). Edukasi + demo, bukan saran investasi.
+// PASS/BLOCK, jurnal, Time Machine Advanced & Pro, Analisis Live, dan
+// eksekusi semi-otomatis demo/real Advanced & Pro (satu rencana satu
+// approval; real berlabel merah + centang risiko). Bukan saran investasi.
 
 import React from 'react';
 import { ChevronDown, Hourglass, Lock, Play, RefreshCw, Save, ShieldCheck, ShieldX, SkipForward, Trash2, X, Zap } from 'lucide-react';
@@ -115,14 +115,15 @@ const journalStatusLabel = (
   e: Pick<DayTradeJournalEntry, 'verdict' | 'status' | 'execution'>,
   id: boolean
 ): string => {
+  const kind = e.execution?.accountKind === 'real' ? 'real' : 'demo';
   if (e.execution?.state === 'tereksekusi')
-    return id ? 'Dieksekusi · akun demo' : 'Executed · demo account';
+    return id ? `Dieksekusi · akun ${kind}` : `Executed · ${kind} account`;
   if (e.execution?.state === 'mengirim')
-    return id ? 'Eksekusi demo berjalan...' : 'Demo execution in progress...';
+    return id ? `Eksekusi ${kind} berjalan...` : `${kind} execution in progress...`;
   if (e.execution?.state === 'perlu_cek_manual')
     return id ? 'Perlu cek manual · hasil order belum diketahui' : 'Check manually · order result unknown';
   if (e.execution?.state === 'gagal')
-    return id ? 'Eksekusi demo gagal · belum dieksekusi' : 'Demo execution failed · not executed';
+    return id ? `Eksekusi ${kind} gagal · belum dieksekusi` : `${kind} execution failed · not executed`;
   if (e.status === 'selesai') return id ? 'Selesai · hasil tercatat' : 'Finished · result recorded';
   if (e.status === 'lewati')
     return id ? 'Tidak diambil · tidak dieksekusi' : 'Skipped · not executed';
@@ -396,13 +397,13 @@ const TimeframeChart: React.FC<{
 export const DayTradeView: React.FC<{
   language: Language;
   demoEquityUsd: number;
-  isPro: boolean;
+  canDayTradePremium: boolean;
   spreadPoints: number | null;
   openPositions: OpenPosition[];
   getIdToken: () => Promise<string>;
   onOpenPlans: () => void;
   showToast: (msg: string) => void;
-}> = ({ language, demoEquityUsd, isPro, spreadPoints, openPositions, getIdToken, onOpenPlans, showToast }) => {
+}> = ({ language, demoEquityUsd, canDayTradePremium, spreadPoints, openPositions, getIdToken, onOpenPlans, showToast }) => {
   const id = language === 'id';
   const [tab, setTab] = React.useState<'rencana' | 'timemachine' | 'jurnal'>('rencana');
   const [side, setSide] = React.useState<DayTradeSide>('BUY');
@@ -429,6 +430,8 @@ export const DayTradeView: React.FC<{
   const [deleting, setDeleting] = React.useState(false);
   const [executeTarget, setExecuteTarget] = React.useState<DayTradeJournalEntry | null>(null);
   const [executing, setExecuting] = React.useState(false);
+  const [executeKind, setExecuteKind] = React.useState<'demo' | 'real'>('demo');
+  const [riskConsent, setRiskConsent] = React.useState(false);
   const [resultInputs, setResultInputs] = React.useState<Record<string, string>>({});
   const [liveMode, setLiveMode] = React.useState<LiveMode>(() => {
     try {
@@ -719,7 +722,7 @@ export const DayTradeView: React.FC<{
           newsInMinutes: null,
         }).verdict;
         if (shouldAutoRunTimeMachine({ tmAuto, hasPlan: true, verdict: analysisVerdict })) {
-          if (!isPro) {
+          if (!canDayTradePremium) {
             setTmPopup({ status: 'locked' });
           } else {
             setTmPopup({ status: 'loading' });
@@ -861,17 +864,20 @@ export const DayTradeView: React.FC<{
     try {
       const data: JournalResponse = await authedFetch(
         `/api/daytrade/plans/${executeTarget.id}/execute`,
-        { method: 'POST', body: JSON.stringify({ confirmed: true }) }
+        {
+          method: 'POST',
+          body: JSON.stringify({ confirmed: true, target: executeKind, riskConsent }),
+        }
       );
       setJournal(data);
       setExecuteTarget(null);
       showToast(
         id
-          ? 'Rencana dieksekusi di akun demo Exness. Snapshot WhatsApp mengikuti pengaturan grup Anda.'
-          : 'Plan executed on the Exness demo account.'
+          ? `Rencana dieksekusi di akun ${executeKind} Exness. Snapshot WhatsApp mengikuti pengaturan grup Anda.`
+          : `Plan executed on the Exness ${executeKind} account.`
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Eksekusi demo gagal.');
+      showToast(err instanceof Error ? err.message : 'Eksekusi gagal.');
       void loadJournal();
     } finally {
       setExecuting(false);
@@ -1122,7 +1128,7 @@ export const DayTradeView: React.FC<{
             }`}
           >
             {label}
-            {key === 'timemachine' && <span className="ml-1 text-[9px] font-black">PRO</span>}
+            {key === 'timemachine' && <span className="ml-1 text-[9px] font-black">ADV+</span>}
           </button>
         ))}
       </div>
@@ -1591,8 +1597,8 @@ export const DayTradeView: React.FC<{
             </button>
             <p className="mt-3 text-center text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
               {id
-                ? 'Rencana tersimpan bisa dieksekusi di akun demo Exness dari tab Jurnal (khusus Pro, satu rencana satu approval). Edukasi, bukan saran investasi. Demo dulu, paham dulu, baru real.'
-                : 'Saved plans can be executed on an Exness demo account from the Journal tab (Pro only, one approval per plan). Education, not investment advice.'}
+                ? 'Rencana tersimpan bisa dieksekusi di akun demo/real Exness dari tab Jurnal (Advanced & Pro, satu rencana satu approval; real wajib centang persetujuan risiko). Bukan saran investasi. Demo dulu, paham dulu, baru real.'
+                : 'Saved plans can be executed on an Exness demo/real account from the Journal tab (Advanced & Pro, one approval per plan; real requires a risk-consent checkbox). Not investment advice.'}
             </p>
           </section>
         </>
@@ -1610,16 +1616,16 @@ export const DayTradeView: React.FC<{
               ? `Replay rencana ${side} ${fmt(plan.entry)} (SL ${fmt(plan.stopLoss)} · TP ${fmt(plan.takeProfit)}) sebanyak 10.000 kali dari candle M5 sesi ${session === 'LONDON' ? 'London' : 'New York'}.`
               : `Replay the ${side} plan 10,000 times from M5 session candles.`}
           </p>
-          {!isPro ? (
+          {!canDayTradePremium ? (
             <div className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-center">
               <Lock className="mx-auto mb-2 h-6 w-6 text-amber-500" aria-hidden="true" />
               <p className="text-sm font-bold text-slate-900 dark:text-white">
-                {id ? 'Khusus paket Pro' : 'Pro plan only'}
+                {id ? 'Paket Advanced & Pro' : 'Advanced & Pro plans'}
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 {id
-                  ? 'Sejajar Mira AI Scanner Pro. Rencana, risk gate, dan jurnal tetap terbuka untuk semua paket.'
-                  : 'Same tier as Mira AI Scanner Pro. Plan, risk gate and journal stay open to all plans.'}
+                  ? 'Upgrade ke Advanced untuk membuka Time Machine. Analisis Live, rencana, risk gate, dan jurnal tetap terbuka untuk semua paket.'
+                  : 'Upgrade to Advanced to unlock Time Machine. Live analysis, plan, risk gate and journal stay open to all plans.'}
               </p>
               <button
                 type="button"
@@ -1726,7 +1732,9 @@ export const DayTradeView: React.FC<{
                   {e.blockReason && <div className="mt-1 text-rose-500">{e.blockReason}</div>}
                   {e.execution?.state === 'tereksekusi' && (
                     <div className="mt-1 text-emerald-600 dark:text-emerald-400">
-                      {id ? 'Dieksekusi akun demo' : 'Executed on demo account'}
+                      {id
+                        ? `Dieksekusi akun ${e.execution.accountKind === 'real' ? 'real' : 'demo'}`
+                        : `Executed on ${e.execution.accountKind === 'real' ? 'real' : 'demo'} account`}
                       {e.execution.executedAtMs
                         ? ` · ${new Date(e.execution.executedAtMs).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} WIB`
                         : ''}
@@ -1745,16 +1753,20 @@ export const DayTradeView: React.FC<{
                     <div className="mt-1 text-rose-500">{e.execution.error}</div>
                   )}
                   {canExecuteDayTradeEntry(e) &&
-                    (isPro ? (
+                    (canDayTradePremium ? (
                       <button
                         type="button"
-                        onClick={() => setExecuteTarget(e)}
+                        onClick={() => {
+                          setExecuteKind('demo');
+                          setRiskConsent(false);
+                          setExecuteTarget(e);
+                        }}
                         className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-2.5 text-xs font-black text-black transition-colors hover:bg-amber-400"
                       >
                         <Zap className="h-4 w-4" aria-hidden="true" />
                         {e.execution?.state === 'gagal'
-                          ? id ? 'Coba eksekusi demo lagi' : 'Retry demo execution'
-                          : id ? 'Eksekusi di akun demo' : 'Execute on demo account'}
+                          ? id ? 'Coba eksekusi lagi' : 'Retry execution'
+                          : id ? 'Eksekusi demo/real' : 'Execute demo/real'}
                       </button>
                     ) : (
                       <button
@@ -1763,7 +1775,7 @@ export const DayTradeView: React.FC<{
                         className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-amber-500/50 py-2.5 text-xs font-black text-amber-600 dark:text-amber-400"
                       >
                         <Lock className="h-4 w-4" aria-hidden="true" />
-                        {id ? 'Eksekusi demo khusus Pro — Lihat paket' : 'Demo execution is Pro only — See plans'}
+                        {id ? 'Eksekusi Advanced & Pro — Lihat paket' : 'Execution is Advanced & Pro — See plans'}
                       </button>
                     ))}
                   {e.status === 'rencana' && e.verdict === 'PASS' && (
@@ -1808,16 +1820,48 @@ export const DayTradeView: React.FC<{
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
-          aria-label={id ? 'Konfirmasi eksekusi akun demo' : 'Confirm demo execution'}
+          aria-label={id ? 'Konfirmasi eksekusi DayTrade' : 'Confirm DayTrade execution'}
         >
           <div className="w-full max-w-md rounded-t-3xl bg-white p-4 shadow-2xl dark:bg-[#111827] sm:rounded-3xl">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-black text-slate-900 dark:text-white">
                 {id ? 'Eksekusi rencana ini?' : 'Execute this plan?'}
               </h3>
-              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-black text-amber-600 dark:text-amber-400">
-                AKUN DEMO
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                  executeKind === 'real'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                {executeKind === 'real'
+                  ? id ? 'AKUN REAL — uang asli' : 'REAL ACCOUNT — real money'
+                  : 'AKUN DEMO'}
               </span>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2" role="radiogroup" aria-label={id ? 'Akun tujuan' : 'Target account'}>
+              {(['demo', 'real'] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  role="radio"
+                  aria-checked={executeKind === kind}
+                  disabled={executing}
+                  onClick={() => {
+                    setExecuteKind(kind);
+                    setRiskConsent(false);
+                  }}
+                  className={`rounded-xl border py-2.5 text-sm font-black disabled:opacity-50 ${
+                    executeKind === kind
+                      ? kind === 'real'
+                        ? 'border-rose-600 bg-rose-600 text-white'
+                        : 'border-amber-500 bg-amber-500 text-black'
+                      : 'border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {kind === 'demo' ? 'Demo' : 'Real'}
+                </button>
+              ))}
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
               <b className={executeTarget.side === 'BUY' ? 'text-emerald-500' : 'text-rose-500'}>
@@ -1830,7 +1874,9 @@ export const DayTradeView: React.FC<{
               {fmt(executeTarget.takeProfit)}
               <br />
               Lot {executeTarget.lot.toFixed(2).replace('.', ',')} · max rugi $
-              {fmt(executeTarget.maxLossUsd)} · reward:risk{' '}
+              {fmt(executeTarget.maxLossUsd)} (
+              {String(executeTarget.riskPct).replace('.', ',')}%{' '}
+              {id ? 'ekuitas rencana' : 'plan equity'}) · reward:risk{' '}
               {String(executeTarget.rewardRisk).replace('.', ',')}R
               {executeTarget.timeMachineVerdict && (
                 <>
@@ -1839,21 +1885,49 @@ export const DayTradeView: React.FC<{
                 </>
               )}
             </p>
-            <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs font-semibold leading-relaxed text-amber-700 dark:text-amber-300">
-              {id
-                ? 'Order market dikirim ke akun demo Exness Anda yang terhubung, hanya sesudah ketukan konfirmasi ini. Server memeriksa ulang risk gate, harga, dan pagar akun demo; akun real selalu ditolak. Satu rencana hanya dieksekusi sekali. Edukasi dan demo, bukan saran investasi.'
-                : 'A market order is sent to your connected Exness demo account only after this confirmation tap. The server re-checks the risk gate, price, and demo-account guard; real accounts are always rejected.'}
-            </p>
+            {executeKind === 'real' ? (
+              <>
+                <p className="mt-2 rounded-xl border border-rose-500/50 bg-rose-500/10 p-3 text-xs font-semibold leading-relaxed text-rose-700 dark:text-rose-300">
+                  {id
+                    ? 'Order market dikirim ke akun REAL Exness Anda yang terhubung — uang asli, bisa rugi sampai max loss di atas (slippage bisa lebih). Server memeriksa ulang risk gate, harga segar, dan klasifikasi akun Standard real; akun demo/Cent/tak terverifikasi ditolak. Satu rencana hanya dieksekusi sekali. Bila jalur real TickerAll masih terhalang paket Free, order tidak terkirim dan alasannya ditampilkan jujur. Bukan saran investasi dan bukan janji profit.'
+                    : 'A market order is sent to your connected REAL Exness account — real money, you can lose up to the max loss above (slippage may exceed it). The server re-checks the risk gate, fresh price, and verified Standard real classification. Not investment advice.'}
+                </p>
+                <label className="mt-3 flex items-start gap-2 text-xs font-semibold leading-relaxed text-slate-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={riskConsent}
+                    disabled={executing}
+                    onChange={(ev) => setRiskConsent(ev.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-rose-600"
+                  />
+                  <span>
+                    {id
+                      ? 'Saya paham ini uang asli dan bisa rugi sampai max loss'
+                      : 'I understand this is real money and I can lose up to the max loss'}
+                  </span>
+                </label>
+              </>
+            ) : (
+              <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs font-semibold leading-relaxed text-amber-700 dark:text-amber-300">
+                {id
+                  ? 'Order market dikirim ke akun demo Exness Anda yang terhubung, hanya sesudah ketukan konfirmasi ini. Server memeriksa ulang risk gate, harga, dan pagar akun demo. Satu rencana hanya dieksekusi sekali. Edukasi dan demo, bukan saran investasi.'
+                  : 'A market order is sent to your connected Exness demo account only after this confirmation tap. The server re-checks the risk gate, price, and demo-account guard.'}
+              </p>
+            )}
             <div className="mt-4 grid grid-cols-2 gap-2">
               <button
                 type="button"
-                disabled={executing}
+                disabled={executing || (executeKind === 'real' && !riskConsent)}
                 onClick={() => void executeEntry()}
-                className="rounded-xl bg-amber-500 py-3 text-sm font-black text-black disabled:opacity-50"
+                className={`rounded-xl py-3 text-sm font-black disabled:opacity-50 ${
+                  executeKind === 'real' ? 'bg-rose-600 text-white' : 'bg-amber-500 text-black'
+                }`}
               >
                 {executing
-                  ? id ? 'Mengirim ke akun demo...' : 'Sending to demo account...'
-                  : id ? 'Ya, eksekusi demo' : 'Yes, execute demo'}
+                  ? id ? `Mengirim ke akun ${executeKind}...` : `Sending to ${executeKind} account...`
+                  : executeKind === 'real'
+                    ? id ? 'Ya, eksekusi REAL' : 'Yes, execute REAL'
+                    : id ? 'Ya, eksekusi demo' : 'Yes, execute demo'}
               </button>
               <button
                 type="button"
@@ -1945,19 +2019,19 @@ export const DayTradeView: React.FC<{
               <div className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-center">
                 <Lock className="mx-auto mb-2 h-6 w-6 text-amber-500" aria-hidden="true" />
                 <p className="text-sm font-bold text-slate-900 dark:text-white">
-                  {id ? 'Time Machine khusus paket Pro' : 'Time Machine is Pro only'}
+                  {id ? 'Time Machine paket Advanced & Pro' : 'Time Machine is Advanced & Pro'}
                 </p>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   {id
-                    ? 'Analisis dan rencana Anda tetap lolos dan bisa disimpan. Replay 10.000 kali sejajar Mira AI Scanner Pro.'
-                    : 'Your analysis and plan still passed and can be saved. The 10,000-replay test is a Pro feature.'}
+                    ? 'Analisis dan rencana Anda tetap lolos dan bisa disimpan. Upgrade ke Advanced untuk membuka replay 10.000 kali.'
+                    : 'Your analysis and plan still passed and can be saved. Upgrade to Advanced to unlock the 10,000-replay test.'}
                 </p>
                 <button
                   type="button"
                   onClick={onOpenPlans}
                   className="mt-3 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-black text-black"
                 >
-                  {id ? 'Lihat paket Pro' : 'See Pro plan'}
+                  {id ? 'Lihat paket Advanced' : 'See Advanced plan'}
                 </button>
               </div>
             )}

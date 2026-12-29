@@ -1,9 +1,10 @@
-// Mira DayTrade Sprint 4 — inti eksekusi semi-otomatis AKUN DEMO.
+// Mira DayTrade — inti eksekusi semi-otomatis demo/real (Advanced & Pro).
 // Satu rencana satu approval manusia; modul ini hanya berjalan sesudah
 // dialog konfirmasi di UI. Pagar berlapis, semuanya server-side:
-// paket Pro, rencana PASS tersimpan milik pengguna, risk gate dihitung
-// ulang, harga belum bergerak jauh, akun tujuan wajib demo Exness
-// (real selalu ditolak), kunci idempoten sebelum order dikirim.
+// paket Advanced/Pro, rencana PASS tersimpan milik pengguna, risk gate dihitung
+// ulang, harga belum bergerak jauh, akun tujuan sesuai pilihan demo/real
+// dan terklasifikasi jelas broker (real wajib persetujuan risiko eksplisit),
+// kunci idempoten sebelum order dikirim.
 // Dependensi disuntik supaya bisa dites dengan mock — tes tidak pernah
 // mengirim order sungguhan ke akun siapa pun.
 
@@ -12,6 +13,7 @@ import {
   canExecuteDayTradeEntry,
   dayTradePriceMovedTooFar,
   isDayTradeDemoAccount,
+  isDayTradeRealAccount,
   type DayTradeExecution,
   type DayTradeJournalEntry,
 } from '../src/engine/daytrade.ts';
@@ -19,6 +21,7 @@ import {
 export interface DayTradeDemoSessionInfo {
   accountType?: string | null;
   isDemo?: boolean | null;
+  isCent?: boolean;
 }
 
 export type DayTradeOrderOutcome =
@@ -27,10 +30,14 @@ export type DayTradeOrderOutcome =
   | { kind: 'unknown'; error: string };
 
 export interface DayTradeExecutionDeps {
-  /** Paket Pro terverifikasi server (sejajar Time Machine). */
-  isPro: boolean;
-  /** Sesi akun demo Exness pengguna; null bila belum terhubung. */
-  demoSession: DayTradeDemoSessionInfo | null;
+  /** Paket Advanced/Pro terverifikasi server (sejajar Time Machine). */
+  canExecute: boolean;
+  /** Pilihan akun tujuan; default demo di UI. */
+  target: 'demo' | 'real';
+  /** Persetujuan risiko uang asli (wajib true untuk target real). */
+  riskConsent?: boolean;
+  /** Sesi akun Exness pengguna sesuai target; null bila belum terhubung. */
+  accountSession: DayTradeDemoSessionInfo | null;
   /** Harga broker saat ini; null bila tidak terbaca/segar. */
   currentPrice: number | null;
   /** Verdict risk gate yang dihitung ulang server saat eksekusi. */
@@ -61,11 +68,11 @@ export async function executeDayTradeDemoPlan(
   entry: DayTradeJournalEntry,
   deps: DayTradeExecutionDeps
 ): Promise<DayTradeExecutionResult> {
-  if (!deps.isPro) {
+  if (!deps.canExecute) {
     return {
       ok: false,
       httpStatus: 403,
-      error: 'Eksekusi demo Mira DayTrade hanya untuk paket Pro.',
+      error: 'Eksekusi demo Mira DayTrade untuk paket Advanced & Pro. Upgrade ke Advanced untuk membuka.',
       entry,
     };
   }
@@ -89,21 +96,38 @@ export async function executeDayTradeDemoPlan(
       entry,
     };
   }
-  if (!deps.demoSession) {
-    return {
-      ok: false,
-      httpStatus: 409,
-      error:
-        'Akun demo Exness belum terhubung di server. Hubungkan akun demo Exness Anda dulu (menu akun broker), lalu coba lagi. Order tidak dikirim ke mana pun.',
-      entry,
-    };
-  }
-  if (!isDayTradeDemoAccount(deps.demoSession)) {
+  if (deps.target === 'real' && deps.riskConsent !== true) {
     return {
       ok: false,
       httpStatus: 403,
       error:
-        'Akun broker yang terhubung bukan akun demo terverifikasi, jadi eksekusi DayTrade ditolak. Sprint 4 hanya akun demo; akun real tidak pernah dipakai.',
+        'Eksekusi akun real wajib persetujuan risiko eksplisit: centang "Saya paham ini uang asli dan bisa rugi sampai max loss" dulu. Order tidak dikirim.',
+      entry,
+    };
+  }
+  if (!deps.accountSession) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      error:
+        deps.target === 'real'
+          ? 'Akun real Exness belum terhubung di server. Hubungkan akun Standard real Anda dulu (menu akun broker), lalu coba lagi. Order tidak dikirim ke mana pun.'
+          : 'Akun demo Exness belum terhubung di server. Hubungkan akun demo Exness Anda dulu (menu akun broker), lalu coba lagi. Order tidak dikirim ke mana pun.',
+      entry,
+    };
+  }
+  const accountMatchesTarget =
+    deps.target === 'real'
+      ? isDayTradeRealAccount(deps.accountSession)
+      : isDayTradeDemoAccount(deps.accountSession);
+  if (!accountMatchesTarget) {
+    return {
+      ok: false,
+      httpStatus: 403,
+      error:
+        deps.target === 'real'
+          ? 'Akun broker yang terhubung bukan akun Standard real terverifikasi (demo/Cent/tidak terverifikasi ditolak untuk target real), jadi eksekusi ditolak.'
+          : 'Akun broker yang terhubung bukan akun demo terverifikasi, jadi eksekusi demo ditolak. Pilih target Real bila memang mau memakai uang asli.',
       entry,
     };
   }
@@ -120,7 +144,7 @@ export async function executeDayTradeDemoPlan(
       ok: false,
       httpStatus: 503,
       error:
-        'Harga broker akun demo belum terbaca/segar, jadi eksekusi ditahan. Coba lagi sebentar.',
+        'Harga broker akun tujuan belum terbaca/segar, jadi eksekusi ditahan. Coba lagi sebentar.',
       entry,
     };
   }
@@ -165,7 +189,7 @@ export async function executeDayTradeDemoPlan(
     return {
       ok: false,
       httpStatus: 409,
-      error: `Hasil order belum diketahui: ${outcome.error} Periksa posisi akun demo Anda; jangan kirim ulang supaya tidak dobel.`,
+      error: `Hasil order belum diketahui: ${outcome.error} Periksa posisi akun ${deps.target} Anda; jangan kirim ulang supaya tidak dobel.`,
       entry: updated || entry,
     };
   }
@@ -202,11 +226,13 @@ export function dayTradeSetupLabel(entry: Pick<DayTradeJournalEntry, 'setup'>): 
   return DAYTRADE_SETUPS.find((s) => s.id === entry.setup)?.label || entry.setup;
 }
 
-/** Caption snapshot WhatsApp sesudah eksekusi demo berhasil. */
+/** Caption snapshot WhatsApp sesudah eksekusi berhasil (label jujur demo/real). */
 export function formatDayTradeWaCaption(entry: DayTradeJournalEntry): string {
   const exec = entry.execution;
   const lines = [
-    `*Mira DayTrade — Eksekusi AKUN DEMO*`,
+    exec?.accountKind === 'real'
+      ? `*Mira DayTrade — Eksekusi AKUN REAL (uang asli)*`
+      : `*Mira DayTrade — Eksekusi AKUN DEMO*`,
     `XAUUSD ${entry.side} · ${dayTradeSetupLabel(entry)} · sesi ${entry.session === 'LONDON' ? 'London' : 'New York'}`,
     `Entry rencana ${fmt(entry.entry)}${exec?.fillPrice ? ` · terisi ${fmt(exec.fillPrice)}` : ''} · SL ${fmt(entry.stopLoss)} · TP ${fmt(entry.takeProfit)}`,
     `Lot ${entry.lot.toFixed(2).replace('.', ',')} · max rugi $${fmt(entry.maxLossUsd)} · reward:risk ${String(entry.rewardRisk).replace('.', ',')}R`,
@@ -217,7 +243,9 @@ export function formatDayTradeWaCaption(entry: DayTradeJournalEntry): string {
   if (entry.reason) lines.push(`Alasan: ${entry.reason.slice(0, 200)}`);
   lines.push(
     '',
-    'Akun demo untuk edukasi dan latihan disiplin. Bukan saran investasi dan bukan janji profit.'
+    exec?.accountKind === 'real'
+      ? 'AKUN REAL: uang asli bisa rugi sampai max loss di atas. Bukan saran investasi dan bukan janji profit.'
+      : 'Akun demo untuk edukasi dan latihan disiplin. Bukan saran investasi dan bukan janji profit.'
   );
   return lines.join('\n');
 }

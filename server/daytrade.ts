@@ -95,14 +95,15 @@ export class DayTradeJournalStore {
   claimExecution(
     uid: string,
     id: string,
-    nowMs: number
+    nowMs: number,
+    accountKind: 'demo' | 'real' = 'demo'
   ):
     | { ok: true; entry: DayTradeJournalEntry }
     | { ok: false; reason: 'not_found' | 'not_executable'; entry?: DayTradeJournalEntry } {
     const entry = this.get(uid, id);
     if (!entry) return { ok: false, reason: 'not_found' };
     if (!canExecuteDayTradeEntry(entry)) return { ok: false, reason: 'not_executable', entry };
-    entry.execution = { state: 'mengirim', attemptedAtMs: nowMs };
+    entry.execution = { state: 'mengirim', attemptedAtMs: nowMs, accountKind };
     entry.updatedAtMs = nowMs;
     writeJsonAtomic(this.filePath, Object.fromEntries(this.records));
     return { ok: true, entry };

@@ -12,6 +12,31 @@ export const DAYTRADE_SETUPS: Array<{ id: DayTradeSetup; label: string }> = [
   { id: 'breakout_retest', label: 'Breakout-Retest' },
 ];
 
+
+/**
+ * Gerbang paket DayTrade (keputusan 30 Des 2026): Time Machine,
+ * eksekusi demo, dan snapshot WA untuk Advanced & Pro. Basic tetap
+ * Analisis Live + kartu rencana + risk gate + jurnal. AI Scanner
+ * tetap khusus Pro (scannerAllowedForPlan, tidak diubah).
+ */
+export function dayTradePremiumAllowedForPlan(
+  planId: string | null | undefined
+): boolean {
+  const plan = String(planId || '').toUpperCase();
+  return plan === 'ADVANCED' || plan === 'PRO';
+}
+
+/**
+ * Koneksi akun demo Exness (Trial/isDemo): admin selalu boleh;
+ * pelanggan Advanced & Pro boleh dalam slot demo paketnya; Basic tidak.
+ */
+export function demoConnectAllowedForPlan(
+  planId: string | null | undefined,
+  isAdmin: boolean
+): boolean {
+  return Boolean(isAdmin) || dayTradePremiumAllowedForPlan(planId);
+}
+
 export interface DayTradePlanInput {
   side: DayTradeSide;
   setup: DayTradeSetup;
@@ -311,6 +336,8 @@ export type DayTradeExecutionState =
 
 export interface DayTradeExecution {
   state: DayTradeExecutionState;
+  /** Akun tujuan eksekusi; entri lama tanpa field ini = demo. */
+  accountKind?: 'demo' | 'real';
   attemptedAtMs: number;
   executedAtMs?: number;
   fillPrice?: number;
@@ -396,6 +423,21 @@ export function isDayTradeDemoAccount(args: {
   if (args.isDemo === false) return false;
   if (args.isDemo === true) return true;
   return String(args.accountType || '').toUpperCase() === 'TRIAL';
+}
+
+/** Pagar akun real: hanya akun Standard real terverifikasi broker
+ * (isDemo === false + sesi REAL + bukan Cent). Demo/tak terverifikasi
+ * ditolak untuk target real, dan sebaliknya. */
+export function isDayTradeRealAccount(args: {
+  accountType?: string | null;
+  isDemo?: boolean | null;
+  isCent?: boolean;
+}): boolean {
+  return (
+    args.isDemo === false &&
+    String(args.accountType || '').toUpperCase() === 'REAL' &&
+    !args.isCent
+  );
 }
 
 /** Harga bergerak terlalu jauh dari entry rencana: ambang sama dengan
@@ -502,7 +544,7 @@ export function isDayTradeSessionOpen(session: DayTradeSession, nowMs: number): 
 }
 
 // ---------------------------------------------------------------------------
-// Time Machine (Sprint 2, khusus Pro — gating di server)
+// Time Machine (Sprint 2, Advanced & Pro — gating di server)
 // ---------------------------------------------------------------------------
 
 export interface DayTradeCandle {
