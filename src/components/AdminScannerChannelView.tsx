@@ -41,6 +41,17 @@ interface ChannelInfo {
   canPost: boolean | null;
 }
 
+interface ChannelLastScan {
+  atMs: number;
+  symbol: string;
+  timeframe: string;
+  strategyName: string;
+  scannerStatus: string;
+  source: 'demo_internal' | 'exness_demo' | 'exness_bridge';
+  outcome: 'queued' | 'pending_approval' | 'skipped' | 'duplicate';
+  reason?: string;
+}
+
 interface ChannelState {
   settings: ChannelSettings;
   adminDemoIdentified: boolean;
@@ -48,6 +59,7 @@ interface ChannelState {
   gatewayMissingEnv?: string[];
   gatewayError: string;
   channels: ChannelInfo[];
+  lastScan?: ChannelLastScan | null;
   posts: ChannelPost[];
   resolvedChannel?: ChannelInfo;
 }
@@ -327,6 +339,25 @@ export const AdminScannerChannelView: React.FC<{
               {data.adminDemoIdentified
                 ? 'Akun demo admin teridentifikasi sebagai sumber scan.'
                 : 'Akun demo admin belum teridentifikasi; membuka panel ini sekali sudah mengidentifikasinya.'}
+            </p>
+            <p>
+              {data.lastScan
+                ? `Scan terakhir terdeteksi: ${data.lastScan.symbol} ${data.lastScan.timeframe} · ${data.lastScan.strategyName} · ${fmtTime(data.lastScan.atMs)} · sumber ${
+                    data.lastScan.source === 'exness_demo'
+                      ? 'akun demo Exness admin'
+                      : data.lastScan.source === 'demo_internal'
+                        ? 'demo internal admin'
+                        : 'jalur broker admin'
+                  } · hasil ${
+                    data.lastScan.outcome === 'queued'
+                      ? 'antre kirim ke saluran'
+                      : data.lastScan.outcome === 'pending_approval'
+                        ? 'menunggu persetujuan di panel'
+                        : data.lastScan.outcome === 'duplicate'
+                          ? 'sudah tercatat (tidak dobel)'
+                          : 'dilewati'
+                  }${data.lastScan.reason ? ` — ${data.lastScan.reason}` : ''}`
+                : 'Belum ada scan admin yang terdeteksi server sejak panel ini dipasang. Scan dibuat saat EA scalping akun demo admin mendapat sinyal (sebelum entry), bukan berkala.'}
             </p>
             {draft.emergencyStop && (
               <p className="text-rose-600 dark:text-rose-300 font-semibold">

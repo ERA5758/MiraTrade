@@ -26,6 +26,7 @@ import {
   formatOutcomeCaption,
   publicPost,
   sanitizeSettings,
+  type ScannerChannelSource,
 } from './server/scannerChannel.ts';
 import { createChannelGatewayClient } from './server/scannerChannelGateway.ts';
 import {
@@ -992,13 +993,21 @@ function rememberScannerChannelAdminUid(uid: string): void {
     // Identifikasi admin dicoba lagi pada panggilan admin berikutnya.
   }
 }
-function enqueueScannerChannelPost(uid: string, entry: ScannerJournalEntry): void {
+function enqueueScannerChannelPost(
+  uid: string,
+  entry: ScannerJournalEntry,
+  opts: { verifiedDemoAdmin?: boolean; source?: ScannerChannelSource } = {}
+): { outcome: string; reason?: string } | null {
   // Hanya akun demo admin: uid harus cocok dengan admin teridentifikasi.
-  if (!scannerChannelStore.state.adminUid || uid !== scannerChannelStore.state.adminUid) return;
+  if (!scannerChannelStore.state.adminUid || uid !== scannerChannelStore.state.adminUid) {
+    return null;
+  }
   try {
-    scannerChannelStore.enqueueScan(entry, Date.now());
+    const post = scannerChannelStore.enqueueScan(entry, Date.now(), opts);
+    return { outcome: post.status, reason: post.error };
   } catch (err) {
     console.warn('[scanner-channel] gagal antre scan:', err instanceof Error ? err.message : err);
+    return { outcome: 'skipped', reason: 'Gagal mencatat scan untuk saluran di server.' };
   }
 }
 
@@ -3926,7 +3935,7 @@ const demoEngine = new DemoEngine({
     enqueueWaNotification(uid, type, line, dedupeKey, 24 * 60 * 60_000);
   },
   notifyScannerEvent: (uid, entry, onResult) => {
-    enqueueScannerChannelPost(uid, entry);
+    enqueueScannerChannelPost(uid, entry, { source: 'demo_internal' });
     return enqueueScannerWaNotification(uid, entry, onResult);
   },
 });
@@ -4508,9 +4517,66 @@ app.get('/api/ea-performance', async (req, res) => {
   });
 });
 
-// Kejadian scanner Real dari klien: paket Pro diverifikasi server,
-// snapshot PNG B Lengkap dibuat server, lalu satu pesan gambar+caption
-// ke grup WA pelanggan (idempotent per id kejadian scanner).
+// Verifikasi server bahwa scan jalur broker admin berasal dari akun
+// DEMO Exness: sesi broker admin yang sedang terhubung di server
+// harus cocok login/id akunnya dan berlabel TRIAL (demo), atau cocok
+// sesi demo MT5 superadmin yang brokernya sudah memverifikasi isDemo.
+// Klaim klien saja tidak cukup; akun real admin tidak pernah masuk
+// saluran edukasi demo.
+function verifyAdminDemoBrokerAccount(
+  caller: VerifiedFirebaseUser,
+  brokerAccountId: unknown,
+  brokerAccountLogin: unknown
+): { verified: boolean; reason: string } {
+  const wanted = [brokerAccountId, brokerAccountLogin]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  if (!wanted.length) {
+    return {
+      verified: false,
+      reason:
+        'Klien belum mengirim identitas akun broker scan ini, jadi akun demo admin belum bisa diverifikasi di server.',
+    };
+  }
+  const matches = (ids: string[]) =>
+    wanted.some((w) => ids.some((id) => id === w || id === `exness-${w}` || `exness-${id}` === w));
+  for (const session of exnessSessions.values()) {
+    if (session.uid && session.uid !== caller.uid) continue;
+    if (!session.uid && !session.isAdmin) continue;
+    const ids =
+      session.method === 'tickerall'
+        ? [session.accountLogin, session.tickerAllAccountId]
+        : [session.accountId];
+    if (!matches(ids)) continue;
+    return session.accountType === 'TRIAL'
+      ? { verified: true, reason: '' }
+      : {
+          verified: false,
+          reason:
+            'Akun broker admin yang terhubung untuk scan ini bukan akun demo, jadi tidak diposting ke saluran edukasi demo.',
+        };
+  }
+  if (
+    miraLiveExnessSession &&
+    matches([miraLiveExnessSession.accountLogin, miraLiveExnessSession.tickerAllAccountId])
+  ) {
+    return { verified: true, reason: '' };
+  }
+  return {
+    verified: false,
+    reason:
+      'Sesi akun demo Exness admin tidak ditemukan di server untuk scan ini (akun belum terhubung ulang sesudah restart server?), jadi belum bisa diverifikasi demo.',
+  };
+}
+
+// Kejadian scanner jalur broker dari klien: paket Pro diverifikasi
+// server, snapshot PNG B Lengkap dibuat server, lalu satu pesan
+// gambar+caption ke grup WA pelanggan (idempotent per id kejadian).
+// Scan akun demo Exness ADMIN juga masuk antrean saluran WhatsApp di
+// sini — sebelumnya hook saluran hanya terpasang di demo engine
+// internal, sedangkan 13 EA admin jalan di akun demo Exness lewat
+// jalur ini, jadi saluran tidak pernah menerima scan (grup tetap
+// jalan). Kuota pelanggan tidak dipotong jalur saluran.
 app.post('/api/wa-notifications/scanner-event', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
@@ -4522,6 +4588,24 @@ app.post('/api/wa-notifications/scanner-event', async (req, res) => {
   if (!entry || entry.candles.length < 5 || entry.entryPrice <= 0) {
     return res.status(400).json({ ok: false, error: 'Data kejadian scanner tidak valid.' });
   }
+  let channel: { outcome: string; reason?: string } | null = null;
+  if (caller.isAdmin) {
+    rememberScannerChannelAdminUid(caller.uid);
+    const demo = verifyAdminDemoBrokerAccount(
+      caller,
+      req.body?.brokerAccountId,
+      req.body?.brokerAccountLogin
+    );
+    if (demo.verified) {
+      channel = enqueueScannerChannelPost(caller.uid, entry, {
+        verifiedDemoAdmin: true,
+        source: 'exness_demo',
+      });
+    } else {
+      scannerChannelStore.recordSkippedScan(entry, Date.now(), demo.reason, 'exness_bridge');
+      channel = { outcome: 'skipped', reason: demo.reason };
+    }
+  }
   const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
   waStore.set(caller.uid, record);
   const outcome = enqueueScannerWaNotification(caller.uid, entry);
@@ -4529,6 +4613,7 @@ app.post('/api/wa-notifications/scanner-event', async (req, res) => {
     ok: outcome.status === 'QUEUED',
     waStatus: outcome.status,
     error: outcome.error,
+    channel,
   });
 });
 
@@ -8817,6 +8902,7 @@ async function scannerChannelAdminState(extraChannel?: {
     gatewayMissingEnv: gateway.missingEnv,
     gatewayError: gateway.error || '',
     channels,
+    lastScan: scannerChannelStore.state.lastScan,
     posts: scannerChannelStore.state.posts.slice(0, 100).map(publicPost),
   };
 }

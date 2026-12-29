@@ -99,12 +99,60 @@ assert.equal(store.dueOutcomes(outcome.scheduledAtMs + 999999).length, 0);
 store.state.settings.emergencyStop = false;
 // Bukan demo / scanner error tidak pernah antre.
 assert.equal(store.enqueueScan(makeEntry({ id: 'scan-real', executionMode: 'exness_bridge' }), 1).status, 'skipped');
+assert.equal(store.state.lastScan.outcome, 'skipped');
+assert.ok(store.state.lastScan.reason.includes('belum terverifikasi demo'));
 assert.equal(store.enqueueScan(makeEntry({ id: 'scan-err', status: 'ERROR' }), 1).status, 'skipped');
+
+// Akun demo Exness admin: executionMode exness_bridge tetapi server
+// sudah memverifikasi akun brokernya demo -> antre sesuai mode.
+// (Akar saluran kosong 29 Des 2026: hook hanya di demo internal +
+// entri exness_bridge selalu dilewati.)
+store.state.settings = { ...store.state.settings, enabled: true, mode: 'auto', channelId: 'chan-1', emergencyStop: false };
+const exnessDemo = store.enqueueScan(
+  makeEntry({ id: 'scan-exness-demo', executionMode: 'exness_bridge' }),
+  1700000005000,
+  { verifiedDemoAdmin: true, source: 'exness_demo' }
+);
+assert.equal(exnessDemo.status, 'queued', 'scan demo Exness admin terverifikasi antre otomatis');
+assert.equal(store.state.lastScan.source, 'exness_demo');
+assert.equal(store.state.lastScan.outcome, 'queued');
+assert.equal(
+  store.enqueueScan(makeEntry({ id: 'scan-exness-demo', executionMode: 'exness_bridge' }), 1700000006000, {
+    verifiedDemoAdmin: true,
+    source: 'exness_demo',
+  }),
+  exnessDemo,
+  'dedupe scan demo Exness idempoten'
+);
+assert.equal(store.state.lastScan.outcome, 'duplicate');
+store.state.settings.mode = 'approval';
+assert.equal(
+  store.enqueueScan(makeEntry({ id: 'scan-exness-approval', executionMode: 'exness_bridge' }), 1700000007000, {
+    verifiedDemoAdmin: true,
+    source: 'exness_demo',
+  }).status,
+  'pending_approval',
+  'mode setujui dulu masuk antrean persetujuan'
+);
+assert.equal(store.state.lastScan.outcome, 'pending_approval');
+// Scan admin yang akunnya belum terverifikasi demo: tidak antre,
+// tetapi alasan lewatan terakhir tercatat untuk panel.
+store.recordSkippedScan(
+  makeEntry({ id: 'scan-belum-verifikasi', executionMode: 'exness_bridge' }),
+  1700000008000,
+  'Sesi akun demo Exness admin tidak ditemukan di server untuk scan ini.',
+  'exness_bridge'
+);
+assert.equal(store.findPost('scan-belum-verifikasi'), undefined);
+assert.equal(store.state.lastScan.outcome, 'skipped');
+assert.ok(store.state.lastScan.reason.includes('tidak ditemukan di server'));
+store.state.settings.mode = 'auto';
 // Persistensi + sending terputus kembali antre.
 post.status = 'sending'; store.save();
 const reloaded = new ScannerChannelStore(dir);
 assert.equal(reloaded.findPost('scan-2').status, 'queued');
 assert.equal(reloaded.state.settings.channelId, 'chan-1');
+assert.equal(reloaded.state.lastScan.entryId, 'scan-belum-verifikasi', 'scan terakhir persisten');
 
 const outcomeCaption = formatOutcomeCaption(post, {
   kind: 'broke_support', label: broke.label, checkedAtMs: 1700014400000,

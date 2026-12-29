@@ -3906,7 +3906,14 @@ export default function App() {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${token}`,
               },
-              body: JSON.stringify({ entry }),
+              // Identitas akun broker ikut dikirim agar server bisa
+              // memverifikasi scan akun demo Exness admin untuk
+              // saluran WhatsApp (klaim klien saja tidak cukup).
+              body: JSON.stringify({
+                entry,
+                brokerAccountId: targetAccount.id,
+                brokerAccountLogin: targetAccount.accountLogin,
+              }),
             });
             const data = await res.json().catch(() => ({}));
             const waStatus = (data?.waStatus || 'FAILED') as ScannerJournalEntry['waStatus'];
