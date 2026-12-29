@@ -978,8 +978,9 @@ const waQueue = new WaMergeQueue();
 
 // Panel admin AI Scanner -> saluran WhatsApp (Format B edukasi + hasil).
 // Sumber hanya scan akun demo admin; kuota pelanggan tidak dipotong.
-// Gateway saluran adalah komponen terpisah (docs/scanner-channel-gateway.md);
-// env kosong = panel menampilkan keadaan belum terhubung, tidak mengirim.
+// Adapter kontrak asli gateway WhatsApp admin yang sudah live
+// (docs/scanner-channel-gateway.md); env belum lengkap = panel
+// menampilkan keadaan belum terhubung + langkahnya, tidak mengirim.
 const scannerChannelStore = new ScannerChannelStore(waDataDir);
 const channelGateway = createChannelGatewayClient();
 function rememberScannerChannelAdminUid(uid: string): void {
@@ -8732,8 +8733,7 @@ async function processScannerChannelQueue(): Promise<void> {
     if (!channelGateway.configured) {
       // Belum terhubung: posting tetap antre, sebab tampil di panel.
       if (!post.error) {
-        post.error =
-          'Gateway saluran belum terhubung (env MIRATRADE_CHANNEL_GATEWAY_URL/SECRET belum dipasang). Posting menunggu, tidak dikirim ke mana pun.';
+        post.error = `Gateway WhatsApp admin belum terhubung: env ${channelGateway.missingEnv.join(', ')} belum dipasang di server MiraTrade. Posting menunggu, tidak dikirim ke mana pun.`;
         scannerChannelStore.save();
       }
       return;
@@ -8751,6 +8751,11 @@ async function processScannerChannelQueue(): Promise<void> {
         imageDataUrl,
         caption: post.caption,
         idempotencyKey: `scanner-channel-${post.id}`,
+        // retry:true ke gateway HANYA pada percobaan ulang sesudah
+        // gagal sementara (attempts sudah dinaikkan di atas: 1 =
+        // percobaan pertama). Kunci gagal di gateway tidak dikirim
+        // ulang tanpa tanda eksplisit ini.
+        retry: post.attempts > 1,
       });
     } catch (err) {
       result = {
@@ -8792,14 +8797,26 @@ const scannerChannelTimer = setInterval(() => {
 }, 15_000);
 scannerChannelTimer.unref?.();
 
-async function scannerChannelAdminState() {
+async function scannerChannelAdminState(extraChannel?: {
+  id: string;
+  name: string;
+  kind: string;
+  role: string | null;
+  canPost: boolean | null;
+}) {
   const gateway = await channelGateway.listChannels();
+  // Hasil resolve langsung bisa dipilih walau daftar discovery gateway
+  // belum memuatnya pada panggilan ini.
+  const channels = extraChannel
+    ? [extraChannel, ...gateway.channels.filter((c) => c.id !== extraChannel.id)]
+    : gateway.channels;
   return {
     settings: scannerChannelStore.state.settings,
     adminDemoIdentified: Boolean(scannerChannelStore.state.adminUid),
     gatewayConfigured: gateway.configured,
+    gatewayMissingEnv: gateway.missingEnv,
     gatewayError: gateway.error || '',
-    channels: gateway.channels,
+    channels,
     posts: scannerChannelStore.state.posts.slice(0, 100).map(publicPost),
   };
 }
@@ -8814,13 +8831,45 @@ app.post('/api/admin/scanner-channel/settings', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
   const prev = scannerChannelStore.state.settings;
+  const next = sanitizeSettings(req.body || {}, prev);
+  // Hanya saluran can_post yang bisa dipilih: bila gateway mengenal
+  // saluran ini dan memastikan device admin tidak bisa posting di
+  // sana, tolak simpan dengan sebab jujur (bukan gagal diam-diam
+  // saat kirim). Saluran tersimpan lama yang tidak ada di daftar
+  // discovery tidak diblokir di sini.
+  if (next.channelId && next.channelId !== prev.channelId && channelGateway.configured) {
+    const gateway = await channelGateway.listChannels();
+    const found = gateway.channels.find((c) => c.id === next.channelId);
+    if (found && found.canPost !== true) {
+      return res.status(400).json({
+        error: `Saluran "${found.name}" tidak bisa posting${found.role ? ` (peran device admin: ${found.role})` : ' (peran device admin belum diketahui)'}; pilih saluran yang peran admin/pemiliknya terkonfirmasi.`,
+      });
+    }
+  }
   scannerChannelStore.state.settings = {
-    ...sanitizeSettings(req.body || {}, prev),
+    ...next,
     updatedAtMs: Date.now(),
     updatedBy: caller.email,
   };
   scannerChannelStore.save();
   return res.json(await scannerChannelAdminState());
+});
+
+// Hubungkan saluran dari tautan invite: daftar gateway dibangun dari
+// discovery pasif, jadi awalnya bisa kosong; resolve sekali mendaftarkan
+// saluran + peran device admin, hasilnya langsung bisa dipilih di panel.
+app.post('/api/admin/scanner-channel/channels/resolve', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  const invite = String(req.body?.invite || req.body?.invite_url || '').trim();
+  const resolved = await channelGateway.resolveChannel(invite);
+  if (!resolved.ok || !resolved.channel) {
+    return res
+      .status(resolved.configured ? 400 : 503)
+      .json({ error: resolved.error || 'Saluran tidak bisa dihubungkan dari tautan itu.' });
+  }
+  const state = await scannerChannelAdminState(resolved.channel);
+  return res.json({ ...state, resolvedChannel: resolved.channel });
 });
 
 app.post('/api/admin/scanner-channel/posts/:id/approve', async (req, res) => {

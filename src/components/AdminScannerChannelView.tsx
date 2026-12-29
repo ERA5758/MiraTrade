@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, OctagonX, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Link2, OctagonX, RefreshCw } from 'lucide-react';
 import { auth } from '../firebase';
 import { ADMIN_EMAIL, type Language } from '../types/trading';
 import { HelpTip } from './HelpTip';
@@ -34,13 +34,30 @@ interface ChannelPost {
   outcome?: { label: string; currentPrice: number; checkedAtMs: number };
 }
 
+interface ChannelInfo {
+  id: string;
+  name: string;
+  role: string | null;
+  canPost: boolean | null;
+}
+
 interface ChannelState {
   settings: ChannelSettings;
   adminDemoIdentified: boolean;
   gatewayConfigured: boolean;
+  gatewayMissingEnv?: string[];
   gatewayError: string;
-  channels: Array<{ id: string; name: string }>;
+  channels: ChannelInfo[];
   posts: ChannelPost[];
+  resolvedChannel?: ChannelInfo;
+}
+
+/** Label pilihan saluran: hanya canPost terkonfirmasi yang bisa dipilih. */
+function channelOptionLabel(c: ChannelInfo): string {
+  if (c.canPost === true) return c.role ? `${c.name} (peran ${c.role})` : c.name;
+  return c.role
+    ? `${c.name} — tidak bisa posting (peran ${c.role})`
+    : `${c.name} — tidak bisa posting (peran belum diketahui)`;
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -70,6 +87,7 @@ export const AdminScannerChannelView: React.FC<{
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [draft, setDraft] = useState<ChannelSettings | null>(null);
+  const [invite, setInvite] = useState('');
 
   const isAdmin = Boolean(
     auth.currentUser?.emailVerified &&
@@ -119,6 +137,38 @@ export const AdminScannerChannelView: React.FC<{
       onNotify?.(okMsg);
     } else {
       onNotify?.(String(json?.error || 'Aksi gagal.'));
+    }
+  };
+
+  // Daftar saluran gateway dibangun dari discovery pasif, jadi awalnya
+  // bisa kosong: tempel tautan invite sekali, saluran terdaftar +
+  // perannya diketahui, dan hasilnya langsung terpilih di draf.
+  const resolveInvite = async () => {
+    const value = invite.trim();
+    if (!value) return;
+    setBusy('resolve');
+    const { ok, json } = await call('/api/admin/scanner-channel/channels/resolve', {
+      invite: value,
+    });
+    setBusy('');
+    if (!ok || !json) {
+      onNotify?.(String(json?.error || 'Saluran tidak bisa dihubungkan dari tautan itu.'));
+      return;
+    }
+    apply(json);
+    const resolved = (json as unknown as ChannelState).resolvedChannel;
+    setInvite('');
+    if (resolved && resolved.canPost === true) {
+      setDraft((prev) =>
+        prev ? { ...prev, channelId: resolved.id, channelName: resolved.name } : prev
+      );
+      onNotify?.(
+        `Saluran "${resolved.name}" terhubung dan terpilih. Simpan pengaturan untuk memakainya.`
+      );
+    } else if (resolved) {
+      onNotify?.(
+        `Saluran "${resolved.name}" terhubung tetapi tidak bisa posting${resolved.role ? ` (peran ${resolved.role})` : ' (peran belum diketahui)'}; jadikan nomor admin saluran itu admin/pemilik dulu.`
+      );
     }
   };
 
@@ -219,6 +269,7 @@ export const AdminScannerChannelView: React.FC<{
                 'Jumlah scanner tidak dibatasi; antrean hanya diberi jeda detik antar kiriman.',
                 'Kuota WhatsApp pelanggan tidak dipotong jalur ini.',
                 'Mode setujui dulu berarti tidak ada yang terkirim sebelum disetujui di panel ini. Sakelar darurat menghentikan semua pengiriman tanpa menghapus antrean.',
+                'Daftar saluran awalnya bisa kosong: tempel tautan invite saluran (https://whatsapp.com/channel/...) lalu tekan Hubungkan saluran. Hanya saluran yang peran admin/pemiliknya terkonfirmasi yang bisa dipilih; yang lain tampil berlabel tidak bisa posting.',
               ],
             }}
           />
@@ -248,10 +299,30 @@ export const AdminScannerChannelView: React.FC<{
                 <AlertCircle className="w-4 h-4 text-amber-500" />
               )}
               {data.gatewayConfigured
-                ? 'Gateway saluran terhubung.'
-                : 'Gateway saluran belum terhubung — posting tidak akan terkirim sampai env gateway dipasang di server.'}
+                ? 'Gateway WhatsApp admin terhubung.'
+                : 'Gateway WhatsApp admin belum terhubung — posting tidak akan terkirim sampai env di bawah dipasang di server.'}
             </p>
-            {data.gatewayError && <p className="text-amber-600 dark:text-amber-300">{data.gatewayError}</p>}
+            {!data.gatewayConfigured && (
+              <ol className="list-decimal ml-5 space-y-1 text-amber-700 dark:text-amber-200">
+                <li>
+                  Pasang env di server MiraTrade (Railway):{' '}
+                  <code>MIRATRADE_CHANNEL_GATEWAY_URL</code> (alamat gateway WhatsApp admin),{' '}
+                  <code>MIRATRADE_CHANNEL_GATEWAY_SECRET</code> (secret saluran gateway), dan{' '}
+                  <code>MIRATRADE_CHANNEL_DEVICE_ID</code> (secret device admin dari panel
+                  gateway).
+                  {(data.gatewayMissingEnv || []).length > 0 &&
+                    ` Yang belum terpasang: ${(data.gatewayMissingEnv || []).join(', ')}.`}
+                </li>
+                <li>Deploy ulang server MiraTrade supaya env terbaca.</li>
+                <li>
+                  Muat ulang panel ini, tempel tautan invite saluran, pilih salurannya,
+                  nyalakan sakelar dengan mode setujui dulu, lalu setujui posting pertama.
+                </li>
+              </ol>
+            )}
+            {data.gatewayConfigured && data.gatewayError && (
+              <p className="text-amber-600 dark:text-amber-300">{data.gatewayError}</p>
+            )}
             <p>
               {data.adminDemoIdentified
                 ? 'Akun demo admin teridentifikasi sebagai sumber scan.'
@@ -296,11 +367,13 @@ export const AdminScannerChannelView: React.FC<{
                 className="w-full min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2"
               >
                 <option value="">
-                  {data.channels.length ? '— pilih saluran —' : 'Belum ada saluran dari gateway'}
+                  {data.channels.length
+                    ? '— pilih saluran —'
+                    : 'Belum ada saluran — hubungkan lewat tautan invite di bawah'}
                 </option>
                 {data.channels.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
+                  <option key={c.id} value={c.id} disabled={c.canPost !== true}>
+                    {channelOptionLabel(c)}
                   </option>
                 ))}
                 {draft.channelId && !data.channels.some((c) => c.id === draft.channelId) && (
@@ -333,6 +406,39 @@ export const AdminScannerChannelView: React.FC<{
                 />
               </label>
             </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2 text-xs">
+            <span className="font-semibold block">Hubungkan saluran dari tautan invite</span>
+            <p className="text-slate-500 dark:text-slate-400">
+              Daftar saluran awalnya bisa kosong. Tempel tautan invite saluran WhatsApp
+              (https://whatsapp.com/channel/...) sekali; saluran terdaftar dan langsung bisa
+              dipilih bila nomor admin adalah admin/pemiliknya.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="url"
+                value={invite}
+                onChange={(e) => setInvite(e.target.value)}
+                placeholder="https://whatsapp.com/channel/..."
+                disabled={!data.gatewayConfigured || busy === 'resolve'}
+                className="flex-1 min-w-[220px] min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2 disabled:opacity-50"
+              />
+              <button
+                type="button"
+                disabled={!data.gatewayConfigured || !invite.trim() || busy === 'resolve'}
+                onClick={() => void resolveInvite()}
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-emerald-600 text-white font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <Link2 className="w-4 h-4" />
+                {busy === 'resolve' ? 'Menghubungkan…' : 'Hubungkan saluran'}
+              </button>
+            </div>
+            {!data.gatewayConfigured && (
+              <p className="text-amber-600 dark:text-amber-300">
+                Kolom ini aktif sesudah env gateway WhatsApp admin terpasang (langkah di atas).
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-2">
