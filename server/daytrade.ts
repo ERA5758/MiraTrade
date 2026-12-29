@@ -4,9 +4,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { canDeleteDayTradeEntry } from '../src/engine/daytrade.ts';
+import { canDeleteDayTradeEntry, canExecuteDayTradeEntry } from '../src/engine/daytrade.ts';
 import type {
   DayTradeCandle,
+  DayTradeExecution,
   DayTradeJournalEntry,
   DayTradePlanInput,
   DayTradeSession,
@@ -82,6 +83,45 @@ export class DayTradeJournalStore {
     return { ok: true, entry };
   }
 
+  get(uid: string, id: string): DayTradeJournalEntry | null {
+    return (this.records.get(uid) || []).find((e) => e.id === id) || null;
+  }
+
+  /**
+   * Kunci idempoten eksekusi demo: sinkron + persisten SEBELUM order
+   * dikirim, jadi klik ganda/retry tidak pernah membuat order kedua.
+   * Hanya rencana PASS tersimpan belum dieksekusi (atau gagal terbukti).
+   */
+  claimExecution(
+    uid: string,
+    id: string,
+    nowMs: number
+  ):
+    | { ok: true; entry: DayTradeJournalEntry }
+    | { ok: false; reason: 'not_found' | 'not_executable'; entry?: DayTradeJournalEntry } {
+    const entry = this.get(uid, id);
+    if (!entry) return { ok: false, reason: 'not_found' };
+    if (!canExecuteDayTradeEntry(entry)) return { ok: false, reason: 'not_executable', entry };
+    entry.execution = { state: 'mengirim', attemptedAtMs: nowMs };
+    entry.updatedAtMs = nowMs;
+    writeJsonAtomic(this.filePath, Object.fromEntries(this.records));
+    return { ok: true, entry };
+  }
+
+  /** Perbarui keadaan eksekusi (hasil order / WA / pemantauan). */
+  updateExecution(
+    uid: string,
+    id: string,
+    patch: Partial<DayTradeExecution>
+  ): DayTradeJournalEntry | null {
+    const entry = this.get(uid, id);
+    if (!entry || !entry.execution) return null;
+    entry.execution = { ...entry.execution, ...patch };
+    entry.updatedAtMs = Date.now();
+    writeJsonAtomic(this.filePath, Object.fromEntries(this.records));
+    return entry;
+  }
+
   update(
     uid: string,
     id: string,
@@ -90,6 +130,13 @@ export class DayTradeJournalStore {
     const mine = this.records.get(uid) || [];
     const entry = mine.find((e) => e.id === id);
     if (!entry) return null;
+    if (
+      patch.status === 'lewati' &&
+      entry.execution &&
+      entry.execution.state !== 'gagal'
+    ) {
+      return entry;
+    }
     if (patch.status) entry.status = patch.status;
     if (patch.resultR !== undefined) entry.resultR = patch.resultR;
     if (patch.disciplineNote !== undefined) entry.disciplineNote = patch.disciplineNote;

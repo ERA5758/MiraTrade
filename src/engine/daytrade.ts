@@ -300,6 +300,31 @@ export function openRiskFromPositions(
 
 export type DayTradePlanStatus = 'rencana' | 'lewati' | 'selesai';
 
+/** Sprint 4: keadaan eksekusi demo satu rencana. 'mengirim' adalah kunci
+ * idempoten yang ditulis SEBELUM order dikirim; 'perlu_cek_manual'
+ * berarti hasil order tidak diketahui dan tidak boleh dikirim ulang. */
+export type DayTradeExecutionState =
+  | 'mengirim'
+  | 'tereksekusi'
+  | 'gagal'
+  | 'perlu_cek_manual';
+
+export interface DayTradeExecution {
+  state: DayTradeExecutionState;
+  attemptedAtMs: number;
+  executedAtMs?: number;
+  fillPrice?: number;
+  ticket?: string;
+  error?: string;
+  /** Snapshot WhatsApp ke grup pelanggan sendiri. */
+  waStatus?: 'QUEUED' | 'SENT' | 'SKIPPED_PREF' | 'SKIPPED_NO_GROUP' | 'FAILED';
+  waError?: string;
+  /** Pemantauan hasil: posisi masih terbuka / sudah tidak terbuka.
+   * Hasil R tidak dikarang; hanya tercatat bila terbaca/diisi manual. */
+  outcomeNote?: string;
+  outcomeCheckedAtMs?: number;
+}
+
 export interface DayTradeJournalEntry {
   id: string;
   clientId: string;
@@ -321,6 +346,9 @@ export interface DayTradeJournalEntry {
   verdict: 'PASS' | 'BLOCK';
   blockReason: string | null;
   status: DayTradePlanStatus;
+  execution?: DayTradeExecution;
+  /** Verdict Time Machine saat rencana disimpan, bila ada (untuk caption). */
+  timeMachineVerdict?: string;
   resultR: number | null;
   disciplineNote: string;
   updatedAtMs: number;
@@ -340,9 +368,45 @@ export interface DayTradeSetupSummary {
  * Rencana PASS tersimpan/diambil dan yang selesai tidak bisa dihapus,
  * demi integritas jurnal edukasi (anti cherry-picking hasil). */
 export function canDeleteDayTradeEntry(
-  entry: Pick<DayTradeJournalEntry, 'verdict' | 'status'>
+  entry: Pick<DayTradeJournalEntry, 'verdict' | 'status' | 'execution'>
 ): boolean {
+  if (entry.execution && entry.execution.state !== 'gagal') return false;
   return entry.status !== 'selesai' && (entry.status === 'lewati' || entry.verdict === 'BLOCK');
+}
+
+/** Tombol eksekusi demo hanya untuk rencana PASS tersimpan yang belum
+ * dieksekusi; percobaan yang terbukti gagal boleh dicoba lagi. */
+export function canExecuteDayTradeEntry(
+  entry: Pick<DayTradeJournalEntry, 'verdict' | 'status' | 'execution'>
+): boolean {
+  return (
+    entry.verdict === 'PASS' &&
+    entry.status === 'rencana' &&
+    (!entry.execution || entry.execution.state === 'gagal')
+  );
+}
+
+/** Pagar akun demo Sprint 4: hanya akun yang broker klasifikasikan demo
+ * (isDemo === true) atau sesi TRIAL terverifikasi server. Akun real dan
+ * akun yang jenisnya tidak diketahui selalu ditolak. */
+export function isDayTradeDemoAccount(args: {
+  accountType?: string | null;
+  isDemo?: boolean | null;
+}): boolean {
+  if (args.isDemo === false) return false;
+  if (args.isDemo === true) return true;
+  return String(args.accountType || '').toUpperCase() === 'TRIAL';
+}
+
+/** Harga bergerak terlalu jauh dari entry rencana: ambang sama dengan
+ * validasi ulang sesudah Analisis Live, maks($1, 0,5x jarak SL). */
+export function dayTradePriceMovedTooFar(
+  entry: Pick<DayTradeJournalEntry, 'entry' | 'stopLoss'>,
+  currentPrice: number
+): boolean {
+  if (!(currentPrice > 0)) return true;
+  const threshold = Math.max(1, Math.abs(entry.entry - entry.stopLoss) * 0.5);
+  return Math.abs(currentPrice - entry.entry) > threshold;
 }
 
 /** Yang terhitung ke batas harian + larangan duplikat hanya rencana PASS

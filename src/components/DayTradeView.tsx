@@ -1,9 +1,10 @@
-// Mira DayTrade Sprint 1 + 2: kartu rencana XAUUSD, lot dari max loss,
-// risk gate PASS/BLOCK, jurnal, dan Time Machine khusus Pro.
-// Edukasi + demo: layar ini tidak mengeksekusi order apa pun.
+// Mira DayTrade: kartu rencana XAUUSD, lot dari max loss, risk gate
+// PASS/BLOCK, jurnal, Time Machine khusus Pro, Analisis Live, dan
+// eksekusi semi-otomatis AKUN DEMO khusus Pro (Sprint 4, satu rencana
+// satu approval manusia). Edukasi + demo, bukan saran investasi.
 
 import React from 'react';
-import { ChevronDown, Hourglass, Lock, Play, RefreshCw, Save, ShieldCheck, ShieldX, SkipForward, Trash2, X } from 'lucide-react';
+import { ChevronDown, Hourglass, Lock, Play, RefreshCw, Save, ShieldCheck, ShieldX, SkipForward, Trash2, X, Zap } from 'lucide-react';
 import type { LiveAnalysis, TimeframeAnalysis } from '../engine/daytradeAnalysis';
 import type { DayTradeCandle } from '../engine/daytrade';
 import {
@@ -11,6 +12,7 @@ import {
   buildFanChartGeometry,
   buildThreadPaths,
   canDeleteDayTradeEntry,
+  canExecuteDayTradeEntry,
   dayTradeLimitEntriesToday,
   evaluateDayTradeRisk,
   isDayTradeSessionOpen,
@@ -110,9 +112,17 @@ const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
 /** Label status jurnal yang jelas: belum ada eksekusi order (Sprint 4). */
 const journalStatusLabel = (
-  e: Pick<DayTradeJournalEntry, 'verdict' | 'status'>,
+  e: Pick<DayTradeJournalEntry, 'verdict' | 'status' | 'execution'>,
   id: boolean
 ): string => {
+  if (e.execution?.state === 'tereksekusi')
+    return id ? 'Dieksekusi · akun demo' : 'Executed · demo account';
+  if (e.execution?.state === 'mengirim')
+    return id ? 'Eksekusi demo berjalan...' : 'Demo execution in progress...';
+  if (e.execution?.state === 'perlu_cek_manual')
+    return id ? 'Perlu cek manual · hasil order belum diketahui' : 'Check manually · order result unknown';
+  if (e.execution?.state === 'gagal')
+    return id ? 'Eksekusi demo gagal · belum dieksekusi' : 'Demo execution failed · not executed';
   if (e.status === 'selesai') return id ? 'Selesai · hasil tercatat' : 'Finished · result recorded';
   if (e.status === 'lewati')
     return id ? 'Tidak diambil · tidak dieksekusi' : 'Skipped · not executed';
@@ -417,6 +427,8 @@ export const DayTradeView: React.FC<{
   const tmRevealTimer = React.useRef<number | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<DayTradeJournalEntry | null>(null);
   const [deleting, setDeleting] = React.useState(false);
+  const [executeTarget, setExecuteTarget] = React.useState<DayTradeJournalEntry | null>(null);
+  const [executing, setExecuting] = React.useState(false);
   const [resultInputs, setResultInputs] = React.useState<Record<string, string>>({});
   const [liveMode, setLiveMode] = React.useState<LiveMode>(() => {
     try {
@@ -609,6 +621,7 @@ export const DayTradeView: React.FC<{
           spreadPoints,
           brokerOpenRiskUsd: brokerRisk.openRiskUsd,
           brokerPositionsWithoutSl: brokerRisk.withoutSl,
+          timeMachineVerdict: tm?.result?.verdict || undefined,
         }),
       });
       setJournal(data);
@@ -839,6 +852,29 @@ export const DayTradeView: React.FC<{
       showToast(err instanceof Error ? err.message : 'Gagal menghapus rencana.');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const executeEntry = async () => {
+    if (!executeTarget || executing) return;
+    setExecuting(true);
+    try {
+      const data: JournalResponse = await authedFetch(
+        `/api/daytrade/plans/${executeTarget.id}/execute`,
+        { method: 'POST', body: JSON.stringify({ confirmed: true }) }
+      );
+      setJournal(data);
+      setExecuteTarget(null);
+      showToast(
+        id
+          ? 'Rencana dieksekusi di akun demo Exness. Snapshot WhatsApp mengikuti pengaturan grup Anda.'
+          : 'Plan executed on the Exness demo account.'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Eksekusi demo gagal.');
+      void loadJournal();
+    } finally {
+      setExecuting(false);
     }
   };
 
@@ -1555,8 +1591,8 @@ export const DayTradeView: React.FC<{
             </button>
             <p className="mt-3 text-center text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
               {id
-                ? 'Sprint ini hanya rencana + jurnal demo, belum ada eksekusi order. Edukasi, bukan saran investasi. Demo dulu, paham dulu, baru real.'
-                : 'This sprint is plan + demo journal only, no order execution. Education, not investment advice.'}
+                ? 'Rencana tersimpan bisa dieksekusi di akun demo Exness dari tab Jurnal (khusus Pro, satu rencana satu approval). Edukasi, bukan saran investasi. Demo dulu, paham dulu, baru real.'
+                : 'Saved plans can be executed on an Exness demo account from the Journal tab (Pro only, one approval per plan). Education, not investment advice.'}
             </p>
           </section>
         </>
@@ -1688,6 +1724,48 @@ export const DayTradeView: React.FC<{
                     {e.resultR !== null && ` · hasil ${e.resultR >= 0 ? '+' : ''}${String(e.resultR).replace('.', ',')}R`}
                   </div>
                   {e.blockReason && <div className="mt-1 text-rose-500">{e.blockReason}</div>}
+                  {e.execution?.state === 'tereksekusi' && (
+                    <div className="mt-1 text-emerald-600 dark:text-emerald-400">
+                      {id ? 'Dieksekusi akun demo' : 'Executed on demo account'}
+                      {e.execution.executedAtMs
+                        ? ` · ${new Date(e.execution.executedAtMs).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} WIB`
+                        : ''}
+                      {e.execution.fillPrice ? ` · ${id ? 'terisi' : 'filled'} ${fmt(e.execution.fillPrice)}` : ''}
+                      {e.execution.ticket ? ` · ticket ${e.execution.ticket}` : ''}
+                      {e.execution.waStatus
+                        ? ` · WhatsApp: ${e.execution.waStatus === 'SENT' ? (id ? 'terkirim ke grup Anda' : 'sent to your group') : e.execution.waStatus === 'QUEUED' ? (id ? 'antre terkirim' : 'queued') : e.execution.waStatus === 'SKIPPED_NO_GROUP' ? (id ? 'belum terkirim (grup belum dipilih)' : 'not sent (no group chosen)') : e.execution.waStatus === 'SKIPPED_PREF' ? (id ? 'tidak dikirim (notifikasi mati)' : 'not sent (notifications off)') : (id ? 'gagal terkirim' : 'send failed')}`
+                        : ''}
+                      {e.execution.waError ? ` (${e.execution.waError})` : ''}
+                    </div>
+                  )}
+                  {e.execution?.outcomeNote && (
+                    <div className="mt-1 text-amber-600 dark:text-amber-400">{e.execution.outcomeNote}</div>
+                  )}
+                  {(e.execution?.state === 'gagal' || e.execution?.state === 'perlu_cek_manual') && e.execution.error && (
+                    <div className="mt-1 text-rose-500">{e.execution.error}</div>
+                  )}
+                  {canExecuteDayTradeEntry(e) &&
+                    (isPro ? (
+                      <button
+                        type="button"
+                        onClick={() => setExecuteTarget(e)}
+                        className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-2.5 text-xs font-black text-black transition-colors hover:bg-amber-400"
+                      >
+                        <Zap className="h-4 w-4" aria-hidden="true" />
+                        {e.execution?.state === 'gagal'
+                          ? id ? 'Coba eksekusi demo lagi' : 'Retry demo execution'
+                          : id ? 'Eksekusi di akun demo' : 'Execute on demo account'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onOpenPlans}
+                        className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-amber-500/50 py-2.5 text-xs font-black text-amber-600 dark:text-amber-400"
+                      >
+                        <Lock className="h-4 w-4" aria-hidden="true" />
+                        {id ? 'Eksekusi demo khusus Pro — Lihat paket' : 'Demo execution is Pro only — See plans'}
+                      </button>
+                    ))}
                   {e.status === 'rencana' && e.verdict === 'PASS' && (
                     <div className="mt-2 flex items-center gap-2">
                       <input
@@ -1707,6 +1785,7 @@ export const DayTradeView: React.FC<{
                       >
                         {id ? 'Selesai' : 'Done'}
                       </button>
+                      {(!e.execution || e.execution.state === 'gagal') && (
                       <button
                         type="button"
                         onClick={() => void updateEntry(e.id, 'lewati')}
@@ -1714,6 +1793,7 @@ export const DayTradeView: React.FC<{
                       >
                         {id ? 'Lewati' : 'Skip'}
                       </button>
+                      )}
                     </div>
                   )}
                 </li>
@@ -1721,6 +1801,71 @@ export const DayTradeView: React.FC<{
             </ul>
           </section>
         </>
+      )}
+
+      {executeTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={id ? 'Konfirmasi eksekusi akun demo' : 'Confirm demo execution'}
+        >
+          <div className="w-full max-w-md rounded-t-3xl bg-white p-4 shadow-2xl dark:bg-[#111827] sm:rounded-3xl">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                {id ? 'Eksekusi rencana ini?' : 'Execute this plan?'}
+              </h3>
+              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-black text-amber-600 dark:text-amber-400">
+                AKUN DEMO
+              </span>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              <b className={executeTarget.side === 'BUY' ? 'text-emerald-500' : 'text-rose-500'}>
+                {executeTarget.side} XAUUSD
+              </b>{' '}
+              · {DAYTRADE_SETUPS.find((x) => x.id === executeTarget.setup)?.label} · sesi{' '}
+              {executeTarget.session === 'LONDON' ? 'London' : 'New York'}
+              <br />
+              Entry acuan {fmt(executeTarget.entry)} · SL {fmt(executeTarget.stopLoss)} · TP{' '}
+              {fmt(executeTarget.takeProfit)}
+              <br />
+              Lot {executeTarget.lot.toFixed(2).replace('.', ',')} · max rugi $
+              {fmt(executeTarget.maxLossUsd)} · reward:risk{' '}
+              {String(executeTarget.rewardRisk).replace('.', ',')}R
+              {executeTarget.timeMachineVerdict && (
+                <>
+                  <br />
+                  Time Machine: {executeTarget.timeMachineVerdict}
+                </>
+              )}
+            </p>
+            <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs font-semibold leading-relaxed text-amber-700 dark:text-amber-300">
+              {id
+                ? 'Order market dikirim ke akun demo Exness Anda yang terhubung, hanya sesudah ketukan konfirmasi ini. Server memeriksa ulang risk gate, harga, dan pagar akun demo; akun real selalu ditolak. Satu rencana hanya dieksekusi sekali. Edukasi dan demo, bukan saran investasi.'
+                : 'A market order is sent to your connected Exness demo account only after this confirmation tap. The server re-checks the risk gate, price, and demo-account guard; real accounts are always rejected.'}
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={executing}
+                onClick={() => void executeEntry()}
+                className="rounded-xl bg-amber-500 py-3 text-sm font-black text-black disabled:opacity-50"
+              >
+                {executing
+                  ? id ? 'Mengirim ke akun demo...' : 'Sending to demo account...'
+                  : id ? 'Ya, eksekusi demo' : 'Yes, execute demo'}
+              </button>
+              <button
+                type="button"
+                disabled={executing}
+                onClick={() => setExecuteTarget(null)}
+                className="rounded-xl border border-slate-300 py-3 text-sm font-bold text-slate-700 dark:border-slate-700 dark:text-slate-200 disabled:opacity-50"
+              >
+                {id ? 'Batal' : 'Cancel'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {deleteTarget && (

@@ -19,6 +19,7 @@ export const WA_EVENT_TYPES = [
   'subscription_expiring',
   'scanner',
   'daily_summary',
+  'daytrade',
 ] as const;
 export type WaEventType = (typeof WA_EVENT_TYPES)[number];
 export type WaPrefs = Record<WaEventType, boolean>;
@@ -42,6 +43,9 @@ export function defaultWaPrefs(): WaPrefs {
     // Ringkasan harian default MATI: pelanggan menyalakan sendiri di
     // Pengaturan (master WA juga default mati).
     daily_summary: false,
+    // Snapshot eksekusi demo DayTrade: master WA tetap default mati;
+    // bila grup aktif, snapshot ikut kecuali dimatikan di Pengaturan.
+    daytrade: true,
   };
 }
 
@@ -161,6 +165,8 @@ export interface WaQueuedMessage {
   imageDataUrl?: string;
   caption?: string;
   scannerEntryId?: string;
+  /** Kunci idempoten pesan gambar non-scanner (mis. daytrade-<planId>). */
+  imageKey?: string;
   onScannerResult?: (result: { ok: boolean; status: string; message: string }) => void;
 }
 
@@ -374,7 +380,7 @@ export class WaMergeQueue {
   }
 
   enqueueImage(msg: WaQueuedMessage): WaQueuedMessage {
-    const key = `${msg.uid}:scanner:${msg.scannerEntryId || msg.idempotencyKey}`;
+    const key = `${msg.uid}:image:${msg.imageKey || msg.scannerEntryId || msg.idempotencyKey}`;
     const existing = this.queue.get(key);
     if (existing) return existing;
     this.queue.set(key, msg);
@@ -383,7 +389,7 @@ export class WaMergeQueue {
 
   requeue(msg: WaQueuedMessage): void {
     const key = msg.imageDataUrl
-      ? `${msg.uid}:scanner:${msg.scannerEntryId || msg.idempotencyKey}`
+      ? `${msg.uid}:image:${msg.imageKey || msg.scannerEntryId || msg.idempotencyKey}`
       : `${msg.uid}:${msg.type}`;
     this.queue.set(key, msg);
   }
@@ -401,6 +407,7 @@ const WA_TITLES: Record<WaEventType, string> = {
   subscription_expiring: 'Langganan MiraTrade mau habis',
   scanner: 'Mira AI Scanner Pro',
   daily_summary: 'Ringkasan Harian',
+  daytrade: 'Mira DayTrade (akun demo)',
 };
 
 export function formatWaMessage(type: WaEventType, lines: string[]): string {

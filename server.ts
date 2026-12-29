@@ -19,7 +19,13 @@ import webpush from 'web-push';
 import QRCode from 'qrcode';
 import { DemoEngine } from './server/demoEngine.ts';
 import { ForwardTestEngine } from './server/forwardTest.ts';
-import { scannerSnapshotDataUrl } from './server/scannerSnapshotPng.ts';
+import { dayTradeSnapshotDataUrl, scannerSnapshotDataUrl } from './server/scannerSnapshotPng.ts';
+import {
+  dayTradeSetupLabel,
+  executeDayTradeDemoPlan,
+  formatDayTradeWaCaption,
+  type DayTradeOrderOutcome,
+} from './server/daytradeExecution.ts';
 import {
   ScannerChannelStore,
   classifyOutcome,
@@ -1626,7 +1632,10 @@ async function processWaQueue(): Promise<void> {
         msg.idempotencyKey,
         undefined,
         msg.imageDataUrl
-          ? { imageDataUrl: msg.imageDataUrl, kind: 'miratrade_scanner' }
+          ? {
+              imageDataUrl: msg.imageDataUrl,
+              kind: msg.type === 'daytrade' ? 'miratrade_daytrade' : 'miratrade_scanner',
+            }
           : undefined
       );
       if (outcome.ok) {
@@ -4601,6 +4610,7 @@ function dayTradeJournalResponse(uid: string) {
 app.get('/api/daytrade/journal', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  await refreshDayTradeExecutionOutcomes(caller.uid).catch(() => null);
   return res.json(dayTradeJournalResponse(caller.uid));
 });
 
@@ -4688,6 +4698,10 @@ app.post('/api/daytrade/plans', async (req, res) => {
     verdict: verdict.verdict,
     blockReason: verdict.blockReason,
     status: 'rencana',
+    timeMachineVerdict:
+      typeof req.body?.timeMachineVerdict === 'string'
+        ? req.body.timeMachineVerdict.slice(0, 200)
+        : undefined,
     resultR: null,
     disciplineNote: '',
     updatedAtMs: now,
@@ -4836,6 +4850,329 @@ app.post('/api/daytrade/analyze', async (req, res) => {
     serverTime: now,
   });
 });
+
+// ---------------------------------------------------------------------------
+// Mira DayTrade Sprint 4: eksekusi semi-otomatis AKUN DEMO + snapshot WA.
+// Satu rencana satu approval manusia (dialog konfirmasi di UI). Server
+// memeriksa ulang semuanya: Pro, rencana PASS tersimpan milik pemanggil,
+// risk gate saat itu juga, harga belum bergerak jauh, dan akun tujuan
+// wajib demo Exness terverifikasi (real selalu ditolak, tidak ada jalur
+// real). Kunci idempoten persisten sebelum order; hasil tidak diketahui
+// = perlu cek manual, tidak dikirim ulang buta.
+// ---------------------------------------------------------------------------
+
+type TickerAllSession = Extract<ExnessSession, { method: 'tickerall' }>;
+
+function findDayTradeBrokerSession(uid: string): TickerAllSession | null {
+  const mine = Array.from(exnessSessions.values()).filter(
+    (s): s is TickerAllSession => s.method === 'tickerall' && s.uid === uid
+  );
+  // Akun demo didahulukan; bila hanya akun real yang terhubung, sesi itu
+  // tetap dikembalikan supaya pagar demo menolaknya dengan pesan jelas.
+  return mine.find((s) => s.accountType === 'TRIAL') || mine[0] || null;
+}
+
+/**
+ * Snapshot WhatsApp eksekusi demo DayTrade: SATU pesan gambar+caption ke
+ * grup buatan pelanggan sendiri dari nomor MiraHub pelanggan sendiri,
+ * idempoten per rencana, kuota pelanggan terpotong sekali per kiriman
+ * sukses. Master WA mati / belum grup = status jujur, tidak dikirim ke
+ * mana pun (tidak pernah dari nomor Mira Hub).
+ */
+function enqueueDayTradeWaNotification(
+  uid: string,
+  entry: DayTradeJournalEntry
+): { status: 'QUEUED' | 'SKIPPED_PREF' | 'SKIPPED_NO_GROUP' | 'FAILED'; error?: string } {
+  const record = waStore.get(uid);
+  if (!record?.enabled || !sanitizeWaPrefs(record.prefs).daytrade) {
+    return { status: 'SKIPPED_PREF' };
+  }
+  if (!isValidWaGroupId(record.groupId) || !record.mirahub?.credentialsEnc) {
+    recordWaSendOutcome(
+      uid,
+      record,
+      'no_group',
+      'Grup WhatsApp tujuan belum dipilih / MiraHub belum terhubung. Snapshot DayTrade tidak dikirim.'
+    );
+    return {
+      status: 'SKIPPED_NO_GROUP',
+      error: 'Grup WhatsApp belum dipilih atau MiraHub belum terhubung.',
+    };
+  }
+  const dedupeKey = `daytrade-${entry.id}`;
+  if (!shouldNotifyWa(record, 'daytrade', dedupeKey, 24 * 60 * 60_000)) {
+    const already = Boolean(record.lastEventKeys?.[dedupeKey]);
+    return already
+      ? { status: 'QUEUED' }
+      : { status: 'FAILED', error: 'Batas notifikasi WhatsApp per jam tercapai.' };
+  }
+  let imageDataUrl: string;
+  try {
+    imageDataUrl = dayTradeSnapshotDataUrl({
+      side: entry.side,
+      setupLabel: dayTradeSetupLabel(entry),
+      sessionLabel: entry.session === 'LONDON' ? 'London' : 'New York',
+      entry: entry.entry,
+      stopLoss: entry.stopLoss,
+      takeProfit: entry.takeProfit,
+      lot: entry.lot,
+      maxLossUsd: entry.maxLossUsd,
+      fillPrice: entry.execution?.fillPrice,
+      candles: dayTradeCandleStore.all().slice(-80),
+    });
+  } catch (err) {
+    const message = `Snapshot DayTrade gagal dibuat: ${err instanceof Error ? err.message : String(err)}`;
+    recordWaSendOutcome(uid, record, 'daytrade_snapshot_failed', message);
+    return { status: 'FAILED', error: message };
+  }
+  record.lastEventKeys = { ...(record.lastEventKeys || {}), [dedupeKey]: Date.now() };
+  waStore.set(uid, record);
+  waQueue.enqueueImage({
+    uid,
+    type: 'daytrade',
+    lines: [],
+    firstAtMs: Date.now(),
+    attempts: 0,
+    idempotencyKey: waIdempotencyKey(uid, 'daytrade', dedupeKey),
+    imageDataUrl,
+    caption: formatDayTradeWaCaption(entry),
+    imageKey: dedupeKey,
+    onScannerResult: (result) => {
+      dayTradeJournalStore.updateExecution(uid, entry.id, {
+        waStatus: result.ok ? 'SENT' : 'FAILED',
+        waError: result.ok ? undefined : result.message,
+      });
+    },
+  });
+  return { status: 'QUEUED' };
+}
+
+app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const planId = String(req.params.id);
+  const entry = dayTradeJournalStore.get(caller.uid, planId);
+  if (!entry) return res.status(404).json({ ok: false, error: 'Rencana tidak ditemukan.' });
+
+  const now = Date.now();
+  const planIdTier = await verifiedPlanForCaller(caller);
+  const session = findDayTradeBrokerSession(caller.uid);
+
+  // Keadaan akun + harga broker segar dari sesi pengguna sendiri.
+  let isDemo: boolean | null = null;
+  let currentPrice: number | null = null;
+  let spreadPoints: number | null = null;
+  let brokerOpenRisk = { openRiskUsd: 0, withoutSl: 0 };
+  let resolvedSymbol = 'XAUUSD';
+  let brokerSpec: BrokerSymbolSpec | null = null;
+  let brokerQuote: BrokerQuote | null = null;
+  if (session) {
+    const detail = await fetchTickerAllAccountDetail(
+      session.tickerAllAccountId,
+      session.apiToken,
+      8000
+    ).catch(() => null);
+    isDemo = detail?.isDemo ?? null;
+    if (detail) {
+      brokerOpenRisk = openRiskFromPositions(
+        detail.positions.map((pos) => ({
+          symbol: pos.symbol,
+          lot: pos.volume,
+          entryPrice: pos.openPrice,
+          stopLoss: pos.stopLoss,
+        }))
+      );
+    }
+    resolvedSymbol = await resolveTickerAllBrokerSymbol(session, 'XAUUSD');
+    brokerSpec = await fetchTickerAllBrokerSpec(session, resolvedSymbol);
+    brokerQuote = await fetchTickerAllBrokerQuote(session, 'XAUUSD', resolvedSymbol, brokerSpec);
+    if (brokerQuote && now - brokerQuote.timestamp <= BROKER_PRICE_FRESH_MS) {
+      currentPrice = brokerQuote.mid;
+      spreadPoints = brokerQuote.spreadPoints;
+    }
+  }
+
+  // Risk gate dihitung ulang saat eksekusi; rencana ini sendiri tidak
+  // dihitung sebagai duplikat/kuota terhadap dirinya.
+  const entries = dayTradeJournalStore.list(caller.uid);
+  const dayKey = jakartaDayKey(now);
+  const passToday = dayTradeLimitEntriesToday(entries, dayKey).filter((e) => e.id !== entry.id);
+  const demoState = demoEngine.getState(caller.uid);
+  const demoRisk = openRiskFromPositions(demoState?.openPositions || []);
+  const demoDailyLoss = (demoState?.closedTrades || [])
+    .filter((t) => jakartaDayKey(t.closedAt || t.openedAt || 0) === dayKey && t.pnl < 0)
+    .reduce((s, t) => s + Math.abs(t.pnl), 0);
+  const journalDailyLoss = entries
+    .filter((e) => e.dayKey === dayKey && e.status === 'selesai' && (e.resultR ?? 0) < 0)
+    .reduce((s, e) => s + Math.abs(e.resultR as number) * e.maxLossUsd, 0);
+  let newsInMinutes: number | null = null;
+  try {
+    const events = await buildServerNewsEvents(now);
+    const high = events
+      .filter((ev) => ev.impact === 'HIGH' || ev.impact === 'NO_TRADE_WINDOW')
+      .map((ev) => Math.round((ev.timestamp - now) / 60_000))
+      .sort((a, b) => Math.abs(a) - Math.abs(b));
+    newsInMinutes = high.length ? high[0] : null;
+  } catch {
+    newsInMinutes = null;
+  }
+  const verdict = evaluateDayTradeRisk(
+    {
+      side: entry.side,
+      setup: entry.setup,
+      session: entry.session,
+      entry: entry.entry,
+      stopLoss: entry.stopLoss,
+      takeProfit: entry.takeProfit,
+      flatByMs: entry.flatByMs,
+      reason: entry.reason,
+    },
+    {
+      equityUsd: entry.equityUsd,
+      riskPct: entry.riskPct,
+      plansToday: passToday.length,
+      planSidesToday: passToday.map((e) => e.side),
+      dailyLossUsd: Math.round((demoDailyLoss + journalDailyLoss) * 100) / 100,
+      dailyLossLimitUsd: entry.equityUsd * 0.03,
+      openRiskUsd: Math.round((demoRisk.openRiskUsd + brokerOpenRisk.openRiskUsd) * 100) / 100,
+      openPositionsWithoutSl: demoRisk.withoutSl + brokerOpenRisk.withoutSl,
+      accountRiskLimitPct: 3,
+      nowMs: now,
+      sessionOpen: isDayTradeSessionOpen(entry.session, now),
+      spreadPoints,
+      newsInMinutes,
+    }
+  );
+
+  const result = await executeDayTradeDemoPlan(entry, {
+    isPro: scannerAllowedForPlan(planIdTier),
+    demoSession: session ? { accountType: session.accountType, isDemo } : null,
+    currentPrice,
+    riskVerdict: verdict.verdict,
+    riskBlockReason: verdict.blockReason,
+    claim: () => {
+      const claimed = dayTradeJournalStore.claimExecution(caller.uid, planId, Date.now());
+      return claimed.ok
+        ? { ok: true, entry: claimed.entry }
+        : { ok: false, entry: claimed.entry };
+    },
+    record: (patch) => dayTradeJournalStore.updateExecution(caller.uid, planId, patch),
+    placeOrder: async (plan): Promise<DayTradeOrderOutcome> => {
+      if (!session || !brokerQuote) {
+        return { kind: 'rejected', error: 'Sesi akun demo tidak tersedia saat order dikirim.' };
+      }
+      const adjustedStops = adjustStopsToBrokerMinimum({
+        side: plan.side,
+        bid: brokerQuote.bid,
+        ask: brokerQuote.ask,
+        takeProfit: plan.takeProfit,
+        stopLoss: plan.stopLoss,
+        minStopDistancePrice: brokerSpec?.minStopDistancePrice ?? 0,
+        point: brokerSpec?.point ?? 0.01,
+        digits: brokerSpec?.digits ?? 2,
+      });
+      const tradeRes = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders`,
+        session.apiToken,
+        {
+          method: 'POST',
+          body: JSON.stringify(
+            buildTickerAllOrderBody({
+              kind: 'market',
+              side: plan.side,
+              symbol: resolvedSymbol,
+              volume: plan.lot,
+              takeProfit: adjustedStops.takeProfit,
+              stopLoss: adjustedStops.stopLoss,
+              comment: 'MiraTrade-DAYTRADE',
+            })
+          ),
+        },
+        15000
+      );
+      const tradeResult = parseTickerAllTradeResult(tradeRes);
+      if (!tradeResult.success) {
+        if (tradeResult.unconfirmed) {
+          const detail = await fetchTickerAllAccountDetail(
+            session.tickerAllAccountId,
+            session.apiToken,
+            8000
+          ).catch(() => null);
+          const found = detail?.positions.find(
+            (pos) =>
+              pos.symbol.toUpperCase() === resolvedSymbol.toUpperCase() &&
+              pos.comment === 'MiraTrade-DAYTRADE' &&
+              Math.abs(pos.volume - plan.lot) < 0.001
+          );
+          if (found) {
+            return { kind: 'filled', fillPrice: found.openPrice, ticket: found.id };
+          }
+          return {
+            kind: 'unknown',
+            error: 'Order terkirim ke broker tetapi jawabannya tidak sampai dan belum terbukti di posisi.',
+          };
+        }
+        const rawMsg = tradeResult.message || tradeResult.stringCode || 'Order demo ditolak broker';
+        return {
+          kind: 'rejected',
+          error: `Order demo ditolak broker (${resolvedSymbol}): ${formatBrokerOrderError(rawMsg, session.lastBalance)}${tradeResult.stringCode ? ` [${tradeResult.stringCode}]` : ''}`,
+        };
+      }
+      const ticket = tradeResult.positionId || tradeResult.orderId || '';
+      const verified = await verifyTickerAllOrderExists(session, [ticket]);
+      return {
+        kind: 'filled',
+        fillPrice: verified?.position?.openPrice,
+        ticket: ticket || undefined,
+      };
+    },
+    sendSnapshot: (executed) => enqueueDayTradeWaNotification(caller.uid, executed),
+    nowMs: now,
+  });
+
+  return res.status(result.httpStatus).json({
+    ...dayTradeJournalResponse(caller.uid),
+    ok: result.ok,
+    error: result.error,
+    entry: result.entry,
+    alreadyExecuted: result.alreadyExecuted || undefined,
+    checks: verdict.checks,
+  });
+});
+
+// Pemantauan hasil eksekusi demo saat jurnal dimuat: posisi ticket yang
+// sudah tidak terbuka di akun demo dicatat jujur; hasil R tidak dikarang
+// (diisi manual trader atau tetap kosong). Tanpa sesi demo, tidak ada
+// kesimpulan apa pun.
+async function refreshDayTradeExecutionOutcomes(uid: string): Promise<void> {
+  const entries = dayTradeJournalStore.list(uid);
+  const open = entries.filter(
+    (e) =>
+      e.execution?.state === 'tereksekusi' &&
+      e.execution.ticket &&
+      !e.execution.outcomeNote &&
+      Date.now() - (e.execution.executedAtMs || 0) > 120_000
+  );
+  if (!open.length) return;
+  const session = findDayTradeBrokerSession(uid);
+  if (!session || session.accountType !== 'TRIAL') return;
+  const detail = await fetchTickerAllAccountDetail(
+    session.tickerAllAccountId,
+    session.apiToken,
+    8000
+  ).catch(() => null);
+  if (!detail || !detail.info?.online) return;
+  const openTickets = new Set(detail.positions.map((p) => p.id));
+  for (const e of open) {
+    if (!openTickets.has(e.execution!.ticket!)) {
+      dayTradeJournalStore.updateExecution(uid, e.id, {
+        outcomeNote:
+          'Posisi sudah tidak terbuka di akun demo (TP/SL/manual). Hasil R belum terbaca otomatis; isi manual di jurnal bila mau.',
+        outcomeCheckedAtMs: Date.now(),
+      });
+    }
+  }
+}
 
 // Verifikasi server bahwa scan jalur broker admin berasal dari akun
 // DEMO Exness: sesi broker admin yang sedang terhubung di server

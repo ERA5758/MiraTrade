@@ -344,3 +344,109 @@ export function scannerSnapshotDataUrl(
   if (png.length > 2 * 1024 * 1024) throw new Error('Snapshot scanner terlalu besar.');
   return `data:image/png;base64,${png.toString('base64')}`;
 }
+
+// ---------------------------------------------------------------------------
+// Snapshot Mira DayTrade Sprint 4: chart candle + Entry/SL/TP rencana yang
+// dieksekusi di AKUN DEMO, untuk satu pesan gambar+caption WhatsApp grup
+// pelanggan sendiri. Label demo + edukasi selalu tampil di gambar.
+// ---------------------------------------------------------------------------
+
+export interface DayTradeSnapshotInput {
+  side: 'BUY' | 'SELL';
+  setupLabel: string;
+  sessionLabel: string;
+  entry: number;
+  stopLoss: number;
+  takeProfit: number;
+  lot: number;
+  maxLossUsd: number;
+  fillPrice?: number;
+  candles: Array<{ open: number; high: number; low: number; close: number }>;
+}
+
+export function renderDayTradeSnapshotPng(input: DayTradeSnapshotInput): Buffer {
+  const candles = (input.candles || []).filter((c) => c && c.close > 0).slice(-80);
+  if (candles.length < 5) throw new Error('Candle snapshot DayTrade tidak cukup.');
+  const W = 1080;
+  const H = 720;
+  const canvas = new Canvas(W, H);
+  const padL = 24;
+  const padR = 210;
+  const padT = 150;
+  const padB = 76;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const n = candles.length;
+  const prices: number[] = [input.entry, input.stopLoss, input.takeProfit];
+  if (input.fillPrice) prices.push(input.fillPrice);
+  for (const c of candles) prices.push(c.high, c.low);
+  const minP = Math.min(...prices);
+  const maxP = Math.max(...prices);
+  const range = maxP - minP || 1;
+  const x = (i: number) => padL + (i / Math.max(1, n - 1)) * plotW;
+  const y = (p: number) => padT + ((maxP - p) / range) * plotH;
+
+  canvas.rect(0, 0, W, 64, GOLD);
+  canvas.text('MIRA DAYTRADE - AKUN DEMO', 24, 18, [20, 16, 0], 4);
+  canvas.text(
+    `XAUUSD ${input.side} - ${input.setupLabel} - SESI ${input.sessionLabel}`,
+    24, 84, WHITE, 3
+  );
+  canvas.text('EDUKASI, BUKAN SARAN INVESTASI', 24, 116, GOLD, 2);
+  canvas.text('MIRATRADE', W - 190, 84, GOLD, 3);
+
+  for (const f of [0.25, 0.5, 0.75]) {
+    canvas.line(padL, padT + plotH * f, padL + plotW, padT + plotH * f, GRID, 1);
+  }
+  const candleW = Math.max(4, Math.min(12, plotW / n - 2));
+  candles.forEach((c, i) => {
+    const color = c.close >= c.open ? GREEN : RED;
+    canvas.line(x(i), y(c.high), x(i), y(c.low), color, 2);
+    canvas.rect(
+      x(i) - candleW / 2,
+      y(Math.max(c.open, c.close)),
+      candleW,
+      Math.max(3, Math.abs(y(c.open) - y(c.close))),
+      color
+    );
+  });
+  const labelQueue: Array<{ p: number; color: RGB; label: string }> = [];
+  const hLine = (p: number, color: RGB, label: string, dash = 0) => {
+    canvas.line(padL, y(p), padL + plotW, y(p), color, 3, dash);
+    labelQueue.push({ p, color, label });
+  };
+  const flushLabels = () => {
+    const sorted = [...labelQueue].sort((a, b) => y(a.p) - y(b.p));
+    let lastY = -Infinity;
+    for (const item of sorted) {
+      const ly = Math.max(y(item.p) - 16, lastY + 40);
+      lastY = ly;
+      canvas.text(item.label, padL + plotW + 12, ly, item.color, 2);
+      canvas.text(fmtPrice(item.p), padL + plotW + 12, ly + 20, MUTED, 2);
+    }
+  };
+  hLine(input.takeProfit, GREEN, 'TP');
+  hLine(input.entry, WHITE, 'ENTRY');
+  if (input.fillPrice && Math.abs(input.fillPrice - input.entry) > 0.005) {
+    hLine(input.fillPrice, GOLD, 'TERISI', 8);
+  }
+  hLine(input.stopLoss, RED, 'SL');
+  flushLabels();
+  canvas.circle(x(n - 1), y(input.fillPrice || input.entry), 12, GOLD, 3);
+
+  canvas.text(
+    `LOT ${input.lot.toFixed(2)} - MAX RUGI $${input.maxLossUsd.toFixed(2)} - AKUN DEMO`,
+    24, H - 58, WHITE, 2
+  );
+  canvas.text(
+    'DEMO DULU, PAHAM DULU, BARU REAL - BUKAN JANJI PROFIT',
+    24, H - 32, MUTED, 2
+  );
+  return encodePng(canvas);
+}
+
+export function dayTradeSnapshotDataUrl(input: DayTradeSnapshotInput): string {
+  const png = renderDayTradeSnapshotPng(input);
+  if (png.length > 2 * 1024 * 1024) throw new Error('Snapshot DayTrade terlalu besar.');
+  return `data:image/png;base64,${png.toString('base64')}`;
+}

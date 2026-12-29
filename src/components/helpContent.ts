@@ -506,11 +506,13 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
   daytrade: {
     title: 'Mira DayTrade',
     points: [
-      'Mode ketiga MiraTrade: 1–3 rencana berkualitas per sesi, manusia yang memutuskan. Bukan bot dan belum ada eksekusi order.',
+      'Mode ketiga MiraTrade: 1–3 rencana berkualitas per sesi, manusia yang memutuskan. Bukan bot: eksekusi demo hanya sesudah approval Anda per rencana.',
       'Lot dihitung dari max loss: Anda menentukan batas rugi per trade (maks 1% ekuitas demo), lot menyesuaikan jarak stop loss.',
       'Risk gate memeriksa SL, reward:risk minimal 1,2, jumlah rencana hari ini, duplikat arah, batas rugi harian, total risiko EA+GRID+DayTrade, jendela sesi, spread, dan berita besar. BLOCK berarti rencana ditahan beserta alasannya.',
       'Semua rencana tersimpan di jurnal, termasuk yang ditahan, supaya disiplin bisa dinilai dari data.',
-      'Label jurnal: "Tidak diambil" dan BLOCK berarti tidak dieksekusi; "Rencana tersimpan" berarti lolos risk gate tetapi belum dieksekusi — eksekusi demo baru Sprint 4. Rencana tidak diambil tetap tercatat untuk evaluasi, tidak memblokir rencana baru searah, tidak memakan kuota harian, dan bisa dihapus bila trader mau; rencana BLOCK juga bisa dihapus, rencana yang diambil/selesai tidak.',
+      'Label jurnal: "Tidak diambil" dan BLOCK berarti tidak dieksekusi; "Rencana tersimpan" berarti lolos risk gate tetapi belum dieksekusi; "Dieksekusi · akun demo" berarti order sudah terkirim ke akun demo Exness Anda. Rencana tidak diambil tetap tercatat untuk evaluasi, tidak memblokir rencana baru searah, tidak memakan kuota harian, dan bisa dihapus bila trader mau; rencana BLOCK juga bisa dihapus, rencana yang diambil/selesai/tereksekusi tidak.',
+      'Eksekusi demo (khusus Pro): tombol di tab Jurnal pada rencana PASS tersimpan, lalu dialog konfirmasi menyebut arah, setup, entry, SL, TP, lot, dan max rugi. Tanpa ketukan konfirmasi itu tidak ada order. Server memeriksa ulang risk gate, harga, dan pagar akun demo — akun real selalu ditolak, satu rencana hanya dieksekusi sekali.',
+      'Sesudah eksekusi berhasil, snapshot chart + rencana dikirim satu pesan gambar+caption ke grup WhatsApp buatan Anda sendiri dari nomor MiraHub Anda (bila notifikasi grup aktif), memotong kuota WA Anda. Belum memilih grup = status jujur belum terkirim di jurnal.',
       'Edukasi dan demo. Bukan saran investasi dan bukan janji profit.',
     ],
   },
