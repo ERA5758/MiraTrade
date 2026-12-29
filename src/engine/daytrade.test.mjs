@@ -324,3 +324,80 @@ assert.equal(buildFanChartGeometry([[NaN, 1, 2, 3, 4]], fanPlan), null);
 assert.equal(buildFanChartGeometry([[1, 2, 3]], fanPlan), null);
 
 console.log('daytrade.test.mjs: semua tes lolos');
+
+// --- Flat-by lewat = akhir sesi (kasus video pengguna 30 Des 2026) ----------
+// Sesi New York dijalankan 02.20 WIB (14.20 EST), flat-by 22.30 WIB
+// (10.30 EST) sudah lewat di zona sesi: dulu replay menyusut 1 langkah.
+function syntheticNyCandles() {
+  const out = [];
+  let price = 3500;
+  let day = Date.UTC(2026, 10, 2); // Senin; EST = UTC-5, sesi 08.00-17.00 NY = 13.00-22.00 UTC
+  let added = 0;
+  while (added < 45) {
+    const dow = new Date(day).getUTCDay();
+    if (dow !== 0 && dow !== 6) {
+      for (let i = 0; i < 108; i++) {
+        const drift = Math.sin(i / 9) * 0.8 + 0.05;
+        const open = price;
+        const close = price + drift;
+        out.push({
+          time: Math.floor((day + (13 * 60 + i * 5) * 60_000) / 1000),
+          open,
+          high: Math.max(open, close) + 0.6,
+          low: Math.min(open, close) - 0.6,
+          close,
+          volume: 100,
+        });
+        price = close;
+      }
+      added += 1;
+    }
+    day += 86400_000;
+  }
+  return out;
+}
+const nyCandles = syntheticNyCandles();
+const nyNow = Date.UTC(2026, 11, 29, 19, 20); // 02.20 WIB 30 Des = 14.20 EST
+const nyPlan = {
+  side: 'BUY', setup: 'ema_pullback', session: 'NEW_YORK',
+  entry: 3557, stopLoss: 3552, takeProfit: 3564.5,
+  flatByMs: Date.UTC(2026, 11, 30, 15, 30), // 22.30 WIB = 10.30 EST, sudah lewat di zona sesi
+  reason: 'kasus video',
+};
+const tmNy = runTimeMachine({ candles: nyCandles, plan: nyPlan, seed: 19, replays: 2000, nowMs: nyNow });
+assert.ok(!tmNy.error, tmNy.error);
+assert.equal(tmNy.flatByAdjusted, true);
+assert.equal(tmNy.steps, 32); // 14.20 -> 17.00 EST = sisa sesi penuh, bukan 1 langkah
+assert.equal(tmNy.fan.length, 32);
+const geoNy = buildFanChartGeometry(tmNy.fan, nyPlan);
+assert.ok(geoNy && Math.max(...geoNy.bandOuterPoints.map((p) => p.x)) >= geoNy.plot.right - 1);
+// Seed sama = hasil sama
+const tmNy2 = runTimeMachine({ candles: nyCandles, plan: nyPlan, seed: 19, replays: 2000, nowMs: nyNow });
+assert.deepEqual(
+  { tp: tmNy.tpFirstPct, sl: tmNy.slFirstPct, fan: tmNy.fan },
+  { tp: tmNy2.tpFirstPct, sl: tmNy2.slFirstPct, fan: tmNy2.fan }
+);
+// Flat-by masa depan (16.30 EST): perilaku lama, tidak disesuaikan
+const tmNyFuture = runTimeMachine({
+  candles: nyCandles,
+  plan: { ...nyPlan, flatByMs: Date.UTC(2026, 11, 29, 21, 30) },
+  seed: 19, replays: 500, nowMs: nyNow,
+});
+assert.ok(!tmNyFuture.error, tmNyFuture.error);
+assert.equal(tmNyFuture.flatByAdjusted, false);
+assert.equal(tmNyFuture.steps, 26); // 14.20 -> 16.30 EST
+// Sesi sudah tutup (18.00 EST): replay sesi penuh berikutnya, bukan kosong
+const tmNyClosed = runTimeMachine({
+  candles: nyCandles, plan: nyPlan, seed: 19, replays: 500,
+  nowMs: Date.UTC(2026, 11, 29, 23, 0),
+});
+assert.ok(!tmNyClosed.error, tmNyClosed.error);
+assert.ok(tmNyClosed.steps > 50);
+// Fingerprint cache membedakan batas replay efektif
+assert.notEqual(
+  dayTradePlanFingerprint(nyPlan, 19, nyNow),
+  dayTradePlanFingerprint(nyPlan, 19)
+);
+assert.ok(dayTradePlanFingerprint(nyPlan, 19, nyNow).includes('-adj'));
+
+console.log('daytrade.test.mjs OK');

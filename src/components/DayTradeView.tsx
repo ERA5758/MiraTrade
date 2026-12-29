@@ -3,7 +3,7 @@
 // Edukasi + demo: layar ini tidak mengeksekusi order apa pun.
 
 import React from 'react';
-import { Hourglass, Lock, Play, RefreshCw, Save, ShieldCheck, ShieldX, SkipForward, Trash2, X } from 'lucide-react';
+import { ChevronDown, Hourglass, Lock, Play, RefreshCw, Save, ShieldCheck, ShieldX, SkipForward, Trash2, X } from 'lucide-react';
 import type { LiveAnalysis, TimeframeAnalysis } from '../engine/daytradeAnalysis';
 import type { DayTradeCandle } from '../engine/daytrade';
 import {
@@ -53,6 +53,7 @@ interface AnalyzeResponse {
 type LiveMode = 'live' | 'cepat' | 'langsung';
 const LIVE_MODE_KEY = 'miratrade-daytrade-live-mode';
 const TM_AUTO_KEY = 'miratrade-daytrade-tm-auto';
+const MANUAL_OPEN_KEY = 'miratrade-daytrade-manual-open';
 // Tiga chart digambar berurutan H1 -> M15 -> M5, seperti trader profesional
 // menarik garis di depan mata: Live ±27 detik, Cepat ±10 detik.
 const LIVE_STAGE_MS: Record<LiveMode, [number, number, number]> = {
@@ -437,6 +438,23 @@ export const DayTradeView: React.FC<{
       return true;
     }
   });
+  // Formulir rencana manual terlipat secara default supaya tidak
+  // membingungkan: setup ditentukan otomatis oleh Analisis Live.
+  const [manualOpen, setManualOpen] = React.useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(MANUAL_OPEN_KEY) === 'open';
+    } catch {
+      return false;
+    }
+  });
+  const setManualOpenPersist = React.useCallback((open: boolean) => {
+    setManualOpen(open);
+    try {
+      window.localStorage.setItem(MANUAL_OPEN_KEY, open ? 'open' : 'closed');
+    } catch {
+      // Keadaan tetap berlaku sesi ini.
+    }
+  }, []);
   const [tmPopup, setTmPopup] = React.useState<
     | { status: 'loading' | 'done' | 'locked' | 'error'; error?: string }
     | null
@@ -594,6 +612,7 @@ export const DayTradeView: React.FC<{
       });
       setJournal(data);
       setServerChecks(data.checks || null);
+      if (data.verdict === 'BLOCK') setManualOpenPersist(true);
       showToast(
         data.verdict === 'PASS'
           ? id
@@ -647,6 +666,7 @@ export const DayTradeView: React.FC<{
         setStopLoss(a.plan.stopLoss.toFixed(2));
         setTakeProfit(a.plan.takeProfit.toFixed(2));
         setReason(a.plan.reason || '');
+        setManualOpenPersist(true);
         setFlatBy(
           new Intl.DateTimeFormat('en-GB', {
             timeZone: 'Asia/Jakarta',
@@ -723,6 +743,7 @@ export const DayTradeView: React.FC<{
             const dist = Math.abs(a.plan!.entry - a.plan!.stopLoss);
             if (current > 0 && Math.abs(current - a.plan!.entry) > Math.max(1, dist * 0.5)) {
               setStaleWarning({ current });
+              setManualOpenPersist(true);
             }
           } catch {
             // Gagal cek harga bukan alasan mengarang; jam data tetap tampil.
@@ -934,7 +955,7 @@ export const DayTradeView: React.FC<{
                   fill="#94a3b8"
                   textAnchor="end"
                 >
-                  flat-by · {result.steps} {id ? 'langkah M5' : 'M5 steps'}
+                  {result.flatByAdjusted ? (id ? 'akhir sesi' : 'session end') : 'flat-by'} · {result.steps} {id ? 'langkah M5' : 'M5 steps'}
                 </text>
               </svg>
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
@@ -951,7 +972,14 @@ export const DayTradeView: React.FC<{
                   Median
                 </span>
               </div>
-              {result.steps <= 2 && (
+              {result.flatByAdjusted && (
+                <p className="text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
+                  {id
+                    ? `Flat-by sudah lewat di zona sesi, jadi replay dihitung sampai akhir sesi ${result.sessionLabel} (${String(Math.floor(result.sessionEndMinute / 60)).padStart(2, '0')}.${String(result.sessionEndMinute % 60).padStart(2, '0')} waktu ${result.sessionLabel}).`
+                    : `Flat-by had already passed in session time, so the replay runs to the ${result.sessionLabel} session end.`}
+                </p>
+              )}
+              {result.steps <= 2 && !result.flatByAdjusted && (
                 <p className="text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
                   {id
                     ? `Sisa sesi sampai flat-by sangat pendek (${result.steps} langkah M5), jadi fan-nya sempit dan peluang didominasi "belum kena". Geser flat-by lebih akhir untuk replay sisa sesi yang lebih panjang.`
@@ -1318,8 +1346,41 @@ export const DayTradeView: React.FC<{
             )}
           </section>
 
-          <section className={cardCls}>
-            <div className="mb-3 flex items-center justify-between">
+          <section className={cardCls} aria-label={id ? 'Rencana manual' : 'Manual plan'}>
+            <button
+              type="button"
+              aria-expanded={manualOpen}
+              aria-controls="dt-manual-form"
+              onClick={() => setManualOpenPersist(!manualOpen)}
+              className="flex w-full items-center justify-between gap-3 text-left"
+            >
+              <span className="min-w-0">
+                <span className="block text-sm font-black text-slate-900 dark:text-white">
+                  {id ? 'Rencana manual' : 'Manual plan'}
+                </span>
+                <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
+                  {plan.entry > 0
+                    ? `XAUUSD ${side} · ${DAYTRADE_SETUPS.find((x) => x.id === setup)?.label} · entry ${fmt(plan.entry)} · SL ${fmt(plan.stopLoss)} · TP ${fmt(plan.takeProfit)}`
+                    : id
+                      ? 'Setup ditentukan otomatis oleh Analisis Live'
+                      : 'Setup is chosen automatically by Live Analysis'}
+                  {' — '}
+                  {manualOpen
+                    ? id ? 'ketuk untuk menutup' : 'tap to close'
+                    : id ? 'ketuk untuk membuka' : 'tap to open'}
+                </span>
+              </span>
+              <ChevronDown
+                className={`h-5 w-5 shrink-0 text-amber-500 transition-transform duration-300 ${manualOpen ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+            <div
+              id="dt-manual-form"
+              className={`grid transition-[grid-template-rows] duration-300 ease-in-out ${manualOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}
+            >
+              <div className={`min-h-0 overflow-hidden ${manualOpen ? 'visible' : 'invisible'}`}>
+            <div className="mb-3 mt-3 flex items-center justify-between">
               <div>
                 <div className="text-base font-black text-slate-900 dark:text-white">
                   XAUUSD{' '}
@@ -1405,6 +1466,8 @@ export const DayTradeView: React.FC<{
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
               />
+            </div>
+              </div>
             </div>
           </section>
 

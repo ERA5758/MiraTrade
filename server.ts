@@ -4761,7 +4761,7 @@ app.post('/api/daytrade/timemachine', async (req, res) => {
 
   await backfillDayTradeCandles();
   const coverage = dayTradeCandleStore.coverage();
-  const cacheKey = `${dayTradePlanFingerprint(plan, seed)}|${coverage.candles}|${spreadUsd}`;
+  const cacheKey = `${dayTradePlanFingerprint(plan, seed, Date.now())}|${coverage.candles}|${spreadUsd}`;
   const cached = dayTradeTimeMachineCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 10 * 60_000) {
     return res.json(cached.payload);

@@ -454,6 +454,11 @@ export interface TimeMachineResult {
   seed: number;
   replays: number;
   steps: number;
+  /** Flat-by sudah lewat di zona sesi: replay dihitung sampai akhir sesi. */
+  flatByAdjusted: boolean;
+  /** Menit akhir sesi di zona waktunya (mis. 1020 = 17.00). */
+  sessionEndMinute: number;
+  sessionLabel: string;
   tpFirstPct: number;
   slFirstPct: number;
   neitherPct: number;
@@ -631,6 +636,38 @@ function groupSessionDays(
   return { days, stepsPerSession };
 }
 
+/**
+ * Batas replay Time Machine. Bila flat-by sudah lewat relatif terhadap
+ * waktu analisis di dalam sesi berjalan (kasus video pengguna 30 Des 2026:
+ * sesi New York 02.20 WIB, flat-by 22.30 WIB sudah lewat di zona sesi),
+ * batasnya akhir sesi itu — replay sisa sesi penuh, bukan menyusut
+ * 1 langkah. Flat-by masa depan: perilaku lama tidak berubah.
+ */
+export function resolveTimeMachineWindow(
+  plan: DayTradePlanInput,
+  nowMs: number
+): { startStep: number; endStep: number; steps: number; flatByAdjusted: boolean; insideSession: boolean } {
+  const w = DAYTRADE_SESSION_WINDOWS[plan.session];
+  const stepsPerSession = Math.floor((w.endMinute - w.startMinute) / 5);
+  const entryMinute = zonedDayAndMinutes(w.timeZone, nowMs).minutes;
+  const flatMinute = zonedDayAndMinutes(w.timeZone, plan.flatByMs).minutes;
+  const insideSession = entryMinute >= w.startMinute && entryMinute < w.endMinute;
+  const startStep = insideSession ? Math.floor((entryMinute - w.startMinute) / 5) : 0;
+  let endStep = stepsPerSession;
+  let flatByAdjusted = false;
+  if (insideSession) {
+    if (flatMinute > entryMinute && flatMinute > w.startMinute && flatMinute <= w.endMinute) {
+      endStep = Math.floor((flatMinute - w.startMinute) / 5);
+    } else if (flatMinute <= entryMinute || plan.flatByMs <= nowMs) {
+      // Flat-by sudah lewat: pakai akhir sesi, jangan menyusut 1 langkah.
+      endStep = stepsPerSession;
+      flatByAdjusted = true;
+    }
+  }
+  endStep = Math.min(stepsPerSession, Math.max(startStep + 1, endStep));
+  return { startStep, endStep, steps: endStep - startStep, flatByAdjusted, insideSession };
+}
+
 export function runTimeMachine(args: {
   candles: DayTradeCandle[];
   plan: DayTradePlanInput;
@@ -655,18 +692,9 @@ export function runTimeMachine(args: {
     };
   }
 
-  const entryMinute = zonedDayAndMinutes(w.timeZone, args.nowMs).minutes;
-  const flatMinute = zonedDayAndMinutes(w.timeZone, plan.flatByMs).minutes;
-  // Di luar jam sesi: replay satu sesi penuh berikutnya dari jam buka,
-  // bukan langkah negatif/kosong.
-  const insideSession = entryMinute >= w.startMinute && entryMinute < w.endMinute;
-  const startStep = insideSession ? Math.floor((entryMinute - w.startMinute) / 5) : 0;
-  const flatStep =
-    flatMinute > w.startMinute && flatMinute <= w.endMinute
-      ? Math.floor((flatMinute - w.startMinute) / 5)
-      : stepsPerSession;
-  const endStep = Math.min(stepsPerSession, Math.max(startStep + 1, flatStep));
-  const steps = endStep - startStep;
+  // Di luar jam sesi: replay satu sesi penuh berikutnya dari jam buka.
+  // Flat-by sudah lewat di dalam sesi: batasnya akhir sesi (jujur di UI).
+  const { startStep, endStep, steps, flatByAdjusted } = resolveTimeMachineWindow(plan, args.nowMs);
 
   // Pool rasio candle per indeks langkah: high/low/close relatif close sebelumnya
   // di hari yang sama, supaya bisa diskalakan ke harga entry rencana.
@@ -773,6 +801,9 @@ export function runTimeMachine(args: {
     seed,
     replays,
     steps,
+    flatByAdjusted,
+    sessionEndMinute: w.endMinute,
+    sessionLabel: w.label,
     tpFirstPct: pct(tpFirst),
     slFirstPct: pct(slFirst),
     neitherPct: pct(neither),
@@ -937,8 +968,12 @@ function historicalSetupOutcome(
 }
 
 /** Sidik rencana untuk cache Time Machine: rencana berubah = sidik berubah. */
-export function dayTradePlanFingerprint(plan: DayTradePlanInput, seed: number): string {
-  return [
+export function dayTradePlanFingerprint(
+  plan: DayTradePlanInput,
+  seed: number,
+  nowMs?: number
+): string {
+  const base = [
     plan.side,
     plan.setup,
     plan.session,
@@ -947,7 +982,14 @@ export function dayTradePlanFingerprint(plan: DayTradePlanInput, seed: number): 
     plan.takeProfit.toFixed(2),
     Math.floor(plan.flatByMs / 300_000),
     seed,
-  ].join('|');
+  ];
+  if (nowMs !== undefined) {
+    // Batas replay efektif ikut sidik: hasil lama 1 langkah (flat-by lewat)
+    // tidak terpakai lagi sesudah aturan akhir sesi.
+    const win = resolveTimeMachineWindow(plan, nowMs);
+    base.push(`win${win.startStep}-${win.endStep}${win.flatByAdjusted ? '-adj' : ''}`);
+  }
+  return base.join('|');
 }
 
 /**
