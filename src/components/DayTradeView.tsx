@@ -9,6 +9,7 @@ import type { DayTradeCandle } from '../engine/daytrade';
 import {
   DAYTRADE_SETUPS,
   buildFanChartGeometry,
+  buildThreadPaths,
   canDeleteDayTradeEntry,
   dayTradeLimitEntriesToday,
   evaluateDayTradeRisk,
@@ -850,6 +851,7 @@ export const DayTradeView: React.FC<{
   // Geometri fan chart dari engine (teruji): jangkar entry membuat fan
   // 1 langkah pun terbentang terlihat, bukan kotak hitam (bug 30 Des 2026).
   const fanGeo = buildFanChartGeometry(tm?.result?.fan, plan);
+  const threadPaths = fanGeo ? buildThreadPaths(tm?.result?.threads, fanGeo) : null;
   // ID clip unik per instance: tab manual dan pop-up otomatis bisa sama-sama
   // terpasang, ID ganda membuat clip menunjuk SVG yang salah.
   const fanClipId = React.useId().replace(/[^a-zA-Z0-9_-]/g, '');
@@ -880,7 +882,7 @@ export const DayTradeView: React.FC<{
                 viewBox={`0 0 ${fanGeo.width} ${fanGeo.height}`}
                 className="w-full rounded-xl bg-[#0B0F17]"
                 role="img"
-                aria-label="Fan chart Time Machine"
+                aria-label="Visual benang Time Machine"
               >
                 <defs>
                   <clipPath id={fanClipId}>
@@ -892,26 +894,20 @@ export const DayTradeView: React.FC<{
                     />
                   </clipPath>
                 </defs>
-                <g clipPath={`url(#${fanClipId})`}>
-                  <polygon
-                    points={fanGeo.bandOuter}
-                    fill="rgba(232,185,62,0.22)"
-                    stroke="rgba(232,185,62,0.45)"
-                    strokeWidth="1"
-                  />
-                  <polygon
-                    points={fanGeo.bandInner}
-                    fill="rgba(232,185,62,0.40)"
-                    stroke="rgba(245,197,66,0.65)"
-                    strokeWidth="1"
-                  />
+                <g clipPath={`url(#${fanClipId})`} fill="none" strokeLinejoin="round" strokeLinecap="round">
+                  {threadPaths?.neither && (
+                    <path d={threadPaths.neither} stroke="rgba(245,197,66,0.35)" strokeWidth="0.7" />
+                  )}
+                  {threadPaths?.sl && (
+                    <path d={threadPaths.sl} stroke="rgba(251,113,133,0.45)" strokeWidth="0.7" />
+                  )}
+                  {threadPaths?.tp && (
+                    <path d={threadPaths.tp} stroke="rgba(52,211,153,0.5)" strokeWidth="0.7" />
+                  )}
                   <polyline
                     points={fanGeo.median}
-                    fill="none"
                     stroke="#f5c542"
                     strokeWidth="2.5"
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
                   />
                 </g>
                 {fanGeo.levels.map((lv) => {
@@ -959,19 +955,16 @@ export const DayTradeView: React.FC<{
                 </text>
               </svg>
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
-                <span>
-                  <span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-[rgba(232,185,62,0.40)] align-middle" />
-                  {id ? 'Pita 25–75% replay' : '25–75% replay band'}
-                </span>
-                <span>
-                  <span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-[rgba(232,185,62,0.22)] align-middle" />
-                  {id ? 'Pita 5–95% replay' : '5–95% replay band'}
-                </span>
-                <span>
-                  <span className="mr-1 inline-block h-0.5 w-4 bg-[#f5c542] align-middle" />
-                  Median
-                </span>
+                <span><span className="mr-1 inline-block h-0.5 w-4 bg-emerald-400 align-middle" />{id ? 'kena TP dulu' : 'TP first'}</span>
+                <span><span className="mr-1 inline-block h-0.5 w-4 bg-rose-400 align-middle" />{id ? 'kena SL dulu' : 'SL first'}</span>
+                <span><span className="mr-1 inline-block h-0.5 w-4 bg-amber-400/60 align-middle" />{id ? 'belum kena' : 'neither'}</span>
+                <span><span className="mr-1 inline-block h-0.5 w-4 bg-[#f5c542] align-middle" />Median</span>
               </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {id
+                  ? `Benang: ${result.threads?.length ?? 0} jalur sampel dari ${result.replays.toLocaleString('id-ID')} replay; peluang di bawah dari replay penuh.`
+                  : `Threads: ${result.threads?.length ?? 0} sampled paths of ${result.replays.toLocaleString('en-US')} replays; odds below use the full replay.`}
+              </p>
               {result.flatByAdjusted && (
                 <p className="text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
                   {id

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   buildFanChartGeometry,
+  buildThreadPaths,
   calcDayTradeLot,
   canDeleteDayTradeEntry,
   countsTowardDayTradeLimits,
@@ -399,5 +400,25 @@ assert.notEqual(
   dayTradePlanFingerprint(nyPlan, 19)
 );
 assert.ok(dayTradePlanFingerprint(nyPlan, 19, nyNow).includes('-adj'));
+
+// --- Visual benang: sampel jalur replay sungguhan ---------------------------
+assert.ok(tmNy.threads.length > 0 && tmNy.threads.length <= 250);
+for (const t of tmNy.threads) {
+  assert.equal(t.prices[0], nyPlan.entry);
+  assert.ok(t.prices.length <= tmNy.steps + 1);
+  if (t.outcome === 'tp') assert.equal(t.prices[t.prices.length - 1], nyPlan.takeProfit);
+  if (t.outcome === 'sl') assert.equal(t.prices[t.prices.length - 1], nyPlan.stopLoss);
+  if (t.outcome === 'neither') assert.equal(t.prices.length, tmNy.steps + 1);
+}
+// Deterministik + odds dari replay penuh tidak berubah oleh sampel
+assert.deepEqual(tmNy.threads, tmNy2.threads);
+assert.ok(Math.abs(tmNy.tpFirstPct + tmNy.slFirstPct + tmNy.neitherPct - 100) < 0.2);
+// Path gabungan per warna terbentang, bukan kosong
+const threadPaths = buildThreadPaths(tmNy.threads, geoNy);
+assert.ok(threadPaths.tp.length + threadPaths.sl.length + threadPaths.neither.length > 1000);
+assert.ok(threadPaths.tp === '' || threadPaths.tp.startsWith('M'));
+assert.ok(threadPaths.sl === '' || threadPaths.sl.startsWith('M'));
+// Payload terbatas
+assert.ok(JSON.stringify(tmNy.threads).length < 300_000);
 
 console.log('daytrade.test.mjs OK');

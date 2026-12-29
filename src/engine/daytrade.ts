@@ -466,6 +466,8 @@ export interface TimeMachineResult {
   medianClose: number;
   /** Persentil harga per langkah untuk fan chart: [p5,p25,p50,p75,p95]. */
   fan: Array<[number, number, number, number, number]>;
+  /** Sampel jalur replay sungguhan untuk visual benang (≤250, deterministik). */
+  threads: Array<{ outcome: 'tp' | 'sl' | 'neither'; prices: number[] }>;
   history: {
     sessions: number;
     fired: number;
@@ -584,6 +586,30 @@ export function buildFanChartGeometry(
       ] as const
     ).map(([key, value]) => ({ key, value, y: Math.round(y(value) * 100) / 100 })),
   };
+}
+
+
+/**
+ * Path benang gabungan per warna (satu node SVG per hasil, ringan di HP).
+ * Jalur berhenti di titik kena TP/SL; skala mengikuti geometri fan.
+ */
+export function buildThreadPaths(
+  threads: TimeMachineResult['threads'] | null | undefined,
+  geo: FanChartGeometry
+): { tp: string; sl: string; neither: string } {
+  const out = { tp: '', sl: '', neither: '' };
+  const x = (i: number) =>
+    geo.plot.left + (i / Math.max(1, geo.columns - 1)) * (geo.plot.right - geo.plot.left);
+  const y = (v: number) =>
+    geo.plot.bottom - ((v - geo.min) / (geo.max - geo.min)) * (geo.plot.bottom - geo.plot.top);
+  for (const t of threads || []) {
+    if (!t.prices?.length || !t.prices.every(Number.isFinite)) continue;
+    const d = t.prices
+      .map((v, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)}`)
+      .join('');
+    out[t.outcome] += d;
+  }
+  return out;
 }
 
 /** RNG deterministik: seed sama + data sama = hasil sama persis. */
@@ -733,11 +759,16 @@ export function runTimeMachine(args: {
   let neither = 0;
   let sumR = 0;
   const closes: number[] = [];
+  const threads: TimeMachineResult['threads'] = [];
+  const threadStride = Math.max(1, Math.floor(replays / 250));
   const fanPrices: number[][] = Array.from({ length: steps }, () => []);
 
   for (let r = 0; r < replays; r++) {
     let price = plan.entry;
     let outcome: 'tp' | 'sl' | null = null;
+    const sampled = r % threadStride === 0 && threads.length < 250;
+    const threadPrices: number[] = sampled ? [Math.round(plan.entry * 100) / 100] : [];
+    let threadDone = false;
     for (let s = 0; s < steps; s++) {
       // Sampling jam sesi yang sama ±10 menit (2 candle).
       const candidates = candidatesByStep[s];
@@ -754,7 +785,15 @@ export function runTimeMachine(args: {
       }
       price = price * pick.cl;
       fanPrices[s].push(price);
+      if (sampled && !threadDone) {
+        // Benang berhenti di titik kena TP/SL; replay tetap lanjut untuk
+        // fan/odds supaya angka tidak berubah oleh pengambilan sampel.
+        const stop = outcome === 'tp' ? plan.takeProfit : outcome === 'sl' ? plan.stopLoss : price;
+        threadPrices.push(Math.round(stop * 100) / 100);
+        if (outcome) threadDone = true;
+      }
     }
+    if (sampled) threads.push({ outcome: outcome ?? 'neither', prices: threadPrices });
     closes.push(price);
     if (outcome === 'tp') {
       tpFirst += 1;
@@ -810,6 +849,7 @@ export function runTimeMachine(args: {
     avgR: Math.round((sumR / replays) * 100) / 100,
     medianClose: Math.round(sortedCloses[Math.floor(sortedCloses.length / 2)] * 100) / 100,
     fan,
+    threads,
     history,
     verdict,
     coverage: {
@@ -982,6 +1022,7 @@ export function dayTradePlanFingerprint(
     plan.takeProfit.toFixed(2),
     Math.floor(plan.flatByMs / 300_000),
     seed,
+    'threads1',
   ];
   if (nowMs !== undefined) {
     // Batas replay efektif ikut sidik: hasil lama 1 langkah (flat-by lewat)
