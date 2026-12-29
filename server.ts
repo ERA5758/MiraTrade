@@ -21,6 +21,14 @@ import { DemoEngine } from './server/demoEngine.ts';
 import { ForwardTestEngine } from './server/forwardTest.ts';
 import { scannerSnapshotDataUrl } from './server/scannerSnapshotPng.ts';
 import {
+  ScannerChannelStore,
+  classifyOutcome,
+  formatOutcomeCaption,
+  publicPost,
+  sanitizeSettings,
+} from './server/scannerChannel.ts';
+import { createChannelGatewayClient } from './server/scannerChannelGateway.ts';
+import {
   formatScannerCaption,
   normalizeScannerJournalEntry,
   scannerAllowedForPlan,
@@ -326,6 +334,7 @@ async function verifyFirebaseCaller(req: express.Request): Promise<VerifiedFireb
     // untuk email terverifikasi (lihat firebaseCallerAuth.ts).
     const caller = callerFromFirebaseLookup(json.users?.[0], ADMIN_EMAIL);
     if (!caller) return null;
+    if (caller.isAdmin) rememberScannerChannelAdminUid(caller.uid);
     return { ...caller, idToken };
   } catch {
     clearTimeout(timer);
@@ -966,6 +975,31 @@ const waDataDir =
   path.join(__dirname, 'data');
 const waStore = new WaNotificationStore(waDataDir);
 const waQueue = new WaMergeQueue();
+
+// Panel admin AI Scanner -> saluran WhatsApp (Format B edukasi + hasil).
+// Sumber hanya scan akun demo admin; kuota pelanggan tidak dipotong.
+// Gateway saluran adalah komponen terpisah (docs/scanner-channel-gateway.md);
+// env kosong = panel menampilkan keadaan belum terhubung, tidak mengirim.
+const scannerChannelStore = new ScannerChannelStore(waDataDir);
+const channelGateway = createChannelGatewayClient();
+function rememberScannerChannelAdminUid(uid: string): void {
+  if (!uid || scannerChannelStore.state.adminUid === uid) return;
+  scannerChannelStore.state.adminUid = uid;
+  try {
+    scannerChannelStore.save();
+  } catch {
+    // Identifikasi admin dicoba lagi pada panggilan admin berikutnya.
+  }
+}
+function enqueueScannerChannelPost(uid: string, entry: ScannerJournalEntry): void {
+  // Hanya akun demo admin: uid harus cocok dengan admin teridentifikasi.
+  if (!scannerChannelStore.state.adminUid || uid !== scannerChannelStore.state.adminUid) return;
+  try {
+    scannerChannelStore.enqueueScan(entry, Date.now());
+  } catch (err) {
+    console.warn('[scanner-channel] gagal antre scan:', err instanceof Error ? err.message : err);
+  }
+}
 
 const MIRAHUB_BASE_URL = (
   (process.env.MIRAHUB_BASE_URL || '').trim() || 'https://hub.era5758.biz.id'
@@ -3890,8 +3924,10 @@ const demoEngine = new DemoEngine({
   notifyWaEvent: (uid, type, line, dedupeKey) => {
     enqueueWaNotification(uid, type, line, dedupeKey, 24 * 60 * 60_000);
   },
-  notifyScannerEvent: (uid, entry, onResult) =>
-    enqueueScannerWaNotification(uid, entry, onResult),
+  notifyScannerEvent: (uid, entry, onResult) => {
+    enqueueScannerChannelPost(uid, entry);
+    return enqueueScannerWaNotification(uid, entry, onResult);
+  },
 });
 demoEngine.start();
 
@@ -8642,6 +8678,179 @@ app.post('/api/billing/qris/cancel/:transactionId', async (req, res) => {
   return res.json(qrisInvoiceResponse(updated));
 });
 
+
+// --- Panel admin AI Scanner -> saluran WhatsApp -------------------------
+// Prosesor antrean: satu kiriman per jeda detik, gambar+caption satu
+// pesan, idempoten per posting. Posting hasil dihitung dari candle
+// sesudah scan (high/low sejak scan) lalu mengikuti mode yang sama:
+// mode setujui dulu = admin menyetujui caption hasil di panel.
+let scannerChannelRunning = false;
+async function processScannerChannelQueue(): Promise<void> {
+  if (scannerChannelRunning || !demoEngine.isLeader()) return;
+  scannerChannelRunning = true;
+  try {
+    const now = Date.now();
+    // 1) Hitung posting hasil yang waktunya tiba.
+    for (const post of scannerChannelStore.dueOutcomes(now)) {
+      try {
+        const { candles } = await buildServerCandles(post.symbol, post.timeframe, 500);
+        const since = candles.filter((c) => c.time * 1000 >= post.scanAtMs - 60_000);
+        const usable = since.length >= 2 ? since : candles.slice(-2);
+        if (!usable.length) throw new Error('Data candle untuk menghitung hasil belum tersedia.');
+        const outcome = {
+          ...classifyOutcome({
+            direction: post.direction,
+            support: post.support,
+            resistance: post.resistance,
+            currentPrice: usable[usable.length - 1].close,
+            highSince: Math.max(...usable.map((c) => c.high)),
+            lowSince: Math.min(...usable.map((c) => c.low)),
+          }),
+          checkedAtMs: now,
+          currentPrice: usable[usable.length - 1].close,
+          highSince: Math.max(...usable.map((c) => c.high)),
+          lowSince: Math.min(...usable.map((c) => c.low)),
+        };
+        post.outcome = outcome;
+        post.caption = formatOutcomeCaption(post, outcome);
+        post.error = undefined;
+        post.status =
+          scannerChannelStore.state.settings.mode === 'approval' ? 'pending_approval' : 'queued';
+        post.scheduledAtMs = now;
+      } catch (err) {
+        // Gagal hitung bukan hasil jelek yang disembunyikan: catat sebab,
+        // coba lagi tick berikut; lewat 24 jam dari jadwal = gagal jujur.
+        post.error = err instanceof Error ? err.message : String(err);
+        if (now - post.scheduledAtMs > 24 * 3_600_000) post.status = 'failed';
+      }
+      scannerChannelStore.save();
+    }
+
+    // 2) Kirim satu posting antrean yang jatuh tempo (jeda dihormati).
+    const post = scannerChannelStore.nextDue(Date.now());
+    if (!post) return;
+    if (!channelGateway.configured) {
+      // Belum terhubung: posting tetap antre, sebab tampil di panel.
+      if (!post.error) {
+        post.error =
+          'Gateway saluran belum terhubung (env MIRATRADE_CHANNEL_GATEWAY_URL/SECRET belum dipasang). Posting menunggu, tidak dikirim ke mana pun.';
+        scannerChannelStore.save();
+      }
+      return;
+    }
+    post.status = 'sending';
+    post.attempts += 1;
+    scannerChannelStore.save();
+    let result;
+    try {
+      const imageDataUrl = scannerSnapshotDataUrl(post.entry, {
+        bannerDirection: post.direction,
+      });
+      result = await channelGateway.sendChannelImage({
+        channelId: scannerChannelStore.state.settings.channelId,
+        imageDataUrl,
+        caption: post.caption,
+        idempotencyKey: `scanner-channel-${post.id}`,
+      });
+    } catch (err) {
+      result = {
+        ok: false,
+        status: 'snapshot_failed',
+        error: `Snapshot saluran gagal dibuat: ${err instanceof Error ? err.message : String(err)}`,
+        retryable: false,
+      };
+    }
+    if (result.ok) {
+      post.status = 'sent';
+      post.sentAtMs = Date.now();
+      post.messageId = result.messageId;
+      post.channelId = scannerChannelStore.state.settings.channelId;
+      post.error = undefined;
+      scannerChannelStore.state.lastSentAtMs = post.sentAtMs;
+      scannerChannelStore.save();
+      if (post.kind === 'initial') {
+        scannerChannelStore.scheduleOutcome(post, post.sentAtMs);
+      }
+      console.log(`[scanner-channel] terkirim ${post.kind} ${post.symbol} id=${post.id}`);
+    } else if (result.retryable && post.attempts < 3) {
+      post.status = 'queued';
+      post.scheduledAtMs = Date.now() + 60_000;
+      post.error = result.error || result.status;
+      scannerChannelStore.save();
+    } else {
+      post.status = 'failed';
+      post.error = result.error || result.status;
+      scannerChannelStore.save();
+      console.warn(`[scanner-channel] gagal id=${post.id} status=${result.status}`);
+    }
+  } finally {
+    scannerChannelRunning = false;
+  }
+}
+const scannerChannelTimer = setInterval(() => {
+  void processScannerChannelQueue();
+}, 15_000);
+scannerChannelTimer.unref?.();
+
+async function scannerChannelAdminState() {
+  const gateway = await channelGateway.listChannels();
+  return {
+    settings: scannerChannelStore.state.settings,
+    adminDemoIdentified: Boolean(scannerChannelStore.state.adminUid),
+    gatewayConfigured: gateway.configured,
+    gatewayError: gateway.error || '',
+    channels: gateway.channels,
+    posts: scannerChannelStore.state.posts.slice(0, 100).map(publicPost),
+  };
+}
+
+app.get('/api/admin/scanner-channel', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  return res.json(await scannerChannelAdminState());
+});
+
+app.post('/api/admin/scanner-channel/settings', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  const prev = scannerChannelStore.state.settings;
+  scannerChannelStore.state.settings = {
+    ...sanitizeSettings(req.body || {}, prev),
+    updatedAtMs: Date.now(),
+    updatedBy: caller.email,
+  };
+  scannerChannelStore.save();
+  return res.json(await scannerChannelAdminState());
+});
+
+app.post('/api/admin/scanner-channel/posts/:id/approve', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  const post = scannerChannelStore.approve(String(req.params.id || ''), Date.now());
+  if (!post) return res.status(404).json({ error: 'Posting tidak ditemukan atau tidak menunggu persetujuan.' });
+  return res.json(await scannerChannelAdminState());
+});
+
+app.post('/api/admin/scanner-channel/posts/:id/reject', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  const post = scannerChannelStore.reject(String(req.params.id || ''));
+  if (!post) return res.status(404).json({ error: 'Posting tidak ditemukan atau sudah terkirim.' });
+  return res.json(await scannerChannelAdminState());
+});
+
+app.post('/api/admin/scanner-channel/emergency-stop', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  scannerChannelStore.state.settings = {
+    ...scannerChannelStore.state.settings,
+    emergencyStop: Boolean(req.body?.on),
+    updatedAtMs: Date.now(),
+    updatedBy: caller.email,
+  };
+  scannerChannelStore.save();
+  return res.json(await scannerChannelAdminState());
+});
 
 // --- Admin: daftar invoice, tanda manual, login OTP GoPay Merchant ---
 app.get('/api/admin/billing/qris/invoices', async (req, res) => {

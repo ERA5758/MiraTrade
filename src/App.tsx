@@ -185,6 +185,7 @@ import { SettingsView } from './components/SettingsView';
 import { BotProfileView } from './components/BotProfileView';
 import { AdminReferralView } from './components/AdminReferralView';
 import { AdminQrisView } from './components/AdminQrisView';
+import { AdminScannerChannelView } from './components/AdminScannerChannelView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SplashScreen } from './components/SplashScreen';
@@ -7230,6 +7231,7 @@ export default function App() {
             <div className="space-y-5">
               <AdminReferralView language={language} onNotify={showToast} />
               <AdminQrisView language={language} onNotify={showToast} />
+              <AdminScannerChannelView language={language} onNotify={showToast} />
             </div>
           )}
 

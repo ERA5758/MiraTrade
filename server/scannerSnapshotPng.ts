@@ -193,7 +193,19 @@ function fmtPrice(v: number | null | undefined): string {
   return abs >= 100 ? v.toFixed(2) : abs >= 10 ? v.toFixed(3) : v.toFixed(5);
 }
 
-export function renderScannerSnapshotPng(entry: ScannerJournalEntry): Buffer {
+export interface ScannerSnapshotOptions {
+  /**
+   * Banner arah bacaan untuk saluran WhatsApp: hijau = NAIK, merah =
+   * TURUN. Garis support/resistance ikut sewarna banner. Tanpa opsi
+   * ini snapshot pelanggan tidak berubah.
+   */
+  bannerDirection?: 'up' | 'down';
+}
+
+export function renderScannerSnapshotPng(
+  entry: ScannerJournalEntry,
+  options?: ScannerSnapshotOptions
+): Buffer {
   const candles = (entry.candles || []).filter((c) => c && c.close > 0).slice(-80);
   if (candles.length < 5) throw new Error('Candle snapshot scanner tidak cukup.');
   const W = 1080;
@@ -201,7 +213,9 @@ export function renderScannerSnapshotPng(entry: ScannerJournalEntry): Buffer {
   const canvas = new Canvas(W, H);
   const padL = 24;
   const padR = 190;
-  const padT = 86;
+  const banner = options?.bannerDirection;
+  const bannerColor = banner === 'up' ? GREEN : banner === 'down' ? RED : null;
+  const padT = banner ? 150 : 86;
   const padB = 76;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
@@ -244,8 +258,8 @@ export function renderScannerSnapshotPng(entry: ScannerJournalEntry): Buffer {
     canvas.text(label, padL + plotW + 12, y(p) - 16, color, 2);
     canvas.text(fmtPrice(p), padL + plotW + 12, y(p) + 4, MUTED, 2);
   };
-  hLine(ann?.resistance, GOLD, 'RESISTANCE');
-  hLine(ann?.support, BLUE, 'SUPPORT');
+  hLine(ann?.resistance, bannerColor || GOLD, 'RESISTANCE');
+  hLine(ann?.support, bannerColor || BLUE, 'SUPPORT');
   for (const s of ann?.indicatorSeries || []) {
     const color = hexToRgb(s.color);
     let prev: { x: number; y: number } | null = null;
@@ -285,19 +299,29 @@ export function renderScannerSnapshotPng(entry: ScannerJournalEntry): Buffer {
       color
     );
   });
-  hLine(entry.takeProfit, GREEN, 'TP', 0);
-  hLine(entry.entryPrice, WHITE, 'ENTRY', 0);
-  hLine(entry.stopLoss, RED, 'SL', 0);
+  if (!banner) hLine(entry.takeProfit, GREEN, 'TP', 0);
+  hLine(entry.entryPrice, WHITE, banner ? 'HARGA SCAN' : 'ENTRY', 0);
+  if (!banner) hLine(entry.stopLoss, RED, 'SL', 0);
   canvas.circle(x(Math.max(0, n - 2)), y(entry.entryPrice), 12, WHITE, 3);
 
+  if (banner && bannerColor) {
+    canvas.rect(0, 0, W, 64, bannerColor);
+    canvas.text(
+      banner === 'up' ? 'ARAH BACAAN: NAIK' : 'ARAH BACAAN: TURUN',
+      24, 18, [255, 255, 255], 4
+    );
+    canvas.text('BUKAN AJAKAN BUY/SELL - AKUN DEMO', W - 470, 24, [255, 255, 255], 2);
+  }
   canvas.text(
-    `${entry.symbol} ${entry.timeframe} ${entry.side} ${entry.executionMode === 'demo' ? 'DEMO' : 'REAL'}`,
-    24, 20, WHITE, 3
+    banner
+      ? `${entry.symbol} ${entry.timeframe} AKUN DEMO`
+      : `${entry.symbol} ${entry.timeframe} ${entry.side} ${entry.executionMode === 'demo' ? 'DEMO' : 'REAL'}`,
+    24, banner ? 84 : 20, WHITE, 3
   );
-  canvas.text('MIRATRADE', W - 190, 20, GOLD, 3);
+  canvas.text('MIRATRADE', W - 190, banner ? 84 : 20, GOLD, 3);
   canvas.text(
     `${entry.strategyName} - SKOR KUALITAS SINYAL ${entry.score}/100`,
-    24, 52, GOLD, 2
+    24, banner ? 116 : 52, GOLD, 2
   );
   const patternText = ann?.pattern
     ? `POLA: ${ann.pattern.name}`
@@ -312,8 +336,11 @@ export function renderScannerSnapshotPng(entry: ScannerJournalEntry): Buffer {
   return encodePng(canvas);
 }
 
-export function scannerSnapshotDataUrl(entry: ScannerJournalEntry): string {
-  const png = renderScannerSnapshotPng(entry);
+export function scannerSnapshotDataUrl(
+  entry: ScannerJournalEntry,
+  options?: ScannerSnapshotOptions
+): string {
+  const png = renderScannerSnapshotPng(entry, options);
   if (png.length > 2 * 1024 * 1024) throw new Error('Snapshot scanner terlalu besar.');
   return `data:image/png;base64,${png.toString('base64')}`;
 }
