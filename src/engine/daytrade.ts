@@ -478,6 +478,109 @@ export interface TimeMachineResult {
   };
 }
 
+export interface FanChartPoint {
+  x: number;
+  y: number;
+}
+
+export interface FanChartGeometry {
+  width: number;
+  height: number;
+  plot: { left: number; right: number; top: number; bottom: number };
+  min: number;
+  max: number;
+  /** Jumlah kolom tergambar, termasuk jangkar entry di kiri. */
+  columns: number;
+  bandOuterPoints: FanChartPoint[];
+  bandInnerPoints: FanChartPoint[];
+  medianPoints: FanChartPoint[];
+  bandOuter: string;
+  bandInner: string;
+  median: string;
+  levels: Array<{ key: 'entry' | 'stopLoss' | 'takeProfit'; value: number; y: number }>;
+}
+
+/**
+ * Geometri fan chart Time Machine (murni, teruji).
+ *
+ * Bug 30 Des 2026: bila sisa sesi sampai flat-by hanya 1 langkah M5
+ * (flat-by sudah lewat di zona sesi), fan hanya berisi 1 kolom persentil.
+ * Polygon/polyline satu titik di x=0 tidak menggambar apa pun sehingga
+ * area chart tampil sebagai kotak hitam kosong. Perbaikannya di geometri:
+ * kolom jangkar entry selalu ditambahkan di kiri, jadi fan 1 langkah pun
+ * terbentang selebar plot sebagai pita yang terlihat. Skala selalu
+ * mencakup Entry/SL/TP, semua koordinat di dalam viewBox dan tidak NaN.
+ * Mengembalikan null bila data fan memang tidak tersedia/tidak valid,
+ * supaya UI menampilkan keadaan kosong yang jujur, bukan kotak hitam.
+ */
+export function buildFanChartGeometry(
+  fan: Array<readonly number[]> | null | undefined,
+  plan: { entry: number; stopLoss: number; takeProfit: number }
+): FanChartGeometry | null {
+  if (![plan.entry, plan.stopLoss, plan.takeProfit].every(Number.isFinite)) return null;
+  const clean: number[][] = [];
+  for (const col of fan || []) {
+    if (!col || col.length < 5) continue;
+    const vals = col.slice(0, 5);
+    if (!vals.every(Number.isFinite)) continue;
+    clean.push([...vals].sort((a, b) => a - b));
+  }
+  if (clean.length === 0) return null;
+
+  const columns: number[][] = [
+    [plan.entry, plan.entry, plan.entry, plan.entry, plan.entry],
+    ...clean,
+  ];
+  const all = columns.flat();
+  let min = Math.min(...all, plan.stopLoss, plan.takeProfit, plan.entry);
+  let max = Math.max(...all, plan.stopLoss, plan.takeProfit, plan.entry);
+  const span = Math.max(1, max - min);
+  min -= span * 0.08;
+  max += span * 0.08;
+
+  const width = 340;
+  const height = 160;
+  // Lajur kanan khusus label harga Entry/SL/TP supaya tidak menimpa pita.
+  const plot = { left: 6, right: 262, top: 10, bottom: 132 };
+  const x = (i: number) => plot.left + (i / (columns.length - 1)) * (plot.right - plot.left);
+  const y = (v: number) =>
+    plot.bottom - ((v - min) / (max - min)) * (plot.bottom - plot.top);
+  const pt = (i: number, v: number): FanChartPoint => ({
+    x: Math.round(x(i) * 100) / 100,
+    y: Math.round(y(v) * 100) / 100,
+  });
+  const band = (lo: number, hi: number): FanChartPoint[] => [
+    ...columns.map((c, i) => pt(i, c[hi])),
+    ...columns.map((c, i) => pt(i, c[lo])).reverse(),
+  ];
+  const bandOuterPoints = band(0, 4);
+  const bandInnerPoints = band(1, 3);
+  const medianPoints = columns.map((c, i) => pt(i, c[2]));
+  const toPoints = (pts: FanChartPoint[]) => pts.map((p) => `${p.x},${p.y}`).join(' ');
+
+  return {
+    width,
+    height,
+    plot,
+    min,
+    max,
+    columns: columns.length,
+    bandOuterPoints,
+    bandInnerPoints,
+    medianPoints,
+    bandOuter: toPoints(bandOuterPoints),
+    bandInner: toPoints(bandInnerPoints),
+    median: toPoints(medianPoints),
+    levels: (
+      [
+        ['takeProfit', plan.takeProfit],
+        ['entry', plan.entry],
+        ['stopLoss', plan.stopLoss],
+      ] as const
+    ).map(([key, value]) => ({ key, value, y: Math.round(y(value) * 100) / 100 })),
+  };
+}
+
 /** RNG deterministik: seed sama + data sama = hasil sama persis. */
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;

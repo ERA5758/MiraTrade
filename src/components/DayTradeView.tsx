@@ -8,6 +8,7 @@ import type { LiveAnalysis, TimeframeAnalysis } from '../engine/daytradeAnalysis
 import type { DayTradeCandle } from '../engine/daytrade';
 import {
   DAYTRADE_SETUPS,
+  buildFanChartGeometry,
   canDeleteDayTradeEntry,
   dayTradeLimitEntriesToday,
   evaluateDayTradeRisk,
@@ -825,27 +826,12 @@ export const DayTradeView: React.FC<{
   const cardCls =
     'rounded-2xl border border-amber-500/20 bg-white dark:bg-[#111827] p-4 shadow-sm';
 
-  const fan = tm?.result?.fan || [];
-  const fanPath = (idx: number) => {
-    if (!fan.length) return '';
-    const all = fan.flat();
-    const min = Math.min(...all, plan.stopLoss);
-    const max = Math.max(...all, plan.takeProfit);
-    const y = (v: number) => 150 - ((v - min) / Math.max(1, max - min)) * 140;
-    return fan.map((f, i) => `${(i / Math.max(1, fan.length - 1)) * 340},${y(f[idx])}`).join(' ');
-  };
-  const fanBand = (lo: number, hi: number) => {
-    if (!fan.length) return '';
-    const all = fan.flat();
-    const min = Math.min(...all, plan.stopLoss);
-    const max = Math.max(...all, plan.takeProfit);
-    const y = (v: number) => 150 - ((v - min) / Math.max(1, max - min)) * 140;
-    const top = fan.map((f, i) => `${(i / Math.max(1, fan.length - 1)) * 340},${y(f[hi])}`);
-    const bot = fan
-      .map((f, i) => `${(i / Math.max(1, fan.length - 1)) * 340},${y(f[lo])}`)
-      .reverse();
-    return [...top, ...bot].join(' ');
-  };
+  // Geometri fan chart dari engine (teruji): jangkar entry membuat fan
+  // 1 langkah pun terbentang terlihat, bukan kotak hitam (bug 30 Des 2026).
+  const fanGeo = buildFanChartGeometry(tm?.result?.fan, plan);
+  // ID clip unik per instance: tab manual dan pop-up otomatis bisa sama-sama
+  // terpasang, ID ganda membuat clip menunjuk SVG yang salah.
+  const fanClipId = React.useId().replace(/[^a-zA-Z0-9_-]/g, '');
 
   const renderTmResult = () => {
     if (!tm?.result) return null;
@@ -867,18 +853,119 @@ export const DayTradeView: React.FC<{
               </button>
             </div>
           )}
-          <svg viewBox="0 0 340 160" className="w-full rounded-xl bg-[#0B0F17]" role="img" aria-label="Fan chart Time Machine">
-            <defs>
-              <clipPath id="tm-fan-clip">
-                <rect x="0" y="0" height="160" width={340 * drawFrac(tmReveal, 0, 0.45)} />
-              </clipPath>
-            </defs>
-            <g clipPath="url(#tm-fan-clip)">
-              <polygon points={fanBand(0, 4)} fill="rgba(232,185,62,0.14)" />
-              <polygon points={fanBand(1, 3)} fill="rgba(232,185,62,0.28)" />
-              <polyline points={fanPath(2)} fill="none" stroke="#e8b93e" strokeWidth="2.5" />
-            </g>
-          </svg>
+          {fanGeo ? (
+            <>
+              <svg
+                viewBox={`0 0 ${fanGeo.width} ${fanGeo.height}`}
+                className="w-full rounded-xl bg-[#0B0F17]"
+                role="img"
+                aria-label="Fan chart Time Machine"
+              >
+                <defs>
+                  <clipPath id={fanClipId}>
+                    <rect
+                      x="0"
+                      y="0"
+                      height={fanGeo.height}
+                      width={fanGeo.plot.right * drawFrac(tmReveal, 0, 0.45)}
+                    />
+                  </clipPath>
+                </defs>
+                <g clipPath={`url(#${fanClipId})`}>
+                  <polygon
+                    points={fanGeo.bandOuter}
+                    fill="rgba(232,185,62,0.22)"
+                    stroke="rgba(232,185,62,0.45)"
+                    strokeWidth="1"
+                  />
+                  <polygon
+                    points={fanGeo.bandInner}
+                    fill="rgba(232,185,62,0.40)"
+                    stroke="rgba(245,197,66,0.65)"
+                    strokeWidth="1"
+                  />
+                  <polyline
+                    points={fanGeo.median}
+                    fill="none"
+                    stroke="#f5c542"
+                    strokeWidth="2.5"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                </g>
+                {fanGeo.levels.map((lv) => {
+                  const color =
+                    lv.key === 'takeProfit' ? '#34d399' : lv.key === 'stopLoss' ? '#fb7185' : '#f5c542';
+                  const label =
+                    lv.key === 'takeProfit' ? 'TP' : lv.key === 'stopLoss' ? 'SL' : 'Entry';
+                  return (
+                    <g key={lv.key}>
+                      <line
+                        x1={fanGeo.plot.left}
+                        x2={fanGeo.plot.right}
+                        y1={lv.y}
+                        y2={lv.y}
+                        stroke={color}
+                        strokeWidth="1"
+                        strokeDasharray="5 4"
+                        opacity="0.85"
+                      />
+                      <text x={fanGeo.plot.right + 5} y={lv.y + 3.5} fontSize="10" fontWeight="700" fill={color}>
+                        {label} {fmt(lv.value)}
+                      </text>
+                    </g>
+                  );
+                })}
+                <circle
+                  cx={fanGeo.medianPoints[0].x}
+                  cy={fanGeo.medianPoints[0].y}
+                  r="3.5"
+                  fill="#f5c542"
+                  stroke="#0B0F17"
+                  strokeWidth="1.5"
+                />
+                <text x={fanGeo.plot.left} y={fanGeo.height - 8} fontSize="10" fill="#94a3b8">
+                  Entry
+                </text>
+                <text
+                  x={fanGeo.plot.right}
+                  y={fanGeo.height - 8}
+                  fontSize="10"
+                  fill="#94a3b8"
+                  textAnchor="end"
+                >
+                  flat-by · {result.steps} {id ? 'langkah M5' : 'M5 steps'}
+                </text>
+              </svg>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>
+                  <span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-[rgba(232,185,62,0.40)] align-middle" />
+                  {id ? 'Pita 25–75% replay' : '25–75% replay band'}
+                </span>
+                <span>
+                  <span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-[rgba(232,185,62,0.22)] align-middle" />
+                  {id ? 'Pita 5–95% replay' : '5–95% replay band'}
+                </span>
+                <span>
+                  <span className="mr-1 inline-block h-0.5 w-4 bg-[#f5c542] align-middle" />
+                  Median
+                </span>
+              </div>
+              {result.steps <= 2 && (
+                <p className="text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
+                  {id
+                    ? `Sisa sesi sampai flat-by sangat pendek (${result.steps} langkah M5), jadi fan-nya sempit dan peluang didominasi "belum kena". Geser flat-by lebih akhir untuk replay sisa sesi yang lebih panjang.`
+                    : `Only ${result.steps} M5 step(s) remain until flat-by, so the fan is narrow and "neither" dominates. Move flat-by later for a longer replay.`}
+                </p>
+              )}
+            </>
+          ) : (
+            <div className="rounded-xl bg-[#0B0F17] px-4 py-10 text-center text-xs font-semibold text-slate-400">
+              {id
+                ? 'Data fan chart tidak tersedia untuk hasil ini. Angka peluang di bawah tetap dari replay yang sama.'
+                : 'Fan chart data is unavailable for this result. The probabilities below still come from the same replay.'}
+            </div>
+          )}
           <div className="space-y-2">
             {(
               [

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  buildFanChartGeometry,
   calcDayTradeLot,
   canDeleteDayTradeEntry,
   countsTowardDayTradeLimits,
@@ -260,5 +261,66 @@ assert.equal(shouldAutoRunTimeMachine({ tmAuto: true, hasPlan: true, verdict: 'P
 assert.equal(shouldAutoRunTimeMachine({ tmAuto: true, hasPlan: true, verdict: 'BLOCK' }), false);
 assert.equal(shouldAutoRunTimeMachine({ tmAuto: true, hasPlan: false, verdict: null }), false);
 assert.equal(shouldAutoRunTimeMachine({ tmAuto: false, hasPlan: true, verdict: 'PASS' }), false);
+
+// --- Geometri fan chart (bug kotak hitam 30 Des 2026) -----------------------
+// Kasus video pengguna: BUY 3.557 SL 3.552 TP 3.564,50, belum kena 93,6%
+// karena sisa sesi sampai flat-by hanya 1 langkah M5 -> fan 1 kolom.
+// Geometri lama menggambar polygon 2 titik di x=0 (luas nol) = hitam kosong.
+const fanPlan = { entry: 3557, stopLoss: 3552, takeProfit: 3564.5 };
+const geo1 = buildFanChartGeometry([[3554.1, 3556.2, 3557.3, 3558.4, 3560.9]], fanPlan);
+assert.ok(geo1, 'fan 1 langkah harus tetap menghasilkan geometri');
+assert.equal(geo1.columns, 2); // jangkar entry + 1 langkah
+const allPts = [...geo1.bandOuterPoints, ...geo1.bandInnerPoints, ...geo1.medianPoints];
+for (const p of allPts) {
+  assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y), 'koordinat tidak boleh NaN');
+  assert.ok(p.x >= 0 && p.x <= geo1.width && p.y >= 0 && p.y <= geo1.height, 'di dalam viewBox');
+}
+// Pita benar-benar terbentang selebar plot, bukan titik di tepi kiri
+assert.ok(Math.max(...geo1.bandOuterPoints.map((p) => p.x)) >= geo1.plot.right - 1);
+assert.ok(Math.min(...geo1.bandOuterPoints.map((p) => p.x)) <= geo1.plot.left + 1);
+// Luas pita luar > 0 (terlihat), median 2 titik berbeda x
+const shoelace = (pts) =>
+  Math.abs(pts.reduce((s, p, i) => {
+    const q = pts[(i + 1) % pts.length];
+    return s + p.x * q.y - q.x * p.y;
+  }, 0)) / 2;
+assert.ok(shoelace(geo1.bandOuterPoints) > 500, 'pita luar harus punya luas terlihat');
+assert.ok(shoelace(geo1.bandInnerPoints) > 100, 'pita dalam harus punya luas terlihat');
+assert.ok(geo1.medianPoints[1].x > geo1.medianPoints[0].x);
+// Skala mencakup Entry/SL/TP dan garis level di dalam plot
+assert.ok(geo1.min < fanPlan.stopLoss && geo1.max > fanPlan.takeProfit);
+for (const lv of geo1.levels) {
+  assert.ok(lv.y >= geo1.plot.top && lv.y <= geo1.plot.bottom);
+}
+assert.ok(geo1.levels.find((l) => l.key === 'takeProfit').y < geo1.levels.find((l) => l.key === 'entry').y);
+assert.ok(geo1.levels.find((l) => l.key === 'entry').y < geo1.levels.find((l) => l.key === 'stopLoss').y);
+
+// Fan normal banyak langkah: semua titik dalam viewBox, pita terlihat
+const fanMany = Array.from({ length: 40 }, (_, i) => {
+  const drift = i * 0.08;
+  const spread = 0.4 + i * 0.22;
+  return [3557 + drift - spread, 3557 + drift - spread / 2, 3557 + drift, 3557 + drift + spread / 2, 3557 + drift + spread];
+});
+const geoMany = buildFanChartGeometry(fanMany, fanPlan);
+assert.ok(geoMany && geoMany.columns === 41);
+for (const p of [...geoMany.bandOuterPoints, ...geoMany.medianPoints]) {
+  assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y));
+  assert.ok(p.x >= 0 && p.x <= geoMany.width && p.y >= 0 && p.y <= geoMany.height);
+}
+assert.ok(shoelace(geoMany.bandOuterPoints) > 1000);
+
+// SELL: TP di bawah entry, urutan garis level terbalik tapi tetap di plot
+const geoSell = buildFanChartGeometry([[3560, 3561, 3562, 3563, 3565]], {
+  entry: 3563.6, stopLoss: 3566.04, takeProfit: 3559.94,
+});
+assert.ok(geoSell);
+assert.ok(geoSell.levels.find((l) => l.key === 'stopLoss').y < geoSell.levels.find((l) => l.key === 'entry').y);
+assert.ok(geoSell.levels.find((l) => l.key === 'entry').y < geoSell.levels.find((l) => l.key === 'takeProfit').y);
+
+// Data fan tidak tersedia/invalid = null (UI tampilkan kosong jujur)
+assert.equal(buildFanChartGeometry([], fanPlan), null);
+assert.equal(buildFanChartGeometry(null, fanPlan), null);
+assert.equal(buildFanChartGeometry([[NaN, 1, 2, 3, 4]], fanPlan), null);
+assert.equal(buildFanChartGeometry([[1, 2, 3]], fanPlan), null);
 
 console.log('daytrade.test.mjs: semua tes lolos');
