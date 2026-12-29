@@ -5,6 +5,7 @@ import {
   evaluateDayTradeRisk,
   openRiskFromPositions,
   runTimeMachine,
+  shouldAutoRunTimeMachine,
   summarizeDayTradeJournal,
 } from './daytrade.ts';
 
@@ -189,5 +190,12 @@ assert.notEqual(
   dayTradePlanFingerprint(tmPlan, 19),
   dayTradePlanFingerprint({ ...tmPlan, takeProfit: 4340 }, 19)
 );
+
+
+// Time Machine otomatis: hanya analisis lolos + PASS + saklar menyala
+assert.equal(shouldAutoRunTimeMachine({ tmAuto: true, hasPlan: true, verdict: 'PASS' }), true);
+assert.equal(shouldAutoRunTimeMachine({ tmAuto: true, hasPlan: true, verdict: 'BLOCK' }), false);
+assert.equal(shouldAutoRunTimeMachine({ tmAuto: true, hasPlan: false, verdict: null }), false);
+assert.equal(shouldAutoRunTimeMachine({ tmAuto: false, hasPlan: true, verdict: 'PASS' }), false);
 
 console.log('daytrade.test.mjs: semua tes lolos');

@@ -4,7 +4,7 @@
 
 import React from 'react';
 import { Hourglass, Lock, Play, RefreshCw, Save, ShieldCheck, ShieldX, SkipForward, X } from 'lucide-react';
-import type { LiveAnalysis } from '../engine/daytradeAnalysis';
+import type { LiveAnalysis, TimeframeAnalysis } from '../engine/daytradeAnalysis';
 import type { DayTradeCandle } from '../engine/daytrade';
 import {
   DAYTRADE_SETUPS,
@@ -12,6 +12,7 @@ import {
   isDayTradeSessionOpen,
   jakartaDayKey,
   openRiskFromPositions,
+  shouldAutoRunTimeMachine,
   type DayTradeJournalEntry,
   type DayTradePlanInput,
   type DayTradeSession,
@@ -48,9 +49,12 @@ interface AnalyzeResponse {
 
 type LiveMode = 'live' | 'cepat' | 'langsung';
 const LIVE_MODE_KEY = 'miratrade-daytrade-live-mode';
+const TM_AUTO_KEY = 'miratrade-daytrade-tm-auto';
+// Tiga chart digambar berurutan H1 -> M15 -> M5, seperti trader profesional
+// menarik garis di depan mata: Live ±27 detik, Cepat ±10 detik.
 const LIVE_STAGE_MS: Record<LiveMode, [number, number, number]> = {
-  live: [3500, 3500, 3000],
-  cepat: [1000, 1000, 1000],
+  live: [9000, 9000, 9000],
+  cepat: [3000, 3000, 4000],
   langsung: [0, 0, 0],
 };
 
@@ -91,6 +95,272 @@ function jakartaTimeToMs(hhmm: string): number {
   if (ms <= now.getTime()) ms += 86400_000;
   return ms;
 }
+
+
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+/** Fraksi tergambar elemen pada jendela progres [start,end], dengan easing. */
+const drawFrac = (progress: number, start: number, end: number) =>
+  easeInOut(clamp01((progress - start) / Math.max(0.001, end - start)));
+
+/**
+ * Satu chart timeframe yang digambar bertahap seperti trader menarik garis:
+ * candle -> lingkaran swing -> trendline -> support/resistance -> Fibonacci
+ * -> pola -> (M5) Entry/SL/TP, dengan ujung pena bercahaya mengikuti garis.
+ * Label harga di lajur kanan dengan anti-tabrakan sederhana.
+ */
+const TimeframeChart: React.FC<{
+  tf: TimeframeAnalysis;
+  progress: number;
+  active: boolean;
+  plan: LiveAnalysis['plan'];
+  focused: boolean;
+  onToggleFocus: () => void;
+  id: boolean;
+}> = ({ tf, progress, active, plan, focused, onToggleFocus, id }) => {
+  const W = 380;
+  const H = 190;
+  const CHART_W = 296;
+  const candles = tf.candles;
+  const shownCount =
+    progress >= 1 ? candles.length : Math.max(3, Math.floor(candles.length * clamp01(progress / 0.22)));
+  const shown = candles.slice(0, shownCount);
+  const lows = candles.map((c) => c.low);
+  const highs = candles.map((c) => c.high);
+  const rawMin = Math.min(...lows);
+  const rawMax = Math.max(...highs);
+  const pad = Math.max(0.5, (rawMax - rawMin) * 0.08);
+  const min = rawMin - pad;
+  const max = rawMax + pad;
+  const y = (v: number) =>
+    Math.min(H - 8, Math.max(8, H - 14 - ((v - min) / Math.max(0.01, max - min)) * (H - 28)));
+  const x = (idx: number) => 6 + (idx / Math.max(1, candles.length - 1)) * (CHART_W - 12);
+  const candleW = Math.max(1.6, CHART_W / Math.max(1, candles.length) - 1.2);
+  const isM5 = tf.tf === 'M5';
+  const patternEnd = isM5 && plan ? 0.9 : 1;
+
+  interface DrawOp {
+    key: string;
+    start: number;
+    end: number;
+    color: string;
+    label?: string;
+    labelPrice?: number;
+    /** Titik-titik garis; digambar progresif sepanjang total panjangnya. */
+    points: Array<[number, number]>;
+    width?: number;
+    dash?: string;
+  }
+  const ops: DrawOp[] = [];
+  if (tf.trendline) {
+    ops.push({
+      key: 'trendline', start: 0.38, end: 0.52, color: '#e8b93e', width: 2.4,
+      points: [[x(tf.trendline.x1), y(tf.trendline.y1)], [x(tf.trendline.x2), y(tf.trendline.y2)]],
+    });
+  }
+  if (tf.support) {
+    ops.push({
+      key: 'support', start: 0.52, end: 0.6, color: '#38bdf8', dash: '5 4',
+      label: id ? 'Support' : 'Support', labelPrice: tf.support,
+      points: [[0, y(tf.support)], [CHART_W, y(tf.support)]],
+    });
+  }
+  if (tf.resistance) {
+    ops.push({
+      key: 'resistance', start: 0.58, end: 0.66, color: '#c084fc', dash: '5 4',
+      label: 'Resistance', labelPrice: tf.resistance,
+      points: [[0, y(tf.resistance)], [CHART_W, y(tf.resistance)]],
+    });
+  }
+  if (tf.fibonacci) {
+    tf.fibonacci.levels.forEach((l, i) => {
+      ops.push({
+        key: `fib-${l.ratio}`, start: 0.66 + i * 0.045, end: 0.72 + i * 0.045,
+        color: '#50c8ff', dash: '4 4',
+        label: l.ratio >= 0.5 ? `Fib ${String(l.ratio).replace('.', ',')}` : undefined,
+        labelPrice: l.ratio >= 0.5 ? l.price : undefined,
+        points: [[0, y(l.price)], [CHART_W, y(l.price)]],
+      });
+    });
+  }
+  if (tf.pattern && tf.pattern.points.length >= 2) {
+    ops.push({
+      key: 'pattern', start: 0.8, end: patternEnd, color: '#f5efe0', dash: '3 3', width: 2,
+      label: tf.pattern.name,
+      points: tf.pattern.points.map((pt) => [x(pt.x), y(pt.y)] as [number, number]),
+    });
+  }
+  if (isM5 && plan) {
+    ops.push(
+      { key: 'tp', start: 0.9, end: 0.94, color: '#35d07f', dash: '5 4', label: 'TP', labelPrice: plan.takeProfit, points: [[0, y(plan.takeProfit)], [CHART_W, y(plan.takeProfit)]] },
+      { key: 'entry', start: 0.93, end: 0.97, color: '#e8b93e', dash: '5 4', label: 'Entry', labelPrice: plan.entry, points: [[0, y(plan.entry)], [CHART_W, y(plan.entry)]] },
+      { key: 'sl', start: 0.96, end: 1, color: '#ff7a7a', dash: '5 4', label: 'SL', labelPrice: plan.stopLoss, points: [[0, y(plan.stopLoss)], [CHART_W, y(plan.stopLoss)]] },
+    );
+  }
+
+  // Potong polyline sepanjang fraksi total panjangnya; kembalikan ujung pena.
+  const partialPoints = (points: Array<[number, number]>, f: number) => {
+    if (f >= 1) return { pts: points, tip: points[points.length - 1] };
+    const lengths = points.slice(1).map((pt, i) => Math.hypot(pt[0] - points[i][0], pt[1] - points[i][1]));
+    let remaining = lengths.reduce((a, b) => a + b, 0) * f;
+    const out: Array<[number, number]> = [points[0]];
+    for (let i = 1; i < points.length; i++) {
+      if (remaining >= lengths[i - 1]) {
+        out.push(points[i]);
+        remaining -= lengths[i - 1];
+      } else {
+        const t = lengths[i - 1] > 0 ? remaining / lengths[i - 1] : 0;
+        out.push([
+          points[i - 1][0] + (points[i][0] - points[i - 1][0]) * t,
+          points[i - 1][1] + (points[i][1] - points[i - 1][1]) * t,
+        ]);
+        break;
+      }
+    }
+    return { pts: out, tip: out[out.length - 1] };
+  };
+
+  let pen: [number, number] | null = null;
+  const renderedOps = ops.map((op) => {
+    const f = drawFrac(progress, op.start, op.end);
+    if (f <= 0) return null;
+    const { pts, tip } = partialPoints(op.points, f);
+    if (f < 1) pen = tip;
+    return (
+      <polyline
+        key={op.key}
+        points={pts.map((pt) => pt.join(',')).join(' ')}
+        fill="none"
+        stroke={op.color}
+        strokeWidth={op.width || 1.5}
+        strokeDasharray={op.dash}
+        strokeLinecap="round"
+      />
+    );
+  });
+
+  // Label lajur kanan: muncul sesudah garisnya selesai, anti-bertumpuk.
+  const labels = ops
+    .filter((op) => op.label && drawFrac(progress, op.start, op.end) >= 1)
+    .map((op) => ({
+      key: op.key,
+      color: op.color,
+      text: op.labelPrice ? `${op.label} ${fmt(op.labelPrice)}` : op.label!,
+      desiredY: op.points[0][1],
+    }))
+    .sort((a, b) => a.desiredY - b.desiredY);
+  let lastLabelY = -Infinity;
+  const placedLabels = labels.map((l) => {
+    const ly = Math.min(H - 6, Math.max(12, l.desiredY, lastLabelY + 13));
+    lastLabelY = ly;
+    return { ...l, ly };
+  });
+
+  const fibSweep = tf.fibonacci ? drawFrac(progress, 0.64, 0.8) : 0;
+  const biasCls =
+    tf.bias === 'BUY'
+      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+      : tf.bias === 'SELL'
+        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+        : 'bg-slate-500/15 text-slate-500 dark:text-slate-400';
+
+  return (
+    <div
+      className={`rounded-xl border p-2 transition-shadow ${
+        active ? 'border-amber-500/60 shadow-[0_0_0_1px_rgba(245,158,11,0.35)]' : 'border-slate-200 dark:border-slate-800'
+      } ${progress <= 0 ? 'opacity-45' : ''}`}
+    >
+      <button
+        type="button"
+        onClick={onToggleFocus}
+        aria-expanded={focused}
+        aria-label={`${id ? 'Fokus chart' : 'Focus chart'} ${tf.tf}`}
+        className="flex w-full items-center justify-between gap-2 px-1 py-1 text-left"
+      >
+        <span className="text-xs font-black text-slate-900 dark:text-white">
+          {tf.tf} <span className="font-semibold text-slate-500 dark:text-slate-400">· {tf.role}</span>
+        </span>
+        <span className={`rounded-full px-2 py-0.5 text-[10px] font-black ${biasCls}`}>
+          {tf.bias}
+          {tf.setupScore !== null && tf.tf !== 'H1' ? ` · skor ${tf.setupScore}` : ''}
+        </span>
+      </button>
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        preserveAspectRatio="xMidYMid meet"
+        className={`w-full rounded-lg bg-[#0B0F17] ${focused ? 'h-64' : 'h-40'}`}
+        role="img"
+        aria-label={`${id ? 'Chart analisis' : 'Analysis chart'} ${tf.tf}`}
+      >
+        {tf.fibonacci && fibSweep > 0 && (
+          <rect
+            x={0}
+            width={CHART_W * fibSweep}
+            y={y(tf.fibonacci.zone.top)}
+            height={Math.max(2, y(tf.fibonacci.zone.bottom) - y(tf.fibonacci.zone.top))}
+            fill="rgba(80,200,255,0.13)"
+          />
+        )}
+        {shown.map((c, i) => {
+          const up = c.close >= c.open;
+          const color = up ? '#35d07f' : '#ff7a7a';
+          const cx = x(i);
+          return (
+            <g key={c.time}>
+              <line x1={cx} x2={cx} y1={y(c.high)} y2={y(c.low)} stroke={color} strokeWidth="1" />
+              <rect
+                x={cx - candleW / 2}
+                width={candleW}
+                y={y(Math.max(c.open, c.close))}
+                height={Math.max(1.4, Math.abs(y(c.open) - y(c.close)))}
+                fill={color}
+              />
+            </g>
+          );
+        })}
+        {tf.swings.map((sw, i) => {
+          const start = 0.22 + (i / Math.max(1, tf.swings.length)) * 0.14;
+          const f = drawFrac(progress, start, start + 0.05);
+          if (f <= 0) return null;
+          const r = 4;
+          const circ = 2 * Math.PI * r;
+          if (f < 1) pen = [x(sw.index) + r * Math.sin(f * 2 * Math.PI), y(sw.price) - r * Math.cos(f * 2 * Math.PI)];
+          return (
+            <circle
+              key={`${sw.index}-${sw.kind}`}
+              cx={x(sw.index)}
+              cy={y(sw.price)}
+              r={r}
+              fill="none"
+              stroke="#e8b93e"
+              strokeWidth="1.8"
+              strokeDasharray={circ}
+              strokeDashoffset={circ * (1 - f)}
+              transform={`rotate(-90 ${x(sw.index)} ${y(sw.price)})`}
+            />
+          );
+        })}
+        {renderedOps}
+        {placedLabels.map((l) => (
+          <text key={l.key} x={CHART_W + 6} y={l.ly} fill={l.color} fontSize="10" fontWeight="bold">
+            {l.text}
+          </text>
+        ))}
+        {pen && progress < 1 && (
+          <g>
+            <circle cx={pen[0]} cy={pen[1]} r="7" fill="rgba(232,185,62,0.25)" />
+            <circle cx={pen[0]} cy={pen[1]} r="3" fill="#ffe9a8" stroke="#e8b93e" strokeWidth="1.4" />
+          </g>
+        )}
+      </svg>
+      {progress >= 1 && (
+        <p className="px-1 pb-1 pt-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+          {tf.verdict}
+        </p>
+      )}
+    </div>
+  );
+};
 
 export const DayTradeView: React.FC<{
   language: Language;
@@ -136,6 +406,18 @@ export const DayTradeView: React.FC<{
   const [liveProgress, setLiveProgress] = React.useState(0);
   const [live, setLive] = React.useState<AnalyzeResponse | null>(null);
   const [liveError, setLiveError] = React.useState('');
+  const [focusedTf, setFocusedTf] = React.useState<string | null>(null);
+  const [tmAuto, setTmAuto] = React.useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(TM_AUTO_KEY) !== 'off';
+    } catch {
+      return true;
+    }
+  });
+  const [tmPopup, setTmPopup] = React.useState<
+    | { status: 'loading' | 'done' | 'locked' | 'error'; error?: string }
+    | null
+  >(null);
   const [staleWarning, setStaleWarning] = React.useState<{ current: number } | null>(null);
   const liveTimers = React.useRef<number[]>([]);
 
@@ -240,14 +522,14 @@ export const DayTradeView: React.FC<{
     openPositions.filter((p) => p.mode === 'exness_bridge')
   );
 
-  const savePlan = async () => {
+  const savePlan = async (): Promise<boolean> => {
     if (staleWarning) {
       showToast(
         id
           ? 'Harga sudah bergerak jauh sejak analisis. Sesuaikan entry atau tegaskan tetap pakai rencana dulu.'
           : 'Price moved since the analysis. Adjust the entry or confirm keeping the plan first.'
       );
-      return;
+      return false;
     }
     setSaving(true);
     try {
@@ -276,8 +558,10 @@ export const DayTradeView: React.FC<{
             ? `Rencana ditahan risk gate: ${data.blockReason || ''}`
             : `Plan blocked by risk gate: ${data.blockReason || ''}`
       );
+      return data.verdict === 'PASS';
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menyimpan rencana.');
+      return false;
     } finally {
       setSaving(false);
     }
@@ -303,8 +587,7 @@ export const DayTradeView: React.FC<{
     }
   };
 
-  const finishLive = React.useCallback(
-    (data: AnalyzeResponse) => {
+  const finishLive = (data: AnalyzeResponse) => {
       clearLiveTimers();
       setLiveStage(3);
       setLiveProgress(1);
@@ -327,6 +610,62 @@ export const DayTradeView: React.FC<{
           }).format(new Date(a.plan.flatByMs))
         );
         setServerChecks(null);
+        // Time Machine otomatis: analisis lolos + risk gate PASS -> pop-up
+        // hasil; trader tinggal simpan ke jurnal atau tidak. Non-Pro
+        // melihat pop-up terkunci jujur, tanpa angka karangan.
+        const analysisPlan: DayTradePlanInput = {
+          side: a.plan.side,
+          setup: a.plan.setup,
+          session: a.plan.session,
+          entry: a.plan.entry,
+          stopLoss: a.plan.stopLoss,
+          takeProfit: a.plan.takeProfit,
+          flatByMs: a.plan.flatByMs,
+          reason: a.plan.reason || '',
+        };
+        const analysisVerdict = evaluateDayTradeRisk(analysisPlan, {
+          equityUsd,
+          riskPct,
+          plansToday: passToday.length,
+          planSidesToday: passToday.map((e) => e.side),
+          dailyLossUsd: 0,
+          dailyLossLimitUsd: equityUsd * 0.03,
+          openRiskUsd: openRisk.openRiskUsd,
+          openPositionsWithoutSl: openRisk.withoutSl,
+          accountRiskLimitPct: 3,
+          nowMs: Date.now(),
+          sessionOpen: isDayTradeSessionOpen(a.plan.session, Date.now()),
+          spreadPoints,
+          newsInMinutes: null,
+        }).verdict;
+        if (shouldAutoRunTimeMachine({ tmAuto, hasPlan: true, verdict: analysisVerdict })) {
+          if (!isPro) {
+            setTmPopup({ status: 'locked' });
+          } else {
+            setTmPopup({ status: 'loading' });
+            setTmLoading(true);
+            void (async () => {
+              try {
+                const data: TimeMachineResponse = await authedFetch('/api/daytrade/timemachine', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    plan: analysisPlan,
+                    seed: 19,
+                    spreadUsd: spreadPoints ? spreadPoints * 0.01 : 0.3,
+                  }),
+                });
+                setTm(data);
+                setTmPopup({ status: 'done' });
+              } catch (err) {
+                const message = err instanceof Error ? err.message : 'Time Machine gagal.';
+                setTm({ ok: false, error: message });
+                setTmPopup({ status: 'error', error: message });
+              } finally {
+                setTmLoading(false);
+              }
+            })();
+          }
+        }
         // Validasi ulang harga: animasi butuh waktu, pasar bisa bergerak.
         void (async () => {
           try {
@@ -343,15 +682,14 @@ export const DayTradeView: React.FC<{
           }
         })();
       }
-    },
-    [clearLiveTimers]
-  );
+  };
 
   const runLiveAnalysis = async () => {
     clearLiveTimers();
     setLivePhase('loading');
     setLiveError('');
     setStaleWarning(null);
+    setTmPopup(null);
     setLive(null);
     setLiveStage(0);
     setLiveProgress(0);
@@ -362,7 +700,10 @@ export const DayTradeView: React.FC<{
       });
       setLive(data);
       const durations = LIVE_STAGE_MS[liveMode];
-      if (liveMode === 'langsung') {
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (liveMode === 'langsung' || reducedMotion) {
         finishLive(data);
         return;
       }
@@ -378,7 +719,7 @@ export const DayTradeView: React.FC<{
             const tick = () => {
               const p = Math.min(1, (Date.now() - started) / dur);
               setLiveProgress(p);
-              if (p < 1) liveTimers.current.push(window.setTimeout(tick, 90));
+              if (p < 1) liveTimers.current.push(window.setTimeout(tick, 50));
             };
             tick();
           }, elapsed)
@@ -443,6 +784,62 @@ export const DayTradeView: React.FC<{
     return [...top, ...bot].join(' ');
   };
 
+  const renderTmResult = () => {
+    if (!tm?.result) return null;
+    const result = tm.result;
+    return (
+
+        <div className="mt-4 space-y-4">
+          <svg viewBox="0 0 340 160" className="w-full rounded-xl bg-[#0B0F17]" role="img" aria-label="Fan chart Time Machine">
+            <polygon points={fanBand(0, 4)} fill="rgba(232,185,62,0.14)" />
+            <polygon points={fanBand(1, 3)} fill="rgba(232,185,62,0.28)" />
+            <polyline points={fanPath(2)} fill="none" stroke="#e8b93e" strokeWidth="2.5" />
+          </svg>
+          <div className="space-y-2">
+            {(
+              [
+                [id ? 'TP kena duluan' : 'TP first', result.tpFirstPct, 'bg-emerald-500'],
+                [id ? 'SL kena duluan' : 'SL first', result.slFirstPct, 'bg-rose-500'],
+                [id ? 'Belum kena sampai flat-by' : 'Neither by flat-by', result.neitherPct, 'bg-slate-400'],
+              ] as const
+            ).map(([label, pct, cls]) => (
+              <div key={label}>
+                <div className="flex justify-between text-xs">
+                  <span className="text-slate-600 dark:text-slate-300">{label}</span>
+                  <b className="text-slate-900 dark:text-white">{String(pct).replace('.', ',')}%</b>
+                </div>
+                <div className="mt-1 h-2.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                  <div className={`h-full rounded-full ${cls}`} style={{ width: `${pct}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-center">
+            <p className="text-sm font-black text-amber-600 dark:text-amber-400">{result.verdict}</p>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+              {id ? 'Rata-rata' : 'Average'} {result.avgR >= 0 ? '+' : ''}
+              {String(result.avgR).replace('.', ',')}R · seed {result.seed} ·{' '}
+              {result.replays.toLocaleString('id-ID')} replay
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {id ? 'Historis setup sama' : 'Same-setup history'}: {result.history.fired}x{' '}
+              {id ? 'muncul dari' : 'of'} {result.history.sessions} {id ? 'sesi' : 'sessions'} ·{' '}
+              {result.history.tp} TP · {result.history.sl} SL · {result.history.neither}{' '}
+              {id ? 'belum kena' : 'neither'}
+              {result.history.avgR !== null &&
+                ` · ${id ? 'rata-rata' : 'avg'} ${result.history.avgR >= 0 ? '+' : ''}${String(result.history.avgR).replace('.', ',')}R`}
+            </p>
+          </div>
+          <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+            {id ? 'Data' : 'Data'}: {tm.candleCoverage?.candles.toLocaleString('id-ID')} candle M5,{' '}
+            {fmtDate(tm.candleCoverage?.fromMs || 0)} – {fmtDate(tm.candleCoverage?.toMs || 0)},{' '}
+            {result.coverage.sessionsUsed} {id ? 'sesi lengkap terpakai' : 'complete sessions used'}.{' '}
+            {tm.sourceLabel} {tm.disclaimer}
+          </p>
+        </div>
+    );
+  };
+
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4">
       <div className="flex items-center justify-between gap-2">
@@ -502,14 +899,14 @@ export const DayTradeView: React.FC<{
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {id
-                ? 'Mira membaca chart, menggambar trendline/Fibonacci/pola dari aturan terukur, lalu menyusun rencana otomatis. Tetap bisa diedit manual.'
+                ? 'Mira menganalisis 3 chart terpisah seperti trader profesional: H1 arah besar, M15 struktur, M5 timing — digambar bertahap trendline/Fibonacci/pola dari aturan terukur, lalu rencana disusun otomatis. Tetap bisa diedit manual.'
                 : 'Mira reads the chart, draws measured trendline/Fibonacci/pattern, then drafts the plan. Still editable.'}
             </p>
             <div className="mt-3 grid grid-cols-3 gap-2" role="group" aria-label={id ? 'Mode animasi' : 'Animation mode'}>
               {(
                 [
-                  ['live', 'Live ±10 dtk'],
-                  ['cepat', 'Cepat ±3 dtk'],
+                  ['live', 'Live ±27 dtk'],
+                  ['cepat', 'Cepat ±10 dtk'],
                   ['langsung', id ? 'Langsung' : 'Instant'],
                 ] as Array<[LiveMode, string]>
               ).map(([mode, label]) => (
@@ -565,14 +962,46 @@ export const DayTradeView: React.FC<{
                 </button>
               </div>
             )}
+            <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3 py-2.5 dark:border-slate-800">
+              <span className="text-left">
+                <span className="block text-xs font-bold text-slate-800 dark:text-slate-100">
+                  {id ? 'Time Machine otomatis' : 'Automatic Time Machine'}
+                </span>
+                <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                  {id
+                    ? 'Analisis lolos risk gate langsung diuji 10.000 replay; Anda tinggal simpan atau tidak.'
+                    : 'A passing analysis is replayed 10,000 times; you just save or skip.'}
+                </span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={tmAuto}
+                aria-label={id ? 'Time Machine otomatis' : 'Automatic Time Machine'}
+                onClick={() => {
+                  const next = !tmAuto;
+                  setTmAuto(next);
+                  try {
+                    window.localStorage.setItem(TM_AUTO_KEY, next ? 'on' : 'off');
+                  } catch {
+                    // Pilihan tetap berlaku sesi ini walau penyimpanan gagal.
+                  }
+                }}
+                className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${tmAuto ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-700'}`}
+              >
+                <span
+                  className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${tmAuto ? 'left-[22px]' : 'left-0.5'}`}
+                />
+              </button>
+            </div>
             <p aria-live="polite" className="mt-2 min-h-4 text-center text-xs font-semibold text-slate-600 dark:text-slate-300">
               {livePhase === 'loading' && (id ? 'Mira mengambil candle M5 terbaru...' : 'Fetching latest M5 candles...')}
               {livePhase === 'animating' &&
                 (liveStage <= 1
-                  ? id ? 'Tahap 1/3 — Mira membaca chart...' : 'Stage 1/3 — reading the chart...'
+                  ? id ? 'Tahap 1/3 — H1: Mira menggambar arah tren besar...' : 'Stage 1/3 — H1 big-picture trend...'
                   : liveStage === 2
-                    ? id ? 'Tahap 2/3 — menggambar trendline, Fibonacci, pola...' : 'Stage 2/3 — drawing analysis...'
-                    : id ? 'Tahap 3/3 — menyusun rencana...' : 'Stage 3/3 — drafting the plan...')}
+                    ? id ? 'Tahap 2/3 — M15: menggambar struktur & setup...' : 'Stage 2/3 — M15 structure...'
+                    : id ? 'Tahap 3/3 — M5: timing entry & menyusun rencana...' : 'Stage 3/3 — M5 timing & plan...')}
               {livePhase === 'done' &&
                 (live?.analysis?.plan
                   ? id ? 'Rencana hasil analisis terisi di kartu bawah. Periksa, edit bila perlu, lalu simpan.' : 'Draft plan filled below. Review, edit, then save.'
@@ -585,70 +1014,72 @@ export const DayTradeView: React.FC<{
             )}
             {live?.analysis && livePhase !== 'loading' && (() => {
               const a = live.analysis;
-              const all = live.candles || [];
-              const view = all.slice(-72);
-              const offset = all.length - view.length;
-              const visibleCount =
-                liveStage <= 1 && livePhase === 'animating'
-                  ? Math.max(4, Math.floor(view.length * liveProgress))
-                  : view.length;
-              const shown = view.slice(0, visibleCount);
-              const levels = [
-                ...shown.flatMap((c) => [c.high, c.low]),
-                ...(liveStage >= 2 && a.support ? [a.support] : []),
-                ...(liveStage >= 2 && a.resistance ? [a.resistance] : []),
-                ...(liveStage >= 3 && a.plan ? [a.plan.entry, a.plan.stopLoss, a.plan.takeProfit] : []),
-              ];
-              const min = Math.min(...levels);
-              const max = Math.max(...levels);
-              const y = (v: number) => 178 - ((v - min) / Math.max(0.01, max - min)) * 166;
-              const x = (idx: number) => ((idx - offset) / Math.max(1, view.length - 1)) * 332 + 4;
-              const candleW = Math.max(1.6, 332 / view.length - 1.2);
-              const hline = (v: number, color: string, label: string) => (
-                <g key={label}>
-                  <line x1={0} x2={340} y1={y(v)} y2={y(v)} stroke={color} strokeDasharray="5 4" strokeWidth="1.4" />
-                  <text x={4} y={y(v) - 3} fill={color} fontSize="9" fontWeight="bold">{label}</text>
-                </g>
-              );
+              const tfProgress = (idx: number) => {
+                if (livePhase === 'done') return 1;
+                if (liveStage > idx + 1) return 1;
+                if (liveStage === idx + 1) return liveProgress;
+                return 0;
+              };
               return (
-                <div className="mt-3">
-                  <svg viewBox="0 0 340 190" className="w-full rounded-xl bg-[#0B0F17]" role="img" aria-label={id ? 'Chart Analisis Live' : 'Live Analysis chart'}>
-                    {liveStage >= 2 && a.fibonacci && (
-                      <rect x={0} width={340} y={y(a.fibonacci.zone.top)} height={Math.max(2, y(a.fibonacci.zone.bottom) - y(a.fibonacci.zone.top))} fill="rgba(80,200,255,0.13)" />
-                    )}
-                    {shown.map((c, i) => {
-                      const up = c.close >= c.open;
-                      const color = up ? '#35d07f' : '#ff7a7a';
-                      const cx = x(offset + i);
-                      return (
-                        <g key={c.time}>
-                          <line x1={cx} x2={cx} y1={y(c.high)} y2={y(c.low)} stroke={color} strokeWidth="1" />
-                          <rect x={cx - candleW / 2} width={candleW} y={y(Math.max(c.open, c.close))} height={Math.max(1.4, Math.abs(y(c.open) - y(c.close)))} fill={color} />
-                        </g>
-                      );
-                    })}
-                    {liveStage >= 2 && a.swings.map((s) => (
-                      <circle key={`${s.index}-${s.kind}`} cx={x(s.index)} cy={y(s.price)} r="3" fill="none" stroke="#e8b93e" strokeWidth="1.6" />
-                    ))}
-                    {liveStage >= 2 && a.trendline && (
-                      <line x1={x(a.trendline.x1)} y1={y(a.trendline.y1)} x2={x(a.trendline.x2)} y2={y(a.trendline.y2)} stroke="#e8b93e" strokeWidth="2.2" />
-                    )}
-                    {liveStage >= 2 && a.support ? hline(a.support, '#38bdf8', 'Support') : null}
-                    {liveStage >= 2 && a.resistance ? hline(a.resistance, '#c084fc', 'Resistance') : null}
-                    {liveStage >= 2 && a.fibonacci?.levels.map((l) => hline(l.price, '#50c8ff', `Fib ${String(l.ratio).replace('.', ',')}`))}
-                    {liveStage >= 2 && a.pattern && (
-                      <polyline points={a.pattern.points.map((pt) => `${x(pt.x)},${y(pt.y)}`).join(' ')} fill="none" stroke="#f5efe0" strokeWidth="1.8" strokeDasharray="3 3" />
-                    )}
-                    {liveStage >= 3 && a.plan && hline(a.plan.takeProfit, '#35d07f', 'TP')}
-                    {liveStage >= 3 && a.plan && hline(a.plan.entry, '#e8b93e', 'Entry')}
-                    {liveStage >= 3 && a.plan && hline(a.plan.stopLoss, '#ff7a7a', 'SL')}
-                  </svg>
-                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="mt-3 space-y-3">
+                  {a.timeframes.map((tf, idx) => (
+                    <TimeframeChart
+                      key={tf.tf}
+                      tf={tf}
+                      progress={tfProgress(idx)}
+                      active={livePhase === 'animating' && liveStage === idx + 1}
+                      plan={tf.tf === 'M5' ? a.plan : null}
+                      focused={focusedTf === tf.tf}
+                      onToggleFocus={() =>
+                        setFocusedTf((prev) => (prev === tf.tf ? null : tf.tf))
+                      }
+                      id={id}
+                    />
+                  ))}
+                  {(livePhase === 'done' || liveStage >= 3) && (
+                    <div
+                      className={`rounded-xl border p-3 ${
+                        a.confluence.counterTrend
+                          ? 'border-rose-500/40 bg-rose-500/10'
+                          : a.confluence.aligned
+                            ? 'border-emerald-500/40 bg-emerald-500/10'
+                            : 'border-amber-500/40 bg-amber-500/10'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black text-slate-900 dark:text-white">
+                          {id ? 'Keselarasan H1 · M15 · M5' : 'H1 · M15 · M5 confluence'}
+                        </span>
+                        <span className="text-sm font-black text-amber-500">
+                          {a.confluence.score}/100
+                        </span>
+                      </div>
+                      <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                        <div
+                          className={`h-full rounded-full ${
+                            a.confluence.counterTrend
+                              ? 'bg-rose-500'
+                              : a.confluence.aligned
+                                ? 'bg-emerald-500'
+                                : 'bg-amber-500'
+                          }`}
+                          style={{ width: `${a.confluence.score}%` }}
+                        />
+                      </div>
+                      <p className="mt-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        {a.confluence.label}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        {a.confluence.detail}
+                      </p>
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {id ? 'Data candle tertutup terakhir' : 'Last closed candle data'}{' '}
                     {new Date(a.dataTimeMs).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} WIB ·{' '}
                     {live.sourceLabel}
                   </p>
-                  <ul className="mt-2 divide-y divide-slate-200 dark:divide-slate-800">
+                  <ul className="divide-y divide-slate-200 dark:divide-slate-800">
                     {a.findings
                       .filter((f) => livePhase === 'done' || f.stage <= Math.max(1, liveStage))
                       .map((f) => (
@@ -662,11 +1093,11 @@ export const DayTradeView: React.FC<{
                       ))}
                   </ul>
                   {livePhase === 'done' && !a.plan && (
-                    <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                    <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs font-semibold text-amber-700 dark:text-amber-300">
                       {a.noSetupReason}
                     </p>
                   )}
-                  <p className="mt-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">{live.disclaimer}</p>
+                  <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">{live.disclaimer}</p>
                 </div>
               );
             })()}
@@ -941,56 +1372,7 @@ export const DayTradeView: React.FC<{
                   {tm.error}
                 </p>
               )}
-              {tm?.result && (
-                <div className="mt-4 space-y-4">
-                  <svg viewBox="0 0 340 160" className="w-full rounded-xl bg-[#0B0F17]" role="img" aria-label="Fan chart Time Machine">
-                    <polygon points={fanBand(0, 4)} fill="rgba(232,185,62,0.14)" />
-                    <polygon points={fanBand(1, 3)} fill="rgba(232,185,62,0.28)" />
-                    <polyline points={fanPath(2)} fill="none" stroke="#e8b93e" strokeWidth="2.5" />
-                  </svg>
-                  <div className="space-y-2">
-                    {(
-                      [
-                        [id ? 'TP kena duluan' : 'TP first', tm.result.tpFirstPct, 'bg-emerald-500'],
-                        [id ? 'SL kena duluan' : 'SL first', tm.result.slFirstPct, 'bg-rose-500'],
-                        [id ? 'Belum kena sampai flat-by' : 'Neither by flat-by', tm.result.neitherPct, 'bg-slate-400'],
-                      ] as const
-                    ).map(([label, pct, cls]) => (
-                      <div key={label}>
-                        <div className="flex justify-between text-xs">
-                          <span className="text-slate-600 dark:text-slate-300">{label}</span>
-                          <b className="text-slate-900 dark:text-white">{String(pct).replace('.', ',')}%</b>
-                        </div>
-                        <div className="mt-1 h-2.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                          <div className={`h-full rounded-full ${cls}`} style={{ width: `${pct}%` }} />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-center">
-                    <p className="text-sm font-black text-amber-600 dark:text-amber-400">{tm.result.verdict}</p>
-                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                      {id ? 'Rata-rata' : 'Average'} {tm.result.avgR >= 0 ? '+' : ''}
-                      {String(tm.result.avgR).replace('.', ',')}R · seed {tm.result.seed} ·{' '}
-                      {tm.result.replays.toLocaleString('id-ID')} replay
-                    </p>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      {id ? 'Historis setup sama' : 'Same-setup history'}: {tm.result.history.fired}x{' '}
-                      {id ? 'muncul dari' : 'of'} {tm.result.history.sessions} {id ? 'sesi' : 'sessions'} ·{' '}
-                      {tm.result.history.tp} TP · {tm.result.history.sl} SL · {tm.result.history.neither}{' '}
-                      {id ? 'belum kena' : 'neither'}
-                      {tm.result.history.avgR !== null &&
-                        ` · ${id ? 'rata-rata' : 'avg'} ${tm.result.history.avgR >= 0 ? '+' : ''}${String(tm.result.history.avgR).replace('.', ',')}R`}
-                    </p>
-                  </div>
-                  <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                    {id ? 'Data' : 'Data'}: {tm.candleCoverage?.candles.toLocaleString('id-ID')} candle M5,{' '}
-                    {fmtDate(tm.candleCoverage?.fromMs || 0)} – {fmtDate(tm.candleCoverage?.toMs || 0)},{' '}
-                    {tm.result.coverage.sessionsUsed} {id ? 'sesi lengkap terpakai' : 'complete sessions used'}.{' '}
-                    {tm.sourceLabel} {tm.disclaimer}
-                  </p>
-                </div>
-              )}
+              {tm?.result && renderTmResult()}
             </>
           )}
         </section>
@@ -1088,6 +1470,101 @@ export const DayTradeView: React.FC<{
             </ul>
           </section>
         </>
+      )}
+
+      {tmPopup && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={id ? 'Hasil Time Machine otomatis' : 'Automatic Time Machine result'}
+        >
+          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-4 shadow-2xl dark:bg-[#111827] sm:rounded-3xl">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-2 text-sm font-black text-slate-900 dark:text-white">
+                <Hourglass className="h-5 w-5 text-amber-500" aria-hidden="true" />
+                {id ? 'Analisis lolos — Time Machine' : 'Analysis passed — Time Machine'}
+              </h3>
+              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-black text-amber-600 dark:text-amber-400">
+                AKUN DEMO
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {side} XAUUSD · Entry {fmt(plan.entry)} · SL {fmt(plan.stopLoss)} · TP {fmt(plan.takeProfit)}
+            </p>
+
+            {tmPopup.status === 'loading' && (
+              <p className="py-8 text-center text-sm font-semibold text-slate-600 dark:text-slate-300">
+                {id ? 'Me-replay rencana 10.000 kali...' : 'Replaying the plan 10,000 times...'}
+              </p>
+            )}
+            {tmPopup.status === 'locked' && (
+              <div className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-center">
+                <Lock className="mx-auto mb-2 h-6 w-6 text-amber-500" aria-hidden="true" />
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  {id ? 'Time Machine khusus paket Pro' : 'Time Machine is Pro only'}
+                </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {id
+                    ? 'Analisis dan rencana Anda tetap lolos dan bisa disimpan. Replay 10.000 kali sejajar Mira AI Scanner Pro.'
+                    : 'Your analysis and plan still passed and can be saved. The 10,000-replay test is a Pro feature.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenPlans}
+                  className="mt-3 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-black text-black"
+                >
+                  {id ? 'Lihat paket Pro' : 'See Pro plan'}
+                </button>
+              </div>
+            )}
+            {tmPopup.status === 'error' && (
+              <p className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs font-semibold text-rose-600 dark:text-rose-400">
+                {id ? 'Time Machine gagal: ' : 'Time Machine failed: '}
+                {tmPopup.error}{' '}
+                {id
+                  ? 'Rencana tetap bisa disimpan ke jurnal.'
+                  : 'You can still save the plan to the journal.'}
+              </p>
+            )}
+            {tmPopup.status === 'done' && tm?.result && renderTmResult()}
+
+            {staleWarning && (
+              <p className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                {id
+                  ? `Harga bergerak ke ${fmt(staleWarning.current)} sejak analisis. Simpan ditahan sampai entry disesuaikan atau rencana ditegaskan di kartu.`
+                  : `Price moved to ${fmt(staleWarning.current)} since the analysis. Saving is held until you adjust or confirm in the plan card.`}
+              </p>
+            )}
+
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={saving || tmPopup.status === 'loading'}
+                onClick={async () => {
+                  if (await savePlan()) setTmPopup(null);
+                }}
+                className="rounded-xl bg-amber-500 py-3.5 text-sm font-black text-black transition-colors hover:bg-amber-400 disabled:opacity-50"
+              >
+                {saving
+                  ? id ? 'Menyimpan...' : 'Saving...'
+                  : id ? 'Simpan rencana ke jurnal' : 'Save plan to journal'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTmPopup(null)}
+                className="rounded-xl border border-slate-300 py-3.5 text-sm font-bold text-slate-700 dark:border-slate-700 dark:text-slate-200"
+              >
+                {id ? 'Tidak / Lewati' : 'No / Skip'}
+              </button>
+            </div>
+            <p className="mt-2 text-center text-[11px] text-slate-500 dark:text-slate-400">
+              {id
+                ? 'Lewati tidak menghapus rencana; tetap bisa diedit dan disimpan manual dari kartu.'
+                : 'Skipping keeps the plan editable and savable from the card.'}
+            </p>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -820,3 +820,16 @@ export function dayTradePlanFingerprint(plan: DayTradePlanInput, seed: number): 
     seed,
   ].join('|');
 }
+
+/**
+ * Time Machine otomatis hanya jalan bila saklar menyala, analisis
+ * menghasilkan rencana, dan risk gate PASS. Tanpa setup / BLOCK /
+ * saklar mati = tidak memicu apa pun.
+ */
+export function shouldAutoRunTimeMachine(args: {
+  tmAuto: boolean;
+  hasPlan: boolean;
+  verdict: 'PASS' | 'BLOCK' | null;
+}): boolean {
+  return args.tmAuto && args.hasPlan && args.verdict === 'PASS';
+}

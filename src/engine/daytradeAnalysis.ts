@@ -60,6 +60,36 @@ export interface LiveFinding {
   detail: string;
 }
 
+export type LiveTimeframe = 'H1' | 'M15' | 'M5';
+export type LiveBias = DayTradeSide | 'NETRAL';
+
+/** Analisis satu timeframe, digambar sebagai chart tersendiri di klien. */
+export interface TimeframeAnalysis {
+  tf: LiveTimeframe;
+  role: string;
+  candles: DayTradeCandle[];
+  candleCount: number;
+  trend: 'UP' | 'DOWN' | 'FLAT';
+  bias: LiveBias;
+  atr: number;
+  swings: SwingPoint[];
+  trendline: LiveAnalysis['trendline'];
+  support: number | null;
+  resistance: number | null;
+  fibonacci: FibonacciLevels | null;
+  pattern: LivePattern | null;
+  setupScore: number | null;
+  verdict: string;
+}
+
+export interface LiveConfluence {
+  score: number;
+  aligned: boolean;
+  counterTrend: boolean;
+  label: string;
+  detail: string;
+}
+
 export interface LiveAnalysis {
   ok: true;
   /** Jam candle tertutup terakhir yang dianalisis (epoch ms). */
@@ -82,6 +112,9 @@ export interface LiveAnalysis {
   noSetupReason: string | null;
   /** Indeks candle pertama dari jendela yang dikirim ke klien. */
   windowStartIndex: number;
+  /** Tiga chart analisa terpisah: H1 arah, M15 struktur, M5 timing. */
+  timeframes: TimeframeAnalysis[];
+  confluence: LiveConfluence;
 }
 
 export const LIVE_ANALYSIS_MIN_CANDLES = 120;
@@ -171,6 +204,21 @@ export function aggregateCandles(
     }
   }
   return Array.from(byBucket.values()).sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Agregasi hanya bucket yang sudah tertutup penuh pada nowMs, supaya candle
+ * M15/H1 yang masih berjalan tidak ikut dianalisis. Batas bucket UTC
+ * (floor epoch), konsisten untuk semua timeframe.
+ */
+export function aggregateClosedCandles(
+  candles: DayTradeCandle[],
+  minutes: number,
+  nowMs: number
+): DayTradeCandle[] {
+  return aggregateCandles(candles, minutes).filter(
+    (c) => (c.time + minutes * 60) * 1000 <= nowMs
+  );
 }
 
 function trendOf(candles: DayTradeCandle[]): 'UP' | 'DOWN' | 'FLAT' {
@@ -403,6 +451,186 @@ function detectEmaPullback(
   };
 }
 
+
+/** Fibonacci dari swing terakhir yang membentuk gerak berarti (>= 2 ATR). */
+export function fibonacciFromSwings(
+  swings: SwingPoint[],
+  atr: number,
+  windowLength: number
+): FibonacciLevels | null {
+  const recentSwings = swings.slice(-8);
+  for (let i = recentSwings.length - 1; i >= 1; i--) {
+    const a = recentSwings[i - 1];
+    const b = recentSwings[i];
+    if (a.kind !== b.kind && Math.abs(b.price - a.price) >= 2 * atr) {
+      return fibonacciLevels(a.price, b.price);
+    }
+  }
+  const tail = swings.filter((s) => s.index >= windowLength - 40);
+  const lows = tail.filter((s) => s.kind === 'low');
+  const highs = tail.filter((s) => s.kind === 'high');
+  if (lows.length && highs.length) {
+    const lo = lows.reduce((m, s) => (s.price < m.price ? s : m));
+    const hi = highs.reduce((m, s) => (s.price > m.price ? s : m));
+    if (hi.price - lo.price >= 2 * atr) {
+      return lo.index < hi.index
+        ? fibonacciLevels(lo.price, hi.price)
+        : fibonacciLevels(hi.price, lo.price);
+    }
+  }
+  return null;
+}
+
+const TF_ROLE: Record<LiveTimeframe, string> = {
+  H1: 'Arah / tren besar',
+  M15: 'Struktur / setup',
+  M5: 'Timing entry',
+};
+
+function biasOfTrend(trend: 'UP' | 'DOWN' | 'FLAT'): LiveBias {
+  return trend === 'UP' ? 'BUY' : trend === 'DOWN' ? 'SELL' : 'NETRAL';
+}
+
+function trendWord(trend: 'UP' | 'DOWN' | 'FLAT'): string {
+  return trend === 'UP' ? 'naik' : trend === 'DOWN' ? 'turun' : 'datar';
+}
+
+/**
+ * Analisis satu timeframe dari candle-nya sendiri: swing, trendline,
+ * support/resistance, Fibonacci, pola/setup, dan verdict singkat.
+ * Indeks swing/trendline/pola relatif ke jendela candle yang dikirim.
+ */
+export function analyzeTimeframe(args: {
+  tf: LiveTimeframe;
+  candles: DayTradeCandle[];
+  mainCandidate?: { side: DayTradeSide; score: number; pattern: LivePattern | null; detail: string } | null;
+}): TimeframeAnalysis {
+  const { tf, candles } = args;
+  const atr = atr14(candles);
+  const trend = trendOf(candles);
+  const swings = detectSwings(candles, tf === 'H1' ? 2 : 3);
+  const annotation = buildChartAnnotation('EMA_PULLBACK', candles);
+  const fib = atr > 0 ? fibonacciFromSwings(swings, atr, candles.length) : null;
+
+  let candidate: Candidate | null = null;
+  if (atr > 0 && tf !== 'H1') {
+    candidate =
+      [
+        detectBreakoutRetest(candles, swings, atr),
+        detectFlag(candles, atr),
+        detectEmaPullback(candles, trend, fib, atr),
+      ]
+        .filter((c): c is Candidate => c !== null)
+        .sort((a, b) => b.score - a.score)[0] ?? null;
+  }
+
+  let pattern: LivePattern | null = candidate?.pattern ?? null;
+  if (!pattern && annotation.pattern) {
+    const name = annotation.pattern.name as LivePatternName;
+    pattern = {
+      name,
+      side: name === 'Double top' || name === 'Segitiga turun' ? 'SELL' : 'BUY',
+      score: 62,
+      points: annotation.pattern.points,
+      detail: `Pola ${name.toLowerCase()} terdeteksi aturan swing di ${tf}; skor kualitas aturan, bukan peluang menang.`,
+    };
+  }
+  if (tf === 'M5' && args.mainCandidate) {
+    candidate = {
+      setup: 'ema_pullback',
+      side: args.mainCandidate.side,
+      score: args.mainCandidate.score,
+      pattern: args.mainCandidate.pattern,
+      detail: args.mainCandidate.detail,
+      invalidation: 0,
+    };
+    if (args.mainCandidate.pattern) pattern = args.mainCandidate.pattern;
+  }
+
+  const setupScore = candidate ? candidate.score : null;
+  const bias: LiveBias =
+    candidate && candidate.score >= LIVE_ANALYSIS_MIN_SCORE
+      ? candidate.side
+      : biasOfTrend(trend);
+
+  let verdict: string;
+  if (candles.length < 30) {
+    verdict = `${tf} data baru ${candles.length} candle tertutup — verdict belum kuat.`;
+  } else if (tf === 'H1') {
+    verdict =
+      trend === 'FLAT'
+        ? 'H1 datar — belum ada bias arah besar, hati-hati memaksa rencana.'
+        : `H1 ${trendWord(trend)} — bias ${bias}, rencana searah lebih sehat.`;
+  } else if (candidate && candidate.score >= LIVE_ANALYSIS_MIN_SCORE) {
+    verdict = `${tf} ${pattern ? pattern.name.toLowerCase() : 'setup'} skor ${candidate.score} — condong ${candidate.side}.`;
+  } else if (pattern) {
+    verdict = `${tf} ada ${pattern.name.toLowerCase()} (skor ${pattern.score}) tetapi setup belum memenuhi aturan entry.`;
+  } else {
+    verdict = `${tf} ${trendWord(trend)}, belum ada pola/setup jelas — menunggu.`;
+  }
+
+  return {
+    tf,
+    role: TF_ROLE[tf],
+    candles,
+    candleCount: candles.length,
+    trend,
+    bias,
+    atr: round2(atr),
+    swings: swings.slice(-14),
+    trendline: annotation.trendline,
+    support: annotation.support,
+    resistance: annotation.resistance,
+    fibonacci: fib,
+    pattern,
+    setupScore,
+    verdict,
+  };
+}
+
+/**
+ * Sintesis keselarasan H1/M15/M5 terhadap arah kandidat rencana.
+ * Melawan bias H1 (bukan datar) = counter-trend keras: rencana ditahan.
+ */
+export function buildConfluence(
+  timeframes: TimeframeAnalysis[],
+  side: DayTradeSide | null
+): LiveConfluence {
+  const byTf = Object.fromEntries(timeframes.map((t) => [t.tf, t])) as Record<
+    LiveTimeframe,
+    TimeframeAnalysis
+  >;
+  if (!side) {
+    return {
+      score: 0,
+      aligned: false,
+      counterTrend: false,
+      label: 'Belum ada arah rencana',
+      detail: `Bias H1 ${byTf.H1.bias} · M15 ${byTf.M15.bias} · M5 ${byTf.M5.bias}. Tanpa setup, keselarasan tidak dinilai.`,
+    };
+  }
+  const weights: Array<[LiveTimeframe, number]> = [['H1', 40], ['M15', 35], ['M5', 25]];
+  let score = 0;
+  for (const [tf, w] of weights) {
+    if (byTf[tf].bias === side) score += w;
+    else if (byTf[tf].bias === 'NETRAL') score += w / 2;
+  }
+  score = Math.round(score);
+  const counterTrend = byTf.H1.bias !== 'NETRAL' && byTf.H1.bias !== side;
+  const aligned = !counterTrend && score >= 65;
+  return {
+    score,
+    aligned,
+    counterTrend,
+    label: counterTrend
+      ? 'Melawan bias H1 — rencana ditahan'
+      : aligned
+        ? 'Selaras H1 · M15 · M5'
+        : 'Keselarasan sebagian',
+    detail: `Arah rencana ${side}; bias H1 ${byTf.H1.bias} · M15 ${byTf.M15.bias} · M5 ${byTf.M5.bias}. Skor keselarasan ${score}/100, terpisah dari skor pola.`,
+  };
+}
+
 export function analyzeLiveDayTrade(args: {
   candles: DayTradeCandle[];
   session: DayTradeSession;
@@ -439,34 +667,7 @@ export function analyzeLiveDayTrade(args: {
     h1: trendOf(aggregateCandles(closed, 60)),
   };
 
-  // Fibonacci dari swing terakhir yang membentuk gerak berarti (>= 2 ATR).
-  let fib: FibonacciLevels | null = null;
-  const recentSwings = swings.slice(-8);
-  for (let i = recentSwings.length - 1; i >= 1 && !fib; i--) {
-    const a = recentSwings[i - 1];
-    const b = recentSwings[i];
-    if (a.kind !== b.kind && Math.abs(b.price - a.price) >= 2 * atr) {
-      fib = fibonacciLevels(a.price, b.price);
-    }
-  }
-  if (!fib) {
-    // Puncak impuls sering bukan swing formal (candle berikutnya membuka di
-    // harga yang sama). Pakai ekstrem swing 40 candle terakhir secara
-    // kronologis bila rentangnya berarti.
-    const tail = swings.filter((s) => s.index >= windowCandles.length - 40);
-    const lows = tail.filter((s) => s.kind === 'low');
-    const highs = tail.filter((s) => s.kind === 'high');
-    if (lows.length && highs.length) {
-      const lo = lows.reduce((m, s) => (s.price < m.price ? s : m));
-      const hi = highs.reduce((m, s) => (s.price > m.price ? s : m));
-      if (hi.price - lo.price >= 2 * atr) {
-        fib =
-          lo.index < hi.index
-            ? fibonacciLevels(lo.price, hi.price)
-            : fibonacciLevels(hi.price, lo.price);
-      }
-    }
-  }
+  const fib = fibonacciFromSwings(swings, atr, windowCandles.length);
 
   const findings: LiveFinding[] = [
     {
@@ -537,11 +738,47 @@ export function analyzeLiveDayTrade(args: {
   });
 
   const best = candidates.sort((a, b) => b.score - a.score)[0] ?? null;
+
+  // Tiga chart analisa terpisah dari candle tertutup yang sama.
+  const timeframes: TimeframeAnalysis[] = [
+    analyzeTimeframe({
+      tf: 'H1',
+      candles: aggregateClosedCandles(closed, 60, args.nowMs).slice(-72),
+    }),
+    analyzeTimeframe({
+      tf: 'M15',
+      candles: aggregateClosedCandles(closed, 15, args.nowMs).slice(-96),
+    }),
+    analyzeTimeframe({
+      tf: 'M5',
+      candles: windowCandles.slice(-96),
+      mainCandidate: best
+        ? {
+            side: best.side,
+            score: best.score,
+            // Titik pola analisis utama relatif jendela 240; geser ke
+            // jendela chart M5 (96 candle terakhir).
+            pattern: best.pattern
+              ? {
+                  ...best.pattern,
+                  points: best.pattern.points
+                    .map((pt) => ({ x: pt.x - (windowCandles.length - 96), y: pt.y }))
+                    .filter((pt) => pt.x >= 0),
+                }
+              : null,
+            detail: best.detail,
+          }
+        : null,
+    }),
+  ];
+  const confluence = buildConfluence(timeframes, best ? best.side : null);
   let plan: DayTradePlanInput | null = null;
   let noSetupReason: string | null = null;
 
   if (!sessionOpen) {
     noSetupReason = `Sesi ${DAYTRADE_SESSION_WINDOWS[args.session].label} sedang tutup. Analisis digambar dari data terakhir, rencana tidak dibuat sampai sesi berjalan.`;
+  } else if (best && confluence.counterTrend) {
+    noSetupReason = `Setup ${best.side} di M5/M15 melawan bias H1 ${timeframes[0].bias}. Rencana counter-trend ditahan; tunggu setup searah tren besar atau isi rencana manual dengan sadar risiko.`;
   } else if (!best || best.score < LIVE_ANALYSIS_MIN_SCORE) {
     noSetupReason =
       'Belum ada setup yang memenuhi aturan saat ini. Mira tidak memaksa rencana; tunggu harga membentuk setup atau isi rencana manual.';
@@ -592,6 +829,13 @@ export function analyzeLiveDayTrade(args: {
     });
   }
 
+  findings.push({
+    stage: 3,
+    label: 'Keselarasan H1 · M15 · M5',
+    status: confluence.counterTrend ? 'WARN' : confluence.aligned ? 'PASS' : 'WARN',
+    detail: `${confluence.label}. ${confluence.detail}`,
+  });
+
   return {
     ok: true,
     dataTimeMs,
@@ -611,5 +855,7 @@ export function analyzeLiveDayTrade(args: {
     plan,
     noSetupReason,
     windowStartIndex: closed.length - windowCandles.length,
+    timeframes,
+    confluence,
   };
 }

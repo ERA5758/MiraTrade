@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {
+  aggregateClosedCandles,
   analyzeLiveDayTrade,
+  buildConfluence,
   detectSwings,
   fibonacciLevels,
 } from './daytradeAnalysis.ts';
@@ -135,5 +137,80 @@ const short = analyzeLiveDayTrade({
 });
 assert.equal(short.ok, false);
 assert.match(short.error, /minimal/);
+
+
+// --- Agregasi M5 -> M15/H1: OHLC + batas bucket + bucket berjalan dibuang ----
+const aggBase = Math.floor(END_SEC / 3600) * 3600 - 3600; // awal jam lalu
+const aggCandles = Array.from({ length: 15 }, (_, i) => ({
+  time: aggBase + i * 300,
+  open: 4300 + i,
+  high: 4302 + i,
+  low: 4299 + i,
+  close: 4301 + i,
+  volume: 10,
+}));
+const aggNow = (aggBase + 3600) * 1000; // tepat sesudah 12 candle pertama
+const m15 = aggregateClosedCandles(aggCandles, 15, aggNow);
+assert.equal(m15.length, 4, 'bucket M15 berjalan (ke-5) dibuang');
+assert.equal(m15[0].time, aggBase);
+assert.equal(m15[0].open, 4300);
+assert.equal(m15[0].close, 4303);
+assert.equal(m15[0].high, 4304);
+assert.equal(m15[0].low, 4299);
+assert.equal(m15[0].volume, 30);
+const h1 = aggregateClosedCandles(aggCandles, 60, aggNow);
+assert.equal(h1.length, 1, 'satu H1 tertutup, bucket jam berjalan dibuang');
+assert.equal(h1[0].open, 4300);
+assert.equal(h1[0].close, 4312);
+
+// --- Tiga timeframe terpisah + verdict masing-masing ---------------------------
+assert.deepEqual(flagResult.timeframes.map((t) => t.tf), ['H1', 'M15', 'M5']);
+for (const t of flagResult.timeframes) {
+  assert.ok(t.candles.length > 0, `${t.tf} punya candle sendiri`);
+  assert.ok(t.verdict.includes(t.tf), `verdict ${t.tf}: ${t.verdict}`);
+  assert.ok(['BUY', 'SELL', 'NETRAL'].includes(t.bias));
+}
+assert.equal(flagResult.confluence.counterTrend, false);
+assert.ok(flagResult.confluence.score >= 50, `keselarasan flag: ${flagResult.confluence.score}`);
+
+// --- Melawan bias H1: rencana ditahan -------------------------------------------
+// Tren besar turun panjang (H1 turun), lalu bull flag kecil di ujung.
+const counterCloses = [];
+for (let i = 0; i < 900; i++) counterCloses.push(4450 - i * 0.16 + Math.sin(i / 11) * 1.5);
+const counterBase = counterCloses[counterCloses.length - 1];
+for (let i = 1; i <= 8; i++) counterCloses.push(counterBase + i * 3);
+for (let i = 0; i < 8; i++) counterCloses.push(counterBase + 23 - i * 0.35 + (i % 2) * 0.5);
+const counterResult = analyzeLiveDayTrade({
+  candles: candlesFromCloses(counterCloses, 0.5),
+  session: 'LONDON',
+  nowMs: NOW,
+  spreadPoints: 20,
+});
+assert.equal(counterResult.ok, true, JSON.stringify(counterResult));
+assert.equal(counterResult.timeframes[0].bias, 'SELL', counterResult.timeframes[0].verdict);
+assert.equal(counterResult.confluence.counterTrend, true, counterResult.confluence.detail);
+assert.equal(counterResult.plan, null, 'counter-trend H1 tidak boleh jadi rencana');
+assert.match(counterResult.noSetupReason, /melawan bias H1/);
+
+// --- Selaras: tren besar naik + bull flag -> rencana + skor tinggi --------------
+const alignedCloses = [];
+for (let i = 0; i < 900; i++) alignedCloses.push(4200 + i * 0.14 + Math.sin(i / 11) * 1.5);
+const alignedBase = alignedCloses[alignedCloses.length - 1];
+for (let i = 1; i <= 8; i++) alignedCloses.push(alignedBase + i * 3);
+for (let i = 0; i < 8; i++) alignedCloses.push(alignedBase + 23 - i * 0.35 + (i % 2) * 0.5);
+const alignedResult = analyzeLiveDayTrade({
+  candles: candlesFromCloses(alignedCloses, 0.5),
+  session: 'LONDON',
+  nowMs: NOW,
+  spreadPoints: 20,
+});
+assert.equal(alignedResult.ok, true, JSON.stringify(alignedResult));
+assert.equal(alignedResult.timeframes[0].bias, 'BUY', alignedResult.timeframes[0].verdict);
+assert.ok(alignedResult.plan, `selaras harus jadi rencana: ${alignedResult.noSetupReason}`);
+assert.equal(alignedResult.confluence.aligned, true, alignedResult.confluence.detail);
+assert.ok(alignedResult.confluence.score >= 65);
+
+// buildConfluence tanpa arah tidak mengarang skor.
+assert.equal(buildConfluence(alignedResult.timeframes, null).score, 0);
 
 console.log('daytradeAnalysis.test.mjs: semua lolos');
