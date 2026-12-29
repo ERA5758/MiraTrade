@@ -35,6 +35,23 @@ import {
   scannerAllowedForPlan,
 } from './src/engine/scalping.ts';
 import type { PlanId, ScannerJournalEntry } from './src/types/trading.ts';
+import {
+  dayTradePlanFingerprint,
+  evaluateDayTradeRisk,
+  isDayTradeSessionOpen,
+  jakartaDayKey,
+  openRiskFromPositions,
+  runTimeMachine,
+  summarizeDayTradeJournal,
+  type DayTradeCandle,
+  type DayTradeJournalEntry,
+} from './src/engine/daytrade.ts';
+import {
+  DayTradeCandleStore,
+  DayTradeJournalStore,
+  clampNumber,
+  normalizeDayTradePlan,
+} from './server/daytrade.ts';
 import { rateLimit } from './server/rateLimit.ts';
 import {
   buildLiveFeedPayload,
@@ -4515,6 +4532,243 @@ app.get('/api/ea-performance', async (req, res) => {
     serverTime: Date.now(),
     ...dashboard,
   });
+});
+
+// ---------------------------------------------------------------------------
+// Mira DayTrade Sprint 1 + 2 (30 Des 2026): kartu rencana XAUUSD, lot dari
+// max loss, risk gate PASS/BLOCK, jurnal per pengguna, dan Time Machine
+// Monte Carlo khusus Pro. Edukasi + demo: TIDAK ada eksekusi order di sini.
+// Verdict risk gate dihitung ulang di server; angka klien hanya konteks
+// (ekuitas demo, spread, risiko broker) dan selalu di-clamp.
+// ---------------------------------------------------------------------------
+const dayTradeJournalStore = new DayTradeJournalStore(waDataDir);
+const dayTradeCandleStore = new DayTradeCandleStore(waDataDir);
+const dayTradeTimeMachineCache = new Map<string, { at: number; payload: unknown }>();
+let dayTradeCandleBackfillAt = 0;
+
+async function backfillDayTradeCandles(): Promise<void> {
+  // Backfill candle M5 60 hari dari sumber yang sudah dipakai aplikasi
+  // (Yahoo GC=F, sama seperti chart XAUUSD). Digabung ke penyimpanan server
+  // supaya cakupan tidak hilang saat sumber sedang gagal.
+  if (Date.now() - dayTradeCandleBackfillAt < 30 * 60_000) return;
+  dayTradeCandleBackfillAt = Date.now();
+  const result = await fetchYahooChartRaw('GC=F', '5m', '60d').catch(() => null);
+  const timestamps = result?.timestamp;
+  const quote = result?.indicators?.quote?.[0];
+  if (!Array.isArray(timestamps) || !quote) return;
+  const candles: DayTradeCandle[] = [];
+  for (let i = 0; i < timestamps.length; i++) {
+    const t = timestamps[i];
+    const o = quote.open?.[i];
+    const h = quote.high?.[i];
+    const l = quote.low?.[i];
+    const c = quote.close?.[i];
+    if (
+      typeof t !== 'number' ||
+      typeof o !== 'number' ||
+      typeof h !== 'number' ||
+      typeof l !== 'number' ||
+      typeof c !== 'number' ||
+      !(o > 0 && h > 0 && l > 0 && c > 0)
+    ) {
+      continue;
+    }
+    candles.push({
+      time: Math.floor(t),
+      open: o,
+      high: Math.max(h, o, c),
+      low: Math.min(l, o, c),
+      close: c,
+      volume: typeof quote.volume?.[i] === 'number' ? Math.round(quote.volume[i] as number) : 0,
+    });
+  }
+  if (candles.length) dayTradeCandleStore.merge(candles);
+}
+
+function dayTradeJournalResponse(uid: string) {
+  const entries = dayTradeJournalStore.list(uid);
+  return {
+    ok: true,
+    entries,
+    summary: summarizeDayTradeJournal(entries),
+    candleCoverage: dayTradeCandleStore.coverage(),
+    serverTime: Date.now(),
+  };
+}
+
+app.get('/api/daytrade/journal', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  return res.json(dayTradeJournalResponse(caller.uid));
+});
+
+app.post('/api/daytrade/plans', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const plan = normalizeDayTradePlan(req.body?.plan);
+  if (!plan) return res.status(400).json({ ok: false, error: 'Data rencana tidak valid.' });
+  const clientId = String(req.body?.clientId || '').slice(0, 80);
+  if (!clientId) return res.status(400).json({ ok: false, error: 'clientId wajib ada.' });
+
+  const now = Date.now();
+  const dayKey = jakartaDayKey(now);
+  const entries = dayTradeJournalStore.list(caller.uid);
+  const passToday = entries.filter((e) => e.dayKey === dayKey && e.verdict === 'PASS');
+  const equityUsd = clampNumber(req.body?.equityUsd, 10, 1_000_000, 10000);
+  const riskPct = clampNumber(req.body?.riskPct, 0.01, 5, 0.5);
+
+  // Risiko terbuka: posisi demo server (EA/GRID internal) dihitung server;
+  // posisi broker dilaporkan klien dan di-clamp, labelnya jujur di respons.
+  const demoState = demoEngine.getState(caller.uid);
+  const demoRisk = openRiskFromPositions(demoState?.openPositions || []);
+  const brokerOpenRiskUsd = clampNumber(req.body?.brokerOpenRiskUsd, 0, equityUsd, 0);
+  const brokerWithoutSl = Math.floor(clampNumber(req.body?.brokerPositionsWithoutSl, 0, 200, 0));
+
+  // Rugi harian: trade demo tertutup hari ini + hasil jurnal DayTrade hari ini.
+  const demoDailyLoss = (demoState?.closedTrades || [])
+    .filter((t) => jakartaDayKey(t.closedAt || t.openedAt || 0) === dayKey && t.pnl < 0)
+    .reduce((s, t) => s + Math.abs(t.pnl), 0);
+  const journalDailyLoss = entries
+    .filter((e) => e.dayKey === dayKey && e.status === 'selesai' && (e.resultR ?? 0) < 0)
+    .reduce((s, e) => s + Math.abs(e.resultR as number) * e.maxLossUsd, 0);
+
+  let newsInMinutes: number | null = null;
+  try {
+    const events = await buildServerNewsEvents(now);
+    const high = events
+      .filter((ev) => ev.impact === 'HIGH' || ev.impact === 'NO_TRADE_WINDOW')
+      .map((ev) => Math.round((ev.timestamp - now) / 60_000))
+      .sort((a, b) => Math.abs(a) - Math.abs(b));
+    newsInMinutes = high.length ? high[0] : null;
+  } catch {
+    newsInMinutes = null;
+  }
+
+  const verdict = evaluateDayTradeRisk(plan, {
+    equityUsd,
+    riskPct,
+    plansToday: passToday.length,
+    planSidesToday: passToday.map((e) => e.side),
+    dailyLossUsd: Math.round((demoDailyLoss + journalDailyLoss) * 100) / 100,
+    dailyLossLimitUsd: clampNumber(req.body?.dailyLossLimitUsd, 1, equityUsd, equityUsd * 0.03),
+    openRiskUsd: Math.round((demoRisk.openRiskUsd + brokerOpenRiskUsd) * 100) / 100,
+    openPositionsWithoutSl: demoRisk.withoutSl + brokerWithoutSl,
+    accountRiskLimitPct: clampNumber(req.body?.accountRiskLimitPct, 0.5, 10, 3),
+    nowMs: now,
+    sessionOpen: isDayTradeSessionOpen(plan.session, now),
+    spreadPoints:
+      req.body?.spreadPoints === null || req.body?.spreadPoints === undefined
+        ? null
+        : Math.floor(clampNumber(req.body.spreadPoints, 0, 10000, 0)),
+    newsInMinutes,
+  });
+
+  const entry: DayTradeJournalEntry = {
+    id: randomUUID(),
+    clientId,
+    createdAtMs: now,
+    dayKey,
+    side: plan.side,
+    setup: plan.setup,
+    session: plan.session,
+    entry: plan.entry,
+    stopLoss: plan.stopLoss,
+    takeProfit: plan.takeProfit,
+    flatByMs: plan.flatByMs,
+    reason: plan.reason || '',
+    equityUsd,
+    riskPct,
+    lot: verdict.lot.lot,
+    maxLossUsd: verdict.lot.maxLossUsd,
+    rewardRisk: verdict.rewardRisk,
+    verdict: verdict.verdict,
+    blockReason: verdict.blockReason,
+    status: 'rencana',
+    resultR: null,
+    disciplineNote: '',
+    updatedAtMs: now,
+  };
+  const saved = dayTradeJournalStore.add(caller.uid, entry);
+  return res.json({
+    ...dayTradeJournalResponse(caller.uid),
+    ok: true,
+    created: saved.created,
+    entry: saved.entry,
+    verdict: verdict.verdict,
+    checks: verdict.checks,
+    blockReason: verdict.blockReason,
+  });
+});
+
+app.patch('/api/daytrade/plans/:id', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const status = String(req.body?.status || '');
+  const updated = dayTradeJournalStore.update(caller.uid, String(req.params.id), {
+    status:
+      status === 'lewati' || status === 'selesai' || status === 'rencana'
+        ? (status as DayTradeJournalEntry['status'])
+        : undefined,
+    resultR:
+      req.body?.resultR === null
+        ? null
+        : req.body?.resultR === undefined
+          ? undefined
+          : clampNumber(req.body.resultR, -5, 10, 0),
+    disciplineNote:
+      req.body?.disciplineNote === undefined
+        ? undefined
+        : String(req.body.disciplineNote).slice(0, 280),
+  });
+  if (!updated) return res.status(404).json({ ok: false, error: 'Rencana tidak ditemukan.' });
+  return res.json({ ...dayTradeJournalResponse(caller.uid), ok: true, entry: updated });
+});
+
+// Time Machine khusus Pro: gating server-side sejajar Mira AI Scanner Pro.
+app.post('/api/daytrade/timemachine', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const planId = await verifiedPlanForCaller(caller);
+  if (!scannerAllowedForPlan(planId)) {
+    return res
+      .status(403)
+      .json({ ok: false, error: 'Mira Time Machine hanya untuk paket Pro.' });
+  }
+  const plan = normalizeDayTradePlan(req.body?.plan);
+  if (!plan) return res.status(400).json({ ok: false, error: 'Data rencana tidak valid.' });
+  const seed = Math.floor(clampNumber(req.body?.seed, 1, 999999, 19));
+  const spreadUsd = clampNumber(req.body?.spreadUsd, 0, 5, 0.3);
+
+  await backfillDayTradeCandles();
+  const coverage = dayTradeCandleStore.coverage();
+  const cacheKey = `${dayTradePlanFingerprint(plan, seed)}|${coverage.candles}|${spreadUsd}`;
+  const cached = dayTradeTimeMachineCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 10 * 60_000) {
+    return res.json(cached.payload);
+  }
+  const result = runTimeMachine({
+    candles: dayTradeCandleStore.all(),
+    plan,
+    seed,
+    replays: 10000,
+    spreadUsd,
+    nowMs: Date.now(),
+  });
+  if ('error' in result) {
+    return res.status(503).json({ ok: false, error: result.error, candleCoverage: coverage });
+  }
+  const payload = {
+    ok: true,
+    result,
+    candleCoverage: coverage,
+    sourceLabel:
+      'Candle M5 emas dari sumber chart aplikasi (Yahoo GC=F), disimpan di server. Bukan candle broker Exness.',
+    disclaimer:
+      'Simulasi dari data historis, bukan prediksi dan bukan saran investasi. Berita besar bisa mengubah segalanya.',
+    serverTime: Date.now(),
+  };
+  dayTradeTimeMachineCache.set(cacheKey, { at: Date.now(), payload });
+  return res.json(payload);
 });
 
 // Verifikasi server bahwa scan jalur broker admin berasal dari akun

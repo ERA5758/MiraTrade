@@ -503,6 +503,26 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
       'Cuplikan chart adalah pratinjau pengaturan, bukan janji hasil.',
     ],
   },
+  daytrade: {
+    title: 'Mira DayTrade',
+    points: [
+      'Mode ketiga MiraTrade: 1–3 rencana berkualitas per sesi, manusia yang memutuskan. Bukan bot dan belum ada eksekusi order.',
+      'Lot dihitung dari max loss: Anda menentukan batas rugi per trade (maks 1% ekuitas demo), lot menyesuaikan jarak stop loss.',
+      'Risk gate memeriksa SL, reward:risk minimal 1,2, jumlah rencana hari ini, duplikat arah, batas rugi harian, total risiko EA+GRID+DayTrade, jendela sesi, spread, dan berita besar. BLOCK berarti rencana ditahan beserta alasannya.',
+      'Semua rencana tersimpan di jurnal, termasuk yang ditahan, supaya disiplin bisa dinilai dari data.',
+      'Edukasi dan demo. Bukan saran investasi dan bukan janji profit.',
+    ],
+  },
+  timemachine: {
+    title: 'Mira Time Machine (Pro)',
+    points: [
+      'Khusus paket Pro. Rencana Anda di-replay 10.000 kali memakai candle M5 emas sesi yang sama dari data historis yang tersimpan di server.',
+      'Hasilnya peluang TP kena duluan, SL kena duluan, atau belum kena sampai jam flat-by, plus rata-rata R dan historis asli setup yang sama.',
+      'Satu candle menyentuh TP dan SL sekaligus dihitung SL duluan, dan spread dipotong dari hasil — sengaja konservatif.',
+      'Seed ditampilkan supaya hasil yang sama bisa diulang persis. Rencana berubah, hasil dihitung ulang.',
+      'Ini simulasi dari masa lalu, bukan prediksi. Berita besar bisa membuat pasar bergerak di luar semua replay.',
+    ],
+  },
 };
 
 export function eaHelpTopic(input: {

@@ -1,0 +1,822 @@
+// Mira DayTrade — engine murni (tanpa I/O) Sprint 1 + Sprint 2.
+// Dipakai bersama klien (pratinjau) dan server (verdict resmi + Time Machine).
+// Edukasi + demo: modul ini TIDAK mengeksekusi order apa pun.
+
+export type DayTradeSide = 'BUY' | 'SELL';
+export type DayTradeSetup = 'session_breakout' | 'ema_pullback' | 'breakout_retest';
+export type DayTradeSession = 'LONDON' | 'NEW_YORK';
+
+export const DAYTRADE_SETUPS: Array<{ id: DayTradeSetup; label: string }> = [
+  { id: 'session_breakout', label: 'Breakout range sesi' },
+  { id: 'ema_pullback', label: 'EMA Pullback' },
+  { id: 'breakout_retest', label: 'Breakout-Retest' },
+];
+
+export interface DayTradePlanInput {
+  side: DayTradeSide;
+  setup: DayTradeSetup;
+  session: DayTradeSession;
+  entry: number;
+  stopLoss: number;
+  takeProfit: number;
+  /** Jam tutup posisi (flat-by), epoch ms. */
+  flatByMs: number;
+  reason?: string;
+}
+
+export interface DayTradeLotResult {
+  maxLossUsd: number;
+  slDistance: number;
+  lot: number;
+  actualRiskUsd: number;
+  /** true bila lot minimum 0,01 saja sudah melebihi max loss. */
+  belowMinimum: boolean;
+}
+
+/** XAUUSD: 1 lot = 100 oz, gerak $1 = $100/lot. Lot dibulatkan ke bawah 0,01. */
+export function calcDayTradeLot(args: {
+  equityUsd: number;
+  riskPct: number;
+  entry: number;
+  stopLoss: number;
+}): DayTradeLotResult {
+  const slDistance = Math.abs(args.entry - args.stopLoss);
+  const maxLossUsd = Math.max(0, (args.equityUsd * args.riskPct) / 100);
+  if (!(slDistance > 0) || !(maxLossUsd > 0)) {
+    return { maxLossUsd, slDistance, lot: 0, actualRiskUsd: 0, belowMinimum: true };
+  }
+  const rawLot = maxLossUsd / (slDistance * 100);
+  const lot = Math.floor(rawLot * 100 + 1e-9) / 100;
+  return {
+    maxLossUsd: round2(maxLossUsd),
+    slDistance: round2(slDistance),
+    lot,
+    actualRiskUsd: round2(lot * slDistance * 100),
+    belowMinimum: lot < 0.01,
+  };
+}
+
+export function dayTradeRewardRisk(plan: DayTradePlanInput): number {
+  const risk = Math.abs(plan.entry - plan.stopLoss);
+  const reward = Math.abs(plan.takeProfit - plan.entry);
+  if (!(risk > 0)) return 0;
+  return Math.round((reward / risk) * 100) / 100;
+}
+
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+// ---------------------------------------------------------------------------
+// Risk gate PASS/BLOCK
+// ---------------------------------------------------------------------------
+
+export type RiskCheckStatus = 'PASS' | 'BLOCK' | 'WARN';
+export interface RiskCheck {
+  id: string;
+  label: string;
+  status: RiskCheckStatus;
+  detail: string;
+}
+
+export interface DayTradeRiskContext {
+  equityUsd: number;
+  riskPct: number;
+  /** Rencana DayTrade PASS yang sudah tersimpan hari ini (zona Asia/Jakarta). */
+  plansToday: number;
+  /** Arah rencana PASS hari ini, untuk cek duplikat. */
+  planSidesToday: DayTradeSide[];
+  /** Rugi terealisasi hari ini dalam USD (positif = rugi). */
+  dailyLossUsd: number;
+  dailyLossLimitUsd: number;
+  /** Risiko terbuka terhitung dari posisi EA + GRID (USD, dari jarak SL). */
+  openRiskUsd: number;
+  /** Posisi terbuka tanpa SL: risikonya tidak terhitung, wajib diperingatkan. */
+  openPositionsWithoutSl: number;
+  /** Batas total risiko akun, persen ekuitas. */
+  accountRiskLimitPct: number;
+  nowMs: number;
+  sessionOpen: boolean;
+  /** Spread XAUUSD dalam poin aplikasi (0,01); null bila tidak diketahui. */
+  spreadPoints: number | null;
+  /** Menit ke berita dampak tinggi terdekat; null bila tidak ada/tidak diketahui. */
+  newsInMinutes: number | null;
+}
+
+export interface DayTradeRiskVerdict {
+  verdict: 'PASS' | 'BLOCK';
+  checks: RiskCheck[];
+  lot: DayTradeLotResult;
+  rewardRisk: number;
+  /** Alasan BLOCK pertama, untuk pesan singkat. */
+  blockReason: string | null;
+}
+
+export const DAYTRADE_MAX_PLANS_PER_DAY = 3;
+export const DAYTRADE_MIN_REWARD_RISK = 1.2;
+export const DAYTRADE_MAX_RISK_PCT = 1;
+export const DAYTRADE_SPREAD_WARN_POINTS = 35;
+export const DAYTRADE_SPREAD_BLOCK_POINTS = 50;
+export const DAYTRADE_NEWS_BLOCK_MINUTES = 30;
+export const DAYTRADE_FLAT_BY_MIN_MINUTES = 15;
+
+export function evaluateDayTradeRisk(
+  plan: DayTradePlanInput,
+  ctx: DayTradeRiskContext
+): DayTradeRiskVerdict {
+  const checks: RiskCheck[] = [];
+  const lot = calcDayTradeLot({
+    equityUsd: ctx.equityUsd,
+    riskPct: ctx.riskPct,
+    entry: plan.entry,
+    stopLoss: plan.stopLoss,
+  });
+  const rr = dayTradeRewardRisk(plan);
+  const push = (id: string, label: string, status: RiskCheckStatus, detail: string) =>
+    checks.push({ id, label, status, detail });
+
+  // SL wajib + sisi benar
+  const slOk =
+    plan.stopLoss > 0 &&
+    (plan.side === 'BUY' ? plan.stopLoss < plan.entry : plan.stopLoss > plan.entry);
+  const tpOk =
+    plan.takeProfit > 0 &&
+    (plan.side === 'BUY' ? plan.takeProfit > plan.entry : plan.takeProfit < plan.entry);
+  push(
+    'stop_loss',
+    'Stop loss wajib & di sisi yang benar',
+    slOk && tpOk ? 'PASS' : 'BLOCK',
+    slOk && tpOk
+      ? `SL ${fmt(plan.stopLoss)} · TP ${fmt(plan.takeProfit)}`
+      : 'Periksa lagi posisi SL/TP terhadap entry dan arah rencana.'
+  );
+
+  push(
+    'reward_risk',
+    `Reward:risk minimum ${String(DAYTRADE_MIN_REWARD_RISK).replace('.', ',')}`,
+    rr >= DAYTRADE_MIN_REWARD_RISK ? 'PASS' : 'BLOCK',
+    `Reward:risk rencana ini ${String(rr).replace('.', ',')}R.`
+  );
+
+  push(
+    'risk_pct',
+    `Risiko per trade maksimum ${DAYTRADE_MAX_RISK_PCT}% ekuitas`,
+    ctx.riskPct > 0 && ctx.riskPct <= DAYTRADE_MAX_RISK_PCT ? 'PASS' : 'BLOCK',
+    `Risiko dipilih ${String(ctx.riskPct).replace('.', ',')}% · max rugi $${lot.maxLossUsd.toFixed(2)}.`
+  );
+
+  push(
+    'lot_minimum',
+    'Lot dari max loss',
+    lot.belowMinimum ? 'BLOCK' : 'PASS',
+    lot.belowMinimum
+      ? 'Lot minimum 0,01 saja sudah melebihi max loss. Perkecil jarak SL atau naikkan batas rugi (maks 1%).'
+      : `Lot ${lot.lot.toFixed(2).replace('.', ',')} · risiko aktual $${lot.actualRiskUsd.toFixed(2)}.`
+  );
+
+  push(
+    'plans_today',
+    `Maksimum ${DAYTRADE_MAX_PLANS_PER_DAY} rencana per hari`,
+    ctx.plansToday < DAYTRADE_MAX_PLANS_PER_DAY ? 'PASS' : 'BLOCK',
+    `Hari ini sudah ${ctx.plansToday} rencana lolos. DayTrade itu 1–3 rencana berkualitas, bukan balas dendam ke pasar.`
+  );
+
+  push(
+    'duplicate',
+    'Tidak duplikat arah yang sama',
+    ctx.planSidesToday.includes(plan.side) ? 'BLOCK' : 'PASS',
+    ctx.planSidesToday.includes(plan.side)
+      ? `Sudah ada rencana ${plan.side} XAUUSD yang lolos hari ini.`
+      : 'Belum ada rencana searah hari ini.'
+  );
+
+  push(
+    'daily_loss',
+    'Batas rugi harian',
+    ctx.dailyLossUsd < ctx.dailyLossLimitUsd ? 'PASS' : 'BLOCK',
+    ctx.dailyLossUsd < ctx.dailyLossLimitUsd
+      ? `Rugi hari ini $${ctx.dailyLossUsd.toFixed(2)} dari batas $${ctx.dailyLossLimitUsd.toFixed(2)}.`
+      : `Batas rugi harian $${ctx.dailyLossLimitUsd.toFixed(2)} sudah tercapai. Entry baru dikunci hari ini; menutup posisi tetap boleh.`
+  );
+
+  const accountLimitUsd = (ctx.equityUsd * ctx.accountRiskLimitPct) / 100;
+  const combinedUsd = ctx.openRiskUsd + lot.actualRiskUsd;
+  push(
+    'combined_risk',
+    'Total risiko EA + GRID + DayTrade',
+    combinedUsd <= accountLimitUsd ? 'PASS' : 'BLOCK',
+    `Terbuka $${ctx.openRiskUsd.toFixed(2)} + rencana ini $${lot.actualRiskUsd.toFixed(2)} = $${combinedUsd.toFixed(2)} dari batas akun $${accountLimitUsd.toFixed(2)} (${String(ctx.accountRiskLimitPct).replace('.', ',')}% ekuitas).`
+  );
+  if (ctx.openPositionsWithoutSl > 0) {
+    push(
+      'positions_without_sl',
+      'Posisi terbuka tanpa stop loss',
+      'WARN',
+      `${ctx.openPositionsWithoutSl} posisi EA/GRID tidak punya SL, jadi risikonya tidak ikut terhitung di atas. Angka gabungan bisa lebih besar dari yang tampil.`
+    );
+  }
+
+  const minutesToFlatBy = Math.floor((plan.flatByMs - ctx.nowMs) / 60_000);
+  push(
+    'session_window',
+    'Jendela sesi & flat-by',
+    !ctx.sessionOpen || minutesToFlatBy < DAYTRADE_FLAT_BY_MIN_MINUTES ? 'BLOCK' : 'PASS',
+    !ctx.sessionOpen
+      ? `Sesi ${plan.session === 'LONDON' ? 'London' : 'New York'} sedang tutup.`
+      : minutesToFlatBy < DAYTRADE_FLAT_BY_MIN_MINUTES
+        ? `Terlalu dekat jam flat-by (${minutesToFlatBy} menit lagi). Rencana baru butuh minimal ${DAYTRADE_FLAT_BY_MIN_MINUTES} menit ruang.`
+        : `Sesi berjalan, flat-by ${minutesToFlatBy} menit lagi.`
+  );
+
+  if (ctx.spreadPoints === null) {
+    push('spread', 'Spread', 'WARN', 'Spread saat ini tidak diketahui; periksa di chart sebelum lanjut.');
+  } else {
+    push(
+      'spread',
+      'Spread normal',
+      ctx.spreadPoints > DAYTRADE_SPREAD_BLOCK_POINTS
+        ? 'BLOCK'
+        : ctx.spreadPoints > DAYTRADE_SPREAD_WARN_POINTS
+          ? 'WARN'
+          : 'PASS',
+      `Spread ${ctx.spreadPoints} poin (peringatan di atas ${DAYTRADE_SPREAD_WARN_POINTS}, blokir di atas ${DAYTRADE_SPREAD_BLOCK_POINTS}).`
+    );
+  }
+
+  if (ctx.newsInMinutes === null) {
+    push('news', 'Berita dampak tinggi', 'WARN', 'Jadwal berita tidak diketahui; periksa kalender ekonomi sebelum lanjut.');
+  } else {
+    const soon = Math.abs(ctx.newsInMinutes) <= DAYTRADE_NEWS_BLOCK_MINUTES;
+    push(
+      'news',
+      'Berita dampak tinggi',
+      soon ? 'BLOCK' : 'PASS',
+      soon
+        ? `Berita dampak tinggi ${ctx.newsInMinutes >= 0 ? `dalam ${ctx.newsInMinutes} menit` : `${Math.abs(ctx.newsInMinutes)} menit lalu`}. Tunggu lewat ${DAYTRADE_NEWS_BLOCK_MINUTES} menit.`
+        : `Berita dampak tinggi terdekat ${ctx.newsInMinutes} menit lagi.`
+    );
+  }
+
+  const firstBlock = checks.find((c) => c.status === 'BLOCK') || null;
+  return {
+    verdict: firstBlock ? 'BLOCK' : 'PASS',
+    checks,
+    lot,
+    rewardRisk: rr,
+    blockReason: firstBlock ? `${firstBlock.label}: ${firstBlock.detail}` : null,
+  };
+}
+
+function fmt(v: number): string {
+  return v.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** Risiko terbuka terhitung dari posisi XAUUSD yang punya SL. */
+export function openRiskFromPositions(
+  positions: Array<{
+    symbol: string;
+    lot: number;
+    entryPrice: number;
+    stopLoss: number;
+  }>
+): { openRiskUsd: number; withoutSl: number } {
+  let openRiskUsd = 0;
+  let withoutSl = 0;
+  for (const p of positions) {
+    if (!String(p.symbol || '').toUpperCase().startsWith('XAUUSD')) continue;
+    if (!(p.stopLoss > 0)) {
+      withoutSl += 1;
+      continue;
+    }
+    openRiskUsd += Math.abs(p.entryPrice - p.stopLoss) * Math.abs(p.lot) * 100;
+  }
+  return { openRiskUsd: round2(openRiskUsd), withoutSl };
+}
+
+// ---------------------------------------------------------------------------
+// Jurnal
+// ---------------------------------------------------------------------------
+
+export type DayTradePlanStatus = 'rencana' | 'lewati' | 'selesai';
+
+export interface DayTradeJournalEntry {
+  id: string;
+  clientId: string;
+  createdAtMs: number;
+  dayKey: string; // Asia/Jakarta YYYY-MM-DD
+  side: DayTradeSide;
+  setup: DayTradeSetup;
+  session: DayTradeSession;
+  entry: number;
+  stopLoss: number;
+  takeProfit: number;
+  flatByMs: number;
+  reason: string;
+  equityUsd: number;
+  riskPct: number;
+  lot: number;
+  maxLossUsd: number;
+  rewardRisk: number;
+  verdict: 'PASS' | 'BLOCK';
+  blockReason: string | null;
+  status: DayTradePlanStatus;
+  resultR: number | null;
+  disciplineNote: string;
+  updatedAtMs: number;
+}
+
+export interface DayTradeSetupSummary {
+  setup: DayTradeSetup;
+  label: string;
+  plans: number;
+  finished: number;
+  wins: number;
+  winratePct: number | null;
+  avgR: number | null;
+}
+
+export function summarizeDayTradeJournal(
+  entries: DayTradeJournalEntry[]
+): DayTradeSetupSummary[] {
+  return DAYTRADE_SETUPS.map(({ id, label }) => {
+    const mine = entries.filter((e) => e.setup === id && e.verdict === 'PASS');
+    const finished = mine.filter((e) => e.status === 'selesai' && e.resultR !== null);
+    const wins = finished.filter((e) => (e.resultR as number) > 0).length;
+    return {
+      setup: id,
+      label,
+      plans: mine.length,
+      finished: finished.length,
+      wins,
+      winratePct: finished.length ? Math.round((wins / finished.length) * 1000) / 10 : null,
+      avgR: finished.length
+        ? Math.round((finished.reduce((s, e) => s + (e.resultR as number), 0) / finished.length) * 100) / 100
+        : null,
+    };
+  });
+}
+
+export function jakartaDayKey(ms: number): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(ms));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+// ---------------------------------------------------------------------------
+// Sesi pasar (zona waktu asli, DST otomatis)
+// ---------------------------------------------------------------------------
+
+export const DAYTRADE_SESSION_WINDOWS: Record<
+  DayTradeSession,
+  { timeZone: string; startMinute: number; endMinute: number; label: string }
+> = {
+  LONDON: { timeZone: 'Europe/London', startMinute: 8 * 60, endMinute: 17 * 60, label: 'London' },
+  NEW_YORK: { timeZone: 'America/New_York', startMinute: 8 * 60, endMinute: 17 * 60, label: 'New York' },
+};
+
+const zonedFormatters = new Map<string, Intl.DateTimeFormat>();
+export function zonedDayAndMinutes(
+  timeZone: string,
+  ms: number
+): { dateKey: string; minutes: number } {
+  let fmt = zonedFormatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    zonedFormatters.set(timeZone, fmt);
+  }
+  const parts = fmt.formatToParts(new Date(ms));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
+  return {
+    dateKey: `${get('year')}-${get('month')}-${get('day')}`,
+    minutes: (Number(get('hour')) % 24) * 60 + Number(get('minute')),
+  };
+}
+
+export function isDayTradeSessionOpen(session: DayTradeSession, nowMs: number): boolean {
+  const w = DAYTRADE_SESSION_WINDOWS[session];
+  const { minutes } = zonedDayAndMinutes(w.timeZone, nowMs);
+  return minutes >= w.startMinute && minutes < w.endMinute;
+}
+
+// ---------------------------------------------------------------------------
+// Time Machine (Sprint 2, khusus Pro — gating di server)
+// ---------------------------------------------------------------------------
+
+export interface DayTradeCandle {
+  time: number; // epoch detik, awal candle M5
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface TimeMachineResult {
+  seed: number;
+  replays: number;
+  steps: number;
+  tpFirstPct: number;
+  slFirstPct: number;
+  neitherPct: number;
+  avgR: number;
+  medianClose: number;
+  /** Persentil harga per langkah untuk fan chart: [p5,p25,p50,p75,p95]. */
+  fan: Array<[number, number, number, number, number]>;
+  history: {
+    sessions: number;
+    fired: number;
+    tp: number;
+    sl: number;
+    neither: number;
+    avgR: number | null;
+  };
+  verdict: string;
+  coverage: {
+    candles: number;
+    sessionsUsed: number;
+    fromMs: number;
+    toMs: number;
+  };
+}
+
+/** RNG deterministik: seed sama + data sama = hasil sama persis. */
+export function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+interface SessionDay {
+  dateKey: string;
+  /** Candle per indeks langkah sesi (0 = candle pertama jam buka). */
+  bars: Array<DayTradeCandle | null>;
+}
+
+function groupSessionDays(
+  candles: DayTradeCandle[],
+  session: DayTradeSession,
+  nowMs: number
+): { days: SessionDay[]; stepsPerSession: number } {
+  const w = DAYTRADE_SESSION_WINDOWS[session];
+  const stepsPerSession = Math.floor((w.endMinute - w.startMinute) / 5);
+  const byDay = new Map<string, Array<DayTradeCandle | null>>();
+  const todayKey = zonedDayAndMinutes(w.timeZone, nowMs).dateKey;
+  for (const c of candles) {
+    // Candle berjalan tidak dipakai: hanya candle yang sudah tutup.
+    if ((c.time + 300) * 1000 > nowMs) continue;
+    const { dateKey, minutes } = zonedDayAndMinutes(w.timeZone, c.time * 1000);
+    if (dateKey >= todayKey) continue; // sesi hari ini belum lengkap
+    if (minutes < w.startMinute || minutes >= w.endMinute) continue;
+    const idx = Math.floor((minutes - w.startMinute) / 5);
+    let bars = byDay.get(dateKey);
+    if (!bars) {
+      bars = new Array(stepsPerSession).fill(null);
+      byDay.set(dateKey, bars);
+    }
+    bars[idx] = c;
+  }
+  const days: SessionDay[] = [];
+  for (const [dateKey, bars] of Array.from(byDay.entries()).sort()) {
+    const filled = bars.filter(Boolean).length;
+    // Hari tidak lengkap dibuang (libur/gap data): minimal 80% candle sesi ada.
+    if (filled >= stepsPerSession * 0.8) days.push({ dateKey, bars });
+  }
+  return { days, stepsPerSession };
+}
+
+export function runTimeMachine(args: {
+  candles: DayTradeCandle[];
+  plan: DayTradePlanInput;
+  seed?: number;
+  replays?: number;
+  /** Spread dalam dolar harga; dipotong dari hasil. */
+  spreadUsd?: number;
+  nowMs: number;
+}): TimeMachineResult | { error: string } {
+  const { plan } = args;
+  const seed = args.seed ?? 19;
+  const replays = Math.min(20000, Math.max(100, args.replays ?? 10000));
+  const spread = Math.max(0, args.spreadUsd ?? 0.3);
+  const riskDist = Math.abs(plan.entry - plan.stopLoss);
+  if (!(riskDist > 0)) return { error: 'Jarak SL tidak valid.' };
+
+  const w = DAYTRADE_SESSION_WINDOWS[plan.session];
+  const { days, stepsPerSession } = groupSessionDays(args.candles, plan.session, args.nowMs);
+  if (days.length < 10) {
+    return {
+      error: `Data candle sesi ${w.label} baru ${days.length} sesi lengkap (butuh minimal 10). Time Machine belum bisa jujur dengan data sesedikit itu.`,
+    };
+  }
+
+  const entryMinute = zonedDayAndMinutes(w.timeZone, args.nowMs).minutes;
+  const flatMinute = zonedDayAndMinutes(w.timeZone, plan.flatByMs).minutes;
+  // Di luar jam sesi: replay satu sesi penuh berikutnya dari jam buka,
+  // bukan langkah negatif/kosong.
+  const insideSession = entryMinute >= w.startMinute && entryMinute < w.endMinute;
+  const startStep = insideSession ? Math.floor((entryMinute - w.startMinute) / 5) : 0;
+  const flatStep =
+    flatMinute > w.startMinute && flatMinute <= w.endMinute
+      ? Math.floor((flatMinute - w.startMinute) / 5)
+      : stepsPerSession;
+  const endStep = Math.min(stepsPerSession, Math.max(startStep + 1, flatStep));
+  const steps = endStep - startStep;
+
+  // Pool rasio candle per indeks langkah: high/low/close relatif close sebelumnya
+  // di hari yang sama, supaya bisa diskalakan ke harga entry rencana.
+  const pool: Array<Array<{ hi: number; lo: number; cl: number }>> = Array.from(
+    { length: stepsPerSession },
+    () => []
+  );
+  for (const day of days) {
+    let prevClose: number | null = null;
+    for (let i = 0; i < stepsPerSession; i++) {
+      const bar = day.bars[i];
+      if (!bar) continue;
+      if (prevClose && prevClose > 0) {
+        pool[i].push({ hi: bar.high / prevClose, lo: bar.low / prevClose, cl: bar.close / prevClose });
+      }
+      prevClose = bar.close;
+    }
+  }
+
+  // Kandidat sampling per langkah dihitung sekali, bukan per replay.
+  const candidatesByStep: Array<Array<{ hi: number; lo: number; cl: number }>> = [];
+  for (let s = 0; s < steps; s++) {
+    const idx = startStep + s;
+    const candidates: Array<{ hi: number; lo: number; cl: number }> = [];
+    for (let k = Math.max(0, idx - 2); k <= Math.min(stepsPerSession - 1, idx + 2); k++) {
+      for (const item of pool[k]) candidates.push(item);
+    }
+    candidatesByStep.push(candidates);
+  }
+
+  const rand = mulberry32(seed);
+  const dir = plan.side === 'BUY' ? 1 : -1;
+  const tpLevel = plan.takeProfit + dir * spread;
+  let tpFirst = 0;
+  let slFirst = 0;
+  let neither = 0;
+  let sumR = 0;
+  const closes: number[] = [];
+  const fanPrices: number[][] = Array.from({ length: steps }, () => []);
+
+  for (let r = 0; r < replays; r++) {
+    let price = plan.entry;
+    let outcome: 'tp' | 'sl' | null = null;
+    for (let s = 0; s < steps; s++) {
+      // Sampling jam sesi yang sama ±10 menit (2 candle).
+      const candidates = candidatesByStep[s];
+      if (candidates.length === 0) break;
+      const pick = candidates[Math.floor(rand() * candidates.length)];
+      const hi = price * pick.hi;
+      const lo = price * pick.lo;
+      if (!outcome) {
+        // Satu candle menyentuh TP dan SL = SL duluan (konservatif).
+        const hitSl = plan.side === 'BUY' ? lo <= plan.stopLoss : hi >= plan.stopLoss;
+        const hitTp = plan.side === 'BUY' ? hi >= tpLevel : lo <= tpLevel;
+        if (hitSl) outcome = 'sl';
+        else if (hitTp) outcome = 'tp';
+      }
+      price = price * pick.cl;
+      fanPrices[s].push(price);
+    }
+    closes.push(price);
+    if (outcome === 'tp') {
+      tpFirst += 1;
+      sumR += (Math.abs(plan.takeProfit - plan.entry) - spread) / riskDist;
+    } else if (outcome === 'sl') {
+      slFirst += 1;
+      sumR += -1 - spread / riskDist;
+    } else {
+      neither += 1;
+      sumR += (dir * (price - plan.entry) - spread) / riskDist;
+    }
+  }
+
+  const pct = (n: number) => Math.round((n / replays) * 1000) / 10;
+  const sortedCloses = [...closes].sort((a, b) => a - b);
+  const fan = fanPrices.map((arr) => {
+    const sorted = [...arr].sort((a, b) => a - b);
+    const at = (q: number) =>
+      Math.round(sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] * 100) / 100;
+    return [at(0.05), at(0.25), at(0.5), at(0.75), at(0.95)] as [number, number, number, number, number];
+  });
+
+  const history = historicalSetupOutcome(days, plan, startStep, endStep, spread);
+  const rr = dayTradeRewardRisk(plan);
+  const decided = tpFirst + slFirst;
+  const tpShareDecided = decided > 0 ? tpFirst / decided : 0;
+  const breakeven = 1 / (1 + rr);
+  const gap = tpShareDecided - breakeven;
+  const verdict =
+    decided === 0
+      ? 'Tidak ada replay yang menyentuh TP/SL sebelum flat-by — rencana ini terlalu jauh dari gerak sesi biasanya.'
+      : Math.abs(gap) < 0.05
+        ? 'Mendekati lempar koin — bukan keunggulan yang jelas.'
+        : gap > 0
+          ? gap >= 0.15
+            ? 'Condong kuat ke target dalam simulasi ini, bukan kepastian.'
+            : 'Condong ke target dalam simulasi ini, bukan kepastian.'
+          : gap <= -0.15
+            ? 'Condong kuat ke stop loss dalam simulasi ini. Rencana ini layak dilewati.'
+            : 'Condong ke stop loss dalam simulasi ini. Hati-hati.';
+
+  const used = args.candles.filter((c) => (c.time + 300) * 1000 <= args.nowMs);
+  return {
+    seed,
+    replays,
+    steps,
+    tpFirstPct: pct(tpFirst),
+    slFirstPct: pct(slFirst),
+    neitherPct: pct(neither),
+    avgR: Math.round((sumR / replays) * 100) / 100,
+    medianClose: Math.round(sortedCloses[Math.floor(sortedCloses.length / 2)] * 100) / 100,
+    fan,
+    history,
+    verdict,
+    coverage: {
+      candles: used.length,
+      sessionsUsed: days.length,
+      fromMs: used.length ? used[0].time * 1000 : 0,
+      toMs: used.length ? used[used.length - 1].time * 1000 : 0,
+    },
+  };
+}
+
+/**
+ * Historis asli: aturan setup yang sama dijalankan di tiap sesi sebelumnya,
+ * dengan jarak SL/TP relatif rencana ini. Bukan simulasi.
+ */
+function historicalSetupOutcome(
+  days: SessionDay[],
+  plan: DayTradePlanInput,
+  startStep: number,
+  endStep: number,
+  spread: number
+): TimeMachineResult['history'] {
+  const riskDist = Math.abs(plan.entry - plan.stopLoss);
+  const rewardDist = Math.abs(plan.takeProfit - plan.entry);
+  const dir = plan.side === 'BUY' ? 1 : -1;
+  let fired = 0;
+  let tp = 0;
+  let sl = 0;
+  let neither = 0;
+  let sumR = 0;
+
+  for (const day of days) {
+    const bars = day.bars;
+    let triggerIdx = -1;
+    let triggerEntry = 0;
+
+    if (plan.setup === 'session_breakout' || plan.setup === 'breakout_retest') {
+      const rangeBars = bars.slice(0, 6).filter(Boolean) as DayTradeCandle[];
+      if (rangeBars.length < 6) continue;
+      const rangeHi = Math.max(...rangeBars.map((b) => b.high));
+      const rangeLo = Math.min(...rangeBars.map((b) => b.low));
+      let brokeIdx = -1;
+      for (let i = 6; i < endStep; i++) {
+        const bar = bars[i];
+        if (!bar) continue;
+        const broke = plan.side === 'BUY' ? bar.close > rangeHi : bar.close < rangeLo;
+        if (broke) {
+          brokeIdx = i;
+          break;
+        }
+      }
+      if (brokeIdx < 0) continue;
+      if (plan.setup === 'session_breakout') {
+        triggerIdx = brokeIdx + 1;
+      } else {
+        // Retest: harga kembali menyentuh tepi range lalu bertahan searah.
+        for (let i = brokeIdx + 1; i < Math.min(endStep, brokeIdx + 13); i++) {
+          const bar = bars[i];
+          if (!bar) continue;
+          const touched = plan.side === 'BUY' ? bar.low <= rangeHi : bar.high >= rangeLo;
+          const held = plan.side === 'BUY' ? bar.close > rangeHi : bar.close < rangeLo;
+          if (touched && held) {
+            triggerIdx = i + 1;
+            break;
+          }
+          if (!held) break;
+        }
+        if (triggerIdx < 0) continue;
+      }
+    } else {
+      // EMA pullback: tren EMA20 di atas/bawah EMA50, harga menyentuh EMA20
+      // lalu close kembali searah tren.
+      const closes: number[] = [];
+      const idxs: number[] = [];
+      bars.forEach((b, i) => {
+        if (b) {
+          closes.push(b.close);
+          idxs.push(i);
+        }
+      });
+      const ema = (period: number) => {
+        const k = 2 / (period + 1);
+        const out: number[] = [];
+        let prev = closes[0] || 0;
+        closes.forEach((c, i) => {
+          prev = i === 0 ? c : c * k + prev * (1 - k);
+          out.push(prev);
+        });
+        return out;
+      };
+      const ema20 = ema(20);
+      const ema50 = ema(50);
+      for (let j = 50; j < closes.length; j++) {
+        const i = idxs[j];
+        if (i >= endStep) break;
+        const bar = bars[i];
+        if (!bar) continue;
+        const upTrend = ema20[j] > ema50[j];
+        if (plan.side === 'BUY' && upTrend && bar.low <= ema20[j] && bar.close > ema20[j]) {
+          triggerIdx = i + 1;
+          break;
+        }
+        if (plan.side === 'SELL' && !upTrend && bar.high >= ema20[j] && bar.close < ema20[j]) {
+          triggerIdx = i + 1;
+          break;
+        }
+      }
+      if (triggerIdx < 0) continue;
+    }
+
+    if (triggerIdx >= endStep) continue;
+    const entryBar = bars[triggerIdx];
+    if (!entryBar) continue;
+    triggerEntry = entryBar.open;
+    fired += 1;
+    const slLevel = triggerEntry - dir * riskDist;
+    const tpLevel = triggerEntry + dir * (rewardDist + spread);
+    let outcome: 'tp' | 'sl' | null = null;
+    let lastClose = triggerEntry;
+    for (let i = triggerIdx; i < endStep; i++) {
+      const bar = bars[i];
+      if (!bar) continue;
+      lastClose = bar.close;
+      const hitSl = plan.side === 'BUY' ? bar.low <= slLevel : bar.high >= slLevel;
+      const hitTp = plan.side === 'BUY' ? bar.high >= tpLevel : bar.low <= tpLevel;
+      if (hitSl) {
+        outcome = 'sl';
+        break;
+      }
+      if (hitTp) {
+        outcome = 'tp';
+        break;
+      }
+    }
+    if (outcome === 'tp') {
+      tp += 1;
+      sumR += (rewardDist - spread) / riskDist;
+    } else if (outcome === 'sl') {
+      sl += 1;
+      sumR += -1 - spread / riskDist;
+    } else {
+      neither += 1;
+      sumR += (dir * (lastClose - triggerEntry) - spread) / riskDist;
+    }
+    void startStep;
+  }
+
+  return {
+    sessions: days.length,
+    fired,
+    tp,
+    sl,
+    neither,
+    avgR: fired ? Math.round((sumR / fired) * 100) / 100 : null,
+  };
+}
+
+/** Sidik rencana untuk cache Time Machine: rencana berubah = sidik berubah. */
+export function dayTradePlanFingerprint(plan: DayTradePlanInput, seed: number): string {
+  return [
+    plan.side,
+    plan.setup,
+    plan.session,
+    plan.entry.toFixed(2),
+    plan.stopLoss.toFixed(2),
+    plan.takeProfit.toFixed(2),
+    Math.floor(plan.flatByMs / 300_000),
+    seed,
+  ].join('|');
+}

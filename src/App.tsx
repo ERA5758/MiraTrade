@@ -25,6 +25,7 @@ import {
   ChevronRight,
   Clock,
   UserCheck,
+  Target,
 } from 'lucide-react';
 import {
   computeSubscriptionExpiryMs,
@@ -168,6 +169,7 @@ import {
   scalpingPreset,
 } from './engine/scalping';
 import { ScannerJournal, ScannerPopup } from './components/ScalpingScanner';
+import { DayTradeView } from './components/DayTradeView';
 import { EaPerformanceDashboard } from './components/EaPerformanceDashboard';
 import { t } from './i18n/translations';
 import { TradingChart } from './components/TradingChart';
@@ -200,7 +202,7 @@ import {
   type OrderNotificationItem,
 } from './components/OrderNotifications';
 
-type NavTab = 'exness' | 'terminal' | 'settings' | 'ai' | 'backtest' | 'plans' | 'admin' | 'mira';
+type NavTab = 'exness' | 'terminal' | 'daytrade' | 'settings' | 'ai' | 'backtest' | 'plans' | 'admin' | 'mira';
 
 function getTodayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
@@ -6507,6 +6509,7 @@ export default function App() {
   const navItems: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
     { id: 'exness', label: t(language, 'navAccount'), icon: Activity },
     { id: 'terminal', label: t(language, 'navMyBots'), icon: Brain },
+    { id: 'daytrade', label: 'Mira DayTrade', icon: Target },
     { id: 'settings', label: t(language, 'navSettings'), icon: CreditCard },
     ...(isAdminUser ? [{ id: 'admin' as const, label: t(language, 'navAdmin'), icon: UserCheck }] : []),
   ];
@@ -7112,6 +7115,21 @@ export default function App() {
                 }
               }}
               onOpenPlans={() => setActiveTab('plans')}
+            />
+          )}
+
+          {activeTab === 'daytrade' && (
+            <DayTradeView
+              language={language}
+              demoEquityUsd={Number((demoBalance + demoFloatingPnl).toFixed(2))}
+              isPro={scannerAllowedForPlan(planId)}
+              spreadPoints={config.symbol === 'XAUUSD' ? currentSpread : null}
+              openPositions={displayedOpenPositions}
+              getIdToken={async () =>
+                auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : ''
+              }
+              onOpenPlans={() => setActiveTab('plans')}
+              showToast={showToast}
             />
           )}
 
