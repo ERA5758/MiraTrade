@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import {
   calcDayTradeLot,
+  canDeleteDayTradeEntry,
+  countsTowardDayTradeLimits,
+  dayTradeLimitEntriesToday,
   dayTradePlanFingerprint,
   evaluateDayTradeRisk,
   openRiskFromPositions,
@@ -70,6 +73,66 @@ assert.match(v.blockReason, /Maksimum 3 rencana/);
 v = evaluateDayTradeRisk(basePlan, { ...baseCtx, plansToday: 1, planSidesToday: ['BUY'] });
 assert.equal(v.verdict, 'BLOCK');
 assert.match(v.blockReason, /duplikat/i);
+assert.match(v.blockReason, /tersimpan/); // yang memblokir rencana tersimpan, bukan jurnal umum
+
+// Rencana dilewati/tidak diambil TIDAK memblokir duplikat dan TIDAK memakan
+// kuota harian; BLOCK juga tidak. Hanya PASS tersimpan/diambil yang terhitung.
+const limitDay = '2026-12-30';
+const journalMix = [
+  { dayKey: limitDay, side: 'BUY', verdict: 'PASS', status: 'lewati' },
+  { dayKey: limitDay, side: 'BUY', verdict: 'BLOCK', status: 'rencana' },
+  { dayKey: limitDay, side: 'SELL', verdict: 'PASS', status: 'rencana' },
+  { dayKey: '2026-12-29', side: 'BUY', verdict: 'PASS', status: 'selesai' },
+];
+assert.equal(countsTowardDayTradeLimits(journalMix[0]), false);
+assert.equal(countsTowardDayTradeLimits(journalMix[1]), false);
+assert.equal(countsTowardDayTradeLimits(journalMix[2]), true);
+const limitToday = dayTradeLimitEntriesToday(journalMix, limitDay);
+assert.equal(limitToday.length, 1);
+assert.equal(limitToday[0].side, 'SELL');
+v = evaluateDayTradeRisk(basePlan, {
+  ...baseCtx,
+  plansToday: limitToday.length,
+  planSidesToday: limitToday.map((e) => e.side),
+});
+assert.equal(v.verdict, 'PASS'); // BUY baru tidak diblokir BUY yang dilewati
+
+// Tiga rencana dilewati tidak menghabiskan batas harian
+const threeSkipped = [0, 1, 2].map(() => ({
+  dayKey: limitDay,
+  side: 'BUY',
+  verdict: 'PASS',
+  status: 'lewati',
+}));
+assert.equal(dayTradeLimitEntriesToday(threeSkipped, limitDay).length, 0);
+v = evaluateDayTradeRisk(basePlan, {
+  ...baseCtx,
+  plansToday: dayTradeLimitEntriesToday(threeSkipped, limitDay).length,
+  planSidesToday: [],
+});
+assert.equal(v.verdict, 'PASS');
+
+// PASS tersimpan searah tetap memblokir; selesai juga terhitung
+const savedBuy = [{ dayKey: limitDay, side: 'BUY', verdict: 'PASS', status: 'rencana' }];
+v = evaluateDayTradeRisk(basePlan, {
+  ...baseCtx,
+  plansToday: dayTradeLimitEntriesToday(savedBuy, limitDay).length,
+  planSidesToday: dayTradeLimitEntriesToday(savedBuy, limitDay).map((e) => e.side),
+});
+assert.equal(v.verdict, 'BLOCK');
+assert.equal(
+  dayTradeLimitEntriesToday(
+    [{ dayKey: limitDay, side: 'BUY', verdict: 'PASS', status: 'selesai' }],
+    limitDay
+  ).length,
+  1
+);
+
+// Fitur hapus tetap seperti live: dilewati + BLOCK boleh, tersimpan/selesai tidak
+assert.equal(canDeleteDayTradeEntry({ verdict: 'PASS', status: 'lewati' }), true);
+assert.equal(canDeleteDayTradeEntry({ verdict: 'BLOCK', status: 'rencana' }), true);
+assert.equal(canDeleteDayTradeEntry({ verdict: 'PASS', status: 'rencana' }), false);
+assert.equal(canDeleteDayTradeEntry({ verdict: 'PASS', status: 'selesai' }), false);
 
 v = evaluateDayTradeRisk({ ...basePlan, stopLoss: 4335 }, baseCtx); // SL di sisi salah
 assert.equal(v.verdict, 'BLOCK');

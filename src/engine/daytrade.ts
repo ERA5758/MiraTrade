@@ -82,9 +82,10 @@ export interface RiskCheck {
 export interface DayTradeRiskContext {
   equityUsd: number;
   riskPct: number;
-  /** Rencana DayTrade PASS yang sudah tersimpan hari ini (zona Asia/Jakarta). */
+  /** Rencana PASS tersimpan/diambil hari ini (zona Asia/Jakarta).
+   * Rencana dilewati/tidak diambil dan BLOCK tidak terhitung. */
   plansToday: number;
-  /** Arah rencana PASS hari ini, untuk cek duplikat. */
+  /** Arah rencana PASS tersimpan/diambil hari ini, untuk cek duplikat. */
   planSidesToday: DayTradeSide[];
   /** Rugi terealisasi hari ini dalam USD (positif = rugi). */
   dailyLossUsd: number;
@@ -178,7 +179,7 @@ export function evaluateDayTradeRisk(
     'plans_today',
     `Maksimum ${DAYTRADE_MAX_PLANS_PER_DAY} rencana per hari`,
     ctx.plansToday < DAYTRADE_MAX_PLANS_PER_DAY ? 'PASS' : 'BLOCK',
-    `Hari ini sudah ${ctx.plansToday} rencana lolos. DayTrade itu 1–3 rencana berkualitas, bukan balas dendam ke pasar.`
+    `Hari ini sudah ${ctx.plansToday} rencana tersimpan/diambil yang lolos. Rencana yang tidak diambil tidak terhitung. DayTrade itu 1–3 rencana berkualitas, bukan balas dendam ke pasar.`
   );
 
   push(
@@ -186,8 +187,8 @@ export function evaluateDayTradeRisk(
     'Tidak duplikat arah yang sama',
     ctx.planSidesToday.includes(plan.side) ? 'BLOCK' : 'PASS',
     ctx.planSidesToday.includes(plan.side)
-      ? `Sudah ada rencana ${plan.side} XAUUSD yang lolos hari ini.`
-      : 'Belum ada rencana searah hari ini.'
+      ? `Sudah ada rencana ${plan.side} XAUUSD tersimpan yang lolos hari ini, jadi rencana searah baru ditahan. Rencana yang tidak diambil tidak memblokir.`
+      : 'Belum ada rencana tersimpan searah hari ini. Rencana yang tidak diambil tidak memblokir.'
   );
 
   push(
@@ -342,6 +343,22 @@ export function canDeleteDayTradeEntry(
   entry: Pick<DayTradeJournalEntry, 'verdict' | 'status'>
 ): boolean {
   return entry.status !== 'selesai' && (entry.status === 'lewati' || entry.verdict === 'BLOCK');
+}
+
+/** Yang terhitung ke batas harian + larangan duplikat hanya rencana PASS
+ * yang disimpan/diambil (termasuk selesai/tereksekusi kelak). Rencana
+ * dilewati/tidak diambil adalah catatan evaluasi: tidak memblokir rencana
+ * baru searah dan tidak memakan kuota harian. BLOCK juga tidak terhitung. */
+export function countsTowardDayTradeLimits(
+  entry: Pick<DayTradeJournalEntry, 'verdict' | 'status'>
+): boolean {
+  return entry.verdict === 'PASS' && entry.status !== 'lewati';
+}
+
+export function dayTradeLimitEntriesToday<
+  T extends Pick<DayTradeJournalEntry, 'dayKey' | 'verdict' | 'status'>,
+>(entries: T[], dayKey: string): T[] {
+  return entries.filter((e) => e.dayKey === dayKey && countsTowardDayTradeLimits(e));
 }
 
 export function summarizeDayTradeJournal(

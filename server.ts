@@ -36,6 +36,7 @@ import {
 } from './src/engine/scalping.ts';
 import type { PlanId, ScannerJournalEntry } from './src/types/trading.ts';
 import {
+  dayTradeLimitEntriesToday,
   dayTradePlanFingerprint,
   evaluateDayTradeRisk,
   isDayTradeSessionOpen,
@@ -4614,7 +4615,9 @@ app.post('/api/daytrade/plans', async (req, res) => {
   const now = Date.now();
   const dayKey = jakartaDayKey(now);
   const entries = dayTradeJournalStore.list(caller.uid);
-  const passToday = entries.filter((e) => e.dayKey === dayKey && e.verdict === 'PASS');
+  // Hanya rencana PASS tersimpan/diambil yang memblokir duplikat + kuota
+  // harian; rencana dilewati/tidak diambil dan BLOCK tidak terhitung.
+  const passToday = dayTradeLimitEntriesToday(entries, dayKey);
   const equityUsd = clampNumber(req.body?.equityUsd, 10, 1_000_000, 10000);
   const riskPct = clampNumber(req.body?.riskPct, 0.01, 5, 0.5);
 

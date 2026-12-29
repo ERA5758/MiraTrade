@@ -510,7 +510,7 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
       'Lot dihitung dari max loss: Anda menentukan batas rugi per trade (maks 1% ekuitas demo), lot menyesuaikan jarak stop loss.',
       'Risk gate memeriksa SL, reward:risk minimal 1,2, jumlah rencana hari ini, duplikat arah, batas rugi harian, total risiko EA+GRID+DayTrade, jendela sesi, spread, dan berita besar. BLOCK berarti rencana ditahan beserta alasannya.',
       'Semua rencana tersimpan di jurnal, termasuk yang ditahan, supaya disiplin bisa dinilai dari data.',
-      'Label jurnal: "Tidak diambil" dan BLOCK berarti tidak dieksekusi; "Rencana tersimpan" berarti lolos risk gate tetapi belum dieksekusi — eksekusi demo baru Sprint 4. Rencana dilewati/BLOCK bisa dihapus, rencana yang diambil/selesai tidak.',
+      'Label jurnal: "Tidak diambil" dan BLOCK berarti tidak dieksekusi; "Rencana tersimpan" berarti lolos risk gate tetapi belum dieksekusi — eksekusi demo baru Sprint 4. Rencana tidak diambil tetap tercatat untuk evaluasi, tidak memblokir rencana baru searah, tidak memakan kuota harian, dan bisa dihapus bila trader mau; rencana BLOCK juga bisa dihapus, rencana yang diambil/selesai tidak.',
       'Edukasi dan demo. Bukan saran investasi dan bukan janji profit.',
     ],
   },

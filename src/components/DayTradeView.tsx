@@ -9,6 +9,7 @@ import type { DayTradeCandle } from '../engine/daytrade';
 import {
   DAYTRADE_SETUPS,
   canDeleteDayTradeEntry,
+  dayTradeLimitEntriesToday,
   evaluateDayTradeRisk,
   isDayTradeSessionOpen,
   jakartaDayKey,
@@ -535,9 +536,9 @@ export const DayTradeView: React.FC<{
   };
   const equityUsd = Number(equity) || 0;
   const todayKey = jakartaDayKey(Date.now());
-  const passToday = (journal?.entries || []).filter(
-    (e) => e.dayKey === todayKey && e.verdict === 'PASS'
-  );
+  // Hanya rencana PASS tersimpan/diambil yang memblokir duplikat + kuota
+  // harian; rencana tidak diambil/BLOCK tidak terhitung (sama seperti server).
+  const passToday = dayTradeLimitEntriesToday(journal?.entries || [], todayKey);
   const openRisk = openRiskFromPositions(openPositions);
   const preview = evaluateDayTradeRisk(plan, {
     equityUsd,
