@@ -103,6 +103,18 @@ function jakartaTimeToMs(hhmm: string): number {
 
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+/** Label status jurnal yang jelas: belum ada eksekusi order (Sprint 4). */
+const journalStatusLabel = (
+  e: Pick<DayTradeJournalEntry, 'verdict' | 'status'>,
+  id: boolean
+): string => {
+  if (e.status === 'selesai') return id ? 'Selesai · hasil tercatat' : 'Finished · result recorded';
+  if (e.status === 'lewati')
+    return id ? 'Tidak diambil · tidak dieksekusi' : 'Skipped · not executed';
+  if (e.verdict === 'BLOCK') return id ? 'BLOCK · tidak dieksekusi' : 'BLOCK · not executed';
+  return id ? 'Rencana tersimpan · belum dieksekusi' : 'Plan saved · not executed yet';
+};
 const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 /** Fraksi tergambar elemen pada jendela progres [start,end], dengan easing. */
 const drawFrac = (progress: number, start: number, end: number) =>
@@ -1504,12 +1516,14 @@ export const DayTradeView: React.FC<{
                     </span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
-                        e.verdict === 'PASS'
-                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                          : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        e.status === 'lewati'
+                          ? 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                          : e.verdict === 'PASS'
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
                       }`}
                     >
-                      {e.verdict} · {e.status}
+                      {journalStatusLabel(e, id)}
                     </span>
                     {canDeleteDayTradeEntry(e) && (
                       <button
@@ -1583,7 +1597,7 @@ export const DayTradeView: React.FC<{
               {fmt(deleteTarget.entry)} ·{' '}
               {DAYTRADE_SETUPS.find((x) => x.id === deleteTarget.setup)?.label} · SL{' '}
               {fmt(deleteTarget.stopLoss)} · TP {fmt(deleteTarget.takeProfit)} ·{' '}
-              {deleteTarget.verdict} · {deleteTarget.status} · {deleteTarget.dayKey}
+              {journalStatusLabel(deleteTarget, id)} · {deleteTarget.dayKey}
             </p>
             <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               {id
