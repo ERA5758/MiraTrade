@@ -513,6 +513,15 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
       'Edukasi dan demo. Bukan saran investasi dan bukan janji profit.',
     ],
   },
+  analisislive: {
+    title: 'Mira Analisis Live',
+    points: [
+      'Mira membaca candle M5 XAUUSD (konteks M15/H1), menggambar swing, trendline, support/resistance, Fibonacci, dan pola hanya bila memenuhi aturan terukur — lalu menyusun kartu rencana otomatis yang tetap bisa Anda edit manual.',
+      'Animasi bertahap adalah penyajian hasil analisis nyata, bukan AI menggambar bebas. Jam data analisis selalu tampil; harga basi ditolak.',
+      'Bila tidak ada setup yang memenuhi aturan, Mira jujur bilang belum ada setup dan tidak memaksa rencana.',
+      'Skor pola adalah skor kualitas aturan, bukan peluang menang. Edukasi dan demo, bukan saran investasi.',
+    ],
+  },
   timemachine: {
     title: 'Mira Time Machine (Pro)',
     points: [

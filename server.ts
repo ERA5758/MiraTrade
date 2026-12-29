@@ -46,6 +46,7 @@ import {
   type DayTradeCandle,
   type DayTradeJournalEntry,
 } from './src/engine/daytrade.ts';
+import { analyzeLiveDayTrade } from './src/engine/daytradeAnalysis.ts';
 import {
   DayTradeCandleStore,
   DayTradeJournalStore,
@@ -4769,6 +4770,52 @@ app.post('/api/daytrade/timemachine', async (req, res) => {
   };
   dayTradeTimeMachineCache.set(cacheKey, { at: Date.now(), payload });
   return res.json(payload);
+});
+
+// Mira Analisis Live Sprint 3: rencana otomatis digambar bertahap.
+// Semua paket; engine terukur di server dari candle asli (Yahoo GC=F),
+// TIDAK memakai fallback candle simulasi buildServerCandles. Tanpa order.
+app.post('/api/daytrade/analyze', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const session = String(req.body?.session || '').toUpperCase();
+  if (session !== 'LONDON' && session !== 'NEW_YORK') {
+    return res.status(400).json({ ok: false, error: 'Sesi tidak valid.' });
+  }
+  const spreadPoints =
+    req.body?.spreadPoints === null || req.body?.spreadPoints === undefined
+      ? null
+      : Math.floor(clampNumber(req.body.spreadPoints, 0, 10000, 0));
+
+  // Candle segar langsung dari Yahoo (bukan simulasi), digabung ke store.
+  const fresh = await fetchYahooCandles('XAUUSD', 'M5', 500).catch(() => null);
+  if (fresh?.length) dayTradeCandleStore.merge(fresh as DayTradeCandle[]);
+  else await backfillDayTradeCandles();
+
+  const now = Date.now();
+  const analysis = analyzeLiveDayTrade({
+    candles: dayTradeCandleStore.all(),
+    session,
+    nowMs: now,
+    spreadPoints,
+  });
+  if (!analysis.ok) {
+    return res.status(503).json({ ok: false, error: analysis.error, serverTime: now });
+  }
+  const closed = dayTradeCandleStore
+    .all()
+    .filter((c) => (c.time + 300) * 1000 <= now)
+    .slice(-240);
+  return res.json({
+    ok: true,
+    analysis,
+    candles: closed,
+    sourceLabel:
+      'Candle M5 emas dari sumber chart aplikasi (Yahoo GC=F). Bukan candle broker Exness.',
+    disclaimer:
+      'Analisis dari aturan terukur atas data historis, bukan prediksi dan bukan saran investasi. Skor pola adalah skor kualitas aturan, bukan peluang menang.',
+    serverTime: now,
+  });
 });
 
 // Verifikasi server bahwa scan jalur broker admin berasal dari akun

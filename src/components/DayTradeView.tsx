@@ -3,7 +3,9 @@
 // Edukasi + demo: layar ini tidak mengeksekusi order apa pun.
 
 import React from 'react';
-import { Hourglass, Lock, RefreshCw, Save, ShieldCheck, ShieldX } from 'lucide-react';
+import { Hourglass, Lock, Play, RefreshCw, Save, ShieldCheck, ShieldX, SkipForward, X } from 'lucide-react';
+import type { LiveAnalysis } from '../engine/daytradeAnalysis';
+import type { DayTradeCandle } from '../engine/daytrade';
 import {
   DAYTRADE_SETUPS,
   evaluateDayTradeRisk,
@@ -34,6 +36,23 @@ interface JournalResponse {
   blockReason?: string | null;
   error?: string;
 }
+
+interface AnalyzeResponse {
+  ok: boolean;
+  analysis?: LiveAnalysis;
+  candles?: DayTradeCandle[];
+  sourceLabel?: string;
+  disclaimer?: string;
+  error?: string;
+}
+
+type LiveMode = 'live' | 'cepat' | 'langsung';
+const LIVE_MODE_KEY = 'miratrade-daytrade-live-mode';
+const LIVE_STAGE_MS: Record<LiveMode, [number, number, number]> = {
+  live: [3500, 3500, 3000],
+  cepat: [1000, 1000, 1000],
+  langsung: [0, 0, 0],
+};
 
 interface TimeMachineResponse {
   ok: boolean;
@@ -104,6 +123,27 @@ export const DayTradeView: React.FC<{
   const [tmLoading, setTmLoading] = React.useState(false);
   const [tm, setTm] = React.useState<TimeMachineResponse | null>(null);
   const [resultInputs, setResultInputs] = React.useState<Record<string, string>>({});
+  const [liveMode, setLiveMode] = React.useState<LiveMode>(() => {
+    try {
+      const saved = window.localStorage.getItem(LIVE_MODE_KEY);
+      return saved === 'cepat' || saved === 'langsung' ? saved : 'live';
+    } catch {
+      return 'live';
+    }
+  });
+  const [livePhase, setLivePhase] = React.useState<'idle' | 'loading' | 'animating' | 'done' | 'error'>('idle');
+  const [liveStage, setLiveStage] = React.useState(0);
+  const [liveProgress, setLiveProgress] = React.useState(0);
+  const [live, setLive] = React.useState<AnalyzeResponse | null>(null);
+  const [liveError, setLiveError] = React.useState('');
+  const [staleWarning, setStaleWarning] = React.useState<{ current: number } | null>(null);
+  const liveTimers = React.useRef<number[]>([]);
+
+  const clearLiveTimers = React.useCallback(() => {
+    liveTimers.current.forEach((t) => window.clearTimeout(t));
+    liveTimers.current = [];
+  }, []);
+  React.useEffect(() => clearLiveTimers, [clearLiveTimers]);
 
   const authedFetch = React.useCallback(
     async (path: string, init?: RequestInit) => {
@@ -201,6 +241,14 @@ export const DayTradeView: React.FC<{
   );
 
   const savePlan = async () => {
+    if (staleWarning) {
+      showToast(
+        id
+          ? 'Harga sudah bergerak jauh sejak analisis. Sesuaikan entry atau tegaskan tetap pakai rencana dulu.'
+          : 'Price moved since the analysis. Adjust the entry or confirm keeping the plan first.'
+      );
+      return;
+    }
     setSaving(true);
     try {
       const data: JournalResponse = await authedFetch('/api/daytrade/plans', {
@@ -253,6 +301,102 @@ export const DayTradeView: React.FC<{
     } finally {
       setTmLoading(false);
     }
+  };
+
+  const finishLive = React.useCallback(
+    (data: AnalyzeResponse) => {
+      clearLiveTimers();
+      setLiveStage(3);
+      setLiveProgress(1);
+      setLivePhase('done');
+      const a = data.analysis;
+      if (a?.plan) {
+        setSide(a.plan.side);
+        setSetup(a.plan.setup);
+        setSession(a.plan.session);
+        setEntry(a.plan.entry.toFixed(2));
+        setStopLoss(a.plan.stopLoss.toFixed(2));
+        setTakeProfit(a.plan.takeProfit.toFixed(2));
+        setReason(a.plan.reason || '');
+        setFlatBy(
+          new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Asia/Jakarta',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          }).format(new Date(a.plan.flatByMs))
+        );
+        setServerChecks(null);
+        // Validasi ulang harga: animasi butuh waktu, pasar bisa bergerak.
+        void (async () => {
+          try {
+            const res = await fetch('/api/market/candles?symbol=XAUUSD&timeframe=M5&limit=50');
+            const json = await res.json();
+            const candles = Array.isArray(json?.candles) ? json.candles : [];
+            const current = Number(candles[candles.length - 1]?.close);
+            const dist = Math.abs(a.plan!.entry - a.plan!.stopLoss);
+            if (current > 0 && Math.abs(current - a.plan!.entry) > Math.max(1, dist * 0.5)) {
+              setStaleWarning({ current });
+            }
+          } catch {
+            // Gagal cek harga bukan alasan mengarang; jam data tetap tampil.
+          }
+        })();
+      }
+    },
+    [clearLiveTimers]
+  );
+
+  const runLiveAnalysis = async () => {
+    clearLiveTimers();
+    setLivePhase('loading');
+    setLiveError('');
+    setStaleWarning(null);
+    setLive(null);
+    setLiveStage(0);
+    setLiveProgress(0);
+    try {
+      const data: AnalyzeResponse = await authedFetch('/api/daytrade/analyze', {
+        method: 'POST',
+        body: JSON.stringify({ session, spreadPoints }),
+      });
+      setLive(data);
+      const durations = LIVE_STAGE_MS[liveMode];
+      if (liveMode === 'langsung') {
+        finishLive(data);
+        return;
+      }
+      setLivePhase('animating');
+      let elapsed = 0;
+      durations.forEach((dur, idx) => {
+        const stage = idx + 1;
+        liveTimers.current.push(
+          window.setTimeout(() => {
+            setLiveStage(stage);
+            setLiveProgress(0);
+            const started = Date.now();
+            const tick = () => {
+              const p = Math.min(1, (Date.now() - started) / dur);
+              setLiveProgress(p);
+              if (p < 1) liveTimers.current.push(window.setTimeout(tick, 90));
+            };
+            tick();
+          }, elapsed)
+        );
+        elapsed += dur;
+      });
+      liveTimers.current.push(window.setTimeout(() => finishLive(data), elapsed));
+    } catch (err) {
+      setLivePhase('error');
+      setLiveError(err instanceof Error ? err.message : 'Analisis Live gagal.');
+    }
+  };
+
+  const cancelLive = () => {
+    clearLiveTimers();
+    setLivePhase('idle');
+    setLiveStage(0);
+    setLiveProgress(0);
   };
 
   const updateEntry = async (entryId: string, status: string) => {
@@ -349,6 +493,218 @@ export const DayTradeView: React.FC<{
 
       {tab === 'rencana' && (
         <>
+          <section className={cardCls} aria-label="Mira Analisis Live">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Mira <span className="text-amber-500">Analisis Live</span>
+              </h3>
+              <HelpTip topic={HELP_TOPICS.analisislive} />
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {id
+                ? 'Mira membaca chart, menggambar trendline/Fibonacci/pola dari aturan terukur, lalu menyusun rencana otomatis. Tetap bisa diedit manual.'
+                : 'Mira reads the chart, draws measured trendline/Fibonacci/pattern, then drafts the plan. Still editable.'}
+            </p>
+            <div className="mt-3 grid grid-cols-3 gap-2" role="group" aria-label={id ? 'Mode animasi' : 'Animation mode'}>
+              {(
+                [
+                  ['live', 'Live ±10 dtk'],
+                  ['cepat', 'Cepat ±3 dtk'],
+                  ['langsung', id ? 'Langsung' : 'Instant'],
+                ] as Array<[LiveMode, string]>
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={liveMode === mode}
+                  onClick={() => {
+                    setLiveMode(mode);
+                    try {
+                      window.localStorage.setItem(LIVE_MODE_KEY, mode);
+                    } catch {
+                      // Mode tetap berlaku sesi ini.
+                    }
+                  }}
+                  className={`rounded-xl px-2 py-2 text-xs font-bold ${
+                    liveMode === mode
+                      ? 'bg-amber-500 text-black'
+                      : 'border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {livePhase !== 'animating' && livePhase !== 'loading' ? (
+              <button
+                type="button"
+                onClick={() => void runLiveAnalysis()}
+                className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-3.5 text-sm font-black text-black transition-colors hover:bg-amber-400"
+              >
+                <Play className="h-4 w-4" aria-hidden="true" />
+                {id ? 'Analisis Live sekarang' : 'Run Live Analysis'}
+              </button>
+            ) : (
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={livePhase === 'loading'}
+                  onClick={() => live && finishLive(live)}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-amber-500 py-3 text-sm font-black text-black disabled:opacity-50"
+                >
+                  <SkipForward className="h-4 w-4" aria-hidden="true" />
+                  {id ? 'Lewati' : 'Skip'}
+                </button>
+                <button
+                  type="button"
+                  onClick={cancelLive}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 py-3 text-sm font-bold text-slate-600 dark:text-slate-300"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                  {id ? 'Batal' : 'Cancel'}
+                </button>
+              </div>
+            )}
+            <p aria-live="polite" className="mt-2 min-h-4 text-center text-xs font-semibold text-slate-600 dark:text-slate-300">
+              {livePhase === 'loading' && (id ? 'Mira mengambil candle M5 terbaru...' : 'Fetching latest M5 candles...')}
+              {livePhase === 'animating' &&
+                (liveStage <= 1
+                  ? id ? 'Tahap 1/3 — Mira membaca chart...' : 'Stage 1/3 — reading the chart...'
+                  : liveStage === 2
+                    ? id ? 'Tahap 2/3 — menggambar trendline, Fibonacci, pola...' : 'Stage 2/3 — drawing analysis...'
+                    : id ? 'Tahap 3/3 — menyusun rencana...' : 'Stage 3/3 — drafting the plan...')}
+              {livePhase === 'done' &&
+                (live?.analysis?.plan
+                  ? id ? 'Rencana hasil analisis terisi di kartu bawah. Periksa, edit bila perlu, lalu simpan.' : 'Draft plan filled below. Review, edit, then save.'
+                  : id ? 'Analisis selesai: belum ada setup yang memenuhi aturan.' : 'Done: no qualifying setup.')}
+            </p>
+            {livePhase === 'error' && (
+              <p className="mt-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs font-semibold text-rose-600 dark:text-rose-400">
+                {liveError}
+              </p>
+            )}
+            {live?.analysis && livePhase !== 'loading' && (() => {
+              const a = live.analysis;
+              const all = live.candles || [];
+              const view = all.slice(-72);
+              const offset = all.length - view.length;
+              const visibleCount =
+                liveStage <= 1 && livePhase === 'animating'
+                  ? Math.max(4, Math.floor(view.length * liveProgress))
+                  : view.length;
+              const shown = view.slice(0, visibleCount);
+              const levels = [
+                ...shown.flatMap((c) => [c.high, c.low]),
+                ...(liveStage >= 2 && a.support ? [a.support] : []),
+                ...(liveStage >= 2 && a.resistance ? [a.resistance] : []),
+                ...(liveStage >= 3 && a.plan ? [a.plan.entry, a.plan.stopLoss, a.plan.takeProfit] : []),
+              ];
+              const min = Math.min(...levels);
+              const max = Math.max(...levels);
+              const y = (v: number) => 178 - ((v - min) / Math.max(0.01, max - min)) * 166;
+              const x = (idx: number) => ((idx - offset) / Math.max(1, view.length - 1)) * 332 + 4;
+              const candleW = Math.max(1.6, 332 / view.length - 1.2);
+              const hline = (v: number, color: string, label: string) => (
+                <g key={label}>
+                  <line x1={0} x2={340} y1={y(v)} y2={y(v)} stroke={color} strokeDasharray="5 4" strokeWidth="1.4" />
+                  <text x={4} y={y(v) - 3} fill={color} fontSize="9" fontWeight="bold">{label}</text>
+                </g>
+              );
+              return (
+                <div className="mt-3">
+                  <svg viewBox="0 0 340 190" className="w-full rounded-xl bg-[#0B0F17]" role="img" aria-label={id ? 'Chart Analisis Live' : 'Live Analysis chart'}>
+                    {liveStage >= 2 && a.fibonacci && (
+                      <rect x={0} width={340} y={y(a.fibonacci.zone.top)} height={Math.max(2, y(a.fibonacci.zone.bottom) - y(a.fibonacci.zone.top))} fill="rgba(80,200,255,0.13)" />
+                    )}
+                    {shown.map((c, i) => {
+                      const up = c.close >= c.open;
+                      const color = up ? '#35d07f' : '#ff7a7a';
+                      const cx = x(offset + i);
+                      return (
+                        <g key={c.time}>
+                          <line x1={cx} x2={cx} y1={y(c.high)} y2={y(c.low)} stroke={color} strokeWidth="1" />
+                          <rect x={cx - candleW / 2} width={candleW} y={y(Math.max(c.open, c.close))} height={Math.max(1.4, Math.abs(y(c.open) - y(c.close)))} fill={color} />
+                        </g>
+                      );
+                    })}
+                    {liveStage >= 2 && a.swings.map((s) => (
+                      <circle key={`${s.index}-${s.kind}`} cx={x(s.index)} cy={y(s.price)} r="3" fill="none" stroke="#e8b93e" strokeWidth="1.6" />
+                    ))}
+                    {liveStage >= 2 && a.trendline && (
+                      <line x1={x(a.trendline.x1)} y1={y(a.trendline.y1)} x2={x(a.trendline.x2)} y2={y(a.trendline.y2)} stroke="#e8b93e" strokeWidth="2.2" />
+                    )}
+                    {liveStage >= 2 && a.support ? hline(a.support, '#38bdf8', 'Support') : null}
+                    {liveStage >= 2 && a.resistance ? hline(a.resistance, '#c084fc', 'Resistance') : null}
+                    {liveStage >= 2 && a.fibonacci?.levels.map((l) => hline(l.price, '#50c8ff', `Fib ${String(l.ratio).replace('.', ',')}`))}
+                    {liveStage >= 2 && a.pattern && (
+                      <polyline points={a.pattern.points.map((pt) => `${x(pt.x)},${y(pt.y)}`).join(' ')} fill="none" stroke="#f5efe0" strokeWidth="1.8" strokeDasharray="3 3" />
+                    )}
+                    {liveStage >= 3 && a.plan && hline(a.plan.takeProfit, '#35d07f', 'TP')}
+                    {liveStage >= 3 && a.plan && hline(a.plan.entry, '#e8b93e', 'Entry')}
+                    {liveStage >= 3 && a.plan && hline(a.plan.stopLoss, '#ff7a7a', 'SL')}
+                  </svg>
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    {id ? 'Data candle tertutup terakhir' : 'Last closed candle data'}{' '}
+                    {new Date(a.dataTimeMs).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} WIB ·{' '}
+                    {live.sourceLabel}
+                  </p>
+                  <ul className="mt-2 divide-y divide-slate-200 dark:divide-slate-800">
+                    {a.findings
+                      .filter((f) => livePhase === 'done' || f.stage <= Math.max(1, liveStage))
+                      .map((f) => (
+                        <li key={`${f.stage}-${f.label}`} className="flex items-start justify-between gap-3 py-2 text-xs">
+                          <span>
+                            <span className="font-semibold text-slate-800 dark:text-slate-100">{f.label}</span>
+                            <span className="block text-slate-500 dark:text-slate-400">{f.detail}</span>
+                          </span>
+                          <span className={`shrink-0 font-black ${f.status === 'PASS' ? 'text-emerald-500' : 'text-amber-500'}`}>{f.status}</span>
+                        </li>
+                      ))}
+                  </ul>
+                  {livePhase === 'done' && !a.plan && (
+                    <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                      {a.noSetupReason}
+                    </p>
+                  )}
+                  <p className="mt-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">{live.disclaimer}</p>
+                </div>
+              );
+            })()}
+            {staleWarning && live?.analysis?.plan && (
+              <div className="mt-3 rounded-xl border border-amber-500/50 bg-amber-500/10 p-3 text-xs">
+                <p className="font-bold text-amber-700 dark:text-amber-300">
+                  {id
+                    ? `Harga sudah bergerak ke ${fmt(staleWarning.current)} sejak analisis (entry rencana ${fmt(live.analysis.plan.entry)}).`
+                    : `Price moved to ${fmt(staleWarning.current)} since the analysis.`}
+                </p>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    className="rounded-lg bg-amber-500 px-3 py-2 font-black text-black"
+                    onClick={() => {
+                      const p = live.analysis!.plan!;
+                      const shift = staleWarning.current - p.entry;
+                      setEntry((p.entry + shift).toFixed(2));
+                      setStopLoss((p.stopLoss + shift).toFixed(2));
+                      setTakeProfit((p.takeProfit + shift).toFixed(2));
+                      setServerChecks(null);
+                      setStaleWarning(null);
+                    }}
+                  >
+                    {id ? 'Sesuaikan entry' : 'Adjust entry'}
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded-lg border border-amber-500/50 px-3 py-2 font-bold text-amber-700 dark:text-amber-300"
+                    onClick={() => setStaleWarning(null)}
+                  >
+                    {id ? 'Tetap pakai rencana' : 'Keep plan'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
           <section className={cardCls}>
             <div className="mb-3 flex items-center justify-between">
               <div>
