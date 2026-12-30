@@ -8,6 +8,10 @@ export interface GlobalDailyTargetConfig {
   unit: DailyTargetUnit;
   usd: number;
   pct: number;
+  /** Maksimal Loss harian satu panel dengan target: toggle + nominal mata uang akun. */
+  maxLossEnabled?: boolean;
+  /** Nominal maksimal loss mata uang akun (Rp IDR / $ USD). 0 = nonaktif. */
+  maxLoss?: number;
 }
 export type OrderSoundPreset =
   | 'chime'
@@ -398,6 +402,7 @@ export interface ClosedTrade {
     | 'GRID_CYCLE'
     | 'STOP_LOSS'
     | 'KILL_SWITCH'
+    | 'MAX_LOSS'
     | 'SMART_CLOSE'
     | 'MANUAL_CLOSE'
     | 'UNKNOWN';

@@ -42,6 +42,7 @@ import {
   normalizeConfirmations,
 } from '../src/engine/indicators.ts';
 import { getMarketSessionStatus } from '../src/utils/marketHours.ts';
+import { evaluateDailyMaxLoss, normalizeMaxLoss, wibDayKey } from '../src/engine/dailyLoss.ts';
 import {
   GRID_MICRO_SL_ATR_MULT,
   GRID_MICRO_STEP_ATR_MULT,
@@ -102,6 +103,7 @@ export interface DemoUserState {
   openPositions: OpenPosition[];
   closedTrades: ClosedTrade[];
   globalDailyTarget: GlobalDailyTargetConfig;
+  maxLossNotifiedDayKey?: string;
   /** Paket terverifikasi server untuk gerbang Mira AI Scanner Pro. */
   scannerPlan?: PlanId;
   scannerJournal?: ScannerJournalEntry[];
@@ -349,6 +351,8 @@ export function sanitizeGlobalDailyTarget(raw: unknown): GlobalDailyTargetConfig
     unit: g.unit === 'PCT' ? 'PCT' : 'USD',
     usd: clampNum(g.usd, 1, 1_000_000, 100),
     pct: clampNum(g.pct, 0.1, 1000, 2),
+    maxLossEnabled: Boolean(g.maxLossEnabled),
+    maxLoss: normalizeMaxLoss(g.maxLoss),
   };
 }
 
@@ -1360,9 +1364,55 @@ export class DemoEngine {
       state.openPositions = nextOpen;
     }
 
+    // 1b) Maksimal Loss harian demo: P&L tertutup bot hari ini (WIB) +
+    // floating posisi bot. Tercapai -> posisi bot ditutup, entry dilewati.
+    // Posisi manual tanpa botId tidak dihitung/ditutup.
+    let maxLossHit = false;
+    {
+      const gt = state.globalDailyTarget;
+      if (gt.maxLossEnabled && normalizeMaxLoss(gt.maxLoss) > 0) {
+        const startMs = startOfJakartaDayMs(now);
+        const realized = state.closedTrades.reduce(
+          (acc, tr) => (tr.botId && tr.closedAt >= startMs ? acc + tr.pnl : acc),
+          0
+        );
+        const floating = state.openPositions.reduce(
+          (acc, pos) => (pos.botId ? acc + Number(pos.unrealizedPnl || 0) : acc),
+          0
+        );
+        const ev = evaluateDailyMaxLoss(gt, realized, floating);
+        if (ev.hit) {
+          maxLossHit = true;
+          const stillOpen: OpenPosition[] = [];
+          for (const pos of state.openPositions) {
+            if (!pos.botId || !getMarketSessionStatus(pos.symbol, now).isOpen) {
+              stillOpen.push(pos);
+              continue;
+            }
+            const q = quotes.get(normalizeSymbolCode(pos.symbol));
+            const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
+            closed.push(this.closePositionAt(state, pos, mark, 'MAX_LOSS', quotes, now));
+            mutated = true;
+          }
+          state.openPositions = stillOpen;
+          const dayKey = wibDayKey(now);
+          if (state.maxLossNotifiedDayKey !== dayKey) {
+            state.maxLossNotifiedDayKey = dayKey;
+            mutated = true;
+            this.deps.notifyWaEvent?.(
+              state.uid,
+              'bot_error',
+              `Maksimal Loss harian demo tercapai (${ev.dailyPnl >= 0 ? '+' : '-'}$${Math.abs(ev.dailyPnl).toFixed(2)} dari batas -$${ev.limit.toFixed(2)}). Bot berhenti membuka posisi baru dan posisi bot ditutup. Reset besok 00.00 WIB.`,
+              `demo-maxloss-${state.uid}-${dayKey}`
+            );
+          }
+        }
+      }
+    }
+
     // 2) Bot entries (port of the client multi-bot effect, demo branch only).
     const runningBots = state.bots.filter((b) => b.running);
-    if (runningBots.length > 0) {
+    if (runningBots.length > 0 && !maxLossHit) {
       const todayStartMs = startOfJakartaDayMs(now);
       const demoDailyRealized = state.closedTrades.reduce(
         (acc, tr) => (tr.closedAt >= todayStartMs ? acc + tr.pnl : acc),

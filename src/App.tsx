@@ -148,6 +148,12 @@ import {
   stripBelajarFromBotName,
 } from './engine/gridEngine';
 import {
+  evaluateDailyMaxLoss,
+  normalizeMaxLoss,
+  wibDayKey,
+  wibDayStartMs,
+} from './engine/dailyLoss';
+import {
   computeTechnicalSnapshot,
   formatCustomRuleSummary,
   getLatestCustomIndicatorState,
@@ -427,6 +433,8 @@ export default function App() {
   const [scannerAiLoading, setScannerAiLoading] = useState(false);
   const seenScannerIdsRef = useRef<Set<string> | null>(null);
   const lastScalpingSignalBarRef = useRef<Record<string, number>>({});
+  const maxLossNotifiedRef = useRef<Set<string>>(new Set());
+  const maxLossClosingRef = useRef<Set<string>>(new Set());
   const pendingRealScannerRef = useRef<
     Record<string, { approve: () => void; expiresAt: number }>
   >({});
@@ -2473,6 +2481,8 @@ export default function App() {
         unit: saved.unit === 'PCT' ? 'PCT' : 'USD',
         usd: Math.max(1, Number(saved.usd) || 100),
         pct: Math.max(0.1, Number(saved.pct) || 2),
+        maxLossEnabled: Boolean(saved.maxLossEnabled),
+        maxLoss: normalizeMaxLoss(saved.maxLoss),
       };
     }
     // Default target mengikuti mata uang akun scope ini:
@@ -2488,6 +2498,8 @@ export default function App() {
       unit: 'USD',
       usd: scopeCurrency === 'IDR' ? 50000 : 100,
       pct: 2,
+      maxLossEnabled: false,
+      maxLoss: scopeCurrency === 'IDR' ? 50000 : 50,
     };
   };
 
@@ -2501,12 +2513,30 @@ export default function App() {
   const activeGlobalTarget = getGlobalTargetForScope(activeAccountScopeKey);
   const effectiveGlobalTargetUsd = resolveGlobalTargetUsd(activeGlobalTarget, baseBalance);
 
+  // Maksimal Loss harian akun aktif: P&L tertutup bot hari ini (WIB) +
+  // floating posisi bot terbuka. Posisi manual tanpa botId tidak dihitung.
+  const activeDailyMaxLoss = useMemo(() => {
+    const startMs = wibDayStartMs(Date.now());
+    const realized = displayedClosedTrades.reduce(
+      (acc, tr) => (tr.botId && tr.closedAt >= startMs ? acc + tr.pnl : acc),
+      0
+    );
+    const floating = displayedOpenPositions.reduce(
+      (acc, pos) => (pos.botId ? acc + Number(pos.unrealizedPnl || 0) : acc),
+      0
+    );
+    return evaluateDailyMaxLoss(activeGlobalTarget, realized, floating);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeGlobalTarget.maxLoss, activeGlobalTarget.maxLossEnabled, displayedClosedTrades, displayedOpenPositions]);
+
   const handleUpdateGlobalTarget = (next: GlobalDailyTargetConfig) => {
     const normalized: GlobalDailyTargetConfig = {
       enabled: Boolean(next.enabled),
       unit: next.unit === 'PCT' ? 'PCT' : 'USD',
       usd: Math.max(1, Number(next.usd) || 100),
       pct: Math.max(0.1, Number(next.pct) || 2),
+      maxLossEnabled: Boolean(next.maxLossEnabled),
+      maxLoss: normalizeMaxLoss(next.maxLoss),
     };
     if (activeAccountScopeKey === 'demo' && user) {
       void demoCommand((token) => setDemoGlobalTarget(token, normalized)).catch((err) =>
@@ -3513,6 +3543,73 @@ export default function App() {
         targetFloating < 0 && targetBal > 0
           ? Number(((Math.abs(targetFloating) / targetBal) * 100).toFixed(2))
           : 0;
+
+      // 0) Maksimal Loss harian per akun: P&L tertutup bot hari ini (WIB)
+      // + floating posisi bot akun ini mencapai -batas -> bot berhenti
+      // membuka posisi baru dan posisi bot terbuka ditutup. Posisi manual
+      // tanpa botId tidak dihitung dan tidak ditutup. Idempoten per posisi;
+      // notifikasi sekali per akun per hari WIB.
+      {
+        const mlScopeKey =
+          botMode === 'exness_bridge' && targetAccount ? targetAccount.id : 'demo';
+        const mlConfig = getGlobalTargetForScope(mlScopeKey);
+        if (mlConfig.maxLossEnabled && normalizeMaxLoss(mlConfig.maxLoss) > 0) {
+          const mlStartMs = wibDayStartMs(now);
+          const mlRealized = closedTrades.reduce(
+            (acc, tr) =>
+              tr.botId &&
+              tr.closedAt >= mlStartMs &&
+              (tr.mode || 'demo') === botMode &&
+              (botMode !== 'exness_bridge' ||
+                !targetAccount ||
+                !tr.brokerAccountId ||
+                tr.brokerAccountId === targetAccount.id)
+                ? acc + tr.pnl
+                : acc,
+            0
+          );
+          const mlBotPositions =
+            botMode === 'exness_bridge' && targetAccount
+              ? brokerPositions.filter(
+                  (pos) =>
+                    pos.botId &&
+                    (!pos.brokerAccountId || pos.brokerAccountId === targetAccount.id)
+                )
+              : [];
+          const mlFloating = mlBotPositions.reduce(
+            (acc, pos) => acc + Number(pos.unrealizedPnl || 0),
+            0
+          );
+          const mlEval = evaluateDailyMaxLoss(mlConfig, mlRealized, mlFloating);
+          if (mlEval.hit) {
+            const notifyKey = `${mlScopeKey}|${wibDayKey(now)}`;
+            if (!maxLossNotifiedRef.current.has(notifyKey)) {
+              maxLossNotifiedRef.current.add(notifyKey);
+              const msg = `Maksimal Loss harian tercapai (${formatMoney(mlEval.dailyPnl, { signed: true })} dari batas -${formatMoney(mlEval.limit)}). Bot berhenti membuka posisi baru dan posisi bot ditutup. Posisi manual tidak ditutup. Reset besok 00.00 WIB.`;
+              showToast(msg);
+              void appendRiskLog('BOT_STOP', 'WARNING', msg);
+            }
+            for (const pos of mlBotPositions) {
+              if (maxLossClosingRef.current.has(pos.id)) continue;
+              if (!getMarketSessionStatus(pos.symbol, now).isOpen) continue;
+              maxLossClosingRef.current.add(pos.id);
+              const targetAcc = resolveBrokerAccount(pos.brokerAccountId || pos.accountLogin);
+              void fetch('/api/exness/close', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  sessionKey: resolveAccountSessionKey(targetAcc),
+                  positionId: pos.brokerPositionId || pos.id.replace(/^broker-/, ''),
+                  symbol: pos.symbol,
+                }),
+              }).catch(() => {
+                maxLossClosingRef.current.delete(pos.id);
+              });
+            }
+            continue;
+          }
+        }
+      }
 
       // 1) Check PER-ACCOUNT GLOBAL Daily Target strictly for THIS bot's trading account
       const botScopeKey =
@@ -6896,6 +6993,8 @@ export default function App() {
                   globalTarget={activeGlobalTarget}
                   effectiveGlobalTargetUsd={effectiveGlobalTargetUsd}
                   accountDailyRealizedPnl={dailyRealizedPnl}
+                  accountDailyBotPnl={activeDailyMaxLoss.dailyPnl}
+                  maxLossHit={activeDailyMaxLoss.hit}
                   onUpdateGlobalTarget={handleUpdateGlobalTarget}
                   language={language}
                 />
