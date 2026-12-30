@@ -28,6 +28,7 @@ interface NewsProtectionBarProps {
   accountDailyRealizedPnl: number;
   accountDailyBotPnl: number;
   maxLossHit: boolean;
+  serverGuard?: any;
   onUpdateGlobalTarget: (next: GlobalDailyTargetConfig) => void;
   language: Language;
 }
@@ -47,6 +48,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
   accountDailyRealizedPnl,
   accountDailyBotPnl,
   maxLossHit,
+  serverGuard,
   onUpdateGlobalTarget,
   language,
 }) => {
@@ -254,7 +256,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
               <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                 <Target className="w-3.5 h-3.5 text-emerald-500" />
                 <span>
-                  {t(language, 'globalDailyTargetTitle')} ({accountScopeLabel})
+                  {language === 'id' ? 'Maksimal Profit + Maksimal Loss Harian' : 'Daily Max Profit + Max Loss'} ({accountScopeLabel})
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
@@ -435,6 +437,20 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
                 ? 'Dihitung dari P&L tertutup bot hari ini (WIB) + floating posisi bot terbuka di akun ini. Bila mencapai batas, bot berhenti membuka posisi baru dan posisi bot ditutup. Posisi manual tanpa bot tidak dihitung dan tidak ditutup. Reset besok 00.00 WIB.'
                 : 'Calculated from today (WIB) closed bot P&L + floating open bot positions on this account. When reached, bots stop opening new positions and bot positions are closed. Manual positions are not counted or closed. Resets tomorrow 00.00 WIB.'}
             </p>
+            {accountIsReal && (
+              <p className="text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
+                {language === 'id' ? 'Penjaga server: ' : 'Server guard: '}
+                {serverGuard
+                  ? serverGuard.locked
+                    ? (language === 'id' ? 'TERKUNCI hari ini' : 'LOCKED today')
+                    : serverGuard.active
+                      ? serverGuard.readable
+                        ? `${language === 'id' ? 'aktif' : 'active'} · P&L ${formatMoney(serverGuard.dailyPnl ?? 0, { signed: true })} · ${language === 'id' ? 'cek terakhir' : 'last check'} ${serverGuard.lastCheckAt ? new Date(serverGuard.lastCheckAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '-'}`
+                        : (language === 'id' ? 'aktif, belum bisa membaca data akun' : 'active, cannot read account data yet')
+                      : (language === 'id' ? 'nonaktif' : 'inactive')
+                  : (language === 'id' ? 'menyinkronkan…' : 'syncing…')}
+              </p>
+            )}
           </div>
         </div>
       )}

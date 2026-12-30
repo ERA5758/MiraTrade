@@ -310,6 +310,7 @@ export default function App() {
     const raw = Number(localStorage.getItem('miratrade_demo_balance'));
     return Number.isFinite(raw) && raw >= 0 ? raw : 10000;
   });
+  const [serverDailyGuard, setServerDailyGuard] = useState<any>(null);
   const [globalDailyTargets, setGlobalDailyTargets] = useState<Record<string, GlobalDailyTargetConfig>>(() => {
     try {
       const raw = localStorage.getItem('miratrade_global_daily_targets');
@@ -2557,6 +2558,37 @@ export default function App() {
       return updated;
     });
   };
+
+  // Sinkronkan Maksimal Profit/Loss akun real ke penjaga server +
+  // ambil statusnya berkala. Penegakan di server jalan walau HP mati.
+  useEffect(() => {
+    if (!user || !isRealMode || !brokerProfile.accountLogin) return;
+    let cancelled = false;
+    const sync = async () => {
+      try {
+        const token = firebaseTokenRef.current ||
+          (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
+        if (!token) return;
+        const res = await fetch('/api/daily-guard/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            accountLogin: brokerProfile.accountLogin,
+            currency: activeAccountCurrency,
+            config: activeGlobalTarget,
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!cancelled && data?.guard) setServerDailyGuard(data.guard);
+      } catch { /* status lama dipertahankan */ }
+    };
+    void sync();
+    const id = setInterval(() => void sync(), 30_000);
+    return () => { cancelled = true; clearInterval(id); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, isRealMode, brokerProfile.accountLogin, activeAccountCurrency,
+      activeGlobalTarget.enabled, activeGlobalTarget.unit, activeGlobalTarget.usd,
+      activeGlobalTarget.pct, activeGlobalTarget.maxLossEnabled, activeGlobalTarget.maxLoss]);
 
   useEffect(() => {
     if (!user?.uid) return;
@@ -6995,6 +7027,7 @@ export default function App() {
                   accountDailyRealizedPnl={dailyRealizedPnl}
                   accountDailyBotPnl={activeDailyMaxLoss.dailyPnl}
                   maxLossHit={activeDailyMaxLoss.hit}
+                  serverGuard={serverDailyGuard}
                   onUpdateGlobalTarget={handleUpdateGlobalTarget}
                   language={language}
                 />

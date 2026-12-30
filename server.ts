@@ -90,6 +90,11 @@ import { authProxy } from './server/authProxy.ts';
 import { AUTH_REQUIRED_MESSAGE, callerFromFirebaseLookup } from './server/firebaseCallerAuth.ts';
 import { buildBrokerJournal, type BrokerDeal } from './server/brokerJournal.ts';
 import {
+  normalizeDailyGuardConfig, dailyGuardActive, evaluateDailyGuard,
+  botFloatingPnl, botRealizedToday, botPositionIds, botPendingIds, wibDayKey,
+  type DailyGuardConfig,
+} from './server/dailyGuard.ts';
+import {
   TICKERALL_BASE,
   getTickerAllApiKey,
   tickerAllFetchJson,
@@ -6909,6 +6914,197 @@ const subscriptionExpirySweepTimer = setInterval(() => {
 }, 60_000);
 subscriptionExpirySweepTimer.unref?.();
 
+// ---------------------------------------------------------------------------
+// Penjaga server Maksimal Profit + Maksimal Loss harian (semua akun real
+// terhubung yang mengaktifkan batasnya, isolasi per pemilik+akun).
+// Aplikasi HP hanya menyinkronkan pengaturan; penegakan di server ini
+// jalan walau HP mati. Posisi manual tanpa komentar bot tidak disentuh.
+// ---------------------------------------------------------------------------
+interface DailyGuardStatus {
+  active: boolean;
+  locked: boolean;
+  hit: 'PROFIT' | 'LOSS' | null;
+  dailyPnl: number | null;
+  profitLimit: number;
+  lossLimit: number;
+  currency: string;
+  lastCheckAt: number | null;
+  readable: boolean;
+  dayKey: string;
+}
+interface DailyGuardStore {
+  settings: Record<string, DailyGuardConfig>;
+  locks: Record<string, { dayKey: string; hit: 'PROFIT' | 'LOSS'; at: number; notified: boolean }>;
+  status: Record<string, DailyGuardStatus>;
+}
+const dailyGuardPath = path.join(demoDataDir, 'daily-guard.json');
+function loadDailyGuardStore(): DailyGuardStore {
+  try {
+    const p = JSON.parse(fs.readFileSync(dailyGuardPath, 'utf8'));
+    return { settings: p.settings || {}, locks: p.locks || {}, status: p.status || {} };
+  } catch { return { settings: {}, locks: {}, status: {} }; }
+}
+const dailyGuardStore: DailyGuardStore = loadDailyGuardStore();
+function saveDailyGuardStore(): void {
+  try {
+    fs.mkdirSync(demoDataDir, { recursive: true });
+    const tmp = `${dailyGuardPath}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(dailyGuardStore), { mode: 0o600 });
+    fs.renameSync(tmp, dailyGuardPath);
+  } catch (err) { console.warn('[daily-guard] simpan gagal', String(err).slice(0, 120)); }
+}
+const dailyGuardKey = (uid: string, login: string) => `${uid}|${login}`;
+function dailyGuardLockedToday(uid: string, login: string): boolean {
+  const lock = dailyGuardStore.locks[dailyGuardKey(uid, login)];
+  return Boolean(lock && lock.dayKey === wibDayKey(Date.now()));
+}
+const dailyGuardDealsCache = new Map<string, { at: number; realized: number }>();
+const dailyGuardLastCheck = new Map<string, number>();
+let dailyGuardRunning = false;
+
+async function runDailyGuardCycle(): Promise<void> {
+  if (dailyGuardRunning) return;
+  dailyGuardRunning = true;
+  try {
+    const now = Date.now();
+    const targets = new Map<string, Extract<ExnessSession, { method: 'tickerall' }>>();
+    for (const session of exnessSessions.values()) {
+      if (session.method !== 'tickerall' || !session.uid) continue;
+      if (session.accountType !== 'REAL') continue;
+      const key = dailyGuardKey(session.uid, session.accountLogin);
+      const cfg = dailyGuardStore.settings[key];
+      if (!cfg || !dailyGuardActive(cfg)) continue;
+      if (!targets.has(key)) targets.set(key, session);
+    }
+    for (const [key, session] of targets) {
+      const cfg = dailyGuardStore.settings[key];
+      const uid = session.uid as string;
+      // Tanpa posisi bot terbuka cukup cek 60 detik; dengan posisi, tiap siklus 20 detik.
+      const last = dailyGuardLastCheck.get(key) || 0;
+      const prev = dailyGuardStore.status[key];
+      if (now - last < 55_000 && prev && !prev.locked && prev.dailyPnl !== null &&
+          Math.abs(prev.dailyPnl) < Math.max(prev.profitLimit, prev.lossLimit) * 0.5) continue;
+      dailyGuardLastCheck.set(key, now);
+      const detail = await fetchTickerAllAccountDetail(
+        session.tickerAllAccountId, session.apiToken, 12000).catch(() => null);
+      if (!detail?.info?.online) {
+        dailyGuardStore.status[key] = {
+          active: true, locked: dailyGuardLockedToday(uid, session.accountLogin),
+          hit: dailyGuardStore.locks[key]?.hit ?? null, dailyPnl: prev?.dailyPnl ?? null,
+          profitLimit: prev?.profitLimit ?? 0, lossLimit: cfg.maxLossEnabled ? cfg.maxLoss : 0,
+          currency: cfg.currency, lastCheckAt: now, readable: false, dayKey: wibDayKey(now),
+        };
+        continue;
+      }
+      if (detail.info.currency) session.currency = detail.info.currency;
+      const floating = botFloatingPnl(detail.positions);
+      let realized: number | null = null;
+      const cached = dailyGuardDealsCache.get(key);
+      if (cached && now - cached.at < 55_000) realized = cached.realized;
+      else {
+        const dealsRes = await tickerAllFetchJson(
+          `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/deals-history?limit=1000`,
+          session.apiToken, { method: 'GET' }, 20000).catch(() => null);
+        const rows = dealsRes?.ok && dealsRes.data && !Array.isArray(dealsRes.data)
+          ? ((dealsRes.data as Record<string, unknown>).deals as unknown[])
+          : Array.isArray(dealsRes?.data) ? dealsRes.data : null;
+        if (Array.isArray(rows)) {
+          const trades = buildBrokerJournal(
+            normalizeTickerAllDeals(rows) as BrokerDeal[],
+            new Set(detail.positions.map((p) => p.id)), canonicalizeBrokerSymbol);
+          realized = botRealizedToday(trades, now);
+          dailyGuardDealsCache.set(key, { at: now, realized });
+        }
+      }
+      if (realized === null) {
+        dailyGuardStore.status[key] = {
+          active: true, locked: dailyGuardLockedToday(uid, session.accountLogin),
+          hit: dailyGuardStore.locks[key]?.hit ?? null, dailyPnl: null,
+          profitLimit: 0, lossLimit: cfg.maxLossEnabled ? cfg.maxLoss : 0,
+          currency: cfg.currency, lastCheckAt: now, readable: false, dayKey: wibDayKey(now),
+        };
+        continue;
+      }
+      const ev = evaluateDailyGuard(cfg, realized, floating, detail.info.balance);
+      const alreadyLocked = dailyGuardLockedToday(uid, session.accountLogin);
+      if (ev.hit || alreadyLocked) {
+        const hit = ev.hit || dailyGuardStore.locks[key].hit;
+        if (!alreadyLocked) {
+          dailyGuardStore.locks[key] = { dayKey: wibDayKey(now), hit, at: now, notified: false };
+          saveDailyGuardStore();
+        }
+        // Batalkan pending bot + tutup posisi bot (idempoten; manual selamat).
+        for (const orderId of botPendingIds(detail.orders)) {
+          await tickerAllFetchJson(
+            `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders/${encodeURIComponent(orderId)}`,
+            session.apiToken, { method: 'DELETE' }, 15000).catch(() => null);
+        }
+        let closedCount = 0;
+        for (const posId of botPositionIds(detail.positions)) {
+          const r = await tickerAllFetchJson(
+            `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/positions/${encodeURIComponent(posId)}`,
+            session.apiToken, { method: 'DELETE' }, 15000).catch(() => null);
+          if (r?.ok || r?.status === 404) closedCount += 1;
+        }
+        const lock = dailyGuardStore.locks[key];
+        if (!lock.notified) {
+          lock.notified = true; saveDailyGuardStore();
+          const label = hit === 'LOSS' ? 'Maksimal Loss' : 'Maksimal Profit';
+          const limit = hit === 'LOSS' ? ev.lossLimit : ev.profitLimit;
+          console.log(`[daily-guard] ${label} tercapai uid=${uid.slice(0, 6)}… akun=#....${session.accountLogin.slice(-4)} pnl=${ev.dailyPnl} batas=${limit} ${cfg.currency} posisiBotDitutup=${closedCount}`);
+          enqueueWaNotification(uid, 'bot_error',
+            `${label} harian tercapai di akun #....${session.accountLogin.slice(-4)} (P&L bot hari ini ${ev.dailyPnl} ${cfg.currency}). Penjaga server mengunci bot hari ini dan menutup posisi bot. Posisi manual tidak ditutup. Reset besok 00.00 WIB.`,
+            `daily-guard-${key}-${lock.dayKey}`, 24 * 60 * 60_000);
+          void sendPushToUser(uid, {
+            title: `${label} harian tercapai`,
+            body: `Penjaga server mengunci bot akun #....${session.accountLogin.slice(-4)} hari ini. Posisi bot ditutup, posisi manual tidak disentuh.`,
+            tag: `miratrade-daily-guard-${lock.dayKey}`, url: '/',
+          }).catch(() => null);
+        }
+      }
+      dailyGuardStore.status[key] = {
+        active: true, locked: dailyGuardLockedToday(uid, session.accountLogin),
+        hit: dailyGuardStore.locks[key]?.dayKey === wibDayKey(now)
+          ? dailyGuardStore.locks[key].hit : null,
+        dailyPnl: ev.dailyPnl, profitLimit: ev.profitLimit, lossLimit: ev.lossLimit,
+        currency: detail.info.currency || cfg.currency, lastCheckAt: now,
+        readable: true, dayKey: wibDayKey(now),
+      };
+    }
+    saveDailyGuardStore();
+  } finally { dailyGuardRunning = false; }
+}
+const dailyGuardTimer = setInterval(() => { void runDailyGuardCycle(); }, 20_000);
+dailyGuardTimer.unref?.();
+
+// Sinkronisasi pengaturan + status penjaga server untuk akun pemanggil.
+app.post('/api/daily-guard/sync', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const accountLogin = String(req.body?.accountLogin || '').replace(/[^0-9]/g, '').slice(0, 20);
+  if (!accountLogin) return res.status(400).json({ ok: false, error: 'Akun tidak dikenal.' });
+  const key = dailyGuardKey(caller.uid, accountLogin);
+  if (req.body?.config) {
+    dailyGuardStore.settings[key] = normalizeDailyGuardConfig(
+      { ...req.body.config, currency: req.body.currency || req.body.config.currency });
+    saveDailyGuardStore();
+    void runDailyGuardCycle();
+  }
+  const cfg = dailyGuardStore.settings[key];
+  return res.json({
+    ok: true,
+    guard: dailyGuardStore.status[key] || {
+      active: cfg ? dailyGuardActive(cfg) : false,
+      locked: dailyGuardLockedToday(caller.uid, accountLogin),
+      hit: null, dailyPnl: null, profitLimit: 0,
+      lossLimit: cfg?.maxLossEnabled ? cfg.maxLoss : 0,
+      currency: cfg?.currency || 'USD', lastCheckAt: null, readable: false,
+      dayKey: wibDayKey(Date.now()),
+    },
+  });
+});
+
+
 // Endpoint: status kunci TickerAll (login diperlukan, hanya baca).
 // Memastikan TICKERALL_API_KEY terpasang dan diterima TickerAll.
 // Hanya hitungan — tidak pernah key, login akun, atau saldo.
@@ -8141,6 +8337,14 @@ app.post('/api/exness/order', async (req, res) => {
       executed: false,
       blockedBy: 'BOT_TOMBSTONED',
       error: `Order ditolak: bot ${cleanBotSerial || cleanBotId} sudah dihentikan/dihapus dan tidak boleh membuka order baru.`,
+    });
+  }
+  if (session.method === 'tickerall' && session.accountType === 'REAL' &&
+      dailyGuardLockedToday(orderCaller.uid, session.accountLogin)) {
+    return res.status(403).json({
+      executed: false,
+      blockedBy: 'DAILY_GUARD_LOCKED',
+      error: 'Order ditolak: penjaga server Maksimal Profit/Loss mengunci bot akun ini hari ini. Reset besok 00.00 WIB.',
     });
   }
   const guardSymbol = String(symbol || '')
