@@ -97,6 +97,24 @@ export interface LiveConfluence {
   detail: string;
 }
 
+/**
+ * Sinkronisasi kartu rencana dengan hasil analisis: arah + setup selalu
+ * mengikuti kandidat/bias analisis, walau rencana ditahan (sesi tutup /
+ * melawan H1). `preview` hanya pratinjau — simpan tetap lewat risk gate.
+ */
+export interface LiveAnalysisSync {
+  /** Arah hasil analisis; null = semua timeframe netral, tidak dipaksa. */
+  side: DayTradeSide | null;
+  setup: DayTradeSetup | null;
+  /** Rencana ditahan (sesi tutup / counter-trend / invalidasi jauh). */
+  held: boolean;
+  heldReason: string | null;
+  /** Tanpa kandidat: arah hanya condong bias, entry tidak dikarang. */
+  lean: boolean;
+  preview: DayTradePlanInput | null;
+  label: string;
+}
+
 export interface LiveAnalysis {
   ok: true;
   /** Jam candle tertutup terakhir yang dianalisis (epoch ms). */
@@ -118,6 +136,7 @@ export interface LiveAnalysis {
   /** Rencana hasil analisis; null = belum ada setup, jangan dipaksa. */
   plan: DayTradePlanInput | null;
   noSetupReason: string | null;
+  sync: LiveAnalysisSync;
   /** Indeks candle pertama dari jendela yang dikirim ke klien. */
   windowStartIndex: number;
   /** Tiga chart analisa terpisah: H1 arah, M15 struktur, M5 timing. */
@@ -795,15 +814,13 @@ export function analyzeLiveDayTrade(args: {
   let plan: DayTradePlanInput | null = null;
   let noSetupReason: string | null = null;
 
-  if (!sessionOpen) {
-    const nx = nextDayTradeSessionOpen(args.nowMs);
-    noSetupReason = `Sesi ${DAYTRADE_SESSION_WINDOWS[args.session].label} sedang tutup. Sesi berikutnya ${nx.label} buka ${nx.jakartaLabel} — coba lagi saat itu. Analisis digambar dari data terakhir, rencana tidak dibuat sampai sesi berjalan.`;
-  } else if (best && confluence.counterTrend) {
-    noSetupReason = `Setup ${best.side} di M5/M15 melawan bias H1 ${timeframes[0].bias}. Rencana counter-trend ditahan; tunggu setup searah tren besar atau isi rencana manual dengan sadar risiko.`;
-  } else if (!best || best.score < LIVE_ANALYSIS_MIN_SCORE) {
-    noSetupReason =
-      'Belum ada setup yang memenuhi aturan saat ini. Mira tidak memaksa rencana; tunggu harga membentuk setup atau isi rencana manual.';
-  } else {
+  // Pratinjau kandidat terbaik disusun apa pun keputusannya, supaya kartu
+  // rencana bisa disinkronkan arah+setup+entry/SL/TP-nya walau rencana
+  // ditahan. Pratinjau memakai sesi yang diminta (yang sedang tutup), jadi
+  // risk gate tetap BLOCK dan tidak bisa disimpan diam-diam.
+  let preview: DayTradePlanInput | null = null;
+  let invalidationTooFar = false;
+  if (best && best.score >= LIVE_ANALYSIS_MIN_SCORE) {
     const dir = best.side === 'BUY' ? 1 : -1;
     const entry = rp(last.close);
     let sl = rp(best.invalidation - dir * 0.15 * atr);
@@ -811,7 +828,7 @@ export function analyzeLiveDayTrade(args: {
     const dist = Math.abs(entry - sl);
     if (dist < 0.8 * atr) sl = rp(entry - dir * 0.8 * atr);
     if (dist > 3 * atr) {
-      noSetupReason = `Invalidasi setup terlalu jauh (${fp(dist, dec)}, di atas 3 ATR). Risiko tidak sebanding; rencana dilewati.`;
+      invalidationTooFar = true;
       sl = 0;
     }
     if (sl > 0) {
@@ -823,7 +840,7 @@ export function analyzeLiveDayTrade(args: {
         const capped = rp(barrier - dir * 0.1 * atr);
         if (Math.abs(capped - entry) / riskDist >= 1.2) tp = capped;
       }
-      plan = {
+      preview = {
         symbol: spec.symbol,
         side: best.side,
         setup: best.setup,
@@ -834,13 +851,73 @@ export function analyzeLiveDayTrade(args: {
         flatByMs: nextFlatByMs(args.session, args.nowMs),
         reason: `Analisis Live: ${best.detail}`.slice(0, 280),
       };
-      findings.push({
-        stage: 3,
-        label: 'Rencana tersusun',
-        status: 'PASS',
-        detail: `${best.side} entry ${formatDayTradePrice(entry, spec.symbol)} · SL ${formatDayTradePrice(sl, spec.symbol)} di balik invalidasi · TP ${formatDayTradePrice(tp, spec.symbol)}. Masih bisa diedit manual.`,
-      });
     }
+  }
+
+  if (!sessionOpen) {
+    const nx = nextDayTradeSessionOpen(args.nowMs);
+    noSetupReason = `Sesi ${DAYTRADE_SESSION_WINDOWS[args.session].label} sedang tutup. Sesi berikutnya ${nx.label} buka ${nx.jakartaLabel} — coba lagi saat itu. Analisis digambar dari data terakhir, rencana tidak dibuat sampai sesi berjalan.`;
+  } else if (best && best.score >= LIVE_ANALYSIS_MIN_SCORE && confluence.counterTrend) {
+    noSetupReason = `Setup ${best.side} di M5/M15 melawan bias H1 ${timeframes[0].bias}. Rencana counter-trend ditahan; tunggu setup searah tren besar atau isi rencana manual dengan sadar risiko.`;
+  } else if (!best || best.score < LIVE_ANALYSIS_MIN_SCORE) {
+    noSetupReason =
+      'Belum ada setup yang memenuhi aturan saat ini. Mira tidak memaksa rencana; tunggu harga membentuk setup atau isi rencana manual.';
+  } else if (invalidationTooFar || !preview) {
+    const dist = Math.abs(rp(last.close) - rp(best.invalidation - (best.side === 'BUY' ? 1 : -1) * 0.15 * atr));
+    noSetupReason = `Invalidasi setup terlalu jauh (${fp(dist, dec)}, di atas 3 ATR). Risiko tidak sebanding; rencana dilewati.`;
+  } else {
+    plan = preview;
+    findings.push({
+      stage: 3,
+      label: 'Rencana tersusun',
+      status: 'PASS',
+      detail: `${best.side} entry ${formatDayTradePrice(plan.entry, spec.symbol)} · SL ${formatDayTradePrice(plan.stopLoss, spec.symbol)} di balik invalidasi · TP ${formatDayTradePrice(plan.takeProfit, spec.symbol)}. Masih bisa diedit manual.`,
+    });
+  }
+
+  // Sinkronisasi kartu: kandidat lolos skor selalu menentukan arah+setup;
+  // tanpa kandidat, arah condong bias dominan H1/M15/M5 (bobot 40/35/25),
+  // semua netral/imbang = tidak dipaksa.
+  let sync: LiveAnalysisSync;
+  if (best && best.score >= LIVE_ANALYSIS_MIN_SCORE) {
+    const nx = nextDayTradeSessionOpen(args.nowMs);
+    sync = {
+      side: best.side,
+      setup: best.setup,
+      held: !plan,
+      heldReason: plan ? null : noSetupReason,
+      lean: false,
+      preview,
+      label: plan
+        ? `Arah ${best.side} dari Analisis Live`
+        : !sessionOpen
+          ? `Arah ${best.side} dari Analisis Live · rencana ditahan: sesi tutup, coba lagi ${nx.label} ${nx.jakartaLabel}`
+          : confluence.counterTrend
+            ? `Arah ${best.side} dari Analisis Live · rencana ditahan: melawan bias H1`
+            : `Arah ${best.side} dari Analisis Live · rencana ditahan: invalidasi terlalu jauh`,
+    };
+  } else {
+    const weights: Array<[LiveTimeframe, number]> = [['H1', 40], ['M15', 35], ['M5', 25]];
+    let buyScore = 0;
+    let sellScore = 0;
+    for (const [tf, w] of weights) {
+      const bias = timeframes.find((t) => t.tf === tf)?.bias;
+      if (bias === 'BUY') buyScore += w;
+      else if (bias === 'SELL') sellScore += w;
+    }
+    const leanSide: DayTradeSide | null =
+      buyScore > sellScore ? 'BUY' : sellScore > buyScore ? 'SELL' : null;
+    sync = {
+      side: leanSide,
+      setup: null,
+      held: true,
+      heldReason: noSetupReason,
+      lean: leanSide !== null,
+      preview: null,
+      label: leanSide
+        ? `Condong ${leanSide} dari bias H1/M15/M5 · belum ada setup, entry belum disusun`
+        : 'Netral — belum ada arah dari Analisis Live',
+    };
   }
   if (!plan) {
     findings.push({
@@ -877,6 +954,7 @@ export function analyzeLiveDayTrade(args: {
     findings,
     plan,
     noSetupReason,
+    sync,
     windowStartIndex: closed.length - windowCandles.length,
     timeframes,
     confluence,

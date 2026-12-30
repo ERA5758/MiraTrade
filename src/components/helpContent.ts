@@ -523,6 +523,7 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
       'Mira membaca candle M5 XAUUSD (konteks M15/H1), menggambar swing, trendline, support/resistance, Fibonacci, dan pola hanya bila memenuhi aturan terukur — lalu menyusun kartu rencana otomatis yang tetap bisa Anda edit manual.',
       'Animasi bertahap adalah penyajian hasil analisis nyata, bukan AI menggambar bebas. Jam data analisis selalu tampil; harga basi ditolak.',
       'Bila tidak ada setup yang memenuhi aturan, Mira jujur bilang belum ada setup dan tidak memaksa rencana.',
+      'Arah BUY/SELL + setup kartu rencana selalu mengikuti hasil analisis pair terpilih, termasuk saat rencana ditahan karena sesi tutup atau melawan bias H1 (entry/SL/TP hanya pratinjau, simpan tetap diblokir risk gate). Tanpa setup, kartu hanya condong bias H1/M15/M5 tanpa entry karangan. Mengubah arah/setup manual ditandai, analisis berikutnya menyinkronkan ulang.',
       'Skor pola adalah skor kualitas aturan, bukan peluang menang. Edukasi dan demo, bukan saran investasi.',
     ],
   },

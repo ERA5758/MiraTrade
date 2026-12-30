@@ -260,4 +260,76 @@ assert.equal(buildConfluence(alignedResult.timeframes, null).score, 0);
   assert.match(text, /1,0\d{4}/, 'harga EURUSD tampil 5 desimal di checklist');
 }
 
+// --- Sinkronisasi kartu: arah+setup mengikuti analisis ----------------------
+// BUY sesi berjalan: sync = rencana.
+assert.equal(flagResult.sync.side, 'BUY');
+assert.equal(flagResult.sync.setup, flagResult.plan.setup);
+assert.equal(flagResult.sync.held, false);
+assert.deepEqual(flagResult.sync.preview, flagResult.plan);
+
+// Counter-trend ditahan: arah+setup kandidat tetap disinkronkan + pratinjau.
+assert.equal(counterResult.sync.side, 'BUY');
+assert.ok(counterResult.sync.setup);
+assert.equal(counterResult.sync.held, true);
+assert.match(counterResult.sync.label, /melawan bias H1/);
+assert.ok(counterResult.sync.preview, 'pratinjau kandidat counter-trend tampil');
+assert.equal(counterResult.sync.preview.side, 'BUY');
+
+// SELL sesi tutup (kasus EURUSD pengguna): kartu SELL, label ditahan,
+// pratinjau ada tetapi risk gate BLOCK sesi — tidak bisa disimpan diam-diam.
+{
+  const closedNow = Date.UTC(2026, 11, 30, 2, 32); // 09.32 WIB
+  const endSec = Math.floor(closedNow / 1000) - 300;
+  const closes = [];
+  for (let i = 0; i < 200; i++) closes.push(1.07 + Math.sin(i / 9) * 0.0004 - i * 0.000004);
+  for (let i = 1; i <= 8; i++) closes.push(1.0692 - i * 0.0006);
+  for (let i = 0; i < 8; i++) closes.push(1.0644 + i * 0.00007 + (i % 2) * 0.0001);
+  const candles = closes.map((close, i) => ({
+    time: endSec - (closes.length - 1 - i) * 300,
+    open: i === 0 ? close : closes[i - 1],
+    high: Math.max(close, i === 0 ? close : closes[i - 1]) + 0.0001,
+    low: Math.min(close, i === 0 ? close : closes[i - 1]) - 0.0001,
+    close,
+    volume: 100,
+  }));
+  const r = analyzeLiveDayTrade({ candles, session: 'NEW_YORK', symbol: 'EURUSD', nowMs: closedNow, spreadPoints: null });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.plan, null, 'sesi tutup rencana tidak dibuat');
+  assert.equal(r.sync.side, 'SELL', r.sync.label);
+  assert.ok(r.sync.setup, 'setup kandidat SELL disinkronkan');
+  assert.equal(r.sync.held, true);
+  assert.match(r.sync.label, /Arah SELL dari Analisis Live · rencana ditahan: sesi tutup, coba lagi London 15\.00 WIB/);
+  assert.ok(r.sync.preview, 'entry/SL/TP pratinjau tampil');
+  assert.ok(r.sync.preview.stopLoss > r.sync.preview.entry, 'SL SELL di atas entry');
+  assert.ok(r.sync.preview.takeProfit < r.sync.preview.entry, 'TP SELL di bawah entry');
+  const blocked = evaluateDayTradeRisk(r.sync.preview, {
+    equityUsd: 10000, riskPct: 0.5, plansToday: 0, planSidesToday: [],
+    dailyLossUsd: 0, dailyLossLimitUsd: 300, openRiskUsd: 0,
+    openPositionsWithoutSl: 0, accountRiskLimitPct: 3, nowMs: closedNow,
+    sessionOpen: false, spreadPoints: null, newsInMinutes: null,
+  });
+  assert.equal(blocked.verdict, 'BLOCK', 'pratinjau sesi tutup tetap terblokir simpan');
+  assert.ok(blocked.checks.some((c) => c.status === 'BLOCK' && /tutup/.test(c.detail)));
+}
+
+// Tanpa kandidat: condong bias dominan, tanpa entry karangan.
+assert.equal(randomResult.sync.lean, true, randomResult.sync.label);
+assert.ok(['BUY', 'SELL'].includes(randomResult.sync.side));
+assert.equal(randomResult.sync.setup, null);
+assert.equal(randomResult.sync.preview, null, 'tanpa setup entry tidak dikarang');
+assert.match(randomResult.sync.label, /belum ada setup/);
+
+// Semua netral: arah tidak dipaksa.
+{
+  const flatCloses = Array.from({ length: 300 }, (_, i) => 4300 + Math.sin(i / 3) * 0.05);
+  const r = analyzeLiveDayTrade({
+    candles: candlesFromCloses(flatCloses, 0.6),
+    session: 'LONDON', nowMs: NOW, spreadPoints: 20,
+  });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.sync.side, null, r.sync.label);
+  assert.equal(r.sync.preview, null);
+  assert.match(r.sync.label, /Netral — belum ada arah/);
+}
+
 console.log('daytradeAnalysis.test.mjs: semua lolos');

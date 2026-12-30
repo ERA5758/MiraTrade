@@ -527,6 +527,15 @@ export const DayTradeView: React.FC<{
     | null
   >(null);
   const [staleWarning, setStaleWarning] = React.useState<{ current: number } | null>(null);
+  // Sinkronisasi kartu rencana dengan Analisis Live terakhir (pair ini).
+  const [syncNote, setSyncNote] = React.useState<{
+    symbol: DayTradeSymbol;
+    label: string;
+    held: boolean;
+    manualEdited: boolean;
+  } | null>(null);
+  const sideRef = React.useRef(side);
+  sideRef.current = side;
   const liveTimers = React.useRef<number[]>([]);
 
   const clearLiveTimers = React.useCallback(() => {
@@ -593,8 +602,8 @@ export const DayTradeView: React.FC<{
         const e = Number(last.close);
         const slDist = spec.priceMovedFloor * 5;
         setEntry(e.toFixed(dec));
-        setStopLoss((side === 'BUY' ? e - slDist : e + slDist).toFixed(dec));
-        setTakeProfit((side === 'BUY' ? e + slDist * 1.5 : e - slDist * 1.5).toFixed(dec));
+        setStopLoss((sideRef.current === 'BUY' ? e - slDist : e + slDist).toFixed(dec));
+        setTakeProfit((sideRef.current === 'BUY' ? e + slDist * 1.5 : e - slDist * 1.5).toFixed(dec));
         setPriceNote(
           id
             ? `Harga acuan ${symbol} ${fmt(e, dec)} (${data.source || 'pasar'}). Sesuaikan dengan rencana Anda.`
@@ -606,7 +615,7 @@ export const DayTradeView: React.FC<{
     } catch {
       setPriceNote(id ? 'Harga acuan gagal dimuat; isi entry manual.' : 'Reference price failed; enter manually.');
     }
-  }, [id, symbol, dec, side, spec.priceMovedFloor]);
+  }, [id, symbol, dec, spec.priceMovedFloor]);
 
   React.useEffect(() => {
     void loadJournal();
@@ -732,24 +741,40 @@ export const DayTradeView: React.FC<{
       setLiveProgress(1);
       setLivePhase('done');
       const a = data.analysis;
-      if (a?.plan) {
-        setSide(a.plan.side);
-        setSetup(a.plan.setup);
-        setSession(a.plan.session);
-        setEntry(a.plan.entry.toFixed(dec));
-        setStopLoss(a.plan.stopLoss.toFixed(dec));
-        setTakeProfit(a.plan.takeProfit.toFixed(dec));
-        setReason(a.plan.reason || '');
+      // Kartu rencana selalu mengikuti hasil analisis pair ini: arah +
+      // setup kandidat (atau condong bias) disinkronkan walau rencana
+      // ditahan sesi tutup/melawan H1. Pratinjau entry/SL/TP tampil, tetapi
+      // simpan tetap diblokir risk gate sesi. Tanpa kandidat, entry
+      // dikosongkan — tidak dikarang.
+      if (a?.sync) {
+        const sync = a.sync;
+        if (sync.side) setSide(sync.side);
+        if (sync.setup) setSetup(sync.setup);
+        setSession(sync.preview?.session || a.session);
+        if (sync.preview) {
+          setEntry(sync.preview.entry.toFixed(dec));
+          setStopLoss(sync.preview.stopLoss.toFixed(dec));
+          setTakeProfit(sync.preview.takeProfit.toFixed(dec));
+          setReason(sync.preview.reason || '');
+          setFlatBy(
+            new Intl.DateTimeFormat('en-GB', {
+              timeZone: 'Asia/Jakarta',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            }).format(new Date(sync.preview.flatByMs))
+          );
+        } else {
+          setEntry('');
+          setStopLoss('');
+          setTakeProfit('');
+          setReason('');
+        }
+        setSyncNote({ symbol: a.symbol, label: sync.label, held: sync.held, manualEdited: false });
         setManualOpenPersist(true);
-        setFlatBy(
-          new Intl.DateTimeFormat('en-GB', {
-            timeZone: 'Asia/Jakarta',
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: false,
-          }).format(new Date(a.plan.flatByMs))
-        );
         setServerChecks(null);
+      }
+      if (a?.plan) {
         // Time Machine otomatis: analisis lolos + risk gate PASS -> pop-up
         // hasil; trader tinggal simpan ke jurnal atau tidak. Non-Pro
         // melihat pop-up terkunci jujur, tanpa angka karangan.
@@ -1184,6 +1209,15 @@ export const DayTradeView: React.FC<{
             aria-checked={symbol === s.symbol}
             onClick={() => {
               setSymbol(s.symbol);
+              // Sinkronisasi pair lama dibersihkan: arah/entry pair lain
+              // tidak dibawa ke pair baru.
+              setSyncNote(null);
+              setSide('BUY');
+              setSetup('session_breakout');
+              setEntry('');
+              setStopLoss('');
+              setTakeProfit('');
+              setReason('');
               setServerChecks(null);
               setLive(null);
               setLivePhase('idle');
@@ -1489,10 +1523,12 @@ export const DayTradeView: React.FC<{
                 </span>
                 <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
                   {plan.entry > 0
-                    ? `${symbol} ${side} · ${DAYTRADE_SETUPS.find((x) => x.id === setup)?.label} · entry ${fmt(plan.entry, dec)} · SL ${fmt(plan.stopLoss, dec)} · TP ${fmt(plan.takeProfit, dec)}`
-                    : id
-                      ? 'Setup ditentukan otomatis oleh Analisis Live'
-                      : 'Setup is chosen automatically by Live Analysis'}
+                    ? `${symbol} ${side} · ${DAYTRADE_SETUPS.find((x) => x.id === setup)?.label} · entry ${fmt(plan.entry, dec)} · SL ${fmt(plan.stopLoss, dec)} · TP ${fmt(plan.takeProfit, dec)}${syncNote?.held && syncNote.symbol === symbol ? (id ? ' · ditahan' : ' · held') : ''}`
+                    : syncNote && syncNote.symbol === symbol
+                      ? `${symbol} ${side} · ${syncNote.label}`
+                      : id
+                        ? 'Setup ditentukan otomatis oleh Analisis Live'
+                        : 'Setup is chosen automatically by Live Analysis'}
                   {' — '}
                   {manualOpen
                     ? id ? 'ketuk untuk menutup' : 'tap to close'
@@ -1509,6 +1545,14 @@ export const DayTradeView: React.FC<{
               className={`grid transition-[grid-template-rows] duration-300 ease-in-out ${manualOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}
             >
               <div className={`min-h-0 overflow-hidden ${manualOpen ? 'visible' : 'invisible'}`}>
+            {syncNote && syncNote.symbol === symbol && (
+              <p className={`mt-3 rounded-xl border px-3 py-2 text-[11px] font-semibold ${syncNote.held ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'}`}>
+                {syncNote.label}
+                {syncNote.manualEdited
+                  ? id ? ' · diubah manual dari hasil analisis' : ' · manually changed from the analysis'
+                  : ''}
+              </p>
+            )}
             <div className="mb-3 mt-3 flex items-center justify-between">
               <div>
                 <div className="text-base font-black text-slate-900 dark:text-white">
@@ -1532,6 +1576,9 @@ export const DayTradeView: React.FC<{
                   type="button"
                   onClick={() => {
                     setSide(s);
+                    if (syncNote && syncNote.symbol === symbol) {
+                      setSyncNote({ ...syncNote, manualEdited: true });
+                    }
                     setServerChecks(null);
                     const e = Number(entry) || 0;
                     if (e > 0) {
@@ -1556,7 +1603,7 @@ export const DayTradeView: React.FC<{
             <div className="mt-3 grid grid-cols-2 gap-3">
               <div>
                 <label className={labelCls} htmlFor="dt-setup">Setup</label>
-                <select id="dt-setup" className={inputCls} value={setup} onChange={(e) => setSetup(e.target.value as DayTradeSetup)}>
+                <select id="dt-setup" className={inputCls} value={setup} onChange={(e) => { setSetup(e.target.value as DayTradeSetup); if (syncNote && syncNote.symbol === symbol) setSyncNote({ ...syncNote, manualEdited: true }); setServerChecks(null); }}>
                   {DAYTRADE_SETUPS.map((s) => (
                     <option key={s.id} value={s.id}>{s.label}</option>
                   ))}
