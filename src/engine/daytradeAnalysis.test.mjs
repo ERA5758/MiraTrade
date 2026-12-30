@@ -213,4 +213,25 @@ assert.ok(alignedResult.confluence.score >= 65);
 // buildConfluence tanpa arah tidak mengarang skor.
 assert.equal(buildConfluence(alignedResult.timeframes, null).score, 0);
 
+// --- Pair populer: analisis EURUSD + BTCUSD 24 jam --------------------------
+{
+  const closes = [];
+  for (let i = 0; i < 900; i++) closes.push(1.05 + i * 0.00003 + Math.sin(i / 11) * 0.0004);
+  const r = analyzeLiveDayTrade({ candles: candlesFromCloses(closes, 0.0002),
+    session: 'LONDON', symbol: 'EURUSD', nowMs: NOW, spreadPoints: 10 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.symbol, 'EURUSD');
+  if (r.plan) {
+    assert.equal(r.plan.symbol, 'EURUSD');
+    assert.ok(r.plan.entry < 2, 'entry EURUSD bukan skala emas');
+  }
+  const btcCloses = closes.map((c) => c * 90000);
+  const rb = analyzeLiveDayTrade({ candles: candlesFromCloses(btcCloses, 20),
+    session: 'ALL_DAY', symbol: 'BTCUSD', nowMs: Date.UTC(2026, 11, 30, 3, 0), spreadPoints: null });
+  // Data fixture berakhir 09.55 UTC, analisis 03.00 -> candle masa depan
+  // tersaring; yang penting tidak ada penolakan "sesi tutup" untuk BTCUSD.
+  if (rb.ok) assert.equal(rb.sessionOpen, true);
+  else assert.doesNotMatch(rb.error, /sesi/i);
+}
+
 console.log('daytradeAnalysis.test.mjs: semua lolos');

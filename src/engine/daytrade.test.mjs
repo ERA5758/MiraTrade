@@ -17,6 +17,7 @@ import {
   runTimeMachine,
   shouldAutoRunTimeMachine,
   summarizeDayTradeJournal,
+  dayTradePriceMovedTooFar,
 } from './daytrade.ts';
 
 // --- Lot dari max loss (contoh wajib spesifikasi) ---------------------------
@@ -456,5 +457,58 @@ assert.equal(ctx.kind, null); assert.equal(ctx.source, 'none');
 assert.equal(defaultDayTradeExecuteKind({ accountKind: 'real' }, 'demo'), 'real');
 assert.equal(defaultDayTradeExecuteKind({}, 'real'), 'real');
 assert.equal(defaultDayTradeExecuteKind({}, null), 'demo');
+
+// --- Pair populer: lot dari max loss per spesifikasi -----------------------
+// EURUSD 1 lot=100.000: SL 0,0050 = $500/lot, max $5 -> lot 0,01 risiko $5.
+lot = calcDayTradeLot({ equityUsd: 1000, riskPct: 0.5, entry: 1.085, stopLoss: 1.08, symbol: 'EURUSD' });
+assert.equal(lot.lot, 0.01); assert.equal(lot.actualRiskUsd, 5);
+// GBPUSD/AUDUSD sama: SL 0,0050 -> $500/lot.
+assert.equal(calcDayTradeLot({ equityUsd: 1000, riskPct: 0.5, entry: 1.27, stopLoss: 1.265, symbol: 'GBPUSD' }).lot, 0.01);
+assert.equal(calcDayTradeLot({ equityUsd: 1000, riskPct: 0.5, entry: 0.65, stopLoss: 0.645, symbol: 'AUDUSD' }).lot, 0.01);
+// BTCUSD 1 lot=1 BTC: SL $500 -> $500/lot, max $5 -> 0,01.
+lot = calcDayTradeLot({ equityUsd: 1000, riskPct: 0.5, entry: 97000, stopLoss: 96500, symbol: 'BTCUSD' });
+assert.equal(lot.lot, 0.01); assert.equal(lot.actualRiskUsd, 5);
+// USDJPY: nilai gerak 1,0 = 100000/150 = $666,67/lot; SL 0,50 = $333,33/lot;
+// max $5 -> raw 0,015 -> lot 0,01, risiko aktual $3,33 (di bawah batas).
+lot = calcDayTradeLot({ equityUsd: 1000, riskPct: 0.5, entry: 150, stopLoss: 149.5, symbol: 'USDJPY' });
+assert.equal(lot.lot, 0.01); assert.equal(lot.actualRiskUsd, 3.33);
+// Ambang harga bergerak per pair (bukan $1 emas untuk EURUSD).
+assert.equal(dayTradePriceMovedTooFar({ entry: 1.085, stopLoss: 1.08, symbol: 'EURUSD' }, 1.088), true);
+assert.equal(dayTradePriceMovedTooFar({ entry: 1.085, stopLoss: 1.08, symbol: 'EURUSD' }, 1.0855), false);
+// Duplikat per pair: BUY EURUSD tersimpan tidak memblokir BUY XAUUSD
+// (planSidesToday difilter per pair di server/UI), sebaliknya se-pair memblokir.
+const eurBuy = [{ dayKey: limitDay, symbol: 'EURUSD', side: 'BUY', verdict: 'PASS', status: 'rencana' }];
+v = evaluateDayTradeRisk(basePlan, { ...baseCtx, plansToday: 1,
+  planSidesToday: eurBuy.filter((e) => e.symbol === 'XAUUSD').map((e) => e.side) });
+assert.equal(v.verdict, 'PASS');
+v = evaluateDayTradeRisk({ ...basePlan, symbol: 'EURUSD', entry: 1.085, stopLoss: 1.08, takeProfit: 1.0925 },
+  { ...baseCtx, plansToday: 1, spreadPoints: 10, planSidesToday: ['BUY'] });
+assert.equal(v.verdict, 'BLOCK'); assert.match(v.blockReason, /EURUSD/);
+// BTCUSD 24 jam: di luar London/NY tidak ditolak sesi.
+v = evaluateDayTradeRisk(
+  { symbol: 'BTCUSD', side: 'BUY', setup: 'ema_pullback', session: 'ALL_DAY',
+    entry: 97000, stopLoss: 96500, takeProfit: 97750, flatByMs: now + 4 * 3600_000, reason: 'tes' },
+  { ...baseCtx, sessionOpen: false, spreadPoints: null });
+assert.equal(v.verdict, 'PASS', JSON.stringify(v.checks));
+// Time Machine BTCUSD fixture 24 jam: replay sampai flat-by (2 jam = 24 langkah).
+{
+  const candles = [];
+  let price = 90000;
+  for (let d = 14; d >= 1; d--) {
+    const dayStart = Date.UTC(2026, 11, 30 - d) / 1000;
+    for (let i = 0; i < 288; i++) {
+      const open = price; price = price * (1 + Math.sin(i / 17 + d) * 0.0004);
+      candles.push({ time: dayStart + i * 300, open, high: Math.max(open, price) * 1.0003,
+        low: Math.min(open, price) * 0.9997, close: price, volume: 10 });
+    }
+  }
+  const tmBtc = runTimeMachine({ candles, seed: 19, replays: 1000, spreadUsd: 15, nowMs: now,
+    plan: { symbol: 'BTCUSD', side: 'BUY', setup: 'ema_pullback', session: 'ALL_DAY',
+      entry: 97000, stopLoss: 96500, takeProfit: 97750, flatByMs: now + 2 * 3600_000, reason: 'tes' } });
+  assert.ok(!('error' in tmBtc), JSON.stringify(tmBtc));
+  assert.equal(tmBtc.steps, 24);
+  assert.equal(tmBtc.sessionLabel, '24 jam');
+  assert.ok(tmBtc.threads.length > 0);
+}
 
 console.log('daytrade.test.mjs OK');

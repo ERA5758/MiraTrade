@@ -4,7 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { canDeleteDayTradeEntry, canExecuteDayTradeEntry } from '../src/engine/daytrade.ts';
+import { canDeleteDayTradeEntry, canExecuteDayTradeEntry, dayTradeSymbolSpec, isDayTradeSymbol } from '../src/engine/daytrade.ts';
 import type {
   DayTradeCandle,
   DayTradeExecution,
@@ -13,6 +13,7 @@ import type {
   DayTradeSession,
   DayTradeSetup,
   DayTradeSide,
+  DayTradeSymbol,
 } from '../src/engine/daytrade.ts';
 
 function readJsonFile<T>(filePath: string, fallback: T): T {
@@ -156,10 +157,13 @@ export class DayTradeCandleStore {
   private candles: DayTradeCandle[] = [];
   private filePath: string;
   source = 'yahoo_gc_f';
+  symbol: DayTradeSymbol = 'XAUUSD';
   updatedAtMs = 0;
 
-  constructor(dataDir: string) {
-    this.filePath = path.join(dataDir, 'daytrade-candles-xauusd-m5.json');
+  constructor(dataDir: string, symbol: DayTradeSymbol = 'XAUUSD') {
+    this.symbol = symbol;
+    this.source = `yahoo_${dayTradeSymbolSpec(symbol).yahooSymbol.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+    this.filePath = path.join(dataDir, `daytrade-candles-${symbol.toLowerCase()}-m5.json`);
     const parsed = readJsonFile<{ candles?: DayTradeCandle[]; updatedAtMs?: number }>(
       this.filePath,
       {}
@@ -217,6 +221,9 @@ export function normalizeDayTradePlan(raw: unknown): DayTradePlanInput | null {
   const r = raw as Record<string, unknown>;
   const side = String(r.side || '').toUpperCase() as DayTradeSide;
   const setup = String(r.setup || '') as DayTradeSetup;
+  const symbolRaw = String(r.symbol || 'XAUUSD').toUpperCase();
+  if (!isDayTradeSymbol(symbolRaw)) return null;
+  const symbol = symbolRaw;
   const session = String(r.session || '').toUpperCase() as DayTradeSession;
   const entry = Number(r.entry);
   const stopLoss = Number(r.stopLoss);
@@ -224,10 +231,13 @@ export function normalizeDayTradePlan(raw: unknown): DayTradePlanInput | null {
   const flatByMs = Number(r.flatByMs);
   if (side !== 'BUY' && side !== 'SELL') return null;
   if (!SETUPS.includes(setup)) return null;
-  if (session !== 'LONDON' && session !== 'NEW_YORK') return null;
+  if (dayTradeSymbolSpec(symbol).allDay) {
+    if (session !== 'ALL_DAY' && session !== 'LONDON' && session !== 'NEW_YORK') return null;
+  } else if (session !== 'LONDON' && session !== 'NEW_YORK') return null;
   if (![entry, stopLoss, takeProfit].every((v) => Number.isFinite(v) && v > 0)) return null;
   if (!Number.isFinite(flatByMs) || flatByMs <= 0) return null;
   return {
+    symbol,
     side,
     setup,
     session,

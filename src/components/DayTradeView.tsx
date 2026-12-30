@@ -9,6 +9,10 @@ import type { LiveAnalysis, TimeframeAnalysis } from '../engine/daytradeAnalysis
 import type { DayTradeCandle } from '../engine/daytrade';
 import {
   DAYTRADE_SETUPS,
+  DAYTRADE_SYMBOLS,
+  dayTradePriceMovedTooFar,
+  dayTradeSymbolSpec,
+  isDayTradeSymbol,
   buildFanChartGeometry,
   buildThreadPaths,
   canDeleteDayTradeEntry,
@@ -27,6 +31,7 @@ import {
   type DayTradeSetup,
   type DayTradeSetupSummary,
   type DayTradeSide,
+  type DayTradeSymbol,
   type RiskCheck,
   type TimeMachineResult,
 } from '../engine/daytrade';
@@ -59,6 +64,7 @@ type LiveMode = 'live' | 'cepat' | 'langsung';
 const LIVE_MODE_KEY = 'miratrade-daytrade-live-mode';
 const TM_AUTO_KEY = 'miratrade-daytrade-tm-auto';
 const MANUAL_OPEN_KEY = 'miratrade-daytrade-manual-open';
+const SYMBOL_KEY = 'miratrade-daytrade-symbol';
 // Tiga chart digambar berurutan H1 -> M15 -> M5, seperti trader profesional
 // menarik garis di depan mata: Live ±27 detik, Cepat ±10 detik.
 const LIVE_STAGE_MS: Record<LiveMode, [number, number, number]> = {
@@ -80,8 +86,8 @@ interface TimeMachineResponse {
   error?: string;
 }
 
-const fmt = (v: number) =>
-  v.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmt = (v: number, decimals = 2) =>
+  v.toLocaleString('id-ID', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 const fmtDate = (ms: number) =>
   ms
     ? new Date(ms).toLocaleDateString('id-ID', {
@@ -414,6 +420,17 @@ export const DayTradeView: React.FC<{
 }> = ({ language, demoEquityUsd, activeAccount, canDayTradePremium, spreadPoints, openPositions, getIdToken, onOpenPlans, showToast }) => {
   const id = language === 'id';
   const [tab, setTab] = React.useState<'rencana' | 'timemachine' | 'jurnal'>('rencana');
+  const [symbol, setSymbol] = React.useState<DayTradeSymbol>(() => {
+    try {
+      const saved = window.localStorage.getItem(SYMBOL_KEY);
+      return isDayTradeSymbol(saved) ? saved : 'XAUUSD';
+    } catch {
+      return 'XAUUSD';
+    }
+  });
+  const spec = dayTradeSymbolSpec(symbol);
+  const dec = spec.decimals;
+  const pairSpreadPoints = symbol === 'XAUUSD' ? spreadPoints : null;
   const [side, setSide] = React.useState<DayTradeSide>('BUY');
   const [setup, setSetup] = React.useState<DayTradeSetup>('session_breakout');
   const [session, setSession] = React.useState<DayTradeSession>(() =>
@@ -555,35 +572,40 @@ export const DayTradeView: React.FC<{
 
   const loadPrice = React.useCallback(async () => {
     try {
-      const res = await fetch('/api/market/candles?symbol=XAUUSD&timeframe=M5&limit=50');
+      const res = await fetch(`/api/market/candles?symbol=${symbol}&timeframe=M5&limit=50`);
       const data = await res.json();
       const candles = Array.isArray(data?.candles) ? data.candles : [];
       const last = candles[candles.length - 1];
       if (last?.close > 0) {
         const e = Number(last.close);
-        setEntry((prev) => prev || e.toFixed(2));
-        setStopLoss((prev) => prev || (e - 5).toFixed(2));
-        setTakeProfit((prev) => prev || (e + 7.5).toFixed(2));
+        const slDist = spec.priceMovedFloor * 5;
+        setEntry(e.toFixed(dec));
+        setStopLoss((side === 'BUY' ? e - slDist : e + slDist).toFixed(dec));
+        setTakeProfit((side === 'BUY' ? e + slDist * 1.5 : e - slDist * 1.5).toFixed(dec));
         setPriceNote(
           id
-            ? `Harga acuan XAUUSD ${fmt(e)} (${data.source || 'pasar'}). Sesuaikan dengan rencana Anda.`
-            : `XAUUSD reference ${fmt(e)} (${data.source || 'market'}). Adjust to your plan.`
+            ? `Harga acuan ${symbol} ${fmt(e, dec)} (${data.source || 'pasar'}). Sesuaikan dengan rencana Anda.`
+            : `${symbol} reference ${fmt(e, dec)} (${data.source || 'market'}). Adjust to your plan.`
         );
+      } else {
+        setPriceNote(id ? `Harga acuan ${symbol} belum tersedia; Analisis Live tetap memakai candle server, atau isi entry manual.` : `${symbol} reference unavailable; use Live Analysis or enter manually.`);
       }
     } catch {
       setPriceNote(id ? 'Harga acuan gagal dimuat; isi entry manual.' : 'Reference price failed; enter manually.');
     }
-  }, [id]);
+  }, [id, symbol, dec, side, spec.priceMovedFloor]);
 
   React.useEffect(() => {
     void loadJournal();
     void loadPrice();
   }, [loadJournal, loadPrice]);
 
+  const effectiveSession: DayTradeSession = spec.allDay ? 'ALL_DAY' : session === 'ALL_DAY' ? 'LONDON' : session;
   const plan: DayTradePlanInput = {
+    symbol,
     side,
     setup,
-    session,
+    session: effectiveSession,
     entry: Number(entry) || 0,
     stopLoss: Number(stopLoss) || 0,
     takeProfit: Number(takeProfit) || 0,
@@ -600,15 +622,15 @@ export const DayTradeView: React.FC<{
     equityUsd,
     riskPct,
     plansToday: passToday.length,
-    planSidesToday: passToday.map((e) => e.side),
+    planSidesToday: passToday.filter((e) => (e.symbol || 'XAUUSD') === symbol).map((e) => e.side),
     dailyLossUsd: 0,
     dailyLossLimitUsd: equityUsd * 0.03,
     openRiskUsd: openRisk.openRiskUsd,
     openPositionsWithoutSl: openRisk.withoutSl,
     accountRiskLimitPct: 3,
     nowMs: Date.now(),
-    sessionOpen: isDayTradeSessionOpen(session, Date.now()),
-    spreadPoints,
+    sessionOpen: isDayTradeSessionOpen(effectiveSession, Date.now()),
+    spreadPoints: pairSpreadPoints,
     newsInMinutes: null,
   });
   const checks = serverChecks || preview.checks;
@@ -643,7 +665,7 @@ export const DayTradeView: React.FC<{
           riskPct,
           dailyLossLimitUsd: equityUsd * 0.03,
           accountRiskLimitPct: 3,
-          spreadPoints,
+          spreadPoints: pairSpreadPoints,
           brokerOpenRiskUsd: brokerRisk.openRiskUsd,
           brokerPositionsWithoutSl: brokerRisk.withoutSl,
           timeMachineVerdict: tm?.result?.verdict || undefined,
@@ -679,7 +701,7 @@ export const DayTradeView: React.FC<{
         body: JSON.stringify({
           plan,
           seed: 19,
-          spreadUsd: spreadPoints ? spreadPoints * 0.01 : 0.3,
+          spreadUsd: pairSpreadPoints ? pairSpreadPoints * spec.point : spec.point * 30,
         }),
       });
       setTm(data);
@@ -701,9 +723,9 @@ export const DayTradeView: React.FC<{
         setSide(a.plan.side);
         setSetup(a.plan.setup);
         setSession(a.plan.session);
-        setEntry(a.plan.entry.toFixed(2));
-        setStopLoss(a.plan.stopLoss.toFixed(2));
-        setTakeProfit(a.plan.takeProfit.toFixed(2));
+        setEntry(a.plan.entry.toFixed(dec));
+        setStopLoss(a.plan.stopLoss.toFixed(dec));
+        setTakeProfit(a.plan.takeProfit.toFixed(dec));
         setReason(a.plan.reason || '');
         setManualOpenPersist(true);
         setFlatBy(
@@ -719,6 +741,7 @@ export const DayTradeView: React.FC<{
         // hasil; trader tinggal simpan ke jurnal atau tidak. Non-Pro
         // melihat pop-up terkunci jujur, tanpa angka karangan.
         const analysisPlan: DayTradePlanInput = {
+          symbol: a.plan.symbol || symbol,
           side: a.plan.side,
           setup: a.plan.setup,
           session: a.plan.session,
@@ -732,7 +755,7 @@ export const DayTradeView: React.FC<{
           equityUsd,
           riskPct,
           plansToday: passToday.length,
-          planSidesToday: passToday.map((e) => e.side),
+          planSidesToday: passToday.filter((e) => (e.symbol || 'XAUUSD') === symbol).map((e) => e.side),
           dailyLossUsd: 0,
           dailyLossLimitUsd: equityUsd * 0.03,
           openRiskUsd: openRisk.openRiskUsd,
@@ -740,7 +763,7 @@ export const DayTradeView: React.FC<{
           accountRiskLimitPct: 3,
           nowMs: Date.now(),
           sessionOpen: isDayTradeSessionOpen(a.plan.session, Date.now()),
-          spreadPoints,
+          spreadPoints: pairSpreadPoints,
           newsInMinutes: null,
         }).verdict;
         if (shouldAutoRunTimeMachine({ tmAuto, hasPlan: true, verdict: analysisVerdict })) {
@@ -756,7 +779,7 @@ export const DayTradeView: React.FC<{
                   body: JSON.stringify({
                     plan: analysisPlan,
                     seed: 19,
-                    spreadUsd: spreadPoints ? spreadPoints * 0.01 : 0.3,
+                    spreadUsd: pairSpreadPoints ? pairSpreadPoints * spec.point : spec.point * 30,
                   }),
                 });
                 setTm(data);
@@ -775,12 +798,12 @@ export const DayTradeView: React.FC<{
         // Validasi ulang harga: animasi butuh waktu, pasar bisa bergerak.
         void (async () => {
           try {
-            const res = await fetch('/api/market/candles?symbol=XAUUSD&timeframe=M5&limit=50');
+            const res = await fetch(`/api/market/candles?symbol=${symbol}&timeframe=M5&limit=50`);
             const json = await res.json();
             const candles = Array.isArray(json?.candles) ? json.candles : [];
             const current = Number(candles[candles.length - 1]?.close);
             const dist = Math.abs(a.plan!.entry - a.plan!.stopLoss);
-            if (current > 0 && Math.abs(current - a.plan!.entry) > Math.max(1, dist * 0.5)) {
+            if (current > 0 && dayTradePriceMovedTooFar({ entry: a.plan!.entry, stopLoss: a.plan!.stopLoss, symbol }, current)) {
               setStaleWarning({ current });
               setManualOpenPersist(true);
             }
@@ -803,7 +826,7 @@ export const DayTradeView: React.FC<{
     try {
       const data: AnalyzeResponse = await authedFetch('/api/daytrade/analyze', {
         method: 'POST',
-        body: JSON.stringify({ session, spreadPoints }),
+        body: JSON.stringify({ symbol, session: effectiveSession, spreadPoints: pairSpreadPoints }),
       });
       setLive(data);
       const durations = LIVE_STAGE_MS[liveMode];
@@ -1139,6 +1162,31 @@ export const DayTradeView: React.FC<{
           {id ? 'Belum ada akun broker terhubung — ekuitas diisi manual untuk simulasi rencana.' : 'No broker account connected — equity is entered manually for plan simulation.'}
         </p>
       )}
+      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={id ? 'Pilihan pair' : 'Pair selection'}>
+        {DAYTRADE_SYMBOLS.map((s) => (
+          <button
+            key={s.symbol}
+            type="button"
+            role="radio"
+            aria-checked={symbol === s.symbol}
+            onClick={() => {
+              setSymbol(s.symbol);
+              setServerChecks(null);
+              setLive(null);
+              setLivePhase('idle');
+              setTm(null);
+              setStaleWarning(null);
+              try { window.localStorage.setItem(SYMBOL_KEY, s.symbol); } catch { /* sesi ini saja */ }
+            }}
+            className={`rounded-full px-3 py-1.5 text-xs font-black ${symbol === s.symbol ? 'bg-amber-500 text-black' : 'border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+          >
+            {s.symbol}
+          </button>
+        ))}
+        <span className="self-center text-[11px] text-slate-500 dark:text-slate-400">
+          {spec.allDay ? (id ? '24 jam · flat-by pilihan Anda' : '24 hours · your flat-by') : (id ? 'Sesi London/New York' : 'London/New York sessions')}
+        </span>
+      </div>
       <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="DayTrade">
         {(
           [
@@ -1392,9 +1440,9 @@ export const DayTradeView: React.FC<{
                     onClick={() => {
                       const p = live.analysis!.plan!;
                       const shift = staleWarning.current - p.entry;
-                      setEntry((p.entry + shift).toFixed(2));
-                      setStopLoss((p.stopLoss + shift).toFixed(2));
-                      setTakeProfit((p.takeProfit + shift).toFixed(2));
+                      setEntry((p.entry + shift).toFixed(dec));
+                      setStopLoss((p.stopLoss + shift).toFixed(dec));
+                      setTakeProfit((p.takeProfit + shift).toFixed(dec));
                       setServerChecks(null);
                       setStaleWarning(null);
                     }}
@@ -1427,7 +1475,7 @@ export const DayTradeView: React.FC<{
                 </span>
                 <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
                   {plan.entry > 0
-                    ? `XAUUSD ${side} · ${DAYTRADE_SETUPS.find((x) => x.id === setup)?.label} · entry ${fmt(plan.entry)} · SL ${fmt(plan.stopLoss)} · TP ${fmt(plan.takeProfit)}`
+                    ? `${symbol} ${side} · ${DAYTRADE_SETUPS.find((x) => x.id === setup)?.label} · entry ${fmt(plan.entry, dec)} · SL ${fmt(plan.stopLoss, dec)} · TP ${fmt(plan.takeProfit, dec)}`
                     : id
                       ? 'Setup ditentukan otomatis oleh Analisis Live'
                       : 'Setup is chosen automatically by Live Analysis'}
@@ -1450,7 +1498,7 @@ export const DayTradeView: React.FC<{
             <div className="mb-3 mt-3 flex items-center justify-between">
               <div>
                 <div className="text-base font-black text-slate-900 dark:text-white">
-                  XAUUSD{' '}
+                  {symbol}{' '}
                   <span className={side === 'BUY' ? 'text-emerald-500' : 'text-rose-500'}>{side}</span>
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">{priceNote}</div>
@@ -1473,8 +1521,9 @@ export const DayTradeView: React.FC<{
                     setServerChecks(null);
                     const e = Number(entry) || 0;
                     if (e > 0) {
-                      setStopLoss((s === 'BUY' ? e - 5 : e + 5).toFixed(2));
-                      setTakeProfit((s === 'BUY' ? e + 7.5 : e - 7.5).toFixed(2));
+                      const d = spec.priceMovedFloor * 5;
+                      setStopLoss((s === 'BUY' ? e - d : e + d).toFixed(dec));
+                      setTakeProfit((s === 'BUY' ? e + d * 1.5 : e - d * 1.5).toFixed(dec));
                     }
                   }}
                   className={`rounded-xl py-2.5 text-sm font-black ${
@@ -1501,10 +1550,14 @@ export const DayTradeView: React.FC<{
               </div>
               <div>
                 <label className={labelCls} htmlFor="dt-session">{id ? 'Sesi' : 'Session'}</label>
-                <select id="dt-session" className={inputCls} value={session} onChange={(e) => setSession(e.target.value as DayTradeSession)}>
-                  <option value="LONDON">London</option>
-                  <option value="NEW_YORK">New York</option>
-                </select>
+                {spec.allDay ? (
+                  <div className={inputCls} aria-label={id ? 'Sesi 24 jam' : '24-hour session'}>{id ? '24 jam (BTCUSD)' : '24 hours (BTCUSD)'}</div>
+                ) : (
+                  <select id="dt-session" className={inputCls} value={effectiveSession} onChange={(e) => setSession(e.target.value as DayTradeSession)}>
+                    <option value="LONDON">London</option>
+                    <option value="NEW_YORK">New York</option>
+                  </select>
+                )}
               </div>
               <div>
                 <label className={labelCls} htmlFor="dt-entry">Entry</label>
@@ -1654,7 +1707,7 @@ export const DayTradeView: React.FC<{
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {id
-              ? `Replay rencana ${side} ${fmt(plan.entry)} (SL ${fmt(plan.stopLoss)} · TP ${fmt(plan.takeProfit)}) sebanyak 10.000 kali dari candle M5 sesi ${session === 'LONDON' ? 'London' : 'New York'}.`
+              ? `Replay rencana ${symbol} ${side} ${fmt(plan.entry, dec)} (SL ${fmt(plan.stopLoss, dec)} · TP ${fmt(plan.takeProfit, dec)}) sebanyak 10.000 kali dari candle M5 ${spec.allDay ? '24 jam sampai flat-by' : `sesi ${effectiveSession === 'LONDON' ? 'London' : 'New York'}`}.`
               : `Replay the ${side} plan 10,000 times from M5 session candles.`}
           </p>
           {!canDayTradePremium ? (
@@ -1739,7 +1792,7 @@ export const DayTradeView: React.FC<{
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-slate-900 dark:text-white">
                       <span className={e.side === 'BUY' ? 'text-emerald-500' : 'text-rose-500'}>{e.side}</span>{' '}
-                      {fmt(e.entry)} · lot {e.lot.toFixed(2).replace('.', ',')}
+                      {e.symbol || 'XAUUSD'} {fmt(e.entry, dayTradeSymbolSpec(e.symbol).decimals)} · lot {e.lot.toFixed(2).replace('.', ',')}
                     </span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
@@ -1765,8 +1818,8 @@ export const DayTradeView: React.FC<{
                     )}
                   </div>
                   <div className="mt-1 text-slate-500 dark:text-slate-400">
-                    {DAYTRADE_SETUPS.find((s) => s.id === e.setup)?.label} · SL {fmt(e.stopLoss)} · TP{' '}
-                    {fmt(e.takeProfit)} · {String(e.rewardRisk).replace('.', ',')}R · max $
+                    {DAYTRADE_SETUPS.find((s) => s.id === e.setup)?.label} · SL {fmt(e.stopLoss, dayTradeSymbolSpec(e.symbol).decimals)} · TP{' '}
+                    {fmt(e.takeProfit, dayTradeSymbolSpec(e.symbol).decimals)} · {String(e.rewardRisk).replace('.', ',')}R · max $
                     {fmt(e.maxLossUsd)} · {e.dayKey}
                     {e.resultR !== null && ` · hasil ${e.resultR >= 0 ? '+' : ''}${String(e.resultR).replace('.', ',')}R`}
                     {e.accountKind && ` · ${id ? 'konteks' : 'context'} ${e.accountKind} · ${id ? 'ekuitas' : 'equity'} $${fmt(e.equityUsd)}`}
@@ -1780,7 +1833,7 @@ export const DayTradeView: React.FC<{
                       {e.execution.executedAtMs
                         ? ` · ${new Date(e.execution.executedAtMs).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} WIB`
                         : ''}
-                      {e.execution.fillPrice ? ` · ${id ? 'terisi' : 'filled'} ${fmt(e.execution.fillPrice)}` : ''}
+                      {e.execution.fillPrice ? ` · ${id ? 'terisi' : 'filled'} ${fmt(e.execution.fillPrice, dayTradeSymbolSpec(e.symbol).decimals)}` : ''}
                       {e.execution.ticket ? ` · ticket ${e.execution.ticket}` : ''}
                       {e.execution.waStatus
                         ? ` · WhatsApp: ${e.execution.waStatus === 'SENT' ? (id ? 'terkirim ke grup Anda' : 'sent to your group') : e.execution.waStatus === 'QUEUED' ? (id ? 'antre terkirim' : 'queued') : e.execution.waStatus === 'SKIPPED_NO_GROUP' ? (id ? 'belum terkirim (grup belum dipilih)' : 'not sent (no group chosen)') : e.execution.waStatus === 'SKIPPED_PREF' ? (id ? 'tidak dikirim (notifikasi mati)' : 'not sent (notifications off)') : (id ? 'gagal terkirim' : 'send failed')}`
@@ -1907,13 +1960,13 @@ export const DayTradeView: React.FC<{
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
               <b className={executeTarget.side === 'BUY' ? 'text-emerald-500' : 'text-rose-500'}>
-                {executeTarget.side} XAUUSD
+                {executeTarget.side} {executeTarget.symbol || 'XAUUSD'}
               </b>{' '}
               · {DAYTRADE_SETUPS.find((x) => x.id === executeTarget.setup)?.label} · sesi{' '}
-              {executeTarget.session === 'LONDON' ? 'London' : 'New York'}
+              {executeTarget.session === 'ALL_DAY' ? '24 jam' : executeTarget.session === 'LONDON' ? 'London' : 'New York'}
               <br />
-              Entry acuan {fmt(executeTarget.entry)} · SL {fmt(executeTarget.stopLoss)} · TP{' '}
-              {fmt(executeTarget.takeProfit)}
+              Entry acuan {fmt(executeTarget.entry, dayTradeSymbolSpec(executeTarget.symbol).decimals)} · SL {fmt(executeTarget.stopLoss, dayTradeSymbolSpec(executeTarget.symbol).decimals)} · TP{' '}
+              {fmt(executeTarget.takeProfit, dayTradeSymbolSpec(executeTarget.symbol).decimals)}
               <br />
               Lot {executeTarget.lot.toFixed(2).replace('.', ',')} · max rugi $
               {fmt(executeTarget.maxLossUsd)} (
@@ -1999,9 +2052,9 @@ export const DayTradeView: React.FC<{
               <b className={deleteTarget.side === 'BUY' ? 'text-emerald-500' : 'text-rose-500'}>
                 {deleteTarget.side}
               </b>{' '}
-              {fmt(deleteTarget.entry)} ·{' '}
+              {deleteTarget.symbol || 'XAUUSD'} {fmt(deleteTarget.entry, dayTradeSymbolSpec(deleteTarget.symbol).decimals)} ·{' '}
               {DAYTRADE_SETUPS.find((x) => x.id === deleteTarget.setup)?.label} · SL{' '}
-              {fmt(deleteTarget.stopLoss)} · TP {fmt(deleteTarget.takeProfit)} ·{' '}
+              {fmt(deleteTarget.stopLoss, dayTradeSymbolSpec(deleteTarget.symbol).decimals)} · TP {fmt(deleteTarget.takeProfit, dayTradeSymbolSpec(deleteTarget.symbol).decimals)} ·{' '}
               {journalStatusLabel(deleteTarget, id)} · {deleteTarget.dayKey}
             </p>
             <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
@@ -2049,7 +2102,7 @@ export const DayTradeView: React.FC<{
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {side} XAUUSD · Entry {fmt(plan.entry)} · SL {fmt(plan.stopLoss)} · TP {fmt(plan.takeProfit)}
+              {side} {symbol} · Entry {fmt(plan.entry, dec)} · SL {fmt(plan.stopLoss, dec)} · TP {fmt(plan.takeProfit, dec)}
             </p>
 
             {tmPopup.status === 'loading' && (

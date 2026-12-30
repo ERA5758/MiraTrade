@@ -286,5 +286,17 @@ for (const sess of [
   assert.ok(url.startsWith('data:image/png;base64,'));
 }
 
+// Spesifikasi pair tak terverifikasi memblokir eksekusi; caption menyebut pair.
+{
+  const e = mkEntry({ symbol: 'EURUSD', entry: 1.085, stopLoss: 1.08, takeProfit: 1.0925 });
+  const r = await executeDayTradeDemoPlan(e, deps(e, { specVerified: false, currentPrice: 1.0852 }));
+  assert.equal(r.ok, false);
+  assert.match(r.error, /EURUSD/);
+  assert.match(r.error, /belum terverifikasi/);
+  const caption = formatDayTradeWaCaption({ ...e, execution: { state: 'tereksekusi', accountKind: 'demo', fillPrice: 1.0852 } });
+  assert.match(caption, /EURUSD BUY/);
+  assert.match(caption, /1,08500/);
+}
+
 fs.rmSync(dir, { recursive: true, force: true });
 console.log('daytradeExecution.test.mjs OK');

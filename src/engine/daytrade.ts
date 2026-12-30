@@ -4,7 +4,48 @@
 
 export type DayTradeSide = 'BUY' | 'SELL';
 export type DayTradeSetup = 'session_breakout' | 'ema_pullback' | 'breakout_retest';
-export type DayTradeSession = 'LONDON' | 'NEW_YORK';
+export type DayTradeSession = 'LONDON' | 'NEW_YORK' | 'ALL_DAY';
+export type DayTradeSymbol = 'XAUUSD' | 'BTCUSD' | 'EURUSD' | 'GBPUSD' | 'USDJPY' | 'AUDUSD';
+
+export interface DayTradeSymbolSpec {
+  symbol: DayTradeSymbol;
+  label: string;
+  yahooSymbol: string;
+  decimals: number;
+  point: number;
+  /** Unit kontrak per 1 lot (katalog aplikasi/broker): XAU 100oz, forex 100.000, BTC 1. */
+  contractSize: number;
+  /** USD per gerak harga 1,0 per 1 lot pada harga entry (USDJPY dibagi harga). */
+  usdPerPriceUnit: (entry: number) => number;
+  spreadWarnPoints: number;
+  spreadBlockPoints: number;
+  /** Ambang minimum harga bergerak (satuan harga pair). */
+  priceMovedFloor: number;
+  allDay: boolean;
+  currencies: string[];
+}
+
+export const DAYTRADE_SYMBOLS: DayTradeSymbolSpec[] = [
+  { symbol: 'XAUUSD', label: 'XAUUSD · Emas', yahooSymbol: 'GC=F', decimals: 2, point: 0.01, contractSize: 100, usdPerPriceUnit: () => 100, spreadWarnPoints: 35, spreadBlockPoints: 50, priceMovedFloor: 1, allDay: false, currencies: ['USD'] },
+  { symbol: 'BTCUSD', label: 'BTCUSD · Bitcoin', yahooSymbol: 'BTC-USD', decimals: 2, point: 0.01, contractSize: 1, usdPerPriceUnit: () => 1, spreadWarnPoints: 4000, spreadBlockPoints: 8000, priceMovedFloor: 100, allDay: true, currencies: ['USD'] },
+  { symbol: 'EURUSD', label: 'EURUSD', yahooSymbol: 'EURUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, allDay: false, currencies: ['EUR', 'USD'] },
+  { symbol: 'GBPUSD', label: 'GBPUSD', yahooSymbol: 'GBPUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, allDay: false, currencies: ['GBP', 'USD'] },
+  { symbol: 'USDJPY', label: 'USDJPY', yahooSymbol: 'JPY=X', decimals: 3, point: 0.001, contractSize: 100000, usdPerPriceUnit: (entry) => (entry > 0 ? 100000 / entry : 0), spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.1, allDay: false, currencies: ['USD', 'JPY'] },
+  { symbol: 'AUDUSD', label: 'AUDUSD', yahooSymbol: 'AUDUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, allDay: false, currencies: ['AUD', 'USD'] },
+];
+
+export function dayTradeSymbolSpec(symbol: string | null | undefined): DayTradeSymbolSpec {
+  return DAYTRADE_SYMBOLS.find((s) => s.symbol === symbol) || DAYTRADE_SYMBOLS[0];
+}
+export function isDayTradeSymbol(symbol: string | null | undefined): symbol is DayTradeSymbol {
+  return DAYTRADE_SYMBOLS.some((s) => s.symbol === symbol);
+}
+/** Simbol broker (XAUUSDm/BTCUSDc) -> pair DayTrade, null bila bukan pair populer. */
+export function dayTradeSymbolFromBroker(symbol: string | null | undefined): DayTradeSymbol | null {
+  const clean = String(symbol || '').toUpperCase().replace(/[^A-Z]/g, '');
+  for (const spec of DAYTRADE_SYMBOLS) if (clean === spec.symbol || clean === `${spec.symbol}M` || clean === `${spec.symbol}C`) return spec.symbol;
+  return null;
+}
 
 export const DAYTRADE_SETUPS: Array<{ id: DayTradeSetup; label: string }> = [
   { id: 'session_breakout', label: 'Breakout range sesi' },
@@ -38,6 +79,7 @@ export function demoConnectAllowedForPlan(
 }
 
 export interface DayTradePlanInput {
+  symbol?: DayTradeSymbol;
   side: DayTradeSide;
   setup: DayTradeSetup;
   session: DayTradeSession;
@@ -58,25 +100,28 @@ export interface DayTradeLotResult {
   belowMinimum: boolean;
 }
 
-/** XAUUSD: 1 lot = 100 oz, gerak $1 = $100/lot. Lot dibulatkan ke bawah 0,01. */
+/** Lot dari max loss per spesifikasi pair; dibulatkan ke bawah 0,01. */
 export function calcDayTradeLot(args: {
   equityUsd: number;
   riskPct: number;
   entry: number;
   stopLoss: number;
+  symbol?: DayTradeSymbol;
 }): DayTradeLotResult {
+  const spec = dayTradeSymbolSpec(args.symbol);
   const slDistance = Math.abs(args.entry - args.stopLoss);
   const maxLossUsd = Math.max(0, (args.equityUsd * args.riskPct) / 100);
-  if (!(slDistance > 0) || !(maxLossUsd > 0)) {
+  const perUnit = spec.usdPerPriceUnit(args.entry);
+  if (!(slDistance > 0) || !(maxLossUsd > 0) || !(perUnit > 0)) {
     return { maxLossUsd, slDistance, lot: 0, actualRiskUsd: 0, belowMinimum: true };
   }
-  const rawLot = maxLossUsd / (slDistance * 100);
+  const rawLot = maxLossUsd / (slDistance * perUnit);
   const lot = Math.floor(rawLot * 100 + 1e-9) / 100;
   return {
     maxLossUsd: round2(maxLossUsd),
-    slDistance: round2(slDistance),
+    slDistance,
     lot,
-    actualRiskUsd: round2(lot * slDistance * 100),
+    actualRiskUsd: round2(lot * slDistance * perUnit),
     belowMinimum: lot < 0.01,
   };
 }
@@ -86,6 +131,12 @@ export function dayTradeRewardRisk(plan: DayTradePlanInput): number {
   const reward = Math.abs(plan.takeProfit - plan.entry);
   if (!(risk > 0)) return 0;
   return Math.round((reward / risk) * 100) / 100;
+}
+
+export function roundPrice(v: number, symbol?: DayTradeSymbol): number {
+  const d = dayTradeSymbolSpec(symbol).decimals;
+  const f = 10 ** d;
+  return Math.round(v * f) / f;
 }
 
 function round2(v: number): number {
@@ -151,11 +202,13 @@ export function evaluateDayTradeRisk(
   ctx: DayTradeRiskContext
 ): DayTradeRiskVerdict {
   const checks: RiskCheck[] = [];
+  const spec = dayTradeSymbolSpec(plan.symbol);
   const lot = calcDayTradeLot({
     equityUsd: ctx.equityUsd,
     riskPct: ctx.riskPct,
     entry: plan.entry,
     stopLoss: plan.stopLoss,
+    symbol: spec.symbol,
   });
   const rr = dayTradeRewardRisk(plan);
   const push = (id: string, label: string, status: RiskCheckStatus, detail: string) =>
@@ -173,7 +226,7 @@ export function evaluateDayTradeRisk(
     'Stop loss wajib & di sisi yang benar',
     slOk && tpOk ? 'PASS' : 'BLOCK',
     slOk && tpOk
-      ? `SL ${fmt(plan.stopLoss)} · TP ${fmt(plan.takeProfit)}`
+      ? `SL ${fmt(plan.stopLoss, spec.decimals)} · TP ${fmt(plan.takeProfit, spec.decimals)}`
       : 'Periksa lagi posisi SL/TP terhadap entry dan arah rencana.'
   );
 
@@ -212,7 +265,7 @@ export function evaluateDayTradeRisk(
     'Tidak duplikat arah yang sama',
     ctx.planSidesToday.includes(plan.side) ? 'BLOCK' : 'PASS',
     ctx.planSidesToday.includes(plan.side)
-      ? `Sudah ada rencana ${plan.side} XAUUSD tersimpan yang lolos hari ini, jadi rencana searah baru ditahan. Rencana yang tidak diambil tidak memblokir.`
+      ? `Sudah ada rencana ${plan.side} ${spec.symbol} tersimpan yang lolos hari ini, jadi rencana searah baru ditahan. Rencana pair lain dan yang tidak diambil tidak memblokir.`
       : 'Belum ada rencana tersimpan searah hari ini. Rencana yang tidak diambil tidak memblokir.'
   );
 
@@ -243,15 +296,16 @@ export function evaluateDayTradeRisk(
   }
 
   const minutesToFlatBy = Math.floor((plan.flatByMs - ctx.nowMs) / 60_000);
+  const sessionOk = spec.allDay || ctx.sessionOpen;
   push(
     'session_window',
     'Jendela sesi & flat-by',
-    !ctx.sessionOpen || minutesToFlatBy < DAYTRADE_FLAT_BY_MIN_MINUTES ? 'BLOCK' : 'PASS',
-    !ctx.sessionOpen
+    !sessionOk || minutesToFlatBy < DAYTRADE_FLAT_BY_MIN_MINUTES ? 'BLOCK' : 'PASS',
+    !sessionOk
       ? `Sesi ${plan.session === 'LONDON' ? 'London' : 'New York'} sedang tutup.`
       : minutesToFlatBy < DAYTRADE_FLAT_BY_MIN_MINUTES
         ? `Terlalu dekat jam flat-by (${minutesToFlatBy} menit lagi). Rencana baru butuh minimal ${DAYTRADE_FLAT_BY_MIN_MINUTES} menit ruang.`
-        : `Sesi berjalan, flat-by ${minutesToFlatBy} menit lagi.`
+        : `${spec.allDay ? 'Pasar 24 jam' : 'Sesi berjalan'}, flat-by ${minutesToFlatBy} menit lagi.`
   );
 
   if (ctx.spreadPoints === null) {
@@ -260,12 +314,12 @@ export function evaluateDayTradeRisk(
     push(
       'spread',
       'Spread normal',
-      ctx.spreadPoints > DAYTRADE_SPREAD_BLOCK_POINTS
+      ctx.spreadPoints > spec.spreadBlockPoints
         ? 'BLOCK'
-        : ctx.spreadPoints > DAYTRADE_SPREAD_WARN_POINTS
+        : ctx.spreadPoints > spec.spreadWarnPoints
           ? 'WARN'
           : 'PASS',
-      `Spread ${ctx.spreadPoints} poin (peringatan di atas ${DAYTRADE_SPREAD_WARN_POINTS}, blokir di atas ${DAYTRADE_SPREAD_BLOCK_POINTS}).`
+      `Spread ${ctx.spreadPoints} poin ${spec.symbol} (peringatan di atas ${spec.spreadWarnPoints}, blokir di atas ${spec.spreadBlockPoints}).`
     );
   }
 
@@ -293,11 +347,11 @@ export function evaluateDayTradeRisk(
   };
 }
 
-function fmt(v: number): string {
-  return v.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function fmt(v: number, decimals = 2): string {
+  return v.toLocaleString('id-ID', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 
-/** Risiko terbuka terhitung dari posisi XAUUSD yang punya SL. */
+/** Risiko terbuka terhitung dari posisi pair populer yang punya SL. */
 export function openRiskFromPositions(
   positions: Array<{
     symbol: string;
@@ -309,12 +363,14 @@ export function openRiskFromPositions(
   let openRiskUsd = 0;
   let withoutSl = 0;
   for (const p of positions) {
-    if (!String(p.symbol || '').toUpperCase().startsWith('XAUUSD')) continue;
+    const symbol = dayTradeSymbolFromBroker(p.symbol);
+    if (!symbol) continue;
     if (!(p.stopLoss > 0)) {
       withoutSl += 1;
       continue;
     }
-    openRiskUsd += Math.abs(p.entryPrice - p.stopLoss) * Math.abs(p.lot) * 100;
+    openRiskUsd +=
+      Math.abs(p.entryPrice - p.stopLoss) * Math.abs(p.lot) * dayTradeSymbolSpec(symbol).usdPerPriceUnit(p.entryPrice);
   }
   return { openRiskUsd: round2(openRiskUsd), withoutSl };
 }
@@ -357,6 +413,8 @@ export interface DayTradeJournalEntry {
   clientId: string;
   createdAtMs: number;
   dayKey: string; // Asia/Jakarta YYYY-MM-DD
+  /** Pair rencana; entri lama tanpa field = XAUUSD. */
+  symbol?: DayTradeSymbol;
   side: DayTradeSide;
   setup: DayTradeSetup;
   session: DayTradeSession;
@@ -486,11 +544,12 @@ export function isDayTradeRealAccount(args: {
 /** Harga bergerak terlalu jauh dari entry rencana: ambang sama dengan
  * validasi ulang sesudah Analisis Live, maks($1, 0,5x jarak SL). */
 export function dayTradePriceMovedTooFar(
-  entry: Pick<DayTradeJournalEntry, 'entry' | 'stopLoss'>,
+  entry: Pick<DayTradeJournalEntry, 'entry' | 'stopLoss' | 'symbol'>,
   currentPrice: number
 ): boolean {
   if (!(currentPrice > 0)) return true;
-  const threshold = Math.max(1, Math.abs(entry.entry - entry.stopLoss) * 0.5);
+  const floor = dayTradeSymbolSpec(entry.symbol).priceMovedFloor;
+  const threshold = Math.max(floor, Math.abs(entry.entry - entry.stopLoss) * 0.5);
   return Math.abs(currentPrice - entry.entry) > threshold;
 }
 
@@ -552,6 +611,7 @@ export const DAYTRADE_SESSION_WINDOWS: Record<
 > = {
   LONDON: { timeZone: 'Europe/London', startMinute: 8 * 60, endMinute: 17 * 60, label: 'London' },
   NEW_YORK: { timeZone: 'America/New_York', startMinute: 8 * 60, endMinute: 17 * 60, label: 'New York' },
+  ALL_DAY: { timeZone: 'UTC', startMinute: 0, endMinute: 24 * 60, label: '24 jam' },
 };
 
 const zonedFormatters = new Map<string, Intl.DateTimeFormat>();
@@ -825,6 +885,13 @@ export function resolveTimeMachineWindow(
   const w = DAYTRADE_SESSION_WINDOWS[plan.session];
   const stepsPerSession = Math.floor((w.endMinute - w.startMinute) / 5);
   const entryMinute = zonedDayAndMinutes(w.timeZone, nowMs).minutes;
+  if (plan.session === 'ALL_DAY') {
+    // BTCUSD 24/7: replay sampai flat-by pilihan pengguna (boleh lewat
+    // tengah malam UTC, indeks pool membungkus di runTimeMachine).
+    const startStep = Math.floor(entryMinute / 5);
+    const steps = Math.min(stepsPerSession, Math.max(1, Math.ceil((plan.flatByMs - nowMs) / 300_000)));
+    return { startStep, endStep: startStep + steps, steps, flatByAdjusted: false, insideSession: true };
+  }
   const flatMinute = zonedDayAndMinutes(w.timeZone, plan.flatByMs).minutes;
   const insideSession = entryMinute >= w.startMinute && entryMinute < w.endMinute;
   const startStep = insideSession ? Math.floor((entryMinute - w.startMinute) / 5) : 0;
@@ -894,8 +961,11 @@ export function runTimeMachine(args: {
   for (let s = 0; s < steps; s++) {
     const idx = startStep + s;
     const candidates: Array<{ hi: number; lo: number; cl: number }> = [];
-    for (let k = Math.max(0, idx - 2); k <= Math.min(stepsPerSession - 1, idx + 2); k++) {
-      for (const item of pool[k]) candidates.push(item);
+    for (let k = idx - 2; k <= idx + 2; k++) {
+      const wrapped = ((k % stepsPerSession) + stepsPerSession) % stepsPerSession;
+      // Sesi London/NY tidak membungkus: di luar jendela sesi dilewati.
+      if (plan.session !== 'ALL_DAY' && (k < 0 || k > stepsPerSession - 1)) continue;
+      for (const item of pool[wrapped]) candidates.push(item);
     }
     candidatesByStep.push(candidates);
   }
@@ -916,7 +986,7 @@ export function runTimeMachine(args: {
     let price = plan.entry;
     let outcome: 'tp' | 'sl' | null = null;
     const sampled = r % threadStride === 0 && threads.length < 250;
-    const threadPrices: number[] = sampled ? [Math.round(plan.entry * 100) / 100] : [];
+    const threadPrices: number[] = sampled ? [roundPrice(plan.entry, plan.symbol)] : [];
     let threadDone = false;
     for (let s = 0; s < steps; s++) {
       // Sampling jam sesi yang sama ±10 menit (2 candle).
@@ -938,7 +1008,7 @@ export function runTimeMachine(args: {
         // Benang berhenti di titik kena TP/SL; replay tetap lanjut untuk
         // fan/odds supaya angka tidak berubah oleh pengambilan sampel.
         const stop = outcome === 'tp' ? plan.takeProfit : outcome === 'sl' ? plan.stopLoss : price;
-        threadPrices.push(Math.round(stop * 100) / 100);
+        threadPrices.push(roundPrice(stop, plan.symbol));
         if (outcome) threadDone = true;
       }
     }
@@ -961,11 +1031,11 @@ export function runTimeMachine(args: {
   const fan = fanPrices.map((arr) => {
     const sorted = [...arr].sort((a, b) => a - b);
     const at = (q: number) =>
-      Math.round(sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] * 100) / 100;
+      roundPrice(sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))], plan.symbol);
     return [at(0.05), at(0.25), at(0.5), at(0.75), at(0.95)] as [number, number, number, number, number];
   });
 
-  const history = historicalSetupOutcome(days, plan, startStep, endStep, spread);
+  const history = historicalSetupOutcome(days, plan, startStep, Math.min(endStep, stepsPerSession), spread);
   const rr = dayTradeRewardRisk(plan);
   const decided = tpFirst + slFirst;
   const tpShareDecided = decided > 0 ? tpFirst / decided : 0;
@@ -996,7 +1066,7 @@ export function runTimeMachine(args: {
     slFirstPct: pct(slFirst),
     neitherPct: pct(neither),
     avgR: Math.round((sumR / replays) * 100) / 100,
-    medianClose: Math.round(sortedCloses[Math.floor(sortedCloses.length / 2)] * 100) / 100,
+    medianClose: roundPrice(sortedCloses[Math.floor(sortedCloses.length / 2)], plan.symbol),
     fan,
     threads,
     history,
@@ -1163,12 +1233,13 @@ export function dayTradePlanFingerprint(
   nowMs?: number
 ): string {
   const base = [
+    plan.symbol || 'XAUUSD',
     plan.side,
     plan.setup,
     plan.session,
-    plan.entry.toFixed(2),
-    plan.stopLoss.toFixed(2),
-    plan.takeProfit.toFixed(2),
+    plan.entry.toFixed(dayTradeSymbolSpec(plan.symbol).decimals),
+    plan.stopLoss.toFixed(dayTradeSymbolSpec(plan.symbol).decimals),
+    plan.takeProfit.toFixed(dayTradeSymbolSpec(plan.symbol).decimals),
     Math.floor(plan.flatByMs / 300_000),
     seed,
     'threads1',

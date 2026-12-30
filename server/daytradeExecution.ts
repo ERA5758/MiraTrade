@@ -10,6 +10,7 @@
 
 import {
   DAYTRADE_SETUPS,
+  dayTradeSymbolSpec,
   canExecuteDayTradeEntry,
   dayTradePriceMovedTooFar,
   isDayTradeDemoAccount,
@@ -40,6 +41,8 @@ export interface DayTradeExecutionDeps {
   accountSession: DayTradeDemoSessionInfo | null;
   /** Harga broker saat ini; null bila tidak terbaca/segar. */
   currentPrice: number | null;
+  /** Spesifikasi pair terverifikasi dari broker (digits/kontrak cocok). */
+  specVerified?: boolean;
   /** Verdict risk gate yang dihitung ulang server saat eksekusi. */
   riskVerdict: 'PASS' | 'BLOCK';
   riskBlockReason?: string | null;
@@ -131,6 +134,14 @@ export async function executeDayTradeDemoPlan(
       entry,
     };
   }
+  if (deps.specVerified === false) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      error: `Spesifikasi ${entry.symbol || 'XAUUSD'} di akun broker belum terverifikasi (digits/kontrak tidak cocok atau tidak terbaca), jadi eksekusi diblokir. Lot tidak ditebak.`,
+      entry,
+    };
+  }
   if (deps.riskVerdict !== 'PASS') {
     return {
       ok: false,
@@ -152,7 +163,7 @@ export async function executeDayTradeDemoPlan(
     return {
       ok: false,
       httpStatus: 409,
-      error: `Harga sudah bergerak ke ${fmt(deps.currentPrice)} dari entry rencana ${fmt(entry.entry)}. Eksekusi ditahan; analisis ulang supaya rencananya segar.`,
+      error: `Harga sudah bergerak ke ${fmt(deps.currentPrice, dayTradeSymbolSpec(entry.symbol).decimals)} dari entry rencana ${fmt(entry.entry, dayTradeSymbolSpec(entry.symbol).decimals)}. Eksekusi ditahan; analisis ulang supaya rencananya segar.`,
       entry,
     };
   }
@@ -218,8 +229,8 @@ export async function executeDayTradeDemoPlan(
   return { ok: true, httpStatus: 200, entry: updated };
 }
 
-function fmt(v: number): string {
-  return v.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function fmt(v: number, decimals = 2): string {
+  return v.toLocaleString('id-ID', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 
 export function dayTradeSetupLabel(entry: Pick<DayTradeJournalEntry, 'setup'>): string {
@@ -233,8 +244,8 @@ export function formatDayTradeWaCaption(entry: DayTradeJournalEntry): string {
     exec?.accountKind === 'real'
       ? `*Mira DayTrade — Eksekusi AKUN REAL (uang asli)*`
       : `*Mira DayTrade — Eksekusi AKUN DEMO*`,
-    `XAUUSD ${entry.side} · ${dayTradeSetupLabel(entry)} · sesi ${entry.session === 'LONDON' ? 'London' : 'New York'}`,
-    `Entry rencana ${fmt(entry.entry)}${exec?.fillPrice ? ` · terisi ${fmt(exec.fillPrice)}` : ''} · SL ${fmt(entry.stopLoss)} · TP ${fmt(entry.takeProfit)}`,
+    `${entry.symbol || 'XAUUSD'} ${entry.side} · ${dayTradeSetupLabel(entry)} · sesi ${entry.session === 'ALL_DAY' ? '24 jam' : entry.session === 'LONDON' ? 'London' : 'New York'}`,
+    `Entry rencana ${fmt(entry.entry, dayTradeSymbolSpec(entry.symbol).decimals)}${exec?.fillPrice ? ` · terisi ${fmt(exec.fillPrice, dayTradeSymbolSpec(entry.symbol).decimals)}` : ''} · SL ${fmt(entry.stopLoss, dayTradeSymbolSpec(entry.symbol).decimals)} · TP ${fmt(entry.takeProfit, dayTradeSymbolSpec(entry.symbol).decimals)}`,
     `Lot ${entry.lot.toFixed(2).replace('.', ',')} · max rugi $${fmt(entry.maxLossUsd)} · reward:risk ${String(entry.rewardRisk).replace('.', ',')}R`,
   ];
   if (entry.timeMachineVerdict) {

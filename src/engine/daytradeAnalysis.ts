@@ -6,13 +6,16 @@
 
 import {
   DAYTRADE_SESSION_WINDOWS,
+  dayTradeSymbolSpec,
   isDayTradeSessionOpen,
+  roundPrice,
   zonedDayAndMinutes,
   type DayTradeCandle,
   type DayTradePlanInput,
   type DayTradeSession,
   type DayTradeSetup,
   type DayTradeSide,
+  type DayTradeSymbol,
 } from './daytrade.ts';
 import { buildChartAnnotation } from './scalping.ts';
 
@@ -96,6 +99,7 @@ export interface LiveAnalysis {
   dataTimeMs: number;
   serverTimeMs: number;
   price: number;
+  symbol: DayTradeSymbol;
   session: DayTradeSession;
   sessionOpen: boolean;
   trend: { m15: 'UP' | 'DOWN' | 'FLAT'; h1: 'UP' | 'DOWN' | 'FLAT' };
@@ -256,6 +260,7 @@ export function zonedTimeToEpochMs(
 }
 
 function nextFlatByMs(session: DayTradeSession, nowMs: number): number {
+  if (session === 'ALL_DAY') return nowMs + 4 * 3600_000;
   const w = DAYTRADE_SESSION_WINDOWS[session];
   const todayKey = zonedDayAndMinutes(w.timeZone, nowMs).dateKey;
   let flat = zonedTimeToEpochMs(w.timeZone, todayKey, w.endMinute - 30);
@@ -576,7 +581,7 @@ export function analyzeTimeframe(args: {
     candleCount: candles.length,
     trend,
     bias,
-    atr: round2(atr),
+    atr,
     swings: swings.slice(-14),
     trendline: annotation.trendline,
     support: annotation.support,
@@ -634,9 +639,13 @@ export function buildConfluence(
 export function analyzeLiveDayTrade(args: {
   candles: DayTradeCandle[];
   session: DayTradeSession;
+  symbol?: DayTradeSymbol;
   nowMs: number;
   spreadPoints?: number | null;
 }): LiveAnalysis | { ok: false; error: string } {
+  const spec = dayTradeSymbolSpec(args.symbol);
+  const dec = spec.decimals;
+  const rp = (v: number) => roundPrice(v, spec.symbol);
   const closed = args.candles
     .filter((c) => (c.time + 300) * 1000 <= args.nowMs && [c.open, c.high, c.low, c.close].every((v) => v > 0))
     .sort((a, b) => a.time - b.time);
@@ -674,7 +683,7 @@ export function analyzeLiveDayTrade(args: {
       stage: 1,
       label: 'Harga acuan live',
       status: sessionOpen ? 'PASS' : 'WARN',
-      detail: `XAUUSD ${last.close.toFixed(2)} dari candle tertutup terakhir.`,
+      detail: `${spec.symbol} ${last.close.toFixed(dec)} dari candle tertutup terakhir.`,
     },
     {
       stage: 1,
@@ -686,7 +695,7 @@ export function analyzeLiveDayTrade(args: {
       stage: 1,
       label: 'Spread & sesi',
       status:
-        args.spreadPoints != null && args.spreadPoints > 35 ? 'WARN' : sessionOpen ? 'PASS' : 'WARN',
+        args.spreadPoints != null && args.spreadPoints > spec.spreadWarnPoints ? 'WARN' : sessionOpen ? 'PASS' : 'WARN',
       detail: `${sessionOpen ? `Sesi ${DAYTRADE_SESSION_WINDOWS[args.session].label} berjalan` : `Sesi ${DAYTRADE_SESSION_WINDOWS[args.session].label} tutup`}${args.spreadPoints != null ? ` · spread ${args.spreadPoints} poin` : ' · spread tidak diketahui'}.`,
     },
     {
@@ -784,25 +793,26 @@ export function analyzeLiveDayTrade(args: {
       'Belum ada setup yang memenuhi aturan saat ini. Mira tidak memaksa rencana; tunggu harga membentuk setup atau isi rencana manual.';
   } else {
     const dir = best.side === 'BUY' ? 1 : -1;
-    const entry = round2(last.close);
-    let sl = round2(best.invalidation - dir * 0.15 * atr);
+    const entry = rp(last.close);
+    let sl = rp(best.invalidation - dir * 0.15 * atr);
     // Jarak SL dijaga masuk akal terhadap volatilitas: 0,8–3 ATR.
     const dist = Math.abs(entry - sl);
-    if (dist < 0.8 * atr) sl = round2(entry - dir * 0.8 * atr);
+    if (dist < 0.8 * atr) sl = rp(entry - dir * 0.8 * atr);
     if (dist > 3 * atr) {
       noSetupReason = `Invalidasi setup terlalu jauh (${dist.toFixed(2)}, di atas 3 ATR). Risiko tidak sebanding; rencana dilewati.`;
       sl = 0;
     }
     if (sl > 0) {
       const riskDist = Math.abs(entry - sl);
-      let tp = round2(entry + dir * 1.5 * riskDist);
+      let tp = rp(entry + dir * 1.5 * riskDist);
       // TP tidak menembus support/resistance besar bila RR tetap >= 1,2.
       const barrier = best.side === 'BUY' ? annotation.resistance : annotation.support;
       if (barrier && dir * (barrier - entry) > 0 && dir * (barrier - tp) < 0) {
-        const capped = round2(barrier - dir * 0.1 * atr);
+        const capped = rp(barrier - dir * 0.1 * atr);
         if (Math.abs(capped - entry) / riskDist >= 1.2) tp = capped;
       }
       plan = {
+        symbol: spec.symbol,
         side: best.side,
         setup: best.setup,
         session: args.session,
@@ -816,7 +826,7 @@ export function analyzeLiveDayTrade(args: {
         stage: 3,
         label: 'Rencana tersusun',
         status: 'PASS',
-        detail: `${best.side} entry ${entry.toFixed(2)} · SL ${sl.toFixed(2)} di balik invalidasi · TP ${tp.toFixed(2)}. Masih bisa diedit manual.`,
+        detail: `${best.side} entry ${entry.toFixed(dec)} · SL ${sl.toFixed(dec)} di balik invalidasi · TP ${tp.toFixed(dec)}. Masih bisa diedit manual.`,
       });
     }
   }
@@ -841,6 +851,7 @@ export function analyzeLiveDayTrade(args: {
     dataTimeMs,
     serverTimeMs: args.nowMs,
     price: last.close,
+    symbol: spec.symbol,
     session: args.session,
     sessionOpen,
     trend,

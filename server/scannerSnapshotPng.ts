@@ -352,6 +352,7 @@ export function scannerSnapshotDataUrl(
 // ---------------------------------------------------------------------------
 
 export interface DayTradeSnapshotInput {
+  symbol?: string;
   side: 'BUY' | 'SELL';
   setupLabel: string;
   sessionLabel: string;
@@ -394,7 +395,7 @@ export function renderDayTradeSnapshotPng(input: DayTradeSnapshotInput): Buffer 
     24, 18, real ? [255, 255, 255] : [20, 16, 0], 4
   );
   canvas.text(
-    `XAUUSD ${input.side} - ${input.setupLabel} - SESI ${input.sessionLabel}`,
+    `${input.symbol || 'XAUUSD'} ${input.side} - ${input.setupLabel} - SESI ${input.sessionLabel}`,
     24, 84, WHITE, 3
   );
   canvas.text('EDUKASI, BUKAN SARAN INVESTASI', 24, 116, GOLD, 2);

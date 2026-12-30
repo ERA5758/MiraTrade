@@ -42,7 +42,10 @@ import {
 } from './src/engine/scalping.ts';
 import type { PlanId, ScannerJournalEntry } from './src/types/trading.ts';
 import {
+  DAYTRADE_SYMBOLS,
   dayTradeLimitEntriesToday,
+  dayTradeSymbolSpec,
+  isDayTradeSymbol,
   dayTradePremiumAllowedForPlan,
   demoConnectAllowedForPlan,
   dayTradePlanFingerprint,
@@ -54,6 +57,7 @@ import {
   summarizeDayTradeJournal,
   type DayTradeCandle,
   type DayTradeJournalEntry,
+  type DayTradeSymbol,
 } from './src/engine/daytrade.ts';
 import { analyzeLiveDayTrade } from './src/engine/daytradeAnalysis.ts';
 import {
@@ -2573,6 +2577,7 @@ async function resolveTickerAllBrokerSymbol(
 interface BrokerSymbolSpec {
   symbol: string;
   digits: number;
+  contractSize?: number | null;
   point: number;
   stopsLevel: number;
   freezeLevel: number;
@@ -2618,9 +2623,11 @@ async function fetchTickerAllBrokerSpec(
   const stopsLevel = Math.max(0, Number(d.stopLevel ?? 0));
   const freezeLevel = Math.max(0, Number(d.freezeLevel ?? 0));
   const safePoint = Number.isFinite(point) && point > 0 ? point : 0.01;
+  const contractSizeRaw = Number(d.contractSize ?? d.tradeContractSize ?? NaN);
   const spec: BrokerSymbolSpec = {
     symbol: brokerSymbol,
     digits: Number.isFinite(digits) ? digits : 2,
+    contractSize: Number.isFinite(contractSizeRaw) && contractSizeRaw > 0 ? contractSizeRaw : null,
     point: safePoint,
     stopsLevel: Number.isFinite(stopsLevel) ? stopsLevel : 0,
     freezeLevel: Number.isFinite(freezeLevel) ? freezeLevel : 0,
@@ -4555,17 +4562,22 @@ app.get('/api/ea-performance', async (req, res) => {
 // (ekuitas demo, spread, risiko broker) dan selalu di-clamp.
 // ---------------------------------------------------------------------------
 const dayTradeJournalStore = new DayTradeJournalStore(waDataDir);
-const dayTradeCandleStore = new DayTradeCandleStore(waDataDir);
+const dayTradeCandleStores = new Map<DayTradeSymbol, DayTradeCandleStore>(
+  DAYTRADE_SYMBOLS.map((s) => [s.symbol, new DayTradeCandleStore(waDataDir, s.symbol)])
+);
+const dayTradeCandleStore = dayTradeCandleStores.get('XAUUSD')!;
+function dayTradeStoreFor(symbol: DayTradeSymbol | undefined): DayTradeCandleStore {
+  return dayTradeCandleStores.get(symbol || 'XAUUSD') || dayTradeCandleStore;
+}
 const dayTradeTimeMachineCache = new Map<string, { at: number; payload: unknown }>();
-let dayTradeCandleBackfillAt = 0;
+const dayTradeCandleBackfillAt = new Map<DayTradeSymbol, number>();
 
-async function backfillDayTradeCandles(): Promise<void> {
-  // Backfill candle M5 60 hari dari sumber yang sudah dipakai aplikasi
-  // (Yahoo GC=F, sama seperti chart XAUUSD). Digabung ke penyimpanan server
-  // supaya cakupan tidak hilang saat sumber sedang gagal.
-  if (Date.now() - dayTradeCandleBackfillAt < 30 * 60_000) return;
-  dayTradeCandleBackfillAt = Date.now();
-  const result = await fetchYahooChartRaw('GC=F', '5m', '60d').catch(() => null);
+async function backfillDayTradeCandles(symbol: DayTradeSymbol = 'XAUUSD'): Promise<void> {
+  // Backfill candle M5 60 hari per pair dari Yahoo (berlabel bukan candle
+  // broker). Digabung ke penyimpanan server per pair.
+  if (Date.now() - (dayTradeCandleBackfillAt.get(symbol) || 0) < 30 * 60_000) return;
+  dayTradeCandleBackfillAt.set(symbol, Date.now());
+  const result = await fetchYahooChartRaw(dayTradeSymbolSpec(symbol).yahooSymbol, '5m', '60d').catch(() => null);
   const timestamps = result?.timestamp;
   const quote = result?.indicators?.quote?.[0];
   if (!Array.isArray(timestamps) || !quote) return;
@@ -4595,7 +4607,7 @@ async function backfillDayTradeCandles(): Promise<void> {
       volume: typeof quote.volume?.[i] === 'number' ? Math.round(quote.volume[i] as number) : 0,
     });
   }
-  if (candles.length) dayTradeCandleStore.merge(candles);
+  if (candles.length) dayTradeStoreFor(symbol).merge(candles);
 }
 
 function dayTradeJournalResponse(uid: string) {
@@ -4605,6 +4617,9 @@ function dayTradeJournalResponse(uid: string) {
     entries,
     summary: summarizeDayTradeJournal(entries),
     candleCoverage: dayTradeCandleStore.coverage(),
+    candleCoverageBySymbol: Object.fromEntries(
+      DAYTRADE_SYMBOLS.map((s) => [s.symbol, dayTradeStoreFor(s.symbol).coverage()])
+    ),
     serverTime: Date.now(),
   };
 }
@@ -4651,8 +4666,9 @@ app.post('/api/daytrade/plans', async (req, res) => {
   let newsInMinutes: number | null = null;
   try {
     const events = await buildServerNewsEvents(now);
+    const currencies = dayTradeSymbolSpec(plan.symbol).currencies;
     const high = events
-      .filter((ev) => ev.impact === 'HIGH' || ev.impact === 'NO_TRADE_WINDOW')
+      .filter((ev) => (ev.impact === 'HIGH' || ev.impact === 'NO_TRADE_WINDOW') && (!ev.currency || currencies.includes(String(ev.currency).toUpperCase())))
       .map((ev) => Math.round((ev.timestamp - now) / 60_000))
       .sort((a, b) => Math.abs(a) - Math.abs(b));
     newsInMinutes = high.length ? high[0] : null;
@@ -4664,7 +4680,7 @@ app.post('/api/daytrade/plans', async (req, res) => {
     equityUsd,
     riskPct,
     plansToday: passToday.length,
-    planSidesToday: passToday.map((e) => e.side),
+    planSidesToday: passToday.filter((e) => (e.symbol || 'XAUUSD') === (plan.symbol || 'XAUUSD')).map((e) => e.side),
     dailyLossUsd: Math.round((demoDailyLoss + journalDailyLoss) * 100) / 100,
     dailyLossLimitUsd: clampNumber(req.body?.dailyLossLimitUsd, 1, equityUsd, equityUsd * 0.03),
     openRiskUsd: Math.round((demoRisk.openRiskUsd + brokerOpenRiskUsd) * 100) / 100,
@@ -4675,7 +4691,7 @@ app.post('/api/daytrade/plans', async (req, res) => {
     spreadPoints:
       req.body?.spreadPoints === null || req.body?.spreadPoints === undefined
         ? null
-        : Math.floor(clampNumber(req.body.spreadPoints, 0, 10000, 0)),
+        : Math.floor(clampNumber(req.body.spreadPoints, 0, 100000, 0)),
     newsInMinutes,
   });
 
@@ -4684,6 +4700,7 @@ app.post('/api/daytrade/plans', async (req, res) => {
     clientId,
     createdAtMs: now,
     dayKey,
+    symbol: plan.symbol || 'XAUUSD',
     side: plan.side,
     setup: plan.setup,
     session: plan.session,
@@ -4774,17 +4791,17 @@ app.post('/api/daytrade/timemachine', async (req, res) => {
   const plan = normalizeDayTradePlan(req.body?.plan);
   if (!plan) return res.status(400).json({ ok: false, error: 'Data rencana tidak valid.' });
   const seed = Math.floor(clampNumber(req.body?.seed, 1, 999999, 19));
-  const spreadUsd = clampNumber(req.body?.spreadUsd, 0, 5, 0.3);
+  const spreadUsd = clampNumber(req.body?.spreadUsd, 0, 1000, dayTradeSymbolSpec(plan.symbol).point * 30);
 
-  await backfillDayTradeCandles();
-  const coverage = dayTradeCandleStore.coverage();
+  await backfillDayTradeCandles(plan.symbol || 'XAUUSD');
+  const coverage = dayTradeStoreFor(plan.symbol).coverage();
   const cacheKey = `${dayTradePlanFingerprint(plan, seed, Date.now())}|${coverage.candles}|${spreadUsd}`;
   const cached = dayTradeTimeMachineCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 10 * 60_000) {
     return res.json(cached.payload);
   }
   const result = runTimeMachine({
-    candles: dayTradeCandleStore.all(),
+    candles: dayTradeStoreFor(plan.symbol).all(),
     plan,
     seed,
     replays: 10000,
@@ -4799,7 +4816,7 @@ app.post('/api/daytrade/timemachine', async (req, res) => {
     result,
     candleCoverage: coverage,
     sourceLabel:
-      'Candle M5 emas dari sumber chart aplikasi (Yahoo GC=F), disimpan di server. Bukan candle broker Exness.',
+      `Candle M5 ${plan.symbol || 'XAUUSD'} dari Yahoo (${dayTradeSymbolSpec(plan.symbol).yahooSymbol}), disimpan di server. Bukan candle broker Exness.`,
     disclaimer:
       'Simulasi dari data historis, bukan prediksi dan bukan saran investasi. Berita besar bisa mengubah segalanya.',
     serverTime: Date.now(),
@@ -4814,31 +4831,40 @@ app.post('/api/daytrade/timemachine', async (req, res) => {
 app.post('/api/daytrade/analyze', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
-  const session = String(req.body?.session || '').toUpperCase();
-  if (session !== 'LONDON' && session !== 'NEW_YORK') {
+  const symbolRaw = String(req.body?.symbol || 'XAUUSD').toUpperCase();
+  if (!isDayTradeSymbol(symbolRaw)) {
+    return res.status(400).json({ ok: false, error: 'Pair tidak didukung DayTrade.' });
+  }
+  const symbol = symbolRaw;
+  const session = dayTradeSymbolSpec(symbol).allDay
+    ? 'ALL_DAY'
+    : String(req.body?.session || '').toUpperCase();
+  if (session !== 'LONDON' && session !== 'NEW_YORK' && session !== 'ALL_DAY') {
     return res.status(400).json({ ok: false, error: 'Sesi tidak valid.' });
   }
   const spreadPoints =
     req.body?.spreadPoints === null || req.body?.spreadPoints === undefined
       ? null
-      : Math.floor(clampNumber(req.body.spreadPoints, 0, 10000, 0));
+      : Math.floor(clampNumber(req.body.spreadPoints, 0, 100000, 0));
 
-  // Candle segar langsung dari Yahoo (bukan simulasi), digabung ke store.
-  const fresh = await fetchYahooCandles('XAUUSD', 'M5', 500).catch(() => null);
-  if (fresh?.length) dayTradeCandleStore.merge(fresh as DayTradeCandle[]);
-  else await backfillDayTradeCandles();
+  // Candle segar langsung dari Yahoo (bukan simulasi), digabung ke store pair.
+  const store = dayTradeStoreFor(symbol);
+  const fresh = symbol === 'BTCUSD' ? null : await fetchYahooCandles(symbol, 'M5', 500).catch(() => null);
+  if (fresh?.length) store.merge(fresh as DayTradeCandle[]);
+  else await backfillDayTradeCandles(symbol);
 
   const now = Date.now();
   const analysis = analyzeLiveDayTrade({
-    candles: dayTradeCandleStore.all(),
+    candles: store.all(),
     session,
+    symbol,
     nowMs: now,
     spreadPoints,
   });
   if (!analysis.ok) {
     return res.status(503).json({ ok: false, error: analysis.error, serverTime: now });
   }
-  const closed = dayTradeCandleStore
+  const closed = store
     .all()
     .filter((c) => (c.time + 300) * 1000 <= now)
     .slice(-240);
@@ -4847,7 +4873,7 @@ app.post('/api/daytrade/analyze', async (req, res) => {
     analysis,
     candles: closed,
     sourceLabel:
-      'Candle M5 emas dari sumber chart aplikasi (Yahoo GC=F). Bukan candle broker Exness.',
+      `Candle M5 ${symbol} dari Yahoo (${dayTradeSymbolSpec(symbol).yahooSymbol}). Bukan candle broker Exness.`,
     disclaimer:
       'Analisis dari aturan terukur atas data historis, bukan prediksi dan bukan saran investasi. Skor pola adalah skor kualitas aturan, bukan peluang menang.',
     serverTime: now,
@@ -4917,7 +4943,8 @@ function enqueueDayTradeWaNotification(
     imageDataUrl = dayTradeSnapshotDataUrl({
       side: entry.side,
       setupLabel: dayTradeSetupLabel(entry),
-      sessionLabel: entry.session === 'LONDON' ? 'London' : 'New York',
+      sessionLabel: entry.session === 'ALL_DAY' ? '24 jam' : entry.session === 'LONDON' ? 'London' : 'New York',
+      symbol: entry.symbol || 'XAUUSD',
       entry: entry.entry,
       stopLoss: entry.stopLoss,
       takeProfit: entry.takeProfit,
@@ -4925,7 +4952,7 @@ function enqueueDayTradeWaNotification(
       maxLossUsd: entry.maxLossUsd,
       fillPrice: entry.execution?.fillPrice,
       accountKind: entry.execution?.accountKind || 'demo',
-      candles: dayTradeCandleStore.all().slice(-80),
+      candles: dayTradeStoreFor(entry.symbol).all().slice(-80),
     });
   } catch (err) {
     const message = `Snapshot DayTrade gagal dibuat: ${err instanceof Error ? err.message : String(err)}`;
@@ -4972,7 +4999,8 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
   let currentPrice: number | null = null;
   let spreadPoints: number | null = null;
   let brokerOpenRisk = { openRiskUsd: 0, withoutSl: 0 };
-  let resolvedSymbol = 'XAUUSD';
+  const entrySymbol = entry.symbol || 'XAUUSD';
+  let resolvedSymbol: string = entrySymbol;
   let brokerSpec: BrokerSymbolSpec | null = null;
   let brokerQuote: BrokerQuote | null = null;
   if (session) {
@@ -4992,9 +5020,9 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
         }))
       );
     }
-    resolvedSymbol = await resolveTickerAllBrokerSymbol(session, 'XAUUSD');
+    resolvedSymbol = await resolveTickerAllBrokerSymbol(session, entrySymbol);
     brokerSpec = await fetchTickerAllBrokerSpec(session, resolvedSymbol);
-    brokerQuote = await fetchTickerAllBrokerQuote(session, 'XAUUSD', resolvedSymbol, brokerSpec);
+    brokerQuote = await fetchTickerAllBrokerQuote(session, entrySymbol, resolvedSymbol, brokerSpec);
     if (brokerQuote && now - brokerQuote.timestamp <= BROKER_PRICE_FRESH_MS) {
       currentPrice = brokerQuote.mid;
       spreadPoints = brokerQuote.spreadPoints;
@@ -5017,8 +5045,9 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
   let newsInMinutes: number | null = null;
   try {
     const events = await buildServerNewsEvents(now);
+    const currencies = dayTradeSymbolSpec(entry.symbol).currencies;
     const high = events
-      .filter((ev) => ev.impact === 'HIGH' || ev.impact === 'NO_TRADE_WINDOW')
+      .filter((ev) => (ev.impact === 'HIGH' || ev.impact === 'NO_TRADE_WINDOW') && (!ev.currency || currencies.includes(String(ev.currency).toUpperCase())))
       .map((ev) => Math.round((ev.timestamp - now) / 60_000))
       .sort((a, b) => Math.abs(a) - Math.abs(b));
     newsInMinutes = high.length ? high[0] : null;
@@ -5027,6 +5056,7 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
   }
   const verdict = evaluateDayTradeRisk(
     {
+      symbol: entrySymbol,
       side: entry.side,
       setup: entry.setup,
       session: entry.session,
@@ -5040,7 +5070,7 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
       equityUsd: entry.equityUsd,
       riskPct: entry.riskPct,
       plansToday: passToday.length,
-      planSidesToday: passToday.map((e) => e.side),
+      planSidesToday: passToday.filter((e) => (e.symbol || 'XAUUSD') === entrySymbol).map((e) => e.side),
       dailyLossUsd: Math.round((demoDailyLoss + journalDailyLoss) * 100) / 100,
       dailyLossLimitUsd: entry.equityUsd * 0.03,
       openRiskUsd: Math.round((demoRisk.openRiskUsd + brokerOpenRisk.openRiskUsd) * 100) / 100,
@@ -5061,6 +5091,14 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
       ? { accountType: session.accountType, isDemo, isCent: isCentCurrency(session.currency) }
       : null,
     currentPrice,
+    specVerified: Boolean(
+      brokerSpec &&
+        (entrySymbol === 'XAUUSD'
+          ? brokerSpec.digits === 2 || brokerSpec.digits === 3
+          : brokerSpec.digits === dayTradeSymbolSpec(entrySymbol).decimals) &&
+        (brokerSpec.contractSize == null ||
+          brokerSpec.contractSize === dayTradeSymbolSpec(entrySymbol).contractSize)
+    ),
     riskVerdict: verdict.verdict,
     riskBlockReason: verdict.blockReason,
     claim: () => {
