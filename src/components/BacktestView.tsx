@@ -108,7 +108,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
       ctx.lineTo(padL + w, y);
       ctx.stroke();
       ctx.fillStyle = isDark ? '#94A3B8' : '#64748B';
-      ctx.fillText(formatMoney(val), padL - 8, y + 4);
+      ctx.fillText(formatMoney(val, { currency: 'USD' }), padL - 8, y + 4);
     }
 
     // Baseline (Unfiltered) dashed curve
@@ -140,7 +140,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
 
   const exportCsv = () => {
     if (!result) return;
-    const headers = 'id,symbol,side,lot,entryPrice,exitPrice,pnl,gridLevel,reason\n';
+    const headers = 'id,symbol,side,lot,entryPrice,exitPrice,pnlUsd,gridLevel,reason\n';
     const rows = result.trades
       .map(
         (tr) =>
@@ -247,7 +247,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             {[
               [
                 t(language, 'netProfit'),
-                `${formatMoney(result.netProfit, { signed: true })} (${result.netProfitPct}%)`,
+                `${formatMoney(result.netProfit, { signed: true, currency: 'USD' })} (${result.netProfitPct}%)`,
                 result.netProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500',
               ],
               [t(language, 'winRate'), `${result.winRate}%`, 'text-slate-900 dark:text-slate-100'],
@@ -327,7 +327,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                       <td className="px-3 py-2 text-right">{tr.entryPrice.toFixed(getSymbolMeta(tr.symbol).decimals)}</td>
                       <td className="px-3 py-2 text-right">{tr.exitPrice.toFixed(getSymbolMeta(tr.symbol).decimals)}</td>
                       <td className={`px-3 py-2 text-right font-semibold ${tr.pnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                        {tr.pnl >= 0 ? `${formatMoney(tr.pnl, { signed: true })}` : tr.pnl.toFixed(2)}
+                        {tr.pnl >= 0 ? `${formatMoney(tr.pnl, { signed: true, currency: 'USD' })}` : tr.pnl.toFixed(2)}
                       </td>
                       <td className="px-4 py-2 text-right text-slate-500">{tr.reason}</td>
                     </tr>
@@ -400,7 +400,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                   </div>
                   <div className="flex items-center gap-3">
                     <span className={(item.netProfit || 0) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}>
-                      {formatMoney(Number(item.netProfit || 0), { signed: true })}
+                      {formatMoney(Number(item.netProfit || 0), { signed: true, currency: 'USD' })}
                     </span>
                     <span className="text-slate-500">DD {item.maxDrawdownPct}%</span>
                   </div>

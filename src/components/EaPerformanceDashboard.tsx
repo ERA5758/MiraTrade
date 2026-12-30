@@ -9,6 +9,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import type { Language, PlanId, ScannerJournalEntry } from '../types/trading';
+import { formatMoney } from '../utils/money';
 import {
   EA_MIN_SAMPLE,
   sortEaPerformance,
@@ -48,7 +49,7 @@ interface DashboardResponse {
   error?: string;
 }
 
-const fmtUsd = (v: number) => `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}`;
+const fmtUsd = (v: number) => formatMoney(v, { signed: true, currency: 'USD' });
 const fmtWhen = (ms: number | null) =>
   ms
     ? new Date(ms).toLocaleString('id-ID', {
@@ -221,7 +222,7 @@ export const EaPerformanceDashboard: React.FC<{
                       {fmtUsd(r.netPnlUsd)}
                     </td>
                     <td className="py-1.5 pr-2">{r.netR >= 0 ? '+' : ''}{r.netR.toFixed(2)}R</td>
-                    <td className="py-1.5 pr-2">${r.maxDrawdownUsd.toFixed(2)}</td>
+                    <td className="py-1.5 pr-2">{formatMoney(r.maxDrawdownUsd, { currency: 'USD' })}</td>
                     <td className="py-1.5 pr-2">{fmtUsd(r.pnl7dUsd)} ({r.orders7d})</td>
                     <td className="py-1.5 pr-2">{fmtUsd(r.pnl30dUsd)} ({r.orders30d})</td>
                     <td className="py-1.5">{fmtWhen(r.lastTradeAt)}</td>

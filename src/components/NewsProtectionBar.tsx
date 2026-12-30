@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { formatMoney, formatMoneyAmount } from '../utils/money';
+import { accountCurrencySymbol, formatMoney } from '../utils/money';
 import { ShieldCheck, ShieldAlert, Clock, Zap, Target, SlidersHorizontal } from 'lucide-react';
 import type {
   DailyTargetUnit,
@@ -59,8 +59,6 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
   const reopenCountdown = isMarketClosed
     ? formatTimeUntilOpen(protection.unlockAt, now, language)
     : '';
-  const formattedTargetUsd = formatMoneyAmount(effectiveGlobalTargetUsd);
-  const formattedSumBots = formatMoneyAmount(sumOfBotTargetsUsd);
   const pctProgress =
     effectiveGlobalTargetUsd > 0
       ? Math.max(0, Math.min(100, (accountDailyRealizedPnl / effectiveGlobalTargetUsd) * 100))
@@ -153,7 +151,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
             </span>
             {isTargetLock ? (
               <span className="text-slate-500 dark:text-slate-400 ml-1.5 font-mono-num">
-                · {accountScopeLabel} (${formattedTargetUsd})
+                · {accountScopeLabel} ({formatMoney(effectiveGlobalTargetUsd)})
               </span>
             ) : (
               protection.activeEventTitle && (
@@ -195,8 +193,8 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
                 <strong className="font-mono-num">
                   {globalTarget.enabled
                     ? globalTarget.unit === 'PCT'
-                      ? `${globalTarget.pct}% ($${formattedTargetUsd})`
-                      : `$${formattedTargetUsd}`
+                      ? `${globalTarget.pct}% (${formatMoney(effectiveGlobalTargetUsd)})`
+                      : formatMoney(effectiveGlobalTargetUsd)
                     : 'OFF'}
                 </strong>
               </span>
@@ -287,7 +285,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
                         : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    {u === 'USD' ? '$' : '%'}
+                    {u === 'USD' ? accountCurrencySymbol() : '%'}
                   </button>
                 ))}
               </div>
@@ -300,8 +298,8 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
                     ? 'Target (%)'
                     : 'Target (%)'
                   : language === 'id'
-                    ? 'Target ($)'
-                    : 'Target ($)'}
+                    ? `Target (${accountCurrencySymbol()})`
+                    : `Target (${accountCurrencySymbol()})`}
               </label>
               <input
                 type="number"
@@ -329,21 +327,21 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
                 onClick={handleMatchBotSum}
                 className="px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-white dark:bg-[#0B0F17] hover:bg-emerald-500/10 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 cursor-pointer whitespace-nowrap"
               >
-                {t(language, 'followBotsSumBtn')} (${formattedSumBots})
+                {t(language, 'followBotsSumBtn')} ({formatMoney(sumOfBotTargetsUsd)})
               </button>
             )}
 
             <div className="flex-1 min-w-[140px] text-right font-mono-num text-[11px] text-slate-600 dark:text-slate-300">
               {globalTarget.unit === 'PCT' && (
                 <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                  {globalTarget.pct}% × {formatMoney(accountBalance)} = ${formattedTargetUsd}
+                  {globalTarget.pct}% × {formatMoney(accountBalance)} = {formatMoney(effectiveGlobalTargetUsd)}
                 </div>
               )}
               <div>
                 {accountDailyRealizedPnl >= 0
                   ? `${formatMoney(accountDailyRealizedPnl, { signed: true })}`
                   : `${formatMoney(accountDailyRealizedPnl, { signed: true })}`}{' '}
-                / ${formattedTargetUsd}
+                / {formatMoney(effectiveGlobalTargetUsd)}
               </div>
             </div>
           </div>

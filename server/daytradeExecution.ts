@@ -237,6 +237,18 @@ export function dayTradeSetupLabel(entry: Pick<DayTradeJournalEntry, 'setup'>): 
   return DAYTRADE_SETUPS.find((s) => s.id === entry.setup)?.label || entry.setup;
 }
 
+
+/** Max loss dalam mata uang akun rencana (Rp untuk akun IDR ber-kurs). */
+function formatMaxLoss(entry: DayTradeJournalEntry): string {
+  const cur = String(entry.accountCurrency || 'USD').toUpperCase();
+  const rate = Number(entry.usdToAccountRate) || 0;
+  if (cur === 'IDR' && rate > 0) {
+    return `Rp${Math.round(entry.maxLossUsd * rate).toLocaleString('id-ID')}`;
+  }
+  if (cur !== 'USD' && rate > 0) return `${cur} ${fmt(entry.maxLossUsd * rate)}`;
+  return `$${fmt(entry.maxLossUsd)}`;
+}
+
 /** Caption snapshot WhatsApp sesudah eksekusi berhasil (label jujur demo/real). */
 export function formatDayTradeWaCaption(entry: DayTradeJournalEntry): string {
   const exec = entry.execution;
@@ -246,7 +258,7 @@ export function formatDayTradeWaCaption(entry: DayTradeJournalEntry): string {
       : `*Mira DayTrade — Eksekusi AKUN DEMO*`,
     `${entry.symbol || 'XAUUSD'} ${entry.side} · ${dayTradeSetupLabel(entry)} · sesi ${entry.session === 'ALL_DAY' ? '24 jam' : entry.session === 'LONDON' ? 'London' : 'New York'}`,
     `Entry rencana ${fmt(entry.entry, dayTradeSymbolSpec(entry.symbol).decimals)}${exec?.fillPrice ? ` · terisi ${fmt(exec.fillPrice, dayTradeSymbolSpec(entry.symbol).decimals)}` : ''} · SL ${fmt(entry.stopLoss, dayTradeSymbolSpec(entry.symbol).decimals)} · TP ${fmt(entry.takeProfit, dayTradeSymbolSpec(entry.symbol).decimals)}`,
-    `Lot ${entry.lot.toFixed(2).replace('.', ',')} · max rugi $${fmt(entry.maxLossUsd)} · reward:risk ${String(entry.rewardRisk).replace('.', ',')}R`,
+    `Lot ${entry.lot.toFixed(2).replace('.', ',')} · max rugi ${formatMaxLoss(entry)} · reward:risk ${String(entry.rewardRisk).replace('.', ',')}R`,
   ];
   if (entry.timeMachineVerdict) {
     lines.push(`Time Machine: ${entry.timeMachineVerdict}`);

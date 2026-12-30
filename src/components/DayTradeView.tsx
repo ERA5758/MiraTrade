@@ -38,6 +38,11 @@ import {
 } from '../engine/daytrade';
 import type { Language, OpenPosition } from '../types/trading';
 import { HelpTip } from './HelpTip';
+import {
+  accountCurrencySymbol,
+  formatMoney,
+  formatUsdInAccountMoney,
+} from '../utils/money';
 import { HELP_TOPICS } from './helpContent';
 
 interface JournalResponse {
@@ -423,6 +428,8 @@ export const DayTradeView: React.FC<{
     brokerConnected: boolean;
     brokerKind: 'demo' | 'real' | null;
     brokerEquityUsd: number;
+    brokerCurrency?: string;
+    usdToAccountRate?: number;
   };
   canDayTradePremium: boolean;
   spreadPoints: number | null;
@@ -455,7 +462,9 @@ export const DayTradeView: React.FC<{
   const [flatBy, setFlatBy] = React.useState('22:30');
   const [reason, setReason] = React.useState('');
   const accountCtx = resolveDayTradeAccountContext({ ...activeAccount, demoEquityUsd });
-  const ctxEquity = accountCtx.equityUsd > 0 ? accountCtx.equityUsd : 10000;
+  // Input ekuitas dalam mata uang akun (Rp untuk akun IDR).
+  const ctxEquity = accountCtx.equityAccount > 0 ? accountCtx.equityAccount : 10000;
+  const accountSymbol = accountCurrencySymbol(accountCtx.currency);
   const [equity, setEquity] = React.useState(() => String(Math.round(ctxEquity)));
   const [equityEdited, setEquityEdited] = React.useState(false);
   const ctxKey = `${accountCtx.kind || 'none'}:${Math.round(ctxEquity)}`;
@@ -634,7 +643,15 @@ export const DayTradeView: React.FC<{
     flatByMs: jakartaTimeToMs(flatBy),
     reason,
   };
-  const equityUsd = Number(equity) || 0;
+  const equityAccountInput = Number(equity) || 0;
+  // Perhitungan lot/risk berbasis USD (nilai poin XAUUSD): ekuitas akun
+  // non-USD dikonversi kurs pasar; tanpa kurs = 0 (risk gate menahan).
+  const equityUsd =
+    accountCtx.currency === 'USD'
+      ? equityAccountInput
+      : activeAccount.usdToAccountRate && activeAccount.usdToAccountRate > 0
+        ? equityAccountInput / activeAccount.usdToAccountRate
+        : 0;
   const todayKey = jakartaDayKey(Date.now());
   // Hanya rencana PASS tersimpan/diambil yang memblokir duplikat + kuota
   // harian; rencana tidak diambil/BLOCK tidak terhitung (sama seperti server).
@@ -650,6 +667,8 @@ export const DayTradeView: React.FC<{
     openRiskUsd: openRisk.openRiskUsd,
     openPositionsWithoutSl: openRisk.withoutSl,
     accountRiskLimitPct: 3,
+    accountCurrency: accountCtx.currency,
+    usdToAccountRate: activeAccount.usdToAccountRate || 0,
     nowMs: Date.now(),
     sessionOpen: isDayTradeSessionOpen(effectiveSession, Date.now()),
     spreadPoints: pairSpreadPoints,
@@ -684,6 +703,8 @@ export const DayTradeView: React.FC<{
           plan,
           equityUsd,
           accountKind: accountCtx.kind || undefined,
+          accountCurrency: accountCtx.currency,
+          usdToAccountRate: activeAccount.usdToAccountRate || 0,
           riskPct,
           dailyLossLimitUsd: equityUsd * 0.03,
           accountRiskLimitPct: 3,
@@ -799,6 +820,8 @@ export const DayTradeView: React.FC<{
           openRiskUsd: openRisk.openRiskUsd,
           openPositionsWithoutSl: openRisk.withoutSl,
           accountRiskLimitPct: 3,
+          accountCurrency: accountCtx.currency,
+          usdToAccountRate: activeAccount.usdToAccountRate || 0,
           nowMs: Date.now(),
           sessionOpen: isDayTradeSessionOpen(a.plan.session, Date.now()),
           spreadPoints: pairSpreadPoints,
@@ -1658,7 +1681,7 @@ export const DayTradeView: React.FC<{
             </h3>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className={labelCls} htmlFor="dt-equity">{accountCtx.kind === 'real' ? (id ? 'Ekuitas real ($)' : 'Real equity ($)') : accountCtx.kind === 'demo' ? (id ? 'Ekuitas demo ($)' : 'Demo equity ($)') : (id ? 'Ekuitas ($)' : 'Equity ($)')}</label>
+                <label className={labelCls} htmlFor="dt-equity">{accountCtx.kind === 'real' ? (id ? `Ekuitas real (${accountSymbol})` : `Real equity (${accountSymbol})`) : accountCtx.kind === 'demo' ? (id ? `Ekuitas demo (${accountSymbol})` : `Demo equity (${accountSymbol})`) : (id ? `Ekuitas (${accountSymbol})` : `Equity (${accountSymbol})`)}</label>
                 <input id="dt-equity" className={inputCls} inputMode="decimal" value={equity} onChange={(e) => { setEquity(e.target.value); setEquityEdited(true); setServerChecks(null); }} />
                 {equityEdited ? (
                   <button type="button" className="mt-1 text-[11px] font-bold text-amber-600 dark:text-amber-400" onClick={() => { setEquity(String(Math.round(ctxEquity))); setEquityEdited(false); }}>
@@ -1672,7 +1695,7 @@ export const DayTradeView: React.FC<{
               </div>
               <div>
                 <span className={labelCls}>
-                  {id ? 'Risiko per trade' : 'Risk per trade'}: {String(riskPct).replace('.', ',')}% · max ${fmt(preview.lot.maxLossUsd)}
+                  {id ? 'Risiko per trade' : 'Risk per trade'}: {String(riskPct).replace('.', ',')}% · max {formatUsdInAccountMoney(preview.lot.maxLossUsd)}
                 </span>
                 <input
                   type="range"
@@ -1689,8 +1712,8 @@ export const DayTradeView: React.FC<{
             <div className="mt-3 grid grid-cols-3 gap-2 text-center">
               {[
                 ['LOT', preview.lot.lot.toFixed(2).replace('.', ',')],
-                [id ? 'RISIKO AKTUAL' : 'ACTUAL RISK', `$${fmt(preview.lot.actualRiskUsd)}`],
-                ['TARGET', `$${fmt(preview.lot.actualRiskUsd * preview.rewardRisk)}`],
+                [id ? 'RISIKO AKTUAL' : 'ACTUAL RISK', formatUsdInAccountMoney(preview.lot.actualRiskUsd)],
+                ['TARGET', formatUsdInAccountMoney(preview.lot.actualRiskUsd * preview.rewardRisk)],
               ].map(([label, value]) => (
                 <div key={label} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F1521] px-2 py-2.5">
                   <div className="text-[9px] font-bold tracking-wide text-slate-500">{label}</div>
@@ -1880,10 +1903,10 @@ export const DayTradeView: React.FC<{
                   </div>
                   <div className="mt-1 text-slate-500 dark:text-slate-400">
                     {DAYTRADE_SETUPS.find((s) => s.id === e.setup)?.label} · SL {fmt(e.stopLoss, dayTradeSymbolSpec(e.symbol).decimals)} · TP{' '}
-                    {fmt(e.takeProfit, dayTradeSymbolSpec(e.symbol).decimals)} · {String(e.rewardRisk).replace('.', ',')}R · max $
-                    {fmt(e.maxLossUsd)} · {e.dayKey}
+                    {fmt(e.takeProfit, dayTradeSymbolSpec(e.symbol).decimals)} · {String(e.rewardRisk).replace('.', ',')}R · max{' '}
+                    {formatUsdInAccountMoney(e.maxLossUsd)} · {e.dayKey}
                     {e.resultR !== null && ` · hasil ${e.resultR >= 0 ? '+' : ''}${String(e.resultR).replace('.', ',')}R`}
-                    {e.accountKind && ` · ${id ? 'konteks' : 'context'} ${e.accountKind} · ${id ? 'ekuitas' : 'equity'} $${fmt(e.equityUsd)}`}
+                    {e.accountKind && ` · ${id ? 'konteks' : 'context'} ${e.accountKind} · ${id ? 'ekuitas' : 'equity'} ${formatUsdInAccountMoney(e.equityUsd)}`}
                   </div>
                   {e.blockReason && <div className="mt-1 text-rose-500">{e.blockReason}</div>}
                   {e.execution?.state === 'tereksekusi' && (
@@ -2029,8 +2052,8 @@ export const DayTradeView: React.FC<{
               Entry acuan {fmt(executeTarget.entry, dayTradeSymbolSpec(executeTarget.symbol).decimals)} · SL {fmt(executeTarget.stopLoss, dayTradeSymbolSpec(executeTarget.symbol).decimals)} · TP{' '}
               {fmt(executeTarget.takeProfit, dayTradeSymbolSpec(executeTarget.symbol).decimals)}
               <br />
-              Lot {executeTarget.lot.toFixed(2).replace('.', ',')} · max rugi $
-              {fmt(executeTarget.maxLossUsd)} (
+              Lot {executeTarget.lot.toFixed(2).replace('.', ',')} · max rugi{' '}
+              {formatUsdInAccountMoney(executeTarget.maxLossUsd)} (
               {String(executeTarget.riskPct).replace('.', ',')}%{' '}
               {id ? 'ekuitas rencana' : 'plan equity'}) · reward:risk{' '}
               {String(executeTarget.rewardRisk).replace('.', ',')}R

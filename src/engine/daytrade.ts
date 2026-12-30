@@ -213,6 +213,10 @@ export interface DayTradeRiskContext {
   openPositionsWithoutSl: number;
   /** Batas total risiko akun, persen ekuitas. */
   accountRiskLimitPct: number;
+  /** Mata uang akun untuk teks detail (nominal dihitung dalam USD). */
+  accountCurrency?: string;
+  /** Kurs USD -> mata uang akun; tanpa kurs teks tetap USD jujur. */
+  usdToAccountRate?: number;
   nowMs: number;
   sessionOpen: boolean;
   /** Spread XAUUSD dalam poin aplikasi (0,01); null bila tidak diketahui. */
@@ -244,6 +248,17 @@ export function evaluateDayTradeRisk(
 ): DayTradeRiskVerdict {
   const checks: RiskCheck[] = [];
   const spec = dayTradeSymbolSpec(plan.symbol);
+  const fmtUsd = (usd: number): string => {
+    const cur = String(ctx.accountCurrency || 'USD').toUpperCase();
+    const rate = Number(ctx.usdToAccountRate) || 0;
+    if (cur === 'IDR' && rate > 0) {
+      return `Rp${Math.round(usd * rate).toLocaleString('id-ID')}`;
+    }
+    if (cur !== 'USD' && rate > 0) {
+      return `${cur} ${(usd * rate).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+    return `$${usd.toFixed(2)}`;
+  };
   const lot = calcDayTradeLot({
     equityUsd: ctx.equityUsd,
     riskPct: ctx.riskPct,
@@ -282,7 +297,7 @@ export function evaluateDayTradeRisk(
     'risk_pct',
     `Risiko per trade maksimum ${DAYTRADE_MAX_RISK_PCT}% ekuitas`,
     ctx.riskPct > 0 && ctx.riskPct <= DAYTRADE_MAX_RISK_PCT ? 'PASS' : 'BLOCK',
-    `Risiko dipilih ${String(ctx.riskPct).replace('.', ',')}% · max rugi $${lot.maxLossUsd.toFixed(2)}.`
+    `Risiko dipilih ${String(ctx.riskPct).replace('.', ',')}% · max rugi ${fmtUsd(lot.maxLossUsd)}.`
   );
 
   push(
@@ -291,7 +306,7 @@ export function evaluateDayTradeRisk(
     lot.belowMinimum ? 'BLOCK' : 'PASS',
     lot.belowMinimum
       ? 'Lot minimum 0,01 saja sudah melebihi max loss. Perkecil jarak SL atau naikkan batas rugi (maks 1%).'
-      : `Lot ${lot.lot.toFixed(2).replace('.', ',')} · risiko aktual $${lot.actualRiskUsd.toFixed(2)}.`
+      : `Lot ${lot.lot.toFixed(2).replace('.', ',')} · risiko aktual ${fmtUsd(lot.actualRiskUsd)}.`
   );
 
   push(
@@ -315,8 +330,8 @@ export function evaluateDayTradeRisk(
     'Batas rugi harian',
     ctx.dailyLossUsd < ctx.dailyLossLimitUsd ? 'PASS' : 'BLOCK',
     ctx.dailyLossUsd < ctx.dailyLossLimitUsd
-      ? `Rugi hari ini $${ctx.dailyLossUsd.toFixed(2)} dari batas $${ctx.dailyLossLimitUsd.toFixed(2)}.`
-      : `Batas rugi harian $${ctx.dailyLossLimitUsd.toFixed(2)} sudah tercapai. Entry baru dikunci hari ini; menutup posisi tetap boleh.`
+      ? `Rugi hari ini ${fmtUsd(ctx.dailyLossUsd)} dari batas ${fmtUsd(ctx.dailyLossLimitUsd)}.`
+      : `Batas rugi harian ${fmtUsd(ctx.dailyLossLimitUsd)} sudah tercapai. Entry baru dikunci hari ini; menutup posisi tetap boleh.`
   );
 
   const accountLimitUsd = (ctx.equityUsd * ctx.accountRiskLimitPct) / 100;
@@ -325,7 +340,7 @@ export function evaluateDayTradeRisk(
     'combined_risk',
     'Total risiko EA + GRID + DayTrade',
     combinedUsd <= accountLimitUsd ? 'PASS' : 'BLOCK',
-    `Terbuka $${ctx.openRiskUsd.toFixed(2)} + rencana ini $${lot.actualRiskUsd.toFixed(2)} = $${combinedUsd.toFixed(2)} dari batas akun $${accountLimitUsd.toFixed(2)} (${String(ctx.accountRiskLimitPct).replace('.', ',')}% ekuitas).`
+    `Terbuka ${fmtUsd(ctx.openRiskUsd)} + rencana ini ${fmtUsd(lot.actualRiskUsd)} = ${fmtUsd(combinedUsd)} dari batas akun ${fmtUsd(accountLimitUsd)} (${String(ctx.accountRiskLimitPct).replace('.', ',')}% ekuitas).`
   );
   if (ctx.openPositionsWithoutSl > 0) {
     push(
@@ -467,6 +482,9 @@ export interface DayTradeJournalEntry {
   equityUsd: number;
   /** Konteks akun saat rencana dibuat (akun aktif di panel); entri lama tanpa field = demo. */
   accountKind?: 'demo' | 'real';
+  /** Mata uang akun saat rencana dibuat (mis. IDR) + kurs USD->akun. */
+  accountCurrency?: string;
+  usdToAccountRate?: number;
   riskPct: number;
   lot: number;
   maxLossUsd: number;
@@ -498,7 +516,12 @@ export interface DayTradeSetupSummary {
  * tanpa akun terhubung = netral (kind null). */
 export interface DayTradeAccountContext {
   kind: 'demo' | 'real' | null;
+  /** Ekuitas dalam USD untuk perhitungan lot/risk (nilai poin XAUUSD = USD). */
   equityUsd: number;
+  /** Ekuitas dalam mata uang akun apa adanya (mis. Rp500.000). */
+  equityAccount: number;
+  /** Mata uang akun aktif (USD demo; currency broker untuk real). */
+  currency: string;
   source: 'broker' | 'internal-demo' | 'none';
   /** Mode Real dipilih tetapi akun terhubung masih Trial/demo. */
   trialMismatch: boolean;
@@ -508,18 +531,33 @@ export function resolveDayTradeAccountContext(args: {
   mode: 'demo' | 'real';
   brokerConnected: boolean;
   brokerKind: 'demo' | 'real' | null;
+  /** Ekuitas broker dalam mata uang akun (bukan selalu USD). */
   brokerEquityUsd: number;
+  brokerCurrency?: string;
+  /** Kurs USD -> mata uang akun (USDIDR) dari data pasar; 0 = belum diketahui. */
+  usdToAccountRate?: number;
   demoEquityUsd: number;
 }): DayTradeAccountContext {
   if (args.mode === 'demo') {
-    return { kind: 'demo', equityUsd: Math.max(0, args.demoEquityUsd || 0), source: 'internal-demo', trialMismatch: false };
+    const eq = Math.max(0, args.demoEquityUsd || 0);
+    return { kind: 'demo', equityUsd: eq, equityAccount: eq, currency: 'USD', source: 'internal-demo', trialMismatch: false };
   }
   if (!args.brokerConnected || !args.brokerKind) {
-    return { kind: null, equityUsd: 0, source: 'none', trialMismatch: false };
+    return { kind: null, equityUsd: 0, equityAccount: 0, currency: 'USD', source: 'none', trialMismatch: false };
   }
+  const currency = String(args.brokerCurrency || 'USD').trim().toUpperCase() || 'USD';
+  const equityAccount = Math.max(0, args.brokerEquityUsd || 0);
+  // Akun non-USD (mis. IDR Rp500.000) tidak boleh diperlakukan sebagai
+  // dolar: konversi dengan kurs pasar; tanpa kurs, equityUsd 0 sehingga
+  // risk gate menahan rencana, bukan menghitung lot raksasa.
+  const rate = Number(args.usdToAccountRate) || 0;
+  const equityUsd =
+    currency === 'USD' ? equityAccount : rate > 0 ? equityAccount / rate : 0;
   return {
     kind: args.brokerKind,
-    equityUsd: Math.max(0, args.brokerEquityUsd || 0),
+    equityUsd,
+    equityAccount,
+    currency,
     source: 'broker',
     trialMismatch: args.brokerKind === 'demo',
   };

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { formatMoney, maskAccountLogin } from './utils/money';
+import {
+  formatMoney,
+  formatUsdInAccountMoney,
+  maskAccountLogin,
+  setActiveAccountCurrency,
+  setUsdToActiveAccountRate,
+} from './utils/money';
 import {
   onAuthStateChanged,
   sendPasswordResetEmail,
@@ -2401,6 +2407,39 @@ export default function App() {
   const totalEquity = isRealMode
     ? Number(brokerEquity.toFixed(2))
     : Number((demoBalance + demoFloatingPnl).toFixed(2));
+  // Semua nominal mengikuti mata uang akun aktif: Demo = USD,
+  // Real = currency broker (mis. IDR -> Rp500.000).
+  const activeAccountCurrency = isRealMode ? brokerProfile.currency || 'USD' : 'USD';
+  setActiveAccountCurrency(activeAccountCurrency);
+  const [usdIdrRate, setUsdIdrRate] = useState(0);
+  useEffect(() => {
+    if (activeAccountCurrency !== 'IDR') {
+      setUsdToActiveAccountRate(0);
+      setUsdIdrRate(0);
+      return;
+    }
+    let cancelled = false;
+    const loadRate = async () => {
+      try {
+        const res = await fetch('/api/market/candles?symbol=USDIDR&timeframe=M5&limit=2');
+        const data = await res.json();
+        const candles = Array.isArray(data?.candles) ? data.candles : [];
+        const close = Number(candles[candles.length - 1]?.close);
+        if (!cancelled && close > 1000) {
+          setUsdToActiveAccountRate(close);
+          setUsdIdrRate(close);
+        }
+      } catch {
+        // Kurs belum diketahui: konversi USD->Rp ditahan jujur.
+      }
+    };
+    void loadRate();
+    const id = setInterval(() => void loadRate(), 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [activeAccountCurrency]);
   const dailyDrawdownPct =
     floatingPnl < 0 && baseBalance > 0
       ? Number(((Math.abs(floatingPnl) / baseBalance) * 100).toFixed(2))
@@ -2436,7 +2475,20 @@ export default function App() {
         pct: Math.max(0.1, Number(saved.pct) || 2),
       };
     }
-    return { enabled: false, unit: 'USD', usd: 100, pct: 2 };
+    // Default target mengikuti mata uang akun scope ini:
+    // IDR Rp50.000/hari, USD $100/hari. Nilai tersimpan adalah nominal
+    // mata uang akun (field lama bernama usd), dibandingkan dengan P&L
+    // terealisasi akun yang sama.
+    const scopeCurrency =
+      scopeKey === 'demo'
+        ? 'USD'
+        : brokerAccounts.find((a) => a.id === scopeKey)?.currency || 'USD';
+    return {
+      enabled: false,
+      unit: 'USD',
+      usd: scopeCurrency === 'IDR' ? 50000 : 100,
+      pct: 2,
+    };
   };
 
   const resolveGlobalTargetUsd = (gt: GlobalDailyTargetConfig, bal: number): number => {
@@ -4463,13 +4515,13 @@ export default function App() {
         const names = sameScope.map((b) => `"${resolveDisplayBotName(b.config, { executionMode: b.executionMode })}"`).join(', ');
         showToast(
           language === 'id'
-            ? `Peringatan risiko: ${sameScope.length} bot lain (${names}) sudah jalan di akun dan simbol yang sama (${cfg.symbol}). Bot baru tetap diaktifkan dengan seri sendiri. Gabungan ${sameScope.length + 1} bot: lot terbesar yang bisa terbuka ${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? `, perkiraan kerugian maksimum sekitar $${totalLoss.toFixed(2)} bila semua kena batas rugi` : ', ada bot tanpa batas rugi per order jadi kerugian maksimum tidak terbatas oleh SL order'}.`
-            : `Risk warning: ${sameScope.length} other bot(s) (${names}) already run on the same account and symbol (${cfg.symbol}). The new bot still activates with its own serial. Combined ${sameScope.length + 1} bots: maximum open lot ${Number(totalLot.toFixed(2))}${totalLoss !== null ? `, estimated maximum loss about $${totalLoss.toFixed(2)} if all hit their loss limits` : ', at least one bot has no per-order loss limit so maximum loss is not capped by order SL'}.`
+            ? `Peringatan risiko: ${sameScope.length} bot lain (${names}) sudah jalan di akun dan simbol yang sama (${cfg.symbol}). Bot baru tetap diaktifkan dengan seri sendiri. Gabungan ${sameScope.length + 1} bot: lot terbesar yang bisa terbuka ${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? `, perkiraan kerugian maksimum sekitar ${formatUsdInAccountMoney(totalLoss)} bila semua kena batas rugi` : ', ada bot tanpa batas rugi per order jadi kerugian maksimum tidak terbatas oleh SL order'}.`
+            : `Risk warning: ${sameScope.length} other bot(s) (${names}) already run on the same account and symbol (${cfg.symbol}). The new bot still activates with its own serial. Combined ${sameScope.length + 1} bots: maximum open lot ${Number(totalLot.toFixed(2))}${totalLoss !== null ? `, estimated maximum loss about ${formatUsdInAccountMoney(totalLoss)} if all hit their loss limits` : ', at least one bot has no per-order loss limit so maximum loss is not capped by order SL'}.`
         );
         void appendRiskLog(
           'BOT_START',
           'WARNING',
-          `${cfg.symbol}: bot tambahan diaktifkan di akun+simbol yang sama dengan ${sameScope.length} bot lain (${names}); gabungan lot maks ${Number(totalLot.toFixed(2))}${totalLoss !== null ? `, perkiraan rugi maks $${totalLoss.toFixed(2)}` : ', rugi maks tidak terbatas SL order'}.`
+          `${cfg.symbol}: bot tambahan diaktifkan di akun+simbol yang sama dengan ${sameScope.length} bot lain (${names}); gabungan lot maks ${Number(totalLot.toFixed(2))}${totalLoss !== null ? `, perkiraan rugi maks ${formatUsdInAccountMoney(totalLoss)}` : ', rugi maks tidak terbatas SL order'}.`
         );
       }
     }
@@ -5941,10 +5993,10 @@ export default function App() {
             partnerNote:
               partnerVerification?.partnerNote ||
               (isAdditionalConnect
-                ? `Pengajuan akun tambahan #${cleanLogin} (saldo ${formatMoney(nextBalance)}). Wajib verifikasi & persetujuan manual Admin.`
+                ? `Pengajuan akun tambahan #${cleanLogin} (saldo ${formatMoney(nextBalance, { currency: data.currency || 'USD' })}). Wajib verifikasi & persetujuan manual Admin.`
                 : nextBalance >= 100
-                  ? `Saldo akun terdeteksi ${formatMoney(nextBalance)}. Menunggu verifikasi referral Admin.`
-                  : `Saldo terdeteksi ${formatMoney(nextBalance)} (min. $100) — menunggu konfirmasi referral & deposit.`),
+                  ? `Saldo akun terdeteksi ${formatMoney(nextBalance, { currency: data.currency || 'USD' })}. Menunggu verifikasi referral Admin.`
+                  : `Saldo terdeteksi ${formatMoney(nextBalance, { currency: data.currency || 'USD' })} (min. $100) — menunggu konfirmasi referral & deposit.`),
           });
         }
         const gateMsg = isAdditionalConnect
@@ -6287,7 +6339,7 @@ export default function App() {
           const focusAcc = toPoll.find((a) => a.id === activeBrokerId) || toPoll[0];
           const upd = focusAcc ? updatesByAccId.get(focusAcc.id) : undefined;
           if (focusAcc && upd) {
-            showToast(`Exness #${maskAccountLogin(focusAcc.accountLogin)}: ${formatMoney(upd.equity)}`);
+            showToast(`Exness #${maskAccountLogin(focusAcc.accountLogin)}: ${formatMoney(upd.equity, { currency: focusAcc.currency || 'USD' })}`);
           }
         }
       } catch {
@@ -6898,20 +6950,18 @@ export default function App() {
                     });
                     const toastLot =
                       config.botType === 'GRID' ? config.orderPerLevelLot : config.baseVolumeLot;
-                    const tpMoney = pointsToAccountMoney(
-                      sym,
-                      defaults.takeProfitPoints,
-                      toastLot
-                    ).toFixed(2);
-                    const slMoney = pointsToAccountMoney(
-                      sym,
-                      defaults.stopLossPoints,
-                      toastLot
-                    ).toFixed(2);
+                    const tpMoney = formatUsdInAccountMoney(
+                      pointsToAccountMoney(sym, defaults.takeProfitPoints, toastLot),
+                      { signed: true }
+                    );
+                    const slMoney = formatUsdInAccountMoney(
+                      -pointsToAccountMoney(sym, defaults.stopLossPoints, toastLot),
+                      { signed: true }
+                    );
                     showToast(
                       language === 'id'
-                        ? `Instrumen beralih ke ${sym} · TP +$${tpMoney} (${defaults.takeProfitPoints} poin) / SL -$${slMoney} (${defaults.stopLossPoints} poin)`
-                        : `Instrument switched to ${sym} · TP +$${tpMoney} (${defaults.takeProfitPoints} pts) / SL -$${slMoney} (${defaults.stopLossPoints} pts)`
+                        ? `Instrumen beralih ke ${sym} · TP ${tpMoney} (${defaults.takeProfitPoints} poin) / SL ${slMoney} (${defaults.stopLossPoints} poin)`
+                        : `Instrument switched to ${sym} · TP ${tpMoney} (${defaults.takeProfitPoints} pts) / SL ${slMoney} (${defaults.stopLossPoints} pts)`
                     );
                   }}
                   quotes={quotes}
@@ -6973,8 +7023,8 @@ export default function App() {
                     <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
                       <strong>{language === 'id' ? `Total risiko ${modeRunning.length} bot aktif: ` : `Total risk of ${modeRunning.length} active bots: `}</strong>
                       {language === 'id'
-                        ? `${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? ` · rugi maks ±$${totalLoss.toFixed(2)}` : ' · ⚠ ada bot tanpa batas rugi'}`
-                        : `${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? ` · max loss ±$${totalLoss.toFixed(2)}` : ' · ⚠ a bot has no loss limit'}`}
+                        ? `${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? ` · rugi maks ±${formatUsdInAccountMoney(totalLoss)}` : ' · ⚠ ada bot tanpa batas rugi'}`
+                        : `${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? ` · max loss ±${formatUsdInAccountMoney(totalLoss)}` : ' · ⚠ a bot has no loss limit'}`}
                       <HelpTip topic={HELP_TOPICS.executorRisk} />
                     </div>
                   );
@@ -7135,6 +7185,8 @@ export default function App() {
                 brokerConnected,
                 brokerKind: brokerConnected ? brokerAccountKind(brokerProfile) : null,
                 brokerEquityUsd: brokerEquity,
+                brokerCurrency: brokerProfile.currency || 'USD',
+                usdToAccountRate: usdIdrRate,
               }}
               canDayTradePremium={dayTradePremiumAllowedForPlan(planId)}
               spreadPoints={config.symbol === 'XAUUSD' ? currentSpread : null}
@@ -7467,8 +7519,8 @@ export default function App() {
               {!brokerConnected && (
                 <p className="text-xs leading-relaxed font-medium text-amber-700 dark:text-amber-300">
                   {language === 'id'
-                    ? 'Akun real saat ini belum terhubung/offline, jadi saldo akan tampil $0.00 sampai Anda menghubungkannya di Akun → Akun Real & API (Lanjutan).'
-                    : 'Your real account is currently not connected/offline, so the balance will show $0.00 until you connect it in Account → Real Account & API (Advanced).'}
+                    ? `Akun real saat ini belum terhubung/offline, jadi saldo akan tampil ${formatMoney(0)} sampai Anda menghubungkannya di Akun → Akun Real & API (Lanjutan).`
+                    : `Your real account is currently not connected/offline, so the balance will show ${formatMoney(0)} until you connect it in Account → Real Account & API (Advanced).`}
                 </p>
               )}
             </div>

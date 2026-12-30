@@ -339,8 +339,8 @@ export const StrategyLibrary: React.FC<StrategyLibraryProps> = ({
                       ? 'Riwayat demo: belum ada order tertutup.'
                       : 'Demo history: no closed orders yet.'
                     : id
-                      ? `Riwayat demo: ${history.total} order · menang ${history.wins} · kalah ${history.losses} · win rate ${history.winRate}% dari ${history.total} order · P&L ${formatMoney(history.netPnl, { signed: true })}`
-                      : `Demo history: ${history.total} orders · ${history.wins} wins · ${history.losses} losses · win rate ${history.winRate}% of ${history.total} orders · P&L ${formatMoney(history.netPnl, { signed: true })}`}
+                      ? `Riwayat demo: ${history.total} order · menang ${history.wins} · kalah ${history.losses} · win rate ${history.winRate}% dari ${history.total} order · P&L ${formatMoney(history.netPnl, { signed: true, currency: 'USD' })}`
+                      : `Demo history: ${history.total} orders · ${history.wins} wins · ${history.losses} losses · win rate ${history.winRate}% of ${history.total} orders · P&L ${formatMoney(history.netPnl, { signed: true, currency: 'USD' })}`}
                 </p>
                 {confirmDeleteId === strategy.id && (
                   <div className="flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2">

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { formatMoney } from '../utils/money';
+import { formatMoney, getActiveAccountCurrency, isIdrCurrency } from '../utils/money';
 import {
   Sun,
   Moon,
@@ -361,7 +361,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       'Lot',
       'Entry Price',
       'Exit Price',
-      'Net PnL (USD)',
+      `Net PnL (${getActiveAccountCurrency()})`,
       'Grid Level',
       'Opened At',
       'Closed At',
@@ -381,7 +381,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           tr.lot.toFixed(2),
           tr.entryPrice.toFixed(dec),
           tr.exitPrice.toFixed(dec),
-          tr.pnl.toFixed(2),
+          isIdrCurrency() ? String(Math.round(tr.pnl)) : tr.pnl.toFixed(2),
           `L${tr.gridLevel}`,
           new Date(tr.openedAt).toISOString(),
           new Date(tr.closedAt).toISOString(),

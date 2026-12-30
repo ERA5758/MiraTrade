@@ -1,5 +1,15 @@
 import React from 'react';
-import { formatMoney, formatMoneyAmount , maskAccountLogin } from '../utils/money';
+import {
+  accountCurrencySymbol,
+  accountMoneyToUsd,
+  formatMoney,
+  formatMoneyAmount,
+  formatUsdInAccountMoney,
+  getActiveAccountCurrency,
+  isIdrCurrency,
+  maskAccountLogin,
+  usdToAccountMoney,
+} from '../utils/money';
 import {
   Play,
   Square,
@@ -153,9 +163,9 @@ interface ConfigFieldsProps {
 const FAST_INDICATORS = INDICATOR_OPTIONS;
 const SLOW_INDICATORS = INDICATOR_OPTIONS.filter((opt) => opt.kind !== 'RSI');
 
-/** Format nilai uang akun untuk teks: $10,185.43; nilai sangat kecil 4 desimal. */
+/** Format nilai uang akun aktif untuk teks: $10,185.43 / Rp500.000. */
 export function formatAccountMoney(value: number): string {
-  return formatMoneyAmount(value);
+  return formatMoney(value);
 }
 
 /** Nilai polos untuk kolom isian angka (tanpa pemisah ribuan). */
@@ -166,7 +176,7 @@ function formatMoneyInput(value: number): string {
 }
 
 interface MoneyPointsFieldProps {
-  /** Nilai uang akun ($) yang setara dengan poin internal saat ini. */
+  /** Nilai USD yang setara dengan poin internal saat ini. */
   moneyValue: number;
   inputClassName: string;
   /** Dipanggil dengan nilai uang yang diketik pengguna (sudah terparse). */
@@ -183,17 +193,22 @@ const MoneyPointsField: React.FC<MoneyPointsFieldProps> = ({
   inputClassName,
   onMoneyChange,
 }) => {
-  const [text, setText] = React.useState<string>(() => formatMoneyInput(moneyValue));
+  // Tampil/input dalam mata uang akun aktif (Rp untuk akun IDR);
+  // konversi memakai kurs USDIDR pasar, tanpa kurs tampil USD jujur.
+  const converted = usdToAccountMoney(moneyValue);
+  const displayValue = converted ?? moneyValue;
+  const symbol = converted === null ? '$' : accountCurrencySymbol();
+  const [text, setText] = React.useState<string>(() => formatMoneyInput(displayValue));
   const [focused, setFocused] = React.useState(false);
 
   React.useEffect(() => {
-    if (!focused) setText(formatMoneyInput(moneyValue));
-  }, [moneyValue, focused]);
+    if (!focused) setText(formatMoneyInput(displayValue));
+  }, [displayValue, focused]);
 
   return (
     <div className="relative">
       <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 pointer-events-none">
-        $
+        {symbol}
       </span>
       <input
         type="number"
@@ -204,14 +219,17 @@ const MoneyPointsField: React.FC<MoneyPointsFieldProps> = ({
         onFocus={() => setFocused(true)}
         onBlur={() => {
           setFocused(false);
-          setText(formatMoneyInput(moneyValue));
+          setText(formatMoneyInput(displayValue));
         }}
         onChange={(e) => {
           setText(e.target.value);
           const parsed = Number(String(e.target.value).replace(',', '.'));
-          if (Number.isFinite(parsed) && parsed >= 0) onMoneyChange(parsed);
+          if (Number.isFinite(parsed) && parsed >= 0) {
+            const usd = converted === null ? parsed : accountMoneyToUsd(parsed);
+            if (usd !== null) onMoneyChange(usd);
+          }
         }}
-        className={`${inputClassName} pl-6`}
+        className={`${inputClassName} ${symbol.length > 1 ? 'pl-9' : 'pl-6'}`}
       />
     </div>
   );
@@ -573,12 +591,12 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             : language === 'id'
               ? `maks ${Number(maxTotalLot.toFixed(2))} lot (${maxOrders} order × ${moneyLot} lot)${
                   estimatedMaxLoss !== null
-                    ? ` · perkiraan rugi maks ≈ $${formatAccountMoney(estimatedMaxLoss)}`
+                    ? ` · perkiraan rugi maks ≈ ${formatUsdInAccountMoney(estimatedMaxLoss)}`
                     : ' · SL order nonaktif, rugi tak terbatas'
                 }`
               : `max ${Number(maxTotalLot.toFixed(2))} lots (${maxOrders} orders × ${moneyLot} lot)${
                   estimatedMaxLoss !== null
-                    ? ` · est. max loss ≈ $${formatAccountMoney(estimatedMaxLoss)}`
+                    ? ` · est. max loss ≈ ${formatUsdInAccountMoney(estimatedMaxLoss)}`
                     : ' · order SL off, loss uncapped'
                 }`}
         </div>
@@ -1398,7 +1416,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
           <div className="grid grid-cols-2 gap-2.5">
             <div>
               <label className="block text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mb-1">
-                {t(language, 'tpPointsLabel')} ($)
+                {t(language, 'tpPointsLabel')} ({accountCurrencySymbol()})
               </label>
               <MoneyPointsField
                 moneyValue={tpMoney}
@@ -1417,7 +1435,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             </div>
             <div>
               <label className="block text-[11px] text-rose-600 dark:text-rose-400 font-medium mb-1">
-                {t(language, 'slPointsLabel')} ($)
+                {t(language, 'slPointsLabel')} ({accountCurrencySymbol()})
               </label>
               <MoneyPointsField
                 moneyValue={slMoney}
@@ -1619,7 +1637,6 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             Boolean(config.dailyTargetEnabled) &&
             effectiveTargetUsd > 0 &&
             dailyRealizedPnl >= effectiveTargetUsd;
-          const formattedTargetUsd = formatMoneyAmount(effectiveTargetUsd);
 
           return (
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50/70 dark:bg-[#0B0F17]/70 space-y-2.5">
@@ -1643,7 +1660,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                         }`}
                       >
-                        {unit === 'USD' ? '$' : '%'}
+                        {unit === 'USD' ? accountCurrencySymbol() : '%'}
                       </button>
                     ))}
                   </div>
@@ -1666,7 +1683,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                     {targetUnit === 'PCT'
                       ? t(language, 'dailyTargetPctLabel')
-                      : t(language, 'dailyTargetUsdLabel')}
+                      : `${t(language, 'dailyTargetTitle')} (${accountCurrencySymbol()})`}
                   </label>
                   {targetUnit === 'PCT' ? (
                     <input
@@ -1691,9 +1708,9 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                       max="10000000"
                       step="5"
                       disabled={!config.dailyTargetEnabled}
-                      value={config.dailyTargetUsd ?? 50}
+                      value={config.dailyTargetUsd ?? (isIdrCurrency() ? 50000 : 50)}
                       onChange={(e) =>
-                        updateField('dailyTargetUsd', Math.max(1, Number(e.target.value) || 50))
+                        updateField('dailyTargetUsd', Math.max(1, Number(e.target.value) || (isIdrCurrency() ? 50000 : 50)))
                       }
                       className={`${inputBase} ${!config.dailyTargetEnabled ? 'opacity-55' : ''}`}
                     />
@@ -1717,7 +1734,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                     {config.dailyTargetEnabled && (
                       <span className="text-slate-400 font-normal">
                         {' '}
-                        / ${formattedTargetUsd}
+                        / {formatMoney(effectiveTargetUsd)}
                       </span>
                     )}
                   </div>
@@ -2218,13 +2235,13 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 </div>
                 <div>
                   {language === 'id'
-                    ? `TP ≈ $${formatAccountMoney(beginnerPlan.tpMoneyPerOrder)}/order · SL ≈ $${formatAccountMoney(beginnerPlan.slMoneyPerOrder)}/order`
-                    : `TP ≈ $${formatAccountMoney(beginnerPlan.tpMoneyPerOrder)}/order · SL ≈ $${formatAccountMoney(beginnerPlan.slMoneyPerOrder)}/order`}
+                    ? `TP ≈ ${formatUsdInAccountMoney(beginnerPlan.tpMoneyPerOrder)}/order · SL ≈ ${formatUsdInAccountMoney(beginnerPlan.slMoneyPerOrder)}/order`
+                    : `TP ≈ ${formatUsdInAccountMoney(beginnerPlan.tpMoneyPerOrder)}/order · SL ≈ ${formatUsdInAccountMoney(beginnerPlan.slMoneyPerOrder)}/order`}
                 </div>
                 <div>
                   {language === 'id'
-                    ? `Rugi maks ≈ $${formatAccountMoney(beginnerPlan.estimatedMaxLoss)} virtual · SL ekuitas ${beginnerPlan.config.stopLossPercent}% (≈ $${formatAccountMoney(beginnerPlan.equityStopMoney)})`
-                    : `Max loss ≈ $${formatAccountMoney(beginnerPlan.estimatedMaxLoss)} virtual · equity SL ${beginnerPlan.config.stopLossPercent}% (≈ $${formatAccountMoney(beginnerPlan.equityStopMoney)})`}
+                    ? `Rugi maks ≈ ${formatUsdInAccountMoney(beginnerPlan.estimatedMaxLoss)} virtual · SL ekuitas ${beginnerPlan.config.stopLossPercent}% (≈ ${formatUsdInAccountMoney(beginnerPlan.equityStopMoney)})`
+                    : `Max loss ≈ ${formatUsdInAccountMoney(beginnerPlan.estimatedMaxLoss)} virtual · equity SL ${beginnerPlan.config.stopLossPercent}% (≈ ${formatUsdInAccountMoney(beginnerPlan.equityStopMoney)})`}
                 </div>
                 <div className="text-slate-500 dark:text-slate-400">
                   {language === 'id'
@@ -2755,8 +2772,8 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                       : `Total risk: maximum 1 position of ${perOrderLot} lot. SL ${preset.slAtrMult}×ATR, TP ${preset.tpR}R, session ${preset.sessionLabel}.`;
                   }
                   return language === 'id'
-                    ? `Total risiko: lot terbesar ${Number(maxLot.toFixed(2))} lot (${orders} order x ${perOrderLot} lot)${bot.config.stopLossPoints > 0 ? `, perkiraan kerugian maksimum sekitar $${formatAccountMoney(slPerOrder * orders)}` : ', batas rugi per order nonaktif'}.`
-                    : `Total risk: max ${Number(maxLot.toFixed(2))} lots (${orders} orders x ${perOrderLot} lot)${bot.config.stopLossPoints > 0 ? `, estimated max loss about $${formatAccountMoney(slPerOrder * orders)}` : ', per-order loss limit off'}.`;
+                    ? `Total risiko: lot terbesar ${Number(maxLot.toFixed(2))} lot (${orders} order x ${perOrderLot} lot)${bot.config.stopLossPoints > 0 ? `, perkiraan kerugian maksimum sekitar ${formatUsdInAccountMoney(slPerOrder * orders)}` : ', batas rugi per order nonaktif'}.`
+                    : `Total risk: max ${Number(maxLot.toFixed(2))} lots (${orders} orders x ${perOrderLot} lot)${bot.config.stopLossPoints > 0 ? `, estimated max loss about ${formatUsdInAccountMoney(slPerOrder * orders)}` : ', per-order loss limit off'}.`;
                 })()}
               </p>
             </div>
@@ -2823,27 +2840,28 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                   </span>
                 ) : (
                 <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100 text-right">
-                  +$
-                  {formatAccountMoney(
+                  {formatUsdInAccountMoney(
                     pointsToAccountMoney(
                       bot.config.symbol,
                       bot.config.takeProfitPoints,
                       bot.config.botType === 'GRID'
                         ? bot.config.orderPerLevelLot
                         : bot.config.baseVolumeLot
-                    )
+                    ),
+                    { signed: true }
                   )}{' '}
                   /{' '}
                   {bot.config.stopLossPoints > 0
-                    ? `-$${formatAccountMoney(
-                        pointsToAccountMoney(
+                    ? formatUsdInAccountMoney(
+                        -pointsToAccountMoney(
                           bot.config.symbol,
                           bot.config.stopLossPoints,
                           bot.config.botType === 'GRID'
                             ? bot.config.orderPerLevelLot
                             : bot.config.baseVolumeLot
-                        )
-                      )}`
+                        ),
+                        { signed: true }
+                      )
                     : 'OFF'}
                   <span className="block text-[10px] font-normal text-slate-500 dark:text-slate-400">
                     +{bot.config.takeProfitPoints.toLocaleString('id-ID')} /{' '}
@@ -2898,11 +2916,10 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 <div className="flex items-center gap-2">
                   {(() => {
                     const botEffectiveUsd = resolveDailyTargetUsd(bot.config, botAccountBalance);
-                    const formattedUsd = formatMoneyAmount(botEffectiveUsd);
                     const targetLabel =
                       bot.config.dailyTargetUnit === 'PCT'
-                        ? `${Number(bot.config.dailyTargetPct ?? 5)}% ($${formattedUsd})`
-                        : `$${formattedUsd}`;
+                        ? `${Number(bot.config.dailyTargetPct ?? 5)}% (${formatMoney(botEffectiveUsd)})`
+                        : formatMoney(botEffectiveUsd);
                     return (
                       <span className="font-mono-num text-[11px] text-slate-700 dark:text-slate-200">
                         {bot.config.dailyTargetEnabled

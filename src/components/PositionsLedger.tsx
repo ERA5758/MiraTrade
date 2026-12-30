@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { formatMoney } from '../utils/money';
+import { formatMoney, formatUsdInAccountMoney } from '../utils/money';
 import {
   getSymbolMeta,
   type ClosedTrade,
@@ -88,7 +88,7 @@ export const PositionsLedger: React.FC<PositionsLedgerProps> = ({
     const money = Math.abs(
       calculatePositionPnl(pos.symbol, pos.side, pos.lot, pos.entryPrice, stopPrice)
     );
-    return `${formatMoney(money)} · ${points} ${language === 'id' ? 'poin' : 'pts'}`;
+    return `${formatUsdInAccountMoney(money)} · ${points} ${language === 'id' ? 'poin' : 'pts'}`;
   };
 
   const periodLine = (label: string, s: JournalPeriodSummary) => (

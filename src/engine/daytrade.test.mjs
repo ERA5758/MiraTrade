@@ -554,3 +554,17 @@ assert.equal(formatDayTradePrice(97123.45, 'BTCUSD'), '97.123,45');
   assert.equal(isDayTradeSessionOpen('LONDON', Date.UTC(2027, 0, 2, 10, 0)), false);
   assert.equal(isDayTradeSessionOpen('ALL_DAY', Date.UTC(2027, 0, 2, 10, 0)), true);
 }
+
+// Akun real IDR: ekuitas Rp tidak diperlakukan sebagai dolar.
+ctx = resolveDayTradeAccountContext({ mode: 'real', brokerConnected: true, brokerKind: 'real', brokerEquityUsd: 500000, brokerCurrency: 'IDR', usdToAccountRate: 16000, demoEquityUsd: 13944 });
+assert.equal(ctx.kind, 'real');
+assert.equal(ctx.currency, 'IDR');
+assert.equal(ctx.equityAccount, 500000);
+assert.equal(ctx.equityUsd, 31.25);
+// Tanpa kurs: equityUsd 0 (risk gate menahan), bukan $500.000.
+ctx = resolveDayTradeAccountContext({ mode: 'real', brokerConnected: true, brokerKind: 'real', brokerEquityUsd: 500000, brokerCurrency: 'IDR', usdToAccountRate: 0, demoEquityUsd: 13944 });
+assert.equal(ctx.equityUsd, 0);
+assert.equal(ctx.equityAccount, 500000);
+// Detail risk gate tampil Rp untuk akun IDR ber-kurs.
+v = evaluateDayTradeRisk(basePlan, { ...baseCtx, equityUsd: 31.25, accountCurrency: 'IDR', usdToAccountRate: 16000 });
+assert.ok(v.checks.find((c) => c.id === 'risk_pct').detail.includes('Rp'));

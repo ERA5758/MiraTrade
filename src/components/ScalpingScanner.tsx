@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatMoney } from '../utils/money';
 import { Lock, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type {
   BotConfig,
@@ -538,7 +539,7 @@ export const ScannerJournal: React.FC<{
               {e.strategyName} · {e.executionMode === 'demo' ? 'Demo' : 'Real'} ·{' '}
               {new Date(e.createdAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB
               {e.outcomePnl !== undefined
-                ? ` · hasil ${e.outcomePnl >= 0 ? '+' : '-'}$${Math.abs(e.outcomePnl).toFixed(2)}`
+                ? ` · hasil ${formatMoney(e.outcomePnl, { signed: true, currency: 'USD' })}`
                 : ''}
               {e.waStatus === 'FAILED' ? ' · WA snapshot gagal' : e.waStatus === 'SENT' ? ' · WA snapshot terkirim' : ''}
             </div>

@@ -110,8 +110,8 @@ interface ExnessRiskViewProps {
   projectedBotId?: string;
 }
 
-function formatUsdAmount(val: number): string {
-  return formatMoney(val);
+function formatUsdAmount(val: number, currency?: string | null): string {
+  return formatMoney(val, { currency: currency || 'USD' });
 }
 
 export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
@@ -679,10 +679,10 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
 
                     <div>
                       <div className="font-mono-num font-bold text-3xl text-slate-900 dark:text-white tracking-tight">
-                        {formatUsdAmount(demoEquity)}
+                        {formatUsdAmount(demoEquity, 'USD')}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-num">
-                        {t(language, 'freeMarginShort')}: {formatUsdAmount(demoFreeMargin)}
+                        {t(language, 'freeMarginShort')}: {formatUsdAmount(demoFreeMargin, 'USD')}
                       </div>
                     </div>
 
@@ -755,11 +755,11 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
 
                     <div>
                       <div className="font-mono-num font-bold text-3xl text-slate-900 dark:text-white tracking-tight">
-                        {formatUsdAmount(selectedSlideAcc.connected ? selectedSlideAcc.equity ?? selectedSlideAcc.balance ?? 0 : 0)}
+                        {formatUsdAmount(selectedSlideAcc.connected ? selectedSlideAcc.equity ?? selectedSlideAcc.balance ?? 0 : 0, selectedSlideAcc.currency)}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-num">
                         {selectedSlideAcc.serverName} · {t(language, 'freeMarginShort')}:{' '}
-                        {formatUsdAmount(selectedSlideAcc.connected ? selectedSlideAcc.freeMargin ?? selectedSlideAcc.equity ?? 0 : 0)}
+                        {formatUsdAmount(selectedSlideAcc.connected ? selectedSlideAcc.freeMargin ?? selectedSlideAcc.equity ?? 0 : 0, selectedSlideAcc.currency)}
                       </div>
                     </div>
 
@@ -973,7 +973,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                             )}
                         </div>
                         <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                          {acc.serverName} · {formatMoney(Number(acc.balance ?? 0))}
+                          {acc.serverName} · {formatMoney(Number(acc.balance ?? 0), { currency: acc.currency })}
                         </div>
                       </button>
 
@@ -1275,8 +1275,8 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                             }`}
                           >
                             {pos.unrealizedPnl >= 0
-                              ? `${formatMoney(pos.unrealizedPnl, { signed: true })}`
-                              : `${formatMoney(pos.unrealizedPnl)}`}
+                              ? `${formatMoney(pos.unrealizedPnl, { signed: true, currency: brokerProfile.currency })}`
+                              : `${formatMoney(pos.unrealizedPnl, { currency: brokerProfile.currency })}`}
                           </div>
                           <div className="text-[11px] text-slate-400">
                             {pct >= 0 ? `+${pct.toFixed(2)}%` : `${pct.toFixed(2)}%`}
@@ -1360,7 +1360,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                             tr.pnl >= 0 ? 'text-emerald-500' : 'text-rose-500'
                           }`}
                         >
-                          {tr.pnl >= 0 ? `${formatMoney(tr.pnl, { signed: true })}` : `${formatMoney(tr.pnl)}`}
+                          {tr.pnl >= 0 ? `${formatMoney(tr.pnl, { signed: true, currency: brokerProfile.currency })}` : `${formatMoney(tr.pnl, { currency: brokerProfile.currency })}`}
                         </div>
                       </div>
                     );
@@ -1732,11 +1732,11 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
           {/* Exact 7-row Account Ledger */}
           <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
             {[
-              [t(language, 'balance'), formatMoney(displayedBalance)],
-              [t(language, 'equity'), formatMoney(displayedEquity)],
-              [t(language, 'unrealizedPnlLabel'), formatMoney(displayedPnl, { signed: true })],
-              [t(language, 'marginLabel'), formatMoney(displayedMargin)],
-              [t(language, 'freeMarginLabel'), formatMoney(displayedFreeMargin)],
+              [t(language, 'balance'), formatMoney(displayedBalance, { currency: brokerProfile.currency })],
+              [t(language, 'equity'), formatMoney(displayedEquity, { currency: brokerProfile.currency })],
+              [t(language, 'unrealizedPnlLabel'), formatMoney(displayedPnl, { signed: true, currency: brokerProfile.currency })],
+              [t(language, 'marginLabel'), formatMoney(displayedMargin, { currency: brokerProfile.currency })],
+              [t(language, 'freeMarginLabel'), formatMoney(displayedFreeMargin, { currency: brokerProfile.currency })],
               [t(language, 'marginLevelLabel'), displayedMarginLevel],
               [t(language, 'leverageLabel'), displayedLeverage],
             ].map(([rowLabel, rowVal]) => (
