@@ -157,6 +157,35 @@ assert.equal(payload.ok, true);
 assert.equal(payload.symbol, 'BTCUSD');
 assert.equal(payload.quote.mid, 49100);
 assert.deepEqual(payload.candles, [{ time: 100, open: 1, high: 2, low: 0.5, close: 1.5 }]);
+// Metadata chart: sumber + umur candle terakhir apa adanya.
+assert.equal(payload.chart.timeframe, 'M5');
+assert.equal(payload.chart.source, 'demo_engine');
+assert.equal(payload.chart.count, 1);
+assert.equal(payload.chart.lastCandleTime, 100);
+// serverTime 456 ms = 0 dtk, candle di 100 dtk (di depan) -> umur dijepit 0.
+assert.equal(payload.chart.lastCandleAgeSec, 0);
+const payloadExness = buildLiveFeedPayload({
+  symbol: 'XAUUSD',
+  quote: null,
+  candles: [
+    { time: 1000, open: 1, high: 2, low: 0.5, close: 1.5 },
+    { time: 1300, open: 1.5, high: 2, low: 1, close: 1.8 },
+  ],
+  state: null,
+  feedSource: 'exness_demo',
+  serverTime: 1_450_000,
+});
+assert.equal(payloadExness.chart.source, 'tickerall_exness_demo_mt5');
+assert.equal(payloadExness.chart.count, 2);
+assert.equal(payloadExness.chart.lastCandleTime, 1300);
+assert.equal(payloadExness.chart.lastCandleAgeSec, 150);
+const payloadKosong = buildLiveFeedPayload({
+  symbol: 'XAUUSD', quote: null, candles: [], state: null,
+  feedSource: 'exness_demo', serverTime: 1_450_000,
+});
+assert.equal(payloadKosong.chart.count, 0);
+assert.equal(payloadKosong.chart.lastCandleTime, null);
+assert.equal(payloadKosong.chart.lastCandleAgeSec, null);
 
 // Tidak ada field/nilai sensitif yang bocor ke respons.
 const serialized = JSON.stringify(payload);

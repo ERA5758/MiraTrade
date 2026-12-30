@@ -214,6 +214,30 @@ export function buildLiveFeedPayload(args: {
       low: num(candle.low),
       close: num(candle.close),
     })),
+    // Metadata chart agar show bisa menampilkan sumber + umur data
+    // apa adanya (stale terlihat, tidak diam-diam dianggap live).
+    // Candle time = epoch detik awal candle M5 (konvensi builder server
+    // dan adapter TickerAll); candle terakhir adalah candle berjalan.
+    chart: (() => {
+      const rows = args.candles || [];
+      const last = rows.length ? rows[rows.length - 1] : null;
+      const lastTimeSec = last ? num(last.time) : 0;
+      const serverSec = Math.floor(num(args.serverTime) / 1000);
+      return {
+        timeframe: 'M5',
+        source:
+          args.feedSource === 'exness_demo'
+            ? 'tickerall_exness_demo_mt5'
+            : 'demo_engine',
+        count: rows.length,
+        lastCandleTime: lastTimeSec || null,
+        // Umur sejak awal candle terakhir; candle M5 sehat < 300 dtk
+        // + jeda feed. Negatif (jam broker di depan) dijepit ke 0.
+        lastCandleAgeSec: lastTimeSec
+          ? Math.max(0, serverSec - lastTimeSec)
+          : null,
+      };
+    })(),
     demo: args.demo || sanitizeLiveFeedDemo(args.state),
     source: args.feedSource || 'demo_engine',
   };
