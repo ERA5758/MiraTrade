@@ -55,6 +55,11 @@ import {
   openRiskFromPositions,
   runTimeMachine,
   summarizeDayTradeJournal,
+  countsTowardDayTradeLimits,
+  DAYTRADE_SESSION_WINDOWS,
+  zonedDayAndMinutes,
+  type DayTradePlanInput,
+  type DayTradeSession,
   type DayTradeCandle,
   type DayTradeJournalEntry,
   type DayTradeSymbol,
@@ -4878,6 +4883,313 @@ app.post('/api/daytrade/analyze', async (req, res) => {
       'Analisis dari aturan terukur atas data historis, bukan prediksi dan bukan saran investasi. Skor pola adalah skor kualitas aturan, bukan peluang menang.',
     serverTime: now,
   });
+});
+
+
+// ---------------------------------------------------------------------------
+// Mira DayTrade Live (segmen LIVE trading MiraLive, 30 Des 2026): scan
+// enam pair, tampilkan satu kandidat terbaik, simpan/lewati ke jurnal
+// akun demo superadmin. Auth token sama dengan live-feed
+// (X-MiraLive-Token = env MIRALIVE_FEED_TOKEN, uid env MIRALIVE_DEMO_UID),
+// diproksi worker Cloudflare MiraLive supaya token tidak ada di halaman
+// publik. TIDAK ada eksekusi order dari endpoint ini.
+// ---------------------------------------------------------------------------
+const miraliveDayTradeScanCache = new Map<string, { at: number; payload: unknown }>();
+
+function miraliveSessionStartMs(session: 'LONDON' | 'NEW_YORK', nowMs: number): number {
+  const w = DAYTRADE_SESSION_WINDOWS[session];
+  const dateKey = zonedDayAndMinutes(w.timeZone, nowMs).dateKey;
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const targetWallUtc = Date.UTC(y, m - 1, d, 0, w.startMinute);
+  let guess = targetWallUtc;
+  for (let i = 0; i < 3; i++) {
+    const z = zonedDayAndMinutes(w.timeZone, guess);
+    const [zy, zm, zd] = z.dateKey.split('-').map(Number);
+    const diff = targetWallUtc - Date.UTC(zy, zm - 1, zd, 0, z.minutes);
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+function miraliveJournalState(uid: string, session: 'LONDON' | 'NEW_YORK', nowMs: number) {
+  const entries = dayTradeJournalStore.list(uid);
+  const dayKey = jakartaDayKey(nowMs);
+  const sessionStart = miraliveSessionStartMs(session, nowMs);
+  const sessionPlan =
+    entries
+      .filter(
+        (e) =>
+          e.dayKey === dayKey &&
+          countsTowardDayTradeLimits(e) &&
+          (e.session === session || (e.session === 'ALL_DAY' && e.createdAtMs >= sessionStart))
+      )
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)[0] || null;
+  return { plansToday: dayTradeLimitEntriesToday(entries, dayKey).length, sessionPlan };
+}
+
+async function miraliveRiskVerdict(uid: string, plan: DayTradePlanInput, nowMs: number) {
+  const dayKey = jakartaDayKey(nowMs);
+  const entries = dayTradeJournalStore.list(uid);
+  const passToday = dayTradeLimitEntriesToday(entries, dayKey);
+  const demoState = demoEngine.getState(uid);
+  const equityUsd = clampNumber((demoState as any)?.equity ?? demoState?.balance, 10, 1_000_000, 10000);
+  const riskPct = 0.5;
+  const demoRisk = openRiskFromPositions(demoState?.openPositions || []);
+  const demoDailyLoss = (demoState?.closedTrades || [])
+    .filter((t) => jakartaDayKey(t.closedAt || t.openedAt || 0) === dayKey && t.pnl < 0)
+    .reduce((sum, t) => sum + Math.abs(t.pnl), 0);
+  const journalDailyLoss = entries
+    .filter((e) => e.dayKey === dayKey && e.status === 'selesai' && (e.resultR ?? 0) < 0)
+    .reduce((sum, e) => sum + Math.abs(e.resultR as number) * e.maxLossUsd, 0);
+  let newsInMinutes: number | null = null;
+  try {
+    const events = await buildServerNewsEvents(nowMs);
+    const currencies = dayTradeSymbolSpec(plan.symbol).currencies;
+    const high = events
+      .filter(
+        (ev) =>
+          (ev.impact === 'HIGH' || ev.impact === 'NO_TRADE_WINDOW') &&
+          (!ev.currency || currencies.includes(String(ev.currency).toUpperCase()))
+      )
+      .map((ev) => Math.round((ev.timestamp - nowMs) / 60_000))
+      .sort((a, b) => Math.abs(a) - Math.abs(b));
+    newsInMinutes = high.length ? high[0] : null;
+  } catch {
+    newsInMinutes = null;
+  }
+  const verdict = evaluateDayTradeRisk(plan, {
+    equityUsd,
+    riskPct,
+    plansToday: passToday.length,
+    planSidesToday: passToday
+      .filter((e) => (e.symbol || 'XAUUSD') === (plan.symbol || 'XAUUSD'))
+      .map((e) => e.side),
+    dailyLossUsd: Math.round((demoDailyLoss + journalDailyLoss) * 100) / 100,
+    dailyLossLimitUsd: equityUsd * 0.03,
+    openRiskUsd: demoRisk.openRiskUsd,
+    openPositionsWithoutSl: demoRisk.withoutSl,
+    accountRiskLimitPct: 3,
+    nowMs,
+    sessionOpen: isDayTradeSessionOpen(plan.session, nowMs),
+    spreadPoints: null,
+    newsInMinutes,
+  });
+  return { verdict, equityUsd, riskPct };
+}
+
+async function miraliveCreatePlan(
+  uid: string,
+  plan: DayTradePlanInput,
+  clientId: string,
+  timeMachineVerdict: string | undefined,
+  skip: boolean
+) {
+  const now = Date.now();
+  const { verdict, equityUsd, riskPct } = await miraliveRiskVerdict(uid, plan, now);
+  const entry: DayTradeJournalEntry = {
+    id: randomUUID(),
+    clientId,
+    createdAtMs: now,
+    dayKey: jakartaDayKey(now),
+    symbol: plan.symbol || 'XAUUSD',
+    side: plan.side,
+    setup: plan.setup,
+    session: plan.session,
+    entry: plan.entry,
+    stopLoss: plan.stopLoss,
+    takeProfit: plan.takeProfit,
+    flatByMs: plan.flatByMs,
+    reason: plan.reason || '',
+    equityUsd,
+    accountKind: 'demo',
+    riskPct,
+    lot: verdict.lot.lot,
+    maxLossUsd: verdict.lot.maxLossUsd,
+    rewardRisk: verdict.rewardRisk,
+    verdict: verdict.verdict,
+    blockReason: verdict.blockReason,
+    status: 'rencana',
+    timeMachineVerdict: timeMachineVerdict?.slice(0, 200),
+    resultR: null,
+    disciplineNote: 'Segmen Mira DayTrade Live (akun demo).',
+    updatedAtMs: now,
+  };
+  const saved = dayTradeJournalStore.add(uid, entry);
+  let finalEntry = saved.entry;
+  if (skip && finalEntry.status !== 'lewati') {
+    finalEntry = dayTradeJournalStore.update(uid, finalEntry.id, { status: 'lewati' }) || finalEntry;
+  }
+  return { saved, entry: finalEntry, verdict };
+}
+
+app.post('/api/miralive/daytrade', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const uid = (process.env.MIRALIVE_DEMO_UID || '').trim();
+  const auth = checkLiveFeedToken(req.header('x-miralive-token'), process.env.MIRALIVE_FEED_TOKEN);
+  if (auth === 'disabled' || !uid) {
+    return res.status(503).json({ ok: false, error: 'daytrade live belum dikonfigurasi' });
+  }
+  if (auth !== 'ok') return res.status(401).json({ ok: false, error: 'Tidak berwenang.' });
+  const action = String(req.body?.action || '');
+  const sessionRaw = String(req.body?.session || 'LONDON').toUpperCase();
+  if (sessionRaw !== 'LONDON' && sessionRaw !== 'NEW_YORK') {
+    return res.status(400).json({ ok: false, error: 'Sesi tidak valid.' });
+  }
+  const session = sessionRaw as 'LONDON' | 'NEW_YORK';
+  const now = Date.now();
+
+  if (action === 'status') {
+    const journal = miraliveJournalState(uid, session, now);
+    let price: number | null = null;
+    if (journal.sessionPlan) {
+      const candles = dayTradeStoreFor(journal.sessionPlan.symbol).all();
+      price = candles.length ? candles[candles.length - 1].close : null;
+    }
+    return res.json({ ok: true, serverTime: now, journal, price });
+  }
+
+  if (action === 'save' || action === 'skip') {
+    const plan = normalizeDayTradePlan(req.body?.plan);
+    if (!plan) return res.status(400).json({ ok: false, error: 'Data rencana tidak valid.' });
+    const clientId = String(req.body?.clientId || '').slice(0, 80);
+    if (!clientId) return res.status(400).json({ ok: false, error: 'clientId wajib ada.' });
+    const { saved, entry, verdict } = await miraliveCreatePlan(
+      uid,
+      plan,
+      clientId,
+      typeof req.body?.timeMachineVerdict === 'string' ? req.body.timeMachineVerdict : undefined,
+      action === 'skip'
+    );
+    return res.json({
+      ok: true,
+      created: saved.created,
+      entry,
+      verdict: verdict.verdict,
+      checks: verdict.checks,
+      blockReason: verdict.blockReason,
+      journal: miraliveJournalState(uid, session, Date.now()),
+      serverTime: Date.now(),
+    });
+  }
+
+  if (action !== 'scan') return res.status(400).json({ ok: false, error: 'Action tidak dikenal.' });
+
+  const preferredRaw = String(req.body?.symbol || 'XAUUSD').toUpperCase();
+  const preferred: DayTradeSymbol = isDayTradeSymbol(preferredRaw) ? preferredRaw : 'XAUUSD';
+  const cacheKey = `${session}:${preferred}`;
+  const cached = miraliveDayTradeScanCache.get(cacheKey);
+  if (cached && now - cached.at < 45_000) return res.json(cached.payload);
+
+  const results = await Promise.all(
+    DAYTRADE_SYMBOLS.filter((spec) => spec.symbol === preferred).map(async (spec) => {
+      try {
+        const store = dayTradeStoreFor(spec.symbol);
+        const fresh =
+          spec.symbol === 'BTCUSD' ? null : await fetchYahooCandles(spec.symbol, 'M5', 500).catch(() => null);
+        if (fresh?.length) store.merge(fresh as DayTradeCandle[]);
+        else await backfillDayTradeCandles(spec.symbol);
+        const analysis = analyzeLiveDayTrade({
+          candles: store.all(),
+          session: (spec.allDay ? 'ALL_DAY' : session) as DayTradeSession,
+          symbol: spec.symbol,
+          nowMs: Date.now(),
+          spreadPoints: null,
+        });
+        if (!analysis.ok) return { symbol: spec.symbol, ok: false as const, error: analysis.error };
+        return { symbol: spec.symbol, ok: true as const, analysis };
+      } catch (err) {
+        return {
+          symbol: spec.symbol,
+          ok: false as const,
+          error: err instanceof Error ? err.message : 'analisis gagal',
+        };
+      }
+    })
+  );
+  const scan = results.map((r) =>
+    r.ok
+      ? {
+          symbol: r.symbol,
+          ok: true,
+          side: r.analysis.sync.side,
+          setup: r.analysis.sync.setup,
+          score: r.analysis.pattern?.score ?? null,
+          confluence: r.analysis.confluence.score,
+          held: r.analysis.sync.held,
+          hasPlan: Boolean(r.analysis.plan),
+        }
+      : { symbol: r.symbol, ok: false, error: r.error, side: null, setup: null, score: null, confluence: null, held: false, hasPlan: false }
+  );
+  const okResults = results.filter((r): r is Extract<typeof r, { ok: true }> => r.ok);
+  if (!okResults.length) {
+    return res.status(503).json({ ok: false, error: 'Data semua pair belum tersedia.', scan, serverTime: now });
+  }
+  const rank = (r: (typeof okResults)[number]) =>
+    (r.analysis.pattern?.score ?? 0) + r.analysis.confluence.score;
+  const withPlan = okResults.filter((r) => r.analysis.plan).sort((a, b) => rank(b) - rank(a));
+  const chosen =
+    withPlan[0] ||
+    okResults.find((r) => r.symbol === preferred) ||
+    [...okResults].sort((a, b) => rank(b) - rank(a))[0];
+  const analysis = chosen.analysis;
+  const plan = analysis.plan || analysis.sync.preview;
+  let risk: unknown = null;
+  let timeMachine: unknown = null;
+  let timeMachineError: string | undefined;
+  if (plan) {
+    const { verdict, equityUsd, riskPct } = await miraliveRiskVerdict(uid, plan, Date.now());
+    risk = {
+      verdict: verdict.verdict,
+      lot: verdict.lot.lot,
+      maxLossUsd: verdict.lot.maxLossUsd,
+      actualRiskUsd: verdict.lot.actualRiskUsd,
+      rewardRisk: verdict.rewardRisk,
+      checks: verdict.checks,
+      blockReason: verdict.blockReason,
+      equityUsd,
+      riskPct,
+    };
+    if (analysis.plan && verdict.verdict === 'PASS') {
+      try {
+        await backfillDayTradeCandles(chosen.symbol);
+        const tm = runTimeMachine({
+          candles: dayTradeStoreFor(chosen.symbol).all(),
+          plan: analysis.plan,
+          seed: 19,
+          replays: 10000,
+          spreadUsd: dayTradeSymbolSpec(chosen.symbol).point * 30,
+          nowMs: Date.now(),
+        });
+        if ('error' in tm) timeMachineError = tm.error;
+        else
+          timeMachine = {
+            result: tm,
+            sourceLabel: `Candle M5 ${chosen.symbol} dari Yahoo (${dayTradeSymbolSpec(chosen.symbol).yahooSymbol}), disimpan di server. Bukan candle broker Exness.`,
+          };
+      } catch (err) {
+        timeMachineError = err instanceof Error ? err.message : 'Time Machine gagal';
+      }
+    }
+  }
+  const payload = {
+    ok: true,
+    serverTime: Date.now(),
+    session,
+    sessionOpen: isDayTradeSessionOpen(session, Date.now()),
+    chosenSymbol: chosen.symbol,
+    analysis,
+    risk,
+    timeMachine,
+    timeMachineError,
+    scan,
+    journal: miraliveJournalState(uid, session, Date.now()),
+    sourceLabel: `Candle M5 ${chosen.symbol} dari Yahoo (${dayTradeSymbolSpec(chosen.symbol).yahooSymbol}). Bukan candle broker Exness.`,
+    disclaimer:
+      'Analisis dari aturan terukur atas data historis, bukan prediksi dan bukan saran investasi. Skor pola adalah skor kualitas aturan, bukan peluang menang.',
+  };
+  miraliveDayTradeScanCache.set(cacheKey, { at: Date.now(), payload });
+  return res.json(payload);
 });
 
 // ---------------------------------------------------------------------------
