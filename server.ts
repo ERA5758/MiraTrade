@@ -4693,6 +4693,7 @@ app.post('/api/daytrade/plans', async (req, res) => {
     flatByMs: plan.flatByMs,
     reason: plan.reason || '',
     equityUsd,
+    accountKind: req.body?.accountKind === 'real' ? 'real' : req.body?.accountKind === 'demo' ? 'demo' : undefined,
     riskPct,
     lot: verdict.lot.lot,
     maxLossUsd: verdict.lot.maxLossUsd,

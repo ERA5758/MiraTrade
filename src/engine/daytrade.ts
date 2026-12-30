@@ -366,6 +366,8 @@ export interface DayTradeJournalEntry {
   flatByMs: number;
   reason: string;
   equityUsd: number;
+  /** Konteks akun saat rencana dibuat (akun aktif di panel); entri lama tanpa field = demo. */
+  accountKind?: 'demo' | 'real';
   riskPct: number;
   lot: number;
   maxLossUsd: number;
@@ -389,6 +391,47 @@ export interface DayTradeSetupSummary {
   wins: number;
   winratePct: number | null;
   avgR: number | null;
+}
+
+/** Konteks akun aktif DayTrade mengikuti panel atas aplikasi:
+ * saklar Demo|Real + akun broker terhubung. Mode Real dengan akun
+ * Trial/virtual tetap demo (jujur, tidak mengaku real); mode Real
+ * tanpa akun terhubung = netral (kind null). */
+export interface DayTradeAccountContext {
+  kind: 'demo' | 'real' | null;
+  equityUsd: number;
+  source: 'broker' | 'internal-demo' | 'none';
+  /** Mode Real dipilih tetapi akun terhubung masih Trial/demo. */
+  trialMismatch: boolean;
+}
+
+export function resolveDayTradeAccountContext(args: {
+  mode: 'demo' | 'real';
+  brokerConnected: boolean;
+  brokerKind: 'demo' | 'real' | null;
+  brokerEquityUsd: number;
+  demoEquityUsd: number;
+}): DayTradeAccountContext {
+  if (args.mode === 'demo') {
+    return { kind: 'demo', equityUsd: Math.max(0, args.demoEquityUsd || 0), source: 'internal-demo', trialMismatch: false };
+  }
+  if (!args.brokerConnected || !args.brokerKind) {
+    return { kind: null, equityUsd: 0, source: 'none', trialMismatch: false };
+  }
+  return {
+    kind: args.brokerKind,
+    equityUsd: Math.max(0, args.brokerEquityUsd || 0),
+    source: 'broker',
+    trialMismatch: args.brokerKind === 'demo',
+  };
+}
+
+/** Default jenis akun dialog eksekusi: konteks rencana, lalu akun aktif, lalu demo. */
+export function defaultDayTradeExecuteKind(
+  entry: Pick<DayTradeJournalEntry, 'accountKind'>,
+  activeKind: 'demo' | 'real' | null
+): 'demo' | 'real' {
+  return entry.accountKind || activeKind || 'demo';
 }
 
 /** Hapus jurnal hanya rencana tidak dieksekusi: dilewati atau BLOCK.

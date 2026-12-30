@@ -7130,6 +7130,12 @@ export default function App() {
             <DayTradeView
               language={language}
               demoEquityUsd={Number((demoBalance + demoFloatingPnl).toFixed(2))}
+              activeAccount={{
+                mode: isRealMode ? 'real' : 'demo',
+                brokerConnected,
+                brokerKind: brokerConnected ? brokerAccountKind(brokerProfile) : null,
+                brokerEquityUsd: brokerEquity,
+              }}
               canDayTradePremium={dayTradePremiumAllowedForPlan(planId)}
               spreadPoints={config.symbol === 'XAUUSD' ? currentSpread : null}
               openPositions={displayedOpenPositions}

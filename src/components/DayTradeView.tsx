@@ -14,6 +14,8 @@ import {
   canDeleteDayTradeEntry,
   canExecuteDayTradeEntry,
   dayTradeLimitEntriesToday,
+  defaultDayTradeExecuteKind,
+  resolveDayTradeAccountContext,
   evaluateDayTradeRisk,
   isDayTradeSessionOpen,
   jakartaDayKey,
@@ -397,13 +399,19 @@ const TimeframeChart: React.FC<{
 export const DayTradeView: React.FC<{
   language: Language;
   demoEquityUsd: number;
+  activeAccount: {
+    mode: 'demo' | 'real';
+    brokerConnected: boolean;
+    brokerKind: 'demo' | 'real' | null;
+    brokerEquityUsd: number;
+  };
   canDayTradePremium: boolean;
   spreadPoints: number | null;
   openPositions: OpenPosition[];
   getIdToken: () => Promise<string>;
   onOpenPlans: () => void;
   showToast: (msg: string) => void;
-}> = ({ language, demoEquityUsd, canDayTradePremium, spreadPoints, openPositions, getIdToken, onOpenPlans, showToast }) => {
+}> = ({ language, demoEquityUsd, activeAccount, canDayTradePremium, spreadPoints, openPositions, getIdToken, onOpenPlans, showToast }) => {
   const id = language === 'id';
   const [tab, setTab] = React.useState<'rencana' | 'timemachine' | 'jurnal'>('rencana');
   const [side, setSide] = React.useState<DayTradeSide>('BUY');
@@ -416,7 +424,20 @@ export const DayTradeView: React.FC<{
   const [takeProfit, setTakeProfit] = React.useState('');
   const [flatBy, setFlatBy] = React.useState('22:30');
   const [reason, setReason] = React.useState('');
-  const [equity, setEquity] = React.useState(() => String(Math.round(demoEquityUsd) || 10000));
+  const accountCtx = resolveDayTradeAccountContext({ ...activeAccount, demoEquityUsd });
+  const ctxEquity = accountCtx.equityUsd > 0 ? accountCtx.equityUsd : 10000;
+  const [equity, setEquity] = React.useState(() => String(Math.round(ctxEquity)));
+  const [equityEdited, setEquityEdited] = React.useState(false);
+  const ctxKey = `${accountCtx.kind || 'none'}:${Math.round(ctxEquity)}`;
+  const lastCtxKey = React.useRef(ctxKey);
+  React.useEffect(() => {
+    // Akun aktif/ekuitas akun berubah: panel mengikuti, kecuali pengguna
+    // sudah mengedit ekuitas manual (simulasi) — penandanya tampil.
+    if (lastCtxKey.current !== ctxKey) {
+      lastCtxKey.current = ctxKey;
+      if (!equityEdited) setEquity(String(Math.round(ctxEquity)));
+    }
+  }, [ctxKey, ctxEquity, equityEdited]);
   const [riskPct, setRiskPct] = React.useState(0.5);
   const [priceNote, setPriceNote] = React.useState('');
   const [journal, setJournal] = React.useState<JournalResponse | null>(null);
@@ -618,6 +639,7 @@ export const DayTradeView: React.FC<{
           clientId: crypto.randomUUID(),
           plan,
           equityUsd,
+          accountKind: accountCtx.kind || undefined,
           riskPct,
           dailyLossLimitUsd: equityUsd * 0.03,
           accountRiskLimitPct: 3,
@@ -633,8 +655,8 @@ export const DayTradeView: React.FC<{
       showToast(
         data.verdict === 'PASS'
           ? id
-            ? 'Rencana lolos risk gate dan tersimpan di jurnal demo.'
-            : 'Plan passed the risk gate and was saved to the demo journal.'
+            ? 'Rencana lolos risk gate dan tersimpan di jurnal.'
+            : 'Plan passed the risk gate and was saved to the journal.'
           : id
             ? `Rencana ditahan risk gate: ${data.blockReason || ''}`
             : `Plan blocked by risk gate: ${data.blockReason || ''}`
@@ -1090,8 +1112,8 @@ export const DayTradeView: React.FC<{
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-lg font-bold text-slate-900 dark:text-white">
           Mira <span className="text-amber-500">DayTrade</span>
-          <span className="ml-2 rounded-full bg-amber-500 px-2 py-0.5 align-middle text-[10px] font-black text-black">
-            AKUN DEMO
+          <span className={`ml-2 rounded-full px-2 py-0.5 align-middle text-[10px] font-black ${accountCtx.kind === 'real' ? 'bg-rose-600 text-white' : accountCtx.kind === 'demo' ? 'bg-amber-500 text-black' : 'bg-slate-500/20 text-slate-600 dark:text-slate-300'}`}>
+            {accountCtx.kind === 'real' ? 'AKUN REAL' : accountCtx.kind === 'demo' ? 'AKUN DEMO' : id ? 'AKUN BELUM TERHUBUNG' : 'NO ACCOUNT'}
           </span>
         </h2>
         <div className="flex items-center gap-1">
@@ -1107,6 +1129,16 @@ export const DayTradeView: React.FC<{
         </div>
       </div>
 
+      {accountCtx.trialMismatch && (
+        <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+          {id ? 'Mode Real dipilih, tetapi akun aktif masih Trial (uang virtual) — DayTrade mengikuti akun Trial ini sebagai demo.' : 'Real mode is selected, but the active account is still Trial (virtual money) — DayTrade follows it as demo.'}
+        </p>
+      )}
+      {accountCtx.kind === null && (
+        <p className="rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+          {id ? 'Belum ada akun broker terhubung — ekuitas diisi manual untuk simulasi rencana.' : 'No broker account connected — equity is entered manually for plan simulation.'}
+        </p>
+      )}
       <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="DayTrade">
         {(
           [
@@ -1512,8 +1544,17 @@ export const DayTradeView: React.FC<{
             </h3>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className={labelCls} htmlFor="dt-equity">{id ? 'Ekuitas demo ($)' : 'Demo equity ($)'}</label>
-                <input id="dt-equity" className={inputCls} inputMode="decimal" value={equity} onChange={(e) => setEquity(e.target.value)} />
+                <label className={labelCls} htmlFor="dt-equity">{accountCtx.kind === 'real' ? (id ? 'Ekuitas real ($)' : 'Real equity ($)') : accountCtx.kind === 'demo' ? (id ? 'Ekuitas demo ($)' : 'Demo equity ($)') : (id ? 'Ekuitas ($)' : 'Equity ($)')}</label>
+                <input id="dt-equity" className={inputCls} inputMode="decimal" value={equity} onChange={(e) => { setEquity(e.target.value); setEquityEdited(true); setServerChecks(null); }} />
+                {equityEdited ? (
+                  <button type="button" className="mt-1 text-[11px] font-bold text-amber-600 dark:text-amber-400" onClick={() => { setEquity(String(Math.round(ctxEquity))); setEquityEdited(false); }}>
+                    {id ? 'Diubah manual · pakai ekuitas akun lagi' : 'Edited manually · use account equity again'}
+                  </button>
+                ) : (
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    {accountCtx.source === 'broker' ? (id ? 'Dari akun aktif terhubung' : 'From the connected active account') : accountCtx.source === 'internal-demo' ? (id ? 'Dari akun demo aplikasi' : 'From the app demo account') : (id ? 'Manual — belum terhubung' : 'Manual — not connected')}
+                  </p>
+                )}
               </div>
               <div>
                 <span className={labelCls}>
@@ -1728,6 +1769,7 @@ export const DayTradeView: React.FC<{
                     {fmt(e.takeProfit)} · {String(e.rewardRisk).replace('.', ',')}R · max $
                     {fmt(e.maxLossUsd)} · {e.dayKey}
                     {e.resultR !== null && ` · hasil ${e.resultR >= 0 ? '+' : ''}${String(e.resultR).replace('.', ',')}R`}
+                    {e.accountKind && ` · ${id ? 'konteks' : 'context'} ${e.accountKind} · ${id ? 'ekuitas' : 'equity'} $${fmt(e.equityUsd)}`}
                   </div>
                   {e.blockReason && <div className="mt-1 text-rose-500">{e.blockReason}</div>}
                   {e.execution?.state === 'tereksekusi' && (
@@ -1757,7 +1799,7 @@ export const DayTradeView: React.FC<{
                       <button
                         type="button"
                         onClick={() => {
-                          setExecuteKind('demo');
+                          setExecuteKind(defaultDayTradeExecuteKind(e, accountCtx.kind));
                           setRiskConsent(false);
                           setExecuteTarget(e);
                         }}
@@ -2002,8 +2044,8 @@ export const DayTradeView: React.FC<{
                 <Hourglass className="h-5 w-5 text-amber-500" aria-hidden="true" />
                 {id ? 'Analisis lolos — Time Machine' : 'Analysis passed — Time Machine'}
               </h3>
-              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-black text-amber-600 dark:text-amber-400">
-                AKUN DEMO
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-black ${accountCtx.kind === 'real' ? 'bg-rose-600 text-white' : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'}`}>
+                {accountCtx.kind === 'real' ? 'AKUN REAL' : 'AKUN DEMO'}
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">

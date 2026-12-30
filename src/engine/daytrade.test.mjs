@@ -10,6 +10,8 @@ import {
   isDayTradeRealAccount,
   dayTradeLimitEntriesToday,
   dayTradePlanFingerprint,
+  defaultDayTradeExecuteKind,
+  resolveDayTradeAccountContext,
   evaluateDayTradeRisk,
   openRiskFromPositions,
   runTimeMachine,
@@ -440,5 +442,19 @@ assert.equal(isDayTradeRealAccount({ accountType: 'REAL', isDemo: false }), true
 assert.equal(isDayTradeRealAccount({ accountType: 'REAL', isDemo: false, isCent: true }), false);
 assert.equal(isDayTradeRealAccount({ accountType: 'TRIAL', isDemo: true }), false);
 assert.equal(isDayTradeRealAccount({ accountType: 'REAL', isDemo: null }), false);
+
+
+// Konteks akun aktif mengikuti panel atas.
+let ctx = resolveDayTradeAccountContext({ mode: 'demo', brokerConnected: true, brokerKind: 'real', brokerEquityUsd: 500, demoEquityUsd: 13944 });
+assert.equal(ctx.kind, 'demo'); assert.equal(ctx.equityUsd, 13944); assert.equal(ctx.source, 'internal-demo');
+ctx = resolveDayTradeAccountContext({ mode: 'real', brokerConnected: true, brokerKind: 'demo', brokerEquityUsd: 144.72, demoEquityUsd: 13944 });
+assert.equal(ctx.kind, 'demo'); assert.equal(ctx.equityUsd, 144.72); assert.equal(ctx.trialMismatch, true);
+ctx = resolveDayTradeAccountContext({ mode: 'real', brokerConnected: true, brokerKind: 'real', brokerEquityUsd: 250, demoEquityUsd: 13944 });
+assert.equal(ctx.kind, 'real'); assert.equal(ctx.equityUsd, 250); assert.equal(ctx.trialMismatch, false);
+ctx = resolveDayTradeAccountContext({ mode: 'real', brokerConnected: false, brokerKind: null, brokerEquityUsd: 0, demoEquityUsd: 13944 });
+assert.equal(ctx.kind, null); assert.equal(ctx.source, 'none');
+assert.equal(defaultDayTradeExecuteKind({ accountKind: 'real' }, 'demo'), 'real');
+assert.equal(defaultDayTradeExecuteKind({}, 'real'), 'real');
+assert.equal(defaultDayTradeExecuteKind({}, null), 'demo');
 
 console.log('daytrade.test.mjs OK');
