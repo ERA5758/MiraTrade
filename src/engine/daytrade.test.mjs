@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import {
+  buildDayTradeChartScale,
   buildFanChartGeometry,
+  formatDayTradePrice,
+  isDayTradeSessionOpen,
+  nextDayTradeSessionOpen,
   buildThreadPaths,
   calcDayTradeLot,
   canDeleteDayTradeEntry,
@@ -512,3 +516,41 @@ assert.equal(v.verdict, 'PASS', JSON.stringify(v.checks));
 }
 
 console.log('daytrade.test.mjs OK');
+
+// --- Desimal harga per pair -------------------------------------------------
+assert.equal(formatDayTradePrice(1.06315, 'EURUSD'), '1,06315');
+assert.equal(formatDayTradePrice(1.27123, 'GBPUSD'), '1,27123');
+assert.equal(formatDayTradePrice(0.65123, 'AUDUSD'), '0,65123');
+assert.equal(formatDayTradePrice(150.123, 'USDJPY'), '150,123');
+assert.equal(formatDayTradePrice(3563.8, 'XAUUSD'), '3.563,80');
+assert.equal(formatDayTradePrice(97123.45, 'BTCUSD'), '97.123,45');
+
+// --- Skala chart EURUSD tidak diratakan padding absolut ---------------------
+{
+  const candles = Array.from({ length: 40 }, (_, i) => {
+    const c = 1.063 + Math.sin(i / 5) * 0.0015;
+    return { high: c + 0.0003, low: c - 0.0003 };
+  });
+  const scale = buildDayTradeChartScale(candles, [1.2, 0.9], 'EURUSD');
+  assert.ok(scale.max - scale.min < 0.01, `skala EURUSD sempit: ${scale.min}-${scale.max}`);
+  assert.ok(scale.min < 1.0615 && scale.max > 1.0645, 'candle masuk skala');
+  const near = buildDayTradeChartScale(candles, [1.066], 'EURUSD');
+  assert.ok(near.max > 1.066, 'anotasi dekat ikut skala');
+}
+
+// --- Sesi berikutnya dalam WIB (DST + akhir pekan) --------------------------
+{
+  // Rabu 30 Des 2026 09.32 WIB = 02.32 UTC: London buka 08.00 GMT = 15.00 WIB.
+  const nx = nextDayTradeSessionOpen(Date.UTC(2026, 11, 30, 2, 32));
+  assert.equal(nx.session, 'LONDON');
+  assert.equal(nx.jakartaLabel, '15.00 WIB');
+  // Musim panas: London BST (UTC+1) -> buka 14.00 WIB.
+  const summer = nextDayTradeSessionOpen(Date.UTC(2026, 6, 1, 0, 0));
+  assert.equal(summer.jakartaLabel, '14.00 WIB');
+  // Sabtu: sesi berikutnya Senin London.
+  const weekend = nextDayTradeSessionOpen(Date.UTC(2027, 0, 2, 3, 0));
+  assert.equal(weekend.session, 'LONDON');
+  assert.match(weekend.jakartaLabel, /^Senin 15\.00 WIB$/);
+  assert.equal(isDayTradeSessionOpen('LONDON', Date.UTC(2027, 0, 2, 10, 0)), false);
+  assert.equal(isDayTradeSessionOpen('ALL_DAY', Date.UTC(2027, 0, 2, 10, 0)), true);
+}

@@ -5,6 +5,7 @@
 
 import { deflateSync } from 'node:zlib';
 import type { ScannerJournalEntry } from '../src/types/trading.ts';
+import { dayTradeSymbolSpec, isDayTradeSymbol } from '../src/engine/daytrade.ts';
 
 type RGB = [number, number, number];
 const BG: RGB = [11, 11, 16];
@@ -187,8 +188,9 @@ function encodePng(canvas: Canvas): Buffer {
   ]);
 }
 
-function fmtPrice(v: number | null | undefined): string {
+function fmtPrice(v: number | null | undefined, symbol?: string | null): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '-';
+  if (isDayTradeSymbol(symbol)) return v.toFixed(dayTradeSymbolSpec(symbol).decimals);
   const abs = Math.abs(v);
   return abs >= 100 ? v.toFixed(2) : abs >= 10 ? v.toFixed(3) : v.toFixed(5);
 }
@@ -256,7 +258,7 @@ export function renderScannerSnapshotPng(
     if (p === null || p === undefined || !Number.isFinite(p) || p <= 0) return;
     canvas.line(padL, y(p), padL + plotW, y(p), color, 2, dash);
     canvas.text(label, padL + plotW + 12, y(p) - 16, color, 2);
-    canvas.text(fmtPrice(p), padL + plotW + 12, y(p) + 4, MUTED, 2);
+    canvas.text(fmtPrice(p, entry.symbol), padL + plotW + 12, y(p) + 4, MUTED, 2);
   };
   hLine(ann?.resistance, bannerColor || GOLD, 'RESISTANCE');
   hLine(ann?.support, bannerColor || BLUE, 'SUPPORT');
@@ -382,9 +384,12 @@ export function renderDayTradeSnapshotPng(input: DayTradeSnapshotInput): Buffer 
   const prices: number[] = [input.entry, input.stopLoss, input.takeProfit];
   if (input.fillPrice) prices.push(input.fillPrice);
   for (const c of candles) prices.push(c.high, c.low);
-  const minP = Math.min(...prices);
-  const maxP = Math.max(...prices);
-  const range = maxP - minP || 1;
+  const rawMin = Math.min(...prices);
+  const rawMax = Math.max(...prices);
+  const padPrice = Math.max((rawMax - rawMin) * 0.08, dayTradeSymbolSpec(input.symbol).point * 10);
+  const minP = rawMin - padPrice;
+  const maxP = rawMax + padPrice;
+  const range = maxP - minP;
   const x = (i: number) => padL + (i / Math.max(1, n - 1)) * plotW;
   const y = (p: number) => padT + ((maxP - p) / range) * plotH;
 
@@ -428,7 +433,7 @@ export function renderDayTradeSnapshotPng(input: DayTradeSnapshotInput): Buffer 
       const ly = Math.max(y(item.p) - 16, lastY + 40);
       lastY = ly;
       canvas.text(item.label, padL + plotW + 12, ly, item.color, 2);
-      canvas.text(fmtPrice(item.p), padL + plotW + 12, ly + 20, MUTED, 2);
+      canvas.text(fmtPrice(item.p, input.symbol), padL + plotW + 12, ly + 20, MUTED, 2);
     }
   };
   hLine(input.takeProfit, GREEN, 'TP');

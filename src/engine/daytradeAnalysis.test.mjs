@@ -36,6 +36,9 @@ assert.deepEqual(
 assert.equal(fib.zone.top, 4325);
 assert.equal(fib.zone.bottom, 4319.1);
 const fibDown = fibonacciLevels(4350, 4300);
+const fibEur = fibonacciLevels(1.06, 1.066, 5);
+assert.ok(fibEur.levels.every((l) => l.price > 1.06 && l.price < 1.066), 'fib EURUSD tidak dibulatkan ke 1,06');
+assert.notEqual(fibEur.levels[1].price, fibEur.levels[2].price);
 assert.equal(fibDown.levels[1].price, 4325);
 
 // --- Deteksi swing ------------------------------------------------------------
@@ -232,6 +235,29 @@ assert.equal(buildConfluence(alignedResult.timeframes, null).score, 0);
   // tersaring; yang penting tidak ada penolakan "sesi tutup" untuk BTCUSD.
   if (rb.ok) assert.equal(rb.sessionOpen, true);
   else assert.doesNotMatch(rb.error, /sesi/i);
+}
+
+// --- EURUSD sesi tutup: desimal 5 + sesi berikutnya disebut -----------------
+{
+  const closedNow = Date.UTC(2026, 11, 30, 2, 32); // 09.32 WIB, NY+London tutup
+  const endSec = Math.floor(closedNow / 1000) - 300;
+  const closes = [];
+  for (let i = 0; i < 900; i++) closes.push(1.06 + i * 0.000003 + Math.sin(i / 11) * 0.0004);
+  const candles = closes.map((close, i) => ({
+    time: endSec - (closes.length - 1 - i) * 300,
+    open: i === 0 ? close : closes[i - 1],
+    high: Math.max(close, i === 0 ? close : closes[i - 1]) + 0.0002,
+    low: Math.min(close, i === 0 ? close : closes[i - 1]) - 0.0002,
+    close,
+    volume: 100,
+  }));
+  const r = analyzeLiveDayTrade({ candles, session: 'NEW_YORK', symbol: 'EURUSD', nowMs: closedNow, spreadPoints: null });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.plan, null);
+  assert.match(r.noSetupReason, /London buka 15\.00 WIB/);
+  const text = r.findings.map((f) => f.detail).join(' ');
+  assert.doesNotMatch(text, /support 1,0[67] |resistance 1,0[67] |zona 0,5-0,618 di 1,0[67]/);
+  assert.match(text, /1,0\d{4}/, 'harga EURUSD tampil 5 desimal di checklist');
 }
 
 console.log('daytradeAnalysis.test.mjs: semua lolos');

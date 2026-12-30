@@ -7,7 +7,9 @@
 import {
   DAYTRADE_SESSION_WINDOWS,
   dayTradeSymbolSpec,
+  formatDayTradePrice,
   isDayTradeSessionOpen,
+  nextDayTradeSessionOpen,
   roundPrice,
   zonedDayAndMinutes,
   type DayTradeCandle,
@@ -18,6 +20,8 @@ import {
   type DayTradeSymbol,
 } from './daytrade.ts';
 import { buildChartAnnotation } from './scalping.ts';
+
+const fp = (v: number, dec: number) => v.toFixed(dec).replace('.', ',');
 
 export interface SwingPoint {
   index: number;
@@ -148,18 +152,20 @@ export function detectSwings(candles: DayTradeCandle[], window = 3): SwingPoint[
 
 export function fibonacciLevels(
   fromPrice: number,
-  toPrice: number
+  toPrice: number,
+  decimals = 2
 ): FibonacciLevels {
+  const round = (v: number) => Math.round(v * 10 ** decimals) / 10 ** decimals;
   const direction = toPrice >= fromPrice ? 'UP' : 'DOWN';
   const range = toPrice - fromPrice;
   const levels = [0.382, 0.5, 0.618].map((ratio) => ({
     ratio,
-    price: round2(toPrice - range * ratio),
+    price: round(toPrice - range * ratio),
   }));
   const zonePrices = levels.filter((l) => l.ratio >= 0.5).map((l) => l.price);
   return {
-    fromPrice: round2(fromPrice),
-    toPrice: round2(toPrice),
+    fromPrice: round(fromPrice),
+    toPrice: round(toPrice),
     direction,
     levels,
     zone: { top: Math.max(...zonePrices), bottom: Math.min(...zonePrices) },
@@ -283,7 +289,8 @@ interface Candidate {
 
 function detectFlag(
   candles: DayTradeCandle[],
-  atr: number
+  atr: number,
+  dec = 2
 ): Candidate | null {
   const n = candles.length;
   // Impuls: gerak >= 2,5 ATR dalam <= 12 candle, berakhir 5–16 candle lalu,
@@ -324,7 +331,7 @@ function detectFlag(
             { x: end, y: candles[end].close },
             { x: n - 1, y: last },
           ],
-          detail: `Impuls ${Math.abs(move).toFixed(2)} lalu konsolidasi ${consol.length} candle, tarik balik ${(retrace * 100).toFixed(0)}% impuls.`,
+          detail: `Impuls ${fp(Math.abs(move), dec)} lalu konsolidasi ${consol.length} candle, tarik balik ${(retrace * 100).toFixed(0)}% impuls.`,
         },
         detail: `${side === 'BUY' ? 'Bull' : 'Bear'} flag sesudah impuls, konsolidasi belum menembus balik 50%.`,
         invalidation: side === 'BUY' ? consolLo : consolHi,
@@ -337,7 +344,8 @@ function detectFlag(
 function detectBreakoutRetest(
   candles: DayTradeCandle[],
   swings: SwingPoint[],
-  atr: number
+  atr: number,
+  dec = 2
 ): Candidate | null {
   const n = candles.length;
   const highs = swings.filter((s) => s.kind === 'high' && s.index < n - 8);
@@ -378,9 +386,9 @@ function detectBreakoutRetest(
               { x: i, y: level },
               { x: n - 1, y: last },
             ],
-            detail: `Harga menembus ${level.toFixed(2)}, kembali menyentuhnya, dan bertahan di sisi ${side === 'BUY' ? 'atas' : 'bawah'}.`,
+            detail: `Harga menembus ${fp(level, dec)}, kembali menyentuhnya, dan bertahan di sisi ${side === 'BUY' ? 'atas' : 'bawah'}.`,
           },
-          detail: `Breakout-retest di level ${level.toFixed(2)}.`,
+          detail: `Breakout-retest di level ${fp(level, dec)}.`,
           invalidation: side === 'BUY' ? level - 0.35 * atr : level + 0.35 * atr,
         };
       }
@@ -394,7 +402,8 @@ function detectSessionBreakout(
   candles: DayTradeCandle[],
   session: DayTradeSession,
   atr: number,
-  nowMs: number
+  nowMs: number,
+  dec = 2
 ): Candidate | null {
   const w = DAYTRADE_SESSION_WINDOWS[session];
   const todayKey = zonedDayAndMinutes(w.timeZone, nowMs).dateKey;
@@ -417,7 +426,7 @@ function detectSessionBreakout(
     side,
     score,
     pattern: null,
-    detail: `Close menembus range 30 menit pertama sesi ${w.label} (${rangeLo.toFixed(2)}–${rangeHi.toFixed(2)}).`,
+    detail: `Close menembus range 30 menit pertama sesi ${w.label} (${fp(rangeLo, dec)}–${fp(rangeHi, dec)}).`,
     invalidation: side === 'BUY' ? rangeHi - 0.3 * atr : rangeLo + 0.3 * atr,
   };
 }
@@ -461,14 +470,15 @@ function detectEmaPullback(
 export function fibonacciFromSwings(
   swings: SwingPoint[],
   atr: number,
-  windowLength: number
+  windowLength: number,
+  decimals = 2
 ): FibonacciLevels | null {
   const recentSwings = swings.slice(-8);
   for (let i = recentSwings.length - 1; i >= 1; i--) {
     const a = recentSwings[i - 1];
     const b = recentSwings[i];
     if (a.kind !== b.kind && Math.abs(b.price - a.price) >= 2 * atr) {
-      return fibonacciLevels(a.price, b.price);
+      return fibonacciLevels(a.price, b.price, decimals);
     }
   }
   const tail = swings.filter((s) => s.index >= windowLength - 40);
@@ -479,8 +489,8 @@ export function fibonacciFromSwings(
     const hi = highs.reduce((m, s) => (s.price > m.price ? s : m));
     if (hi.price - lo.price >= 2 * atr) {
       return lo.index < hi.index
-        ? fibonacciLevels(lo.price, hi.price)
-        : fibonacciLevels(hi.price, lo.price);
+        ? fibonacciLevels(lo.price, hi.price, decimals)
+        : fibonacciLevels(hi.price, lo.price, decimals);
     }
   }
   return null;
@@ -508,6 +518,7 @@ function trendWord(trend: 'UP' | 'DOWN' | 'FLAT'): string {
 export function analyzeTimeframe(args: {
   tf: LiveTimeframe;
   candles: DayTradeCandle[];
+  decimals?: number;
   mainCandidate?: { side: DayTradeSide; score: number; pattern: LivePattern | null; detail: string } | null;
 }): TimeframeAnalysis {
   const { tf, candles } = args;
@@ -515,14 +526,14 @@ export function analyzeTimeframe(args: {
   const trend = trendOf(candles);
   const swings = detectSwings(candles, tf === 'H1' ? 2 : 3);
   const annotation = buildChartAnnotation('EMA_PULLBACK', candles);
-  const fib = atr > 0 ? fibonacciFromSwings(swings, atr, candles.length) : null;
+  const fib = atr > 0 ? fibonacciFromSwings(swings, atr, candles.length, args.decimals ?? 2) : null;
 
   let candidate: Candidate | null = null;
   if (atr > 0 && tf !== 'H1') {
     candidate =
       [
-        detectBreakoutRetest(candles, swings, atr),
-        detectFlag(candles, atr),
+        detectBreakoutRetest(candles, swings, atr, args.decimals ?? 2),
+        detectFlag(candles, atr, args.decimals ?? 2),
         detectEmaPullback(candles, trend, fib, atr),
       ]
         .filter((c): c is Candidate => c !== null)
@@ -676,14 +687,14 @@ export function analyzeLiveDayTrade(args: {
     h1: trendOf(aggregateCandles(closed, 60)),
   };
 
-  const fib = fibonacciFromSwings(swings, atr, windowCandles.length);
+  const fib = fibonacciFromSwings(swings, atr, windowCandles.length, dec);
 
   const findings: LiveFinding[] = [
     {
       stage: 1,
       label: 'Harga acuan live',
       status: sessionOpen ? 'PASS' : 'WARN',
-      detail: `${spec.symbol} ${last.close.toFixed(dec)} dari candle tertutup terakhir.`,
+      detail: `${spec.symbol} ${formatDayTradePrice(last.close, spec.symbol)} dari candle tertutup terakhir.`,
     },
     {
       stage: 1,
@@ -696,14 +707,14 @@ export function analyzeLiveDayTrade(args: {
       label: 'Spread & sesi',
       status:
         args.spreadPoints != null && args.spreadPoints > spec.spreadWarnPoints ? 'WARN' : sessionOpen ? 'PASS' : 'WARN',
-      detail: `${sessionOpen ? `Sesi ${DAYTRADE_SESSION_WINDOWS[args.session].label} berjalan` : `Sesi ${DAYTRADE_SESSION_WINDOWS[args.session].label} tutup`}${args.spreadPoints != null ? ` · spread ${args.spreadPoints} poin` : ' · spread tidak diketahui'}.`,
+      detail: `${sessionOpen ? `Sesi ${DAYTRADE_SESSION_WINDOWS[args.session].label} berjalan` : (() => { const nx = nextDayTradeSessionOpen(args.nowMs); return `Sesi ${DAYTRADE_SESSION_WINDOWS[args.session].label} tutup · sesi berikutnya ${nx.label} buka ${nx.jakartaLabel}`; })()}${args.spreadPoints != null ? ` · spread ${args.spreadPoints} poin` : ' · spread tidak diketahui'}.`,
     },
     {
       stage: 2,
       label: 'Swing & trendline',
       status: annotation.trendline ? 'PASS' : 'WARN',
       detail: annotation.trendline
-        ? `Trendline ${annotation.trendline.direction === 'UP' ? 'naik' : 'turun'} dari dua swing nyata; support ${annotation.support?.toFixed(2) ?? '-'} · resistance ${annotation.resistance?.toFixed(2) ?? '-'}.`
+        ? `Trendline ${annotation.trendline.direction === 'UP' ? 'naik' : 'turun'} dari dua swing nyata; support ${annotation.support != null ? formatDayTradePrice(annotation.support, spec.symbol) : '-'} · resistance ${annotation.resistance != null ? formatDayTradePrice(annotation.resistance, spec.symbol) : '-'}.`
         : 'Swing belum cukup untuk trendline yang jujur.',
     },
     {
@@ -711,15 +722,15 @@ export function analyzeLiveDayTrade(args: {
       label: 'Fibonacci',
       status: fib ? 'PASS' : 'WARN',
       detail: fib
-        ? `Dari swing ${fib.fromPrice.toFixed(2)} ke ${fib.toPrice.toFixed(2)}; zona 0,5–0,618 di ${fib.zone.bottom.toFixed(2)}–${fib.zone.top.toFixed(2)}.`
+        ? `Dari swing ${formatDayTradePrice(fib.fromPrice, spec.symbol)} ke ${formatDayTradePrice(fib.toPrice, spec.symbol)}; zona 0,5–0,618 di ${formatDayTradePrice(fib.zone.bottom, spec.symbol)}–${formatDayTradePrice(fib.zone.top, spec.symbol)}.`
         : 'Belum ada gerak swing >= 2 ATR untuk Fibonacci yang berarti.',
     },
   ];
 
   const candidates = [
-    detectBreakoutRetest(windowCandles, swings, atr),
-    detectFlag(windowCandles, atr),
-    detectSessionBreakout(windowCandles, args.session, atr, args.nowMs),
+    detectBreakoutRetest(windowCandles, swings, atr, dec),
+    detectFlag(windowCandles, atr, dec),
+    detectSessionBreakout(windowCandles, args.session, atr, args.nowMs, dec),
     detectEmaPullback(windowCandles, trend.h1 !== 'FLAT' ? trend.h1 : trend.m15, fib, atr),
   ].filter((c): c is Candidate => c !== null);
 
@@ -752,15 +763,15 @@ export function analyzeLiveDayTrade(args: {
   const timeframes: TimeframeAnalysis[] = [
     analyzeTimeframe({
       tf: 'H1',
-      candles: aggregateClosedCandles(closed, 60, args.nowMs).slice(-72),
+      candles: aggregateClosedCandles(closed, 60, args.nowMs).slice(-72), decimals: dec,
     }),
     analyzeTimeframe({
       tf: 'M15',
-      candles: aggregateClosedCandles(closed, 15, args.nowMs).slice(-96),
+      candles: aggregateClosedCandles(closed, 15, args.nowMs).slice(-96), decimals: dec,
     }),
     analyzeTimeframe({
       tf: 'M5',
-      candles: windowCandles.slice(-96),
+      candles: windowCandles.slice(-96), decimals: dec,
       mainCandidate: best
         ? {
             side: best.side,
@@ -785,7 +796,8 @@ export function analyzeLiveDayTrade(args: {
   let noSetupReason: string | null = null;
 
   if (!sessionOpen) {
-    noSetupReason = `Sesi ${DAYTRADE_SESSION_WINDOWS[args.session].label} sedang tutup. Analisis digambar dari data terakhir, rencana tidak dibuat sampai sesi berjalan.`;
+    const nx = nextDayTradeSessionOpen(args.nowMs);
+    noSetupReason = `Sesi ${DAYTRADE_SESSION_WINDOWS[args.session].label} sedang tutup. Sesi berikutnya ${nx.label} buka ${nx.jakartaLabel} — coba lagi saat itu. Analisis digambar dari data terakhir, rencana tidak dibuat sampai sesi berjalan.`;
   } else if (best && confluence.counterTrend) {
     noSetupReason = `Setup ${best.side} di M5/M15 melawan bias H1 ${timeframes[0].bias}. Rencana counter-trend ditahan; tunggu setup searah tren besar atau isi rencana manual dengan sadar risiko.`;
   } else if (!best || best.score < LIVE_ANALYSIS_MIN_SCORE) {
@@ -799,7 +811,7 @@ export function analyzeLiveDayTrade(args: {
     const dist = Math.abs(entry - sl);
     if (dist < 0.8 * atr) sl = rp(entry - dir * 0.8 * atr);
     if (dist > 3 * atr) {
-      noSetupReason = `Invalidasi setup terlalu jauh (${dist.toFixed(2)}, di atas 3 ATR). Risiko tidak sebanding; rencana dilewati.`;
+      noSetupReason = `Invalidasi setup terlalu jauh (${fp(dist, dec)}, di atas 3 ATR). Risiko tidak sebanding; rencana dilewati.`;
       sl = 0;
     }
     if (sl > 0) {
@@ -826,7 +838,7 @@ export function analyzeLiveDayTrade(args: {
         stage: 3,
         label: 'Rencana tersusun',
         status: 'PASS',
-        detail: `${best.side} entry ${entry.toFixed(dec)} · SL ${sl.toFixed(dec)} di balik invalidasi · TP ${tp.toFixed(dec)}. Masih bisa diedit manual.`,
+        detail: `${best.side} entry ${formatDayTradePrice(entry, spec.symbol)} · SL ${formatDayTradePrice(sl, spec.symbol)} di balik invalidasi · TP ${formatDayTradePrice(tp, spec.symbol)}. Masih bisa diedit manual.`,
       });
     }
   }
@@ -855,7 +867,7 @@ export function analyzeLiveDayTrade(args: {
     session: args.session,
     sessionOpen,
     trend,
-    atr: round2(atr),
+    atr: roundPrice(atr, spec.symbol),
     swings: swings.slice(-14),
     trendline: annotation.trendline,
     support: annotation.support,

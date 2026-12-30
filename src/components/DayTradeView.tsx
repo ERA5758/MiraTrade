@@ -13,6 +13,7 @@ import {
   dayTradePriceMovedTooFar,
   dayTradeSymbolSpec,
   isDayTradeSymbol,
+  buildDayTradeChartScale,
   buildFanChartGeometry,
   buildThreadPaths,
   canDeleteDayTradeEntry,
@@ -149,7 +150,11 @@ const drawFrac = (progress: number, start: number, end: number) =>
  * -> pola -> (M5) Entry/SL/TP, dengan ujung pena bercahaya mengikuti garis.
  * Label harga di lajur kanan dengan anti-tabrakan sederhana.
  */
+const isM5PlanPrices = (plan: LiveAnalysis['plan']) =>
+  plan ? [plan.entry, plan.stopLoss, plan.takeProfit] : [];
+
 const TimeframeChart: React.FC<{
+  symbol: DayTradeSymbol;
   tf: TimeframeAnalysis;
   progress: number;
   active: boolean;
@@ -157,7 +162,7 @@ const TimeframeChart: React.FC<{
   focused: boolean;
   onToggleFocus: () => void;
   id: boolean;
-}> = ({ tf, progress, active, plan, focused, onToggleFocus, id }) => {
+}> = ({ symbol, tf, progress, active, plan, focused, onToggleFocus, id }) => {
   const W = 380;
   const H = 190;
   const CHART_W = 296;
@@ -165,15 +170,23 @@ const TimeframeChart: React.FC<{
   const shownCount =
     progress >= 1 ? candles.length : Math.max(3, Math.floor(candles.length * clamp01(progress / 0.22)));
   const shown = candles.slice(0, shownCount);
-  const lows = candles.map((c) => c.low);
-  const highs = candles.map((c) => c.high);
-  const rawMin = Math.min(...lows);
-  const rawMax = Math.max(...highs);
-  const pad = Math.max(0.5, (rawMax - rawMin) * 0.08);
-  const min = rawMin - pad;
-  const max = rawMax + pad;
+  const dec = dayTradeSymbolSpec(symbol).decimals;
+  const scale = buildDayTradeChartScale(
+    candles,
+    [
+      tf.support,
+      tf.resistance,
+      ...(tf.fibonacci?.levels.map((l) => l.price) || []),
+      ...(tf.pattern?.points.map((pt) => pt.y) || []),
+      ...(tf.trendline ? [tf.trendline.y1, tf.trendline.y2] : []),
+      ...(isM5PlanPrices(plan)),
+    ],
+    symbol
+  );
+  const min = scale.min;
+  const max = scale.max;
   const y = (v: number) =>
-    Math.min(H - 8, Math.max(8, H - 14 - ((v - min) / Math.max(0.01, max - min)) * (H - 28)));
+    Math.min(H - 8, Math.max(8, H - 14 - ((v - min) / Math.max(1e-9, max - min)) * (H - 28)));
   const x = (idx: number) => 6 + (idx / Math.max(1, candles.length - 1)) * (CHART_W - 12);
   const candleW = Math.max(1.6, CHART_W / Math.max(1, candles.length) - 1.2);
   const isM5 = tf.tf === 'M5';
@@ -285,7 +298,7 @@ const TimeframeChart: React.FC<{
     .map((op) => ({
       key: op.key,
       color: op.color,
-      text: op.labelPrice ? `${op.label} ${fmt(op.labelPrice)}` : op.label!,
+      text: op.labelPrice ? `${op.label} ${fmt(op.labelPrice, dec)}` : op.label!,
       desiredY: op.points[0][1],
     }))
     .sort((a, b) => a.desiredY - b.desiredY);
@@ -1015,7 +1028,7 @@ export const DayTradeView: React.FC<{
                         opacity="0.85"
                       />
                       <text x={fanGeo.plot.right + 5} y={lv.y + 3.5} fontSize="10" fontWeight="700" fill={color}>
-                        {label} {fmt(lv.value)}
+                        {label} {fmt(lv.value, dec)}
                       </text>
                     </g>
                   );
@@ -1350,6 +1363,7 @@ export const DayTradeView: React.FC<{
                   {a.timeframes.map((tf, idx) => (
                     <TimeframeChart
                       key={tf.tf}
+                      symbol={symbol}
                       tf={tf}
                       progress={tfProgress(idx)}
                       active={livePhase === 'animating' && liveStage === idx + 1}
@@ -1430,8 +1444,8 @@ export const DayTradeView: React.FC<{
               <div className="mt-3 rounded-xl border border-amber-500/50 bg-amber-500/10 p-3 text-xs">
                 <p className="font-bold text-amber-700 dark:text-amber-300">
                   {id
-                    ? `Harga sudah bergerak ke ${fmt(staleWarning.current)} sejak analisis (entry rencana ${fmt(live.analysis.plan.entry)}).`
-                    : `Price moved to ${fmt(staleWarning.current)} since the analysis.`}
+                    ? `Harga sudah bergerak ke ${fmt(staleWarning.current, dec)} sejak analisis (entry rencana ${fmt(live.analysis.plan.entry, dec)}).`
+                    : `Price moved to ${fmt(staleWarning.current, dec)} since the analysis.`}
                 </p>
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   <button
@@ -1808,7 +1822,7 @@ export const DayTradeView: React.FC<{
                     {canDeleteDayTradeEntry(e) && (
                       <button
                         type="button"
-                        aria-label={id ? `Hapus rencana ${e.side} ${fmt(e.entry)}` : `Delete ${e.side} plan`}
+                        aria-label={id ? `Hapus rencana ${e.side} ${fmt(e.entry, dayTradeSymbolSpec(e.symbol).decimals)}` : `Delete ${e.side} plan`}
                         title={id ? 'Hapus rencana dilewati/BLOCK' : 'Delete skipped/blocked plan'}
                         onClick={() => setDeleteTarget(e)}
                         className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rose-500/40 text-rose-500"
@@ -2144,8 +2158,8 @@ export const DayTradeView: React.FC<{
             {staleWarning && (
               <p className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs font-semibold text-amber-700 dark:text-amber-300">
                 {id
-                  ? `Harga bergerak ke ${fmt(staleWarning.current)} sejak analisis. Simpan ditahan sampai entry disesuaikan atau rencana ditegaskan di kartu.`
-                  : `Price moved to ${fmt(staleWarning.current)} since the analysis. Saving is held until you adjust or confirm in the plan card.`}
+                  ? `Harga bergerak ke ${fmt(staleWarning.current, dec)} sejak analisis. Simpan ditahan sampai entry disesuaikan atau rencana ditegaskan di kartu.`
+                  : `Price moved to ${fmt(staleWarning.current, dec)} since the analysis. Saving is held until you adjust or confirm in the plan card.`}
               </p>
             )}
 

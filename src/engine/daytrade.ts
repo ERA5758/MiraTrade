@@ -139,6 +139,47 @@ export function roundPrice(v: number, symbol?: DayTradeSymbol): number {
   return Math.round(v * f) / f;
 }
 
+/** Harga tampil per desimal pair: forex 5, USDJPY 3, emas/BTC 2. */
+export function formatDayTradePrice(v: number, symbol?: DayTradeSymbol | string | null): string {
+  const d = dayTradeSymbolSpec(symbol).decimals;
+  return v.toLocaleString('id-ID', { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+
+/**
+ * Skala vertikal chart satu timeframe: rentang candle timeframe itu,
+ * anotasi hanya ikut bila dekat (level jauh tidak meratakan candle),
+ * padding dari rentang/ATR nyata — bukan minimum absolut (0,5 menelan
+ * seluruh rentang EURUSD dan chart jadi garis datar).
+ */
+export function buildDayTradeChartScale(
+  candles: Array<{ high: number; low: number }>,
+  annotationPrices: Array<number | null | undefined> = [],
+  symbol?: DayTradeSymbol | string | null
+): { min: number; max: number; atr: number } {
+  const spec = dayTradeSymbolSpec(symbol);
+  const valid = candles.filter((c) => Number.isFinite(c.high) && Number.isFinite(c.low) && c.high > 0);
+  if (!valid.length) return { min: 0, max: 1, atr: 0 };
+  const coreMin = Math.min(...valid.map((c) => c.low));
+  const coreMax = Math.max(...valid.map((c) => c.high));
+  const coreRange = coreMax - coreMin;
+  const atr =
+    valid.slice(-14).reduce((a, c) => a + Math.max(0, c.high - c.low), 0) /
+    Math.max(1, Math.min(14, valid.length));
+  const allowance = Math.max(coreRange * 0.5, atr * 1.5, spec.point * 20);
+  let lo = coreMin;
+  let hi = coreMax;
+  for (const v of annotationPrices) {
+    if (v === null || v === undefined || !Number.isFinite(v) || v <= 0) continue;
+    if (v >= coreMin - allowance && v <= coreMax + allowance) {
+      lo = Math.min(lo, v);
+      hi = Math.max(hi, v);
+    }
+  }
+  const range = hi - lo;
+  const pad = Math.max(range * 0.08, atr * 0.35, spec.point * 10);
+  return { min: lo - pad, max: hi + pad, atr };
+}
+
 function round2(v: number): number {
   return Math.round(v * 100) / 100;
 }
@@ -642,8 +683,69 @@ export function zonedDayAndMinutes(
 
 export function isDayTradeSessionOpen(session: DayTradeSession, nowMs: number): boolean {
   const w = DAYTRADE_SESSION_WINDOWS[session];
-  const { minutes } = zonedDayAndMinutes(w.timeZone, nowMs);
+  if (session === 'ALL_DAY') return true;
+  const { dateKey, minutes } = zonedDayAndMinutes(w.timeZone, nowMs);
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  if (weekday === 0 || weekday === 6) return false;
   return minutes >= w.startMinute && minutes < w.endMinute;
+}
+
+/** Jam dinding zona sesi pada tanggal tertentu -> epoch ms (DST otomatis). */
+function zonedWallToEpochMs(timeZone: string, dateKey: string, minutes: number): number {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const targetWallUtc = Date.UTC(y, m - 1, d, 0, minutes);
+  let guess = targetWallUtc;
+  for (let i = 0; i < 3; i++) {
+    const z = zonedDayAndMinutes(timeZone, guess);
+    const [zy, zm, zd] = z.dateKey.split('-').map(Number);
+    const wallAsUtc = Date.UTC(zy, zm - 1, zd, 0, z.minutes);
+    const diff = targetWallUtc - wallAsUtc;
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+export interface NextDayTradeSession {
+  session: 'LONDON' | 'NEW_YORK';
+  label: string;
+  openMs: number;
+  /** Mis. "15.00 WIB" hari ini, atau "Senin 15.00 WIB" bila hari lain. */
+  jakartaLabel: string;
+}
+
+/** Sesi London/New York berikutnya yang membuka sesudah nowMs (akhir pekan dilewati). */
+export function nextDayTradeSessionOpen(nowMs: number): NextDayTradeSession {
+  let best: { session: 'LONDON' | 'NEW_YORK'; label: string; openMs: number } | null = null;
+  for (const session of ['LONDON', 'NEW_YORK'] as const) {
+    const w = DAYTRADE_SESSION_WINDOWS[session];
+    const baseKey = zonedDayAndMinutes(w.timeZone, nowMs).dateKey;
+    const [y, m, d] = baseKey.split('-').map(Number);
+    for (let offset = 0; offset <= 7; offset++) {
+      const date = new Date(Date.UTC(y, m - 1, d + offset));
+      const weekday = date.getUTCDay();
+      if (weekday === 0 || weekday === 6) continue;
+      const dateKey = date.toISOString().slice(0, 10);
+      const openMs = zonedWallToEpochMs(w.timeZone, dateKey, w.startMinute);
+      if (openMs > nowMs && (!best || openMs < best.openMs)) {
+        best = { session, label: w.label, openMs };
+        break;
+      }
+    }
+  }
+  const chosen = best!;
+  const jakarta = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(new Date(chosen.openMs)).replace(':', '.');
+  const sameDay = jakartaDayKey(chosen.openMs) === jakartaDayKey(nowMs);
+  const weekday = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta', weekday: 'long',
+  }).format(new Date(chosen.openMs));
+  return {
+    ...chosen,
+    jakartaLabel: sameDay ? `${jakarta} WIB` : `${weekday} ${jakarta} WIB`,
+  };
 }
 
 // ---------------------------------------------------------------------------
