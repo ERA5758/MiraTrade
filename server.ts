@@ -4925,7 +4925,17 @@ function miraliveJournalState(uid: string, session: 'LONDON' | 'NEW_YORK', nowMs
           (e.session === session || (e.session === 'ALL_DAY' && e.createdAtMs >= sessionStart))
       )
       .sort((a, b) => b.createdAtMs - a.createdAtMs)[0] || null;
-  return { plansToday: dayTradeLimitEntriesToday(entries, dayKey).length, sessionPlan };
+  const savedToday = entries.filter((e) => e.dayKey === dayKey && countsTowardDayTradeLimits(e));
+  return {
+    plansToday: dayTradeLimitEntriesToday(entries, dayKey).length,
+    sessionPlan,
+    savedPairs: [...new Set(savedToday.map((e) => e.symbol || 'XAUUSD'))],
+    savedPlans: savedToday.map((e) => ({
+      symbol: e.symbol || 'XAUUSD', side: e.side, setup: e.setup, session: e.session,
+      entry: e.entry, stopLoss: e.stopLoss, takeProfit: e.takeProfit,
+      status: e.status, createdAtMs: e.createdAtMs,
+    })),
+  };
 }
 
 async function miraliveRiskVerdict(uid: string, plan: DayTradePlanInput, nowMs: number) {
