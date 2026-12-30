@@ -336,3 +336,34 @@ for (const forbidden of ['POS-MT5-RAHASIA', 'DEAL-RAHASIA', 'KOMENTAR-RAHASIA', 
 }
 
 console.log('liveFeed.test.mjs: semua tes lolos');
+
+// --- sumber exness_real: akun real IDR superadmin (31 Des 2026) -------------
+assert.deepEqual(resolveLiveFeedSource({ MIRALIVE_SOURCE: 'exness_real' }), {
+  source: 'exness_real', configured: true, reason: '',
+});
+import { sanitizeExnessAccount } from './liveFeed.ts';
+const realAccount = sanitizeExnessAccount({
+  account: { balance: 500000, equity: 500000, margin: 0, freeMargin: 500000, currency: 'IDR', online: true },
+  positions: [],
+  deals: [],
+  isDemo: false,
+  currency: 'IDR',
+  serverTime: Date.UTC(2026, 11, 30, 17, 30),
+});
+assert.equal(realAccount.isDemo, false);
+assert.equal(realAccount.accountType, 'real');
+assert.equal(realAccount.currency, 'IDR');
+assert.equal(realAccount.balance, 500000);
+assert.equal(realAccount.freeMargin, 500000);
+assert.equal(realAccount.profitToday, 0);
+const payloadReal = buildLiveFeedPayload({
+  symbol: 'XAUUSD', quote: null, candles: [], state: null,
+  demo: realAccount, feedSource: 'exness_real', serverTime: 1_700_000_000_000,
+});
+assert.equal(payloadReal.isDemo, false);
+assert.equal(payloadReal.accountType, 'real');
+assert.equal(payloadReal.currency, 'IDR');
+assert.equal(payloadReal.source, 'exness_real');
+assert.equal(payloadReal.chart.source, 'tickerall_exness_real_mt5');
+assert.equal(payloadReal.account.balance, 500000);
+console.log('liveFeed.test.mjs OK');

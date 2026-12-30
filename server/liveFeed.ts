@@ -20,8 +20,11 @@
  *   demo_engine (default) — demo engine MiraTrade, akun MIRALIVE_DEMO_UID.
  *   exness_demo — akun DEMO MT5 Exness asli superadmin via TickerAll
  *   (kredensial env MIRALIVE_EXNESS_LOGIN/PASSWORD/SERVER, hanya server
- *   demo; chart/posisi/saldo persis MT5). Akun real TIDAK PERNAH
- *   dihubungkan ke feed publik ini.
+ *   demo; chart/posisi/saldo persis MT5).
+ *   exness_real — akun REAL IDR superadmin yang sudah terhubung di
+ *   MiraTrade (sesi admin tersimpan server, bukan input publik; keputusan
+ *   pengguna 31 Des 2026). Hanya akun itu, bukan akun real pengguna lain.
+ *   Akun real tidak terhubung = 503 jujur, tidak kembali diam-diam ke demo.
  */
 
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -188,9 +191,9 @@ export function buildLiveFeedPayload(args: {
   candles: LiveFeedCandleLike[];
   state: DemoUserState | null;
   serverTime: number;
-  /** Bagian demo siap pakai (sumber exness_demo); mengalahkan state. */
-  demo?: ReturnType<typeof sanitizeExnessDemo>;
-  /** Label sumber feed: demo_engine | exness_demo. */
+  /** Bagian akun siap pakai (sumber exness_demo/exness_real). */
+  demo?: ReturnType<typeof sanitizeExnessAccount>;
+  /** Label sumber feed: demo_engine | exness_demo | exness_real. */
   feedSource?: LiveFeedSource;
 }) {
   return {
@@ -226,9 +229,11 @@ export function buildLiveFeedPayload(args: {
       return {
         timeframe: 'M5',
         source:
-          args.feedSource === 'exness_demo'
-            ? 'tickerall_exness_demo_mt5'
-            : 'demo_engine',
+          args.feedSource === 'exness_real'
+            ? 'tickerall_exness_real_mt5'
+            : args.feedSource === 'exness_demo'
+              ? 'tickerall_exness_demo_mt5'
+              : 'demo_engine',
         count: rows.length,
         lastCandleTime: lastTimeSec || null,
         // Umur sejak awal candle terakhir; candle M5 sehat < 300 dtk
@@ -238,6 +243,13 @@ export function buildLiveFeedPayload(args: {
           : null,
       };
     })(),
+    // Identitas jenis akun jujur di level atas + objek account; field
+    // `demo` dipertahankan sebagai alias kompatibilitas show lama.
+    isDemo: args.feedSource !== 'exness_real',
+    accountType: args.feedSource === 'exness_real' ? 'real' : 'demo',
+    currency:
+      args.demo?.currency || (args.feedSource === 'exness_real' ? 'IDR' : 'USD'),
+    account: args.demo || sanitizeLiveFeedDemo(args.state),
     demo: args.demo || sanitizeLiveFeedDemo(args.state),
     source: args.feedSource || 'demo_engine',
   };
@@ -247,7 +259,7 @@ export function buildLiveFeedPayload(args: {
 // Sumber exness_demo: akun DEMO MT5 Exness superadmin via TickerAll.
 // ---------------------------------------------------------------------------
 
-export type LiveFeedSource = 'demo_engine' | 'exness_demo';
+export type LiveFeedSource = 'demo_engine' | 'exness_demo' | 'exness_real';
 
 export interface LiveFeedSourceConfig {
   source: LiveFeedSource | null;
@@ -289,6 +301,11 @@ export function resolveLiveFeedSource(env: {
       ? { source: 'demo_engine', configured: true, reason: '' }
       : { source: 'demo_engine', configured: false, reason: 'MIRALIVE_DEMO_UID kosong' };
   }
+  if (raw === 'exness_real') {
+    // Sumber akun dari sesi admin tersimpan server; tidak ada kredensial
+    // env dan tidak ada parameter akun dari klien.
+    return { source: 'exness_real', configured: true, reason: '' };
+  }
   if (raw !== 'exness_demo') {
     return { source: null, configured: false, reason: 'MIRALIVE_SOURCE tidak dikenal' };
   }
@@ -323,6 +340,9 @@ export function brokerDisplaySymbol(symbol: string): string {
 export interface ExnessDemoAccountLike {
   balance: number;
   equity: number;
+  margin?: number;
+  freeMargin?: number;
+  currency?: string;
   online: boolean;
 }
 
@@ -362,11 +382,16 @@ function epochMs(value: string): number {
  * ID posisi/deal, login, dan komentar order broker tidak ikut keluar;
  * nama bot tidak diketahui dari MT5 sehingga dilabeli jujur.
  */
-export function sanitizeExnessDemo(args: {
+export function sanitizeExnessAccount(args: {
   account: ExnessDemoAccountLike;
   positions: ExnessDemoPositionLike[];
   deals: ExnessDemoDealLike[];
+  isDemo?: boolean;
+  currency?: string;
+  serverTime?: number;
 }) {
+  const isDemo = args.isDemo !== false;
+  const botLabel = isDemo ? 'EA MiraTrade (MT5 demo)' : 'EA MiraTrade';
   const positions = (args.positions || []).map((pos) => ({
     symbol: brokerDisplaySymbol(pos.symbol),
     side: String(pos.type || '').toUpperCase().includes('SELL') ? 'SELL' : 'BUY',
@@ -377,7 +402,7 @@ export function sanitizeExnessDemo(args: {
     stopLoss: numOrNull(pos.stopLoss),
     unrealizedPnl: num(pos.unrealizedProfit),
     openedAt: epochMs(pos.time),
-    bot: 'EA MiraTrade (MT5 demo)',
+    bot: botLabel,
   }));
   const floatingPnl = positions.reduce((sum, pos) => sum + pos.unrealizedPnl, 0);
   const outDeals = (args.deals || []).filter(
@@ -397,12 +422,30 @@ export function sanitizeExnessDemo(args: {
       pnl: dealPnl(deal),
       openedAt: 0,
       closedAt: epochMs(deal.time),
-      reason: 'MT5_DEMO_CLOSE',
-      bot: 'EA MiraTrade (MT5 demo)',
+      reason: isDemo ? 'MT5_DEMO_CLOSE' : 'MT5_CLOSE',
+      bot: botLabel,
     }));
+  // Profit hari ini WIB dari deal OUT hari kalender WIB yang sama.
+  const nowMs = num(args.serverTime) || Date.now();
+  const wib = new Date(nowMs + 7 * 3600_000);
+  const dayStartMs =
+    Date.UTC(wib.getUTCFullYear(), wib.getUTCMonth(), wib.getUTCDate()) -
+    7 * 3600_000;
+  const profitToday = outDeals
+    .filter((deal) => epochMs(deal.time) >= dayStartMs)
+    .reduce((sum, deal) => sum + dealPnl(deal), 0);
   return {
+    isDemo,
+    accountType: isDemo ? 'demo' : 'real',
+    currency: String(args.currency || args.account?.currency || (isDemo ? 'USD' : 'IDR')).toUpperCase(),
     balance: num(args.account?.balance),
     equity: num(args.account?.equity),
+    margin: num(args.account?.margin),
+    freeMargin:
+      args.account?.freeMargin != null
+        ? num(args.account.freeMargin)
+        : Math.max(0, num(args.account?.equity) - num(args.account?.margin)),
+    profitToday,
     floatingPnl,
     positions,
     closedTrades,
@@ -413,4 +456,13 @@ export function sanitizeExnessDemo(args: {
       pnl: outDeals.reduce((sum, deal) => sum + dealPnl(deal), 0),
     },
   };
+}
+
+/** Alias kompatibilitas nama lama (sumber demo). */
+export function sanitizeExnessDemo(args: {
+  account: ExnessDemoAccountLike;
+  positions: ExnessDemoPositionLike[];
+  deals: ExnessDemoDealLike[];
+}) {
+  return sanitizeExnessAccount({ ...args, isDemo: true });
 }

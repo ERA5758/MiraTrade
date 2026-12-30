@@ -79,6 +79,7 @@ import {
   liveFeedCorsOrigin,
   resolveLiveFeedSource,
   resolveLiveFeedSymbol,
+  sanitizeExnessAccount,
   sanitizeExnessDemo,
 } from './server/liveFeed.ts';
 import {
@@ -2437,6 +2438,33 @@ function registerExnessSession(
   uid?: string
 ): void {
   exnessSessions.set(key, session);
+  // Akun REAL IDR superadmin yang terhubung = sumber MiraLive
+  // (keputusan pengguna 31 Des 2026). Pilihan akun disimpan server
+  // (mode 600, tidak pernah ke log/respons) agar feed bertahan
+  // sesudah restart backend tanpa membuka akun pengguna lain.
+  if (
+    session.method === 'tickerall' &&
+    session.isAdmin &&
+    session.accountType === 'REAL' &&
+    String(session.currency || '').toUpperCase() === 'IDR'
+  ) {
+    try {
+      fs.mkdirSync(demoDataDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(demoDataDir, 'miralive-real-account.json'),
+        JSON.stringify({
+          tickerAllAccountId: session.tickerAllAccountId,
+          accountLogin: session.accountLogin,
+          serverName: session.serverName,
+          currency: 'IDR',
+          savedAt: Date.now(),
+        }),
+        { mode: 0o600 }
+      );
+    } catch {
+      // Feed tetap memakai sesi di memori; simpan dicoba lagi nanti.
+    }
+  }
   const ownerUid = uid || session.uid;
   if (ownerUid) {
     exnessSessionsByUid.set(ownerUid, key);
@@ -4269,6 +4297,196 @@ function dropMiraLiveExnessSession(reason: string) {
   miraLiveExnessBackoff(reason);
 }
 
+
+// ---------------------------------------------------------------------------
+// Sumber exness_real: akun REAL IDR superadmin yang sudah terhubung di
+// MiraTrade (keputusan pengguna 31 Des 2026: "sudah real", kata demo
+// dihilangkan). Identifikasi hanya dari server: sesi admin di memori,
+// pilihan akun tersimpan saat admin menghubungkan akun IDR-nya, atau
+// kunci pengaturan Maksimal Loss admin. Tidak ada parameter akun dari
+// klien dan akun real pengguna lain tidak pernah dibuka. Akun tidak
+// terhubung = 503 jujur, TIDAK kembali diam-diam ke demo.
+// ---------------------------------------------------------------------------
+
+let miraLiveRealSession: MiraLiveExnessSession | null = null;
+let miraLiveRealNextResolveAt = 0;
+
+function findAdminRealSession(): MiraLiveExnessSession | null {
+  const candidates = Array.from(exnessSessions.values()).filter(
+    (session): session is MiraLiveExnessSession =>
+      session.method === 'tickerall' &&
+      Boolean(session.isAdmin) &&
+      session.accountType === 'REAL'
+  );
+  return (
+    candidates.find(
+      (session) => String(session.currency || '').toUpperCase() === 'IDR'
+    ) ||
+    candidates[0] ||
+    null
+  );
+}
+
+async function resolveMiraLiveRealSession(): Promise<MiraLiveExnessSession | null> {
+  const inMemory = findAdminRealSession();
+  if (inMemory) {
+    miraLiveRealSession = inMemory;
+    return inMemory;
+  }
+  if (miraLiveRealSession) return miraLiveRealSession;
+  if (Date.now() < miraLiveRealNextResolveAt) return null;
+  miraLiveRealNextResolveAt = Date.now() + 30_000;
+  const apiKey = getTickerAllApiKey();
+  if (!apiKey) return null;
+  // Identitas akun tersimpan server (tanpa nilai ke log).
+  let savedId = '';
+  let savedLogin = '';
+  let savedServer = '';
+  try {
+    const saved = JSON.parse(
+      fs.readFileSync(path.join(demoDataDir, 'miralive-real-account.json'), 'utf8')
+    ) as Record<string, unknown>;
+    savedId = String(saved.tickerAllAccountId || '');
+    savedLogin = String(saved.accountLogin || '');
+    savedServer = String(saved.serverName || '');
+  } catch {
+    // Belum pernah tersimpan; coba kunci Maksimal Loss admin di bawah.
+  }
+  if (!savedLogin && scannerChannelStore.state.adminUid) {
+    const prefix = `${scannerChannelStore.state.adminUid}|`;
+    const key = Object.keys(dailyGuardStore.settings).find((k) =>
+      k.startsWith(prefix)
+    );
+    if (key) savedLogin = key.slice(prefix.length);
+  }
+  if (!savedId && !savedLogin) return null;
+  const roster = await listTickerAllAccounts(apiKey).catch(() => null);
+  if (!roster) return null;
+  const matched = savedId
+    ? roster.find((a) => a.id === savedId && a.isDemo === false)
+    : (() => {
+        const last4 = savedLogin.slice(-4);
+        const matches = roster.filter(
+          (a) =>
+            a.isDemo === false &&
+            a.accountNumber.replace(/[^0-9]/g, '').endsWith(last4) &&
+            (!savedServer ||
+              a.server.toLowerCase() === savedServer.toLowerCase())
+        );
+        return matches.length === 1 ? matches[0] : undefined;
+      })();
+  if (!matched) return null;
+  if (!matched.hot) {
+    const reconnectRes = await tickerAllFetchJson(
+      `/v1/accounts/${encodeURIComponent(matched.id)}/reconnect`,
+      apiKey,
+      { method: 'POST', body: JSON.stringify({}) },
+      30000
+    ).catch(() => null);
+    if (!reconnectRes?.ok) return null;
+  }
+  const detail = await fetchTickerAllAccountDetail(matched.id, apiKey, 12000).catch(
+    () => null
+  );
+  const info = detail?.info?.online ? detail.info : null;
+  // Pagar: broker wajib menyatakan bukan demo dan mata uang IDR.
+  if (!info || detail?.isDemo !== false || info.currency !== 'IDR') return null;
+  miraLiveRealSession = {
+    method: 'tickerall',
+    bridgeEndpoint: TICKERALL_BASE,
+    tickerAllAccountId: matched.id,
+    accountLogin: savedLogin,
+    serverName: savedServer || matched.server,
+    accountType: 'REAL',
+    currency: 'IDR',
+    apiToken: apiKey,
+    connectedAt: Date.now(),
+    lastBalance: Number(info.balance ?? 0),
+    lastEquity: Number(info.equity ?? 0),
+    isAdmin: true,
+  };
+  console.log('[live-feed] sesi akun real IDR superadmin terhubung untuk MiraLive.');
+  return miraLiveRealSession;
+}
+
+/**
+ * Payload live-feed dari akun REAL IDR superadmin: quote + candle broker
+ * persis MT5, saldo/floating/margin/free margin/profit hari ini/posisi
+ * tersanitasi dalam Rp. Gagal = null; rute 503 jujur tanpa fallback demo.
+ */
+async function buildExnessRealLiveFeed(symbol: string) {
+  const session = await resolveMiraLiveRealSession();
+  if (!session) return null;
+  const displaySymbol = symbol.endsWith('USDT') ? symbol.slice(0, -1) : symbol;
+  const brokerSymbol = await resolveTickerAllBrokerSymbol(session, displaySymbol);
+  const [detail, brokerQuote, candles, dealsRes] = await Promise.all([
+    fetchTickerAllAccountDetail(session.tickerAllAccountId, session.apiToken, 12000).catch(
+      () => null
+    ),
+    fetchTickerAllBrokerQuote(session, displaySymbol, brokerSymbol, null).catch(() => null),
+    fetchTickerAllBrokerCandles(session, brokerSymbol, 'M5', 120).catch(() => []),
+    tickerAllFetchJson(
+      `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/deals-history?limit=200`,
+      session.apiToken,
+      { method: 'GET' },
+      12000
+    ).catch(() => null),
+  ]);
+  if (
+    !detail ||
+    !detail.info?.online ||
+    detail.isDemo !== false ||
+    detail.info.currency !== 'IDR'
+  ) {
+    if (miraLiveRealSession === session && !findAdminRealSession()) {
+      miraLiveRealSession = null;
+    }
+    return null;
+  }
+  session.currency = 'IDR';
+  session.lastBalance = Number(detail.info.balance ?? session.lastBalance);
+  session.lastEquity = Number(detail.info.equity ?? session.lastEquity);
+  const marketClosed = !brokerQuote || candles.length === 0;
+  const quote = brokerQuote || {
+    bid: SYMBOL_BASE[symbol]?.price || 0,
+    ask: SYMBOL_BASE[symbol]?.price || 0,
+    mid: SYMBOL_BASE[symbol]?.price || 0,
+    timestamp: Date.now(),
+  };
+  const dealRows =
+    dealsRes && dealsRes.ok && dealsRes.data && !Array.isArray(dealsRes.data)
+      ? ((dealsRes.data as Record<string, unknown>).deals as unknown[])
+      : Array.isArray(dealsRes?.data)
+        ? dealsRes.data
+        : [];
+  const firstOpen = candles[0]?.open || quote.mid;
+  const serverTime = Date.now();
+  return buildLiveFeedPayload({
+    symbol,
+    quote: {
+      bid: quote.bid,
+      ask: quote.ask,
+      mid: quote.mid,
+      change24hPct:
+        firstOpen > 0 ? ((quote.mid - firstOpen) / firstOpen) * 100 : 0,
+      source: marketClosed ? 'exness_real_mt5_market_closed' : 'exness_real_mt5',
+      timestamp: quote.timestamp,
+    },
+    candles,
+    state: null,
+    demo: sanitizeExnessAccount({
+      account: detail.info,
+      positions: detail.positions,
+      deals: normalizeTickerAllDeals(dealRows),
+      isDemo: false,
+      currency: 'IDR',
+      serverTime,
+    }),
+    feedSource: 'exness_real',
+    serverTime,
+  });
+}
+
 /**
  * Payload live-feed dari akun demo MT5: quote + candle broker (persis
  * MT5), saldo/equity/posisi/riwayat tersanitasi. Gagal di titik mana
@@ -4374,12 +4592,18 @@ app.get('/api/live-feed', async (req, res) => {
     return res.json(cached.payload);
   }
   try {
-    if (sourceConfig.source === 'exness_demo') {
-      const payload = await buildExnessDemoLiveFeed(symbol);
+    // Keputusan pengguna 31 Des 2026: LIVE memakai akun REAL IDR
+    // superadmin. Env lama exness_demo dialihkan ke sumber real ini;
+    // akun real belum terhubung = 503 jujur, tidak kembali ke demo.
+    if (
+      sourceConfig.source === 'exness_real' ||
+      sourceConfig.source === 'exness_demo'
+    ) {
+      const payload = await buildExnessRealLiveFeed(symbol);
       if (!payload) {
         return res
           .status(503)
-          .json({ ok: false, error: 'feed demo MT5 belum tersedia' });
+          .json({ ok: false, error: 'akun real LIVE belum terhubung' });
       }
       liveFeedCache.set(cacheKey, { fetchedAt: Date.now(), payload });
       return res.json(payload);
