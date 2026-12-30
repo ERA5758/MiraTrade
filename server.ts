@@ -5035,7 +5035,10 @@ async function miraliveCreatePlan(
 
 app.post('/api/miralive/daytrade', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const uid = (process.env.MIRALIVE_DEMO_UID || '').trim();
+  // UID jurnal: env MIRALIVE_DEMO_UID, fallback UID superadmin yang sudah
+  // teridentifikasi server dari login admin (scanner channel store).
+  const uid =
+    (process.env.MIRALIVE_DEMO_UID || '').trim() || scannerChannelStore.state.adminUid || '';
   const auth = checkLiveFeedToken(req.header('x-miralive-token'), process.env.MIRALIVE_FEED_TOKEN);
   if (auth === 'disabled' || !uid) {
     return res.status(503).json({ ok: false, error: 'daytrade live belum dikonfigurasi' });
