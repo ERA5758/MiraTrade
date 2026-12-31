@@ -1,12 +1,14 @@
 // ---------------------------------------------------------------------------
-// 13 EA scalping preset + Mira AI Scanner Pro (27 Des 2026).
+// EA scalping preset + Mira AI Scanner Pro (27 Des 2026).
+// Ichimoku Kumo Scalp dinonaktifkan 31 Des 2026 (backtest negatif):
+// tidak bisa dipilih baru dan tidak entry baru; posisi lama tidak ditutup paksa.
 //
 // Modul murni bersama: dipakai engine demo server, klien real, backtest,
 // pratinjau chart, pop-up scanner, dan snapshot WhatsApp supaya logika
 // sinyalnya satu, tidak bercabang per jalur.
 //
 // Keputusan pengguna:
-// - 13 EA terbuka untuk SEMUA paket (tidak dikunci Basic/Advanced/Pro).
+// - EA aktif terbuka untuk SEMUA paket (tidak dikunci Basic/Advanced/Pro).
 // - Mira AI Scanner hanya paket Pro, berjalan sebelum EA membuka posisi.
 // - Desain gambar B Lengkap saja: chart anotasi lengkap digambar sistem
 //   secara terukur dari data candle (trendline swing, support/resistance,
@@ -67,6 +69,9 @@ export interface ScalpingPreset {
   indicatorLabel: string;
   /** 'TREND' mati saat sideways, 'REVERSION' mati saat tren kuat. */
   regime: 'TREND' | 'BREAKOUT' | 'REVERSION';
+  /** EA dinonaktifkan: hilang dari katalog, engine menolak entry baru. */
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
 export const SCALPING_PRESETS: ScalpingPreset[] = [
@@ -99,6 +104,8 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'London & New York',
     sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 4, cooldownAfterLossMs: 20 * 60_000,
     slAtrMult: 1, tpR: 1.3, indicatorLabel: 'Ichimoku Tenkan(9) × Kijun(26), Harga vs Kumo', regime: 'TREND',
+    disabled: true,
+    disabledReason: 'Dinonaktifkan 31 Des 2026: backtest XAUUSD M5 setahun negatif (658 trade, WR 42,9%, avgR -0,071). Bot lama tidak entry baru; posisi terbuka tidak ditutup paksa.',
   },
   {
     id: 'BOLLINGER_SQUEEZE', name: 'Mira Bollinger Squeeze Breakout', category: 'Breakout',
@@ -204,6 +211,13 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
 
 export const SCALPING_STRATEGY_IDS = SCALPING_PRESETS.map((p) => p.id);
 
+/** EA yang masih boleh dipilih dan entry baru (katalog pengguna). */
+export const ACTIVE_SCALPING_PRESETS = SCALPING_PRESETS.filter((p) => !p.disabled);
+
+export function isScalpingStrategyDisabled(id: unknown): boolean {
+  return SCALPING_PRESETS.some((p) => p.id === id && p.disabled);
+}
+
 export function isScalpingStrategyId(raw: unknown): raw is ScalpingStrategyId {
   return typeof raw === 'string' && (SCALPING_STRATEGY_IDS as string[]).includes(raw);
 }
@@ -290,7 +304,7 @@ export function entryFilterLabel(raw: unknown): string {
   return ENTRY_FILTER_OPTIONS.find((o) => o.id === filter)?.label || 'Tanpa filter';
 }
 
-/** Scanner hanya paket Pro; 13 EA-nya sendiri bebas semua paket. */
+/** Scanner hanya paket Pro; EA aktifnya sendiri bebas semua paket. */
 export function scannerAllowedForPlan(planId: PlanId | string | null | undefined): boolean {
   return String(planId || '').toUpperCase() === 'PRO';
 }
@@ -817,6 +831,7 @@ export function evaluateScalpingSignalAtBar(
   barIndex: number,
   entryFilter: EntryFilter | string | null | undefined = 'none'
 ): ScalpingSignal | null {
+  if (isScalpingStrategyDisabled(strategyId)) return null;
   const filter = normalizeEntryFilter(entryFilter);
   if (filter === 'none' || !isBreakoutStrategyId(strategyId)) {
     return evaluateRawScalpingSignalAtBar(strategyId, prep, barIndex);
@@ -912,6 +927,9 @@ export function evaluateScalpingGuardrails(input: ScalpingGuardInput): {
 } {
   const preset = scalpingPreset(input.strategyId);
   const reasons: string[] = [];
+  if (preset.disabled) {
+    reasons.push(`${preset.name} sudah dinonaktifkan, tidak ada entry baru. Posisi terbuka tidak ditutup paksa.`);
+  }
   const maxOpen = maxOpenPositionsForStrategy(preset.id);
   if (input.openPositionsForBot >= maxOpen) {
     reasons.push(

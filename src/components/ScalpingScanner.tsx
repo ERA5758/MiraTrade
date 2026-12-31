@@ -14,7 +14,7 @@ import type {
 import {
   BOT_READY_PRESETS,
   ENTRY_FILTER_OPTIONS,
-  SCALPING_PRESETS,
+  ACTIVE_SCALPING_PRESETS,
   isBreakoutStrategyId,
   normalizeEntryFilter,
   applyBotReadyPreset,
@@ -38,7 +38,7 @@ function fmtPrice(v: number | null | undefined): string {
   return abs >= 100 ? v.toFixed(2) : abs >= 10 ? v.toFixed(3) : v.toFixed(5);
 }
 
-// --- Katalog 13 EA (terbuka semua paket) + preset siap pakai -----------------
+// --- Katalog EA aktif (terbuka semua paket) + preset siap pakai ------------
 
 export const ScalpingCatalog: React.FC<{
   config: BotConfig;
@@ -51,7 +51,7 @@ export const ScalpingCatalog: React.FC<{
     <div className="space-y-3">
       <div className="flex items-center gap-1">
         <h3 className="font-display font-semibold text-xs text-slate-900 dark:text-slate-100">
-          {language === 'id' ? 'Katalog 13 EA Scalping' : '13 Scalping EA Catalog'}
+          {language === 'id' ? `Katalog ${ACTIVE_SCALPING_PRESETS.length} EA Scalping` : `${ACTIVE_SCALPING_PRESETS.length} Scalping EA Catalog`}
         </h3>
         <HelpTip topic={HELP_TOPICS.eaCatalog} />
         <span className="text-[10px] text-slate-500 dark:text-slate-400">
@@ -105,7 +105,7 @@ export const ScalpingCatalog: React.FC<{
         </div>
       </div>
       <div className="grid grid-cols-2 gap-2">
-        {SCALPING_PRESETS.map((preset) => {
+        {ACTIVE_SCALPING_PRESETS.map((preset) => {
           const active = preset.id === selected.id;
           return (
             <div
@@ -171,6 +171,7 @@ export const ScalpingCatalog: React.FC<{
             SL {selected.slAtrMult}×ATR · TP {selected.tpR}R · maks {selected.maxTradesPerDay}{' '}
             {selected.id === 'GRID_MICRO' ? 'siklus' : 'trade'}/hari
             {selected.id === 'GRID_MICRO' ? ' · ⚠ tren kuat = risiko utama · data demo belum cukup' : ''}
+            {selected.disabled ? (language === 'id' ? ' · ⛔ EA ini dinonaktifkan, tidak bisa entry baru. Pilih EA aktif lain.' : ' · ⛔ This EA is disabled and cannot enter new trades. Pick another active EA.') : ''}
           </div>
         </div>
         <HelpTip

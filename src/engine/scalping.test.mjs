@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {
+  ACTIVE_SCALPING_PRESETS,
   ENTRY_FILTER_OPTIONS,
   SCALPING_PRESETS,
+  isScalpingStrategyDisabled,
   applyScalpingPreset,
   buildChartAnnotation,
   entryFilterLabel,
@@ -167,9 +169,10 @@ for (const preset of SCALPING_PRESETS) {
     }
   }
 }
-for (const preset of SCALPING_PRESETS) {
+for (const preset of ACTIVE_SCALPING_PRESETS) {
   assert.ok(found.has(preset.id), `${preset.id} harus menghasilkan sinyal pada data uji`);
 }
+assert.ok(!found.has('ICHIMOKU_KUMO'), 'EA nonaktif tidak boleh bersinyal');
 console.log(
   'sinyal per EA:',
   SCALPING_PRESETS.map((p) => `${p.id}=${[...(found.get(p.id) || [])].join('/')}`).join(' ')
@@ -402,3 +405,25 @@ function donchianScenario(tail) {
 }
 
 console.log('scalping.test: semua lolos');
+
+
+// Ichimoku dinonaktifkan 31 Des 2026 (backtest negatif): hilang dari
+// katalog aktif, sinyal selalu null, guardrail menolak entry baru.
+assert.equal(isScalpingStrategyDisabled('ICHIMOKU_KUMO'), true);
+assert.equal(ACTIVE_SCALPING_PRESETS.length, SCALPING_PRESETS.length - 1);
+assert.ok(!ACTIVE_SCALPING_PRESETS.some((p) => p.id === 'ICHIMOKU_KUMO'));
+{
+  const candles = trendSeries(42, 0.8, 1.2);
+  const prep = prepareScalpingSeries(candles);
+  for (let i = 60; i < candles.length - 1; i++) {
+    assert.equal(evaluateScalpingSignalAtBar('ICHIMOKU_KUMO', prep, i), null);
+  }
+  const guard = evaluateScalpingGuardrails({
+    strategyId: 'ICHIMOKU_KUMO', nowMs: Date.UTC(2026, 11, 31, 10, 0),
+    openPositionsForBot: 0, tradesTodayForBot: 0, dailyPnlUsd: 0,
+    balanceUsd: 1000, maxDailyDrawdownPct: 5,
+  });
+  assert.equal(guard.allowed, false);
+  assert.ok(guard.reasons.some((r) => r.includes('dinonaktifkan')));
+}
+console.log('ichimoku disabled ok');

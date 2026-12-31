@@ -2844,6 +2844,13 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                       {planId === 'PRO' && bot.config.scannerEnabled !== false
                         ? `AI Scanner Pro aktif (${bot.config.scannerMode || 'FILTER'})`
                         : 'AI Scanner khusus Pro'}
+                      {scalpingPreset(bot.config.scalpingStrategyId).disabled ? (
+                        <span className="block font-semibold text-rose-500">
+                          {language === 'id'
+                            ? '⛔ EA dinonaktifkan — tidak entry baru, posisi terbuka tidak ditutup paksa'
+                            : '⛔ EA disabled — no new entries, open positions are not force-closed'}
+                        </span>
+                      ) : null}
                       {normalizeEntryFilter(bot.config.entryFilter) !== 'none' &&
                       isBreakoutStrategyId(bot.config.scalpingStrategyId) ? (
                         <span className="block">

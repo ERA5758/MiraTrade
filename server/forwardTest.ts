@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
-// Forward test demo otomatis 13 EA scalping (27 Des 2026).
+// Forward test demo otomatis EA scalping aktif (27 Des 2026).
 //
-// Server menjalankan 13 EA scalping dalam mode demo terus-menerus pada
+// Server menjalankan EA scalping aktif dalam mode demo terus-menerus pada
 // pair/timeframe/sesi bawaan katalog, memakai engine scalping yang sama
 // dengan demo pengguna/backtest. Ini akun demo SISTEM untuk data riwayat
 // publik dashboard performa — bukan akun/saldo pengguna, tidak ada order
@@ -24,6 +24,7 @@ import { calculatePositionPnl, evaluateSmartProtection } from '../src/engine/gri
 import {
   GRID_MICRO_SL_ATR_MULT,
   GRID_MICRO_STEP_ATR_MULT,
+  ACTIVE_SCALPING_PRESETS,
   SCALPING_PRESETS,
   evaluateScalpingGuardrails,
   latestScalpingSignal,
@@ -329,7 +330,7 @@ export class ForwardTestEngine {
       startedAt: this.store.startedAt,
       lastTickAt: this.store.lastTickAt ?? null,
       lastEvaluatedAt: this.store.lastEvaluatedAt ?? null,
-      activeEaCount: SCALPING_PRESETS.length,
+      activeEaCount: ACTIVE_SCALPING_PRESETS.length,
       openPositionCount,
       closedTradeCount: this.store.trades.length,
       tickMs: this.tickMs,
@@ -473,7 +474,7 @@ export class ForwardTestEngine {
     try {
       const now = this.now();
       this.store.lastTickAt = now;
-      const symbols = [...new Set(SCALPING_PRESETS.map((p) => p.defaultSymbol))];
+      const symbols = [...new Set(ACTIVE_SCALPING_PRESETS.map((p) => p.defaultSymbol))];
       const [quotesRaw, newsEvents] = await Promise.all([
         this.deps.getQuotes(symbols).catch(() => [] as MarketQuote[]),
         this.deps.getNewsEvents().catch(() => [] as NewsEvent[]),
@@ -485,7 +486,7 @@ export class ForwardTestEngine {
       const dayKey = new Date(todayStartMs).toISOString();
       let evaluated = false;
 
-      for (const preset of SCALPING_PRESETS) {
+      for (const preset of ACTIVE_SCALPING_PRESETS) {
         const state = this.eaState(preset.id);
         try {
           const symbol = preset.defaultSymbol;
