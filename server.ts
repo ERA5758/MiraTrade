@@ -102,6 +102,10 @@ import {
   remainingDays as challengeRemainingDays, normalizeBalanceOperations,
   evaluateChallenge, quotaRemaining as challengeQuotaRemaining,
   orderAllowed as challengeOrderAllowed, createChallengeRecord,
+  createPendingChallengeRecord, evaluatePendingDeposit,
+  depositRemainingMs as challengeDepositRemainingMs,
+  freeRightUsed as challengeFreeRightUsed,
+  DEPOSIT_WINDOW_DAYS as CHALLENGE_DEPOSIT_WINDOW_DAYS,
   type ChallengeRecord,
 } from './server/challenge.ts';
 import {
@@ -4003,8 +4007,11 @@ const demoPersistent = Boolean(
 // Mira Challenge 30 Hari (keputusan pengguna 31 Des 2026): akun real saja,
 // gratis Advanced 30 hari untuk 50 peserta pertama, WD sebelum hari ke-30
 // menggugurkan dan mencabut gratis, selesai tanpa WD berhak diskon 80%
-// Advanced bulan berikutnya (Rp118.000). Catatan persisten di volume yang
-// sama dengan daily-guard; satu uid satu kali gratis selamanya.
+// Advanced bulan berikutnya (Rp118.000). Daftar dulu lalu deposit
+// Rp500.000 sesudahnya diperbolehkan: pendaftaran menunggu deposit
+// mengikat kuota maks 3 hari, lewat itu kedaluwarsa dan kuota lepas
+// tanpa membakar hak gratis (terpakai hanya saat aktivasi). Catatan
+// persisten di volume yang sama dengan daily-guard.
 // ---------------------------------------------------------------------------
 interface ChallengeStore { records: ChallengeRecord[] }
 const challengePath = path.join(demoDataDir, 'challenge.json');
@@ -4029,7 +4036,10 @@ function challengeForUid(uid: string): ChallengeRecord | null {
 function challengeFreeAdvancedActive(uid: string, nowMs = Date.now()): ChallengeRecord | null {
   const r = challengeForUid(uid);
   if (!r) return null;
-  if (r.status === 'DISQUALIFIED_WD') return null;
+  // Gratis Advanced hanya sesudah aktivasi (deposit terverifikasi);
+  // menunggu deposit / kedaluwarsa / gugur tidak mendapat gratis.
+  if (r.status === 'PENDING_DEPOSIT' || r.status === 'EXPIRED' ||
+      r.status === 'DISQUALIFIED_WD') return null;
   return nowMs < r.freeAdvancedUntilMs ? r : null;
 }
 function challengeDiscountAvailable(uid: string): ChallengeRecord | null {
@@ -7401,27 +7411,41 @@ app.post('/api/daily-guard/sync', async (req, res) => {
 
 
 // ---------------------------------------------------------------------------
-// Mira Challenge 30 Hari: status, ikut, dan penyapu WD/ekuitas/selesai.
+// Mira Challenge 30 Hari: status, ikut, dan penyapu aktivasi deposit/
+// kedaluwarsa pendaftaran/WD/ekuitas/selesai. Penyapu berkala (60 detik)
+// dan pembacaan status memeriksa saldo pendaftar menunggu deposit:
+// mencapai minimum -> aktif otomatis; lewat 3 hari -> kedaluwarsa.
 // Deteksi WD dari GET /v1/accounts/:id/balance-operations TickerAll
 // (type withdrawal terpisah dari deal trading; deposit ulang tidak
 // menutup WD karena transaksinya tetap tercatat).
 // ---------------------------------------------------------------------------
 function challengePublicView(r: ChallengeRecord | null, nowMs = Date.now()) {
   if (!r) return null;
+  const pending = r.status === 'PENDING_DEPOSIT';
+  const notStarted = pending || r.status === 'EXPIRED';
   const equity = r.lastEquity ?? r.initialBalance;
   return {
     status: r.status,
-    dayNumber: Math.min(CHALLENGE_DAYS, Math.max(1, challengeDayNumber(r.startAtMs, nowMs))),
-    remainingDays: challengeRemainingDays(r.startAtMs, nowMs),
+    dayNumber: notStarted ? 0
+      : Math.min(CHALLENGE_DAYS, Math.max(1, challengeDayNumber(r.startAtMs, nowMs))),
+    remainingDays: notStarted ? CHALLENGE_DAYS
+      : challengeRemainingDays(r.startAtMs, nowMs),
     currency: r.currency,
     initialBalance: r.initialBalance,
     equity,
     dailyPnl: r.lastDailyPnl ?? null,
-    progressPct: r.initialBalance > 0
+    progressPct: !notStarted && r.initialBalance > 0
       ? Number((((equity - r.initialBalance) / r.initialBalance) * 100).toFixed(2)) : 0,
     freeAdvancedUntilMs: r.freeAdvancedUntilMs,
     startAtMs: r.startAtMs,
     endAtMs: r.endAtMs,
+    registeredAtMs: r.registeredAtMs ?? null,
+    depositDeadlineMs: r.depositDeadlineMs ?? null,
+    depositWindowDays: CHALLENGE_DEPOSIT_WINDOW_DAYS,
+    depositRemainingMs: challengeDepositRemainingMs(r, nowMs),
+    minBalance: challengeMinBalanceFor(r.currency),
+    currentBalance: r.lastBalance ?? r.initialBalance,
+    activatedAtMs: r.activatedAtMs ?? null,
     discountEntitled: Boolean(r.discountEntitled) &&
       !(r as ChallengeRecord & { discountUsedAtMs?: number }).discountUsedAtMs,
     discountPriceIdr: CHALLENGE_DISCOUNT_PRICE_IDR,
@@ -7450,7 +7474,59 @@ function challengeSessionFor(uid: string, accountLogin?: string) {
   return null;
 }
 let challengeCycleRunning = false;
+/** Penegak batas harian challenge: penjaga server Maksimal Loss/Profit. */
+function applyChallengeDailyGuard(record: ChallengeRecord): void {
+  dailyGuardStore.settings[dailyGuardKey(record.uid, record.accountLogin)] =
+    normalizeDailyGuardConfig({
+      enabled: true, unit: 'USD', usd: record.dailyProfitLimit,
+      maxLossEnabled: true, maxLoss: record.dailyLossLimit,
+      currency: record.currency,
+    });
+  saveDailyGuardStore();
+}
+/**
+ * Pendaftar menunggu deposit: baca saldo akun real terhubung; mencapai
+ * minimum -> aktivasi (gratis Advanced + penjaga harian mulai), lewat
+ * batas 3 hari -> kedaluwarsa dan kuota lepas. Akun belum terhubung /
+ * saldo belum terbaca sebelum batas = tetap menunggu, tidak ditebak.
+ */
+async function evaluatePendingChallengeRecord(r: ChallengeRecord): Promise<void> {
+  if (r.status !== 'PENDING_DEPOSIT') return;
+  const session = challengeSessionFor(r.uid, r.accountLogin);
+  let balance: number | null = null;
+  if (session && session.accountType === 'REAL') {
+    const detail = await fetchTickerAllAccountDetail(
+      session.tickerAllAccountId, session.apiToken, 12000).catch(() => null);
+    if (detail?.info?.online && detail.isDemo !== true && detail.info.isDemo !== true &&
+        (detail.info.currency || '').toUpperCase() === r.currency) {
+      balance = detail.info.balance;
+    }
+  }
+  const ev = evaluatePendingDeposit(r, { nowMs: Date.now(), balance });
+  const idx = challengeStore.records.findIndex((x) => x.uid === r.uid);
+  if (idx >= 0) challengeStore.records[idx] = ev.record;
+  saveChallengeStore();
+  if (!ev.changed) return;
+  callerSubscriptionCache.delete(r.uid);
+  console.log(`[challenge] uid=${r.uid.slice(0, 6)}… status=${ev.status} alasan=${ev.reasonCode}`);
+  if (ev.status === 'ACTIVE') {
+    applyChallengeDailyGuard(ev.record);
+    void runDailyGuardCycle();
+  }
+  const title = ev.status === 'ACTIVE'
+    ? 'Challenge aktif: deposit terverifikasi'
+    : 'Pendaftaran challenge kedaluwarsa';
+  const body = ev.status === 'ACTIVE'
+    ? 'Saldo mencapai modal minimum. Mira Challenge 30 hari dan gratis Advanced aktif mulai hari ini. Jangan WD sebelum hari ke-30 selesai.'
+    : 'Batas deposit 3 hari lewat tanpa saldo minimum terverifikasi, pendaftaran kedaluwarsa dan kuota lepas. Hak gratis Anda tidak terbakar, boleh daftar lagi.';
+  enqueueWaNotification(r.uid, 'bot_error', `${title}. ${body}`,
+    `challenge-${r.uid}-${ev.status}`, 30 * 24 * 60 * 60_000);
+  void sendPushToUser(r.uid, {
+    title, body, tag: `miratrade-challenge-${ev.status}`, url: '/',
+  }).catch(() => null);
+}
 async function evaluateChallengeRecord(r: ChallengeRecord): Promise<void> {
+  if (r.status === 'PENDING_DEPOSIT') return evaluatePendingChallengeRecord(r);
   if (r.status !== 'ACTIVE') return;
   const session = challengeSessionFor(r.uid, r.accountLogin);
   if (!session) return; // akun belum terhubung: tidak menebak, coba siklus berikut
@@ -7496,7 +7572,9 @@ async function runChallengeCycle(): Promise<void> {
   challengeCycleRunning = true;
   try {
     for (const r of [...challengeStore.records]) {
-      if (r.status === 'ACTIVE') await evaluateChallengeRecord(r).catch(() => null);
+      if (r.status === 'ACTIVE' || r.status === 'PENDING_DEPOSIT') {
+        await evaluateChallengeRecord(r).catch(() => null);
+      }
     }
   } finally { challengeCycleRunning = false; }
 }
@@ -7507,7 +7585,10 @@ app.get('/api/challenge/status', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
   const mine = challengeForUid(caller.uid);
-  if (mine?.status === 'ACTIVE') await evaluateChallengeRecord(mine).catch(() => null);
+  // Membaca status ikut memeriksa deposit: aktivasi/kedaluwarsa langsung.
+  if (mine?.status === 'ACTIVE' || mine?.status === 'PENDING_DEPOSIT') {
+    await evaluateChallengeRecord(mine).catch(() => null);
+  }
   const currency = String(req.query.currency || mine?.currency || 'IDR').toUpperCase();
   return res.json({
     ok: true,
@@ -7516,7 +7597,7 @@ app.get('/api/challenge/status', async (req, res) => {
     quotaRemaining: challengeQuotaRemaining(challengeStore.records),
     challenge: challengePublicView(challengeForUid(caller.uid)),
     minBalance: challengeMinBalanceFor(currency),
-    minCurrencyNote: 'Modal minimum Rp500.000 untuk akun IDR, atau $32 untuk akun USD.',
+    minCurrencyNote: 'Modal minimum Rp500.000 untuk akun IDR, atau $32 untuk akun USD. Daftar dulu lalu deposit diperbolehkan: deposit maks 3 hari sesudah daftar, challenge dan gratis Advanced aktif sesudah saldo minimum terverifikasi.',
     discountPriceIdr: CHALLENGE_DISCOUNT_PRICE_IDR,
   });
 });
@@ -7527,8 +7608,17 @@ app.post('/api/challenge/join', async (req, res) => {
   if (req.body?.riskConsent !== true) {
     return res.status(400).json({ ok: false, error: 'Persetujuan risiko uang asli wajib dicentang.' });
   }
-  if (challengeForUid(caller.uid)) {
-    return res.status(409).json({ ok: false, error: 'Anda sudah pernah ikut Mira Challenge. Gratis Advanced hanya satu kali per orang.' });
+  const existing = challengeForUid(caller.uid);
+  if (challengeFreeRightUsed(existing)) {
+    return res.status(409).json({ ok: false, error: existing?.status === 'PENDING_DEPOSIT'
+      ? 'Anda sudah terdaftar dan menunggu deposit. Deposit sampai modal minimum dalam batas 3 hari sejak daftar; challenge aktif otomatis sesudah saldo terverifikasi.'
+      : 'Anda sudah pernah ikut Mira Challenge. Gratis Advanced hanya satu kali per orang.' });
+  }
+  // Pendaftaran EXPIRED tidak membakar hak gratis: boleh daftar lagi.
+  if (challengeQuotaRemaining(challengeStore.records) <= 0) {
+    // Kuota mungkin terikat pendaftaran yang baru lewat batas deposit:
+    // sapu dulu (aktivasi/kedaluwarsa) sebelum menyatakan penuh.
+    await runChallengeCycle().catch(() => null);
   }
   if (challengeQuotaRemaining(challengeStore.records) <= 0) {
     return res.status(409).json({ ok: false, error: 'Kuota 50 peserta pertama sudah penuh.' });
@@ -7551,39 +7641,48 @@ app.post('/api/challenge/join', async (req, res) => {
   if (min === null) {
     return res.status(400).json({ ok: false, error: `Challenge hanya untuk akun IDR (min Rp500.000) atau USD (min $32). Mata uang akun Anda ${currency || 'belum terbaca'}.` });
   }
-  if (detail.info.balance < min) {
-    return res.status(400).json({ ok: false, error: `Saldo akun belum mencapai modal minimum challenge (${currency} ${min}). Saldo terbaca ${currency} ${detail.info.balance}.` });
-  }
+  // Daftar dulu, deposit sesudahnya diperbolehkan: saldo belum minimum
+  // tercatat menunggu deposit (kuota terikat, batas 3 hari); saldo
+  // sudah minimum langsung aktif seperti sebelumnya.
+  const nowMs = Date.now();
   let record: ChallengeRecord;
   try {
-    record = createChallengeRecord({
-      uid: caller.uid, accountLogin: session.accountLogin, currency,
-      initialBalance: detail.info.balance, isReal: true, startAtMs: Date.now(),
-    });
+    record = detail.info.balance >= min
+      ? createChallengeRecord({
+          uid: caller.uid, accountLogin: session.accountLogin, currency,
+          initialBalance: detail.info.balance, isReal: true, startAtMs: nowMs,
+        })
+      : createPendingChallengeRecord({
+          uid: caller.uid, accountLogin: session.accountLogin, currency,
+          balance: detail.info.balance, isReal: true, registeredAtMs: nowMs,
+        });
   } catch (err) {
     return res.status(400).json({ ok: false, error: String((err as Error)?.message || err) });
   }
   // Cek kuota sekali lagi tepat sebelum simpan (anti balapan dua klik).
-  if (challengeForUid(caller.uid) || challengeQuotaRemaining(challengeStore.records) <= 0) {
+  if (challengeFreeRightUsed(challengeForUid(caller.uid)) ||
+      challengeQuotaRemaining(challengeStore.records) <= 0) {
     return res.status(409).json({ ok: false, error: 'Kuota baru saja penuh atau Anda sudah tercatat.' });
   }
-  challengeStore.records.push(record);
+  const expiredIdx = challengeStore.records.findIndex(
+    (r) => r.uid === caller.uid && r.status === 'EXPIRED');
+  if (expiredIdx >= 0) challengeStore.records[expiredIdx] = record;
+  else challengeStore.records.push(record);
   saveChallengeStore();
-  // Penegak batas harian: penjaga server Maksimal Loss/Profit diatur otomatis.
-  dailyGuardStore.settings[dailyGuardKey(caller.uid, session.accountLogin)] =
-    normalizeDailyGuardConfig({
-      enabled: true, unit: 'USD', usd: record.dailyProfitLimit,
-      maxLossEnabled: true, maxLoss: record.dailyLossLimit, currency,
-    });
-  saveDailyGuardStore();
+  if (record.status === 'ACTIVE') {
+    applyChallengeDailyGuard(record);
+    void runDailyGuardCycle();
+  }
   callerSubscriptionCache.delete(caller.uid);
-  void runDailyGuardCycle();
-  console.log(`[challenge] peserta baru uid=${caller.uid.slice(0, 6)}… akun=#....${session.accountLogin.slice(-4)} ${currency} ${record.initialBalance} kuotaSisa=${challengeQuotaRemaining(challengeStore.records)}`);
+  console.log(`[challenge] peserta baru uid=${caller.uid.slice(0, 6)}… akun=#....${session.accountLogin.slice(-4)} ${currency} ${record.initialBalance} status=${record.status} kuotaSisa=${challengeQuotaRemaining(challengeStore.records)}`);
   return res.status(201).json({
     ok: true,
     quotaTotal: CHALLENGE_QUOTA,
     quotaRemaining: challengeQuotaRemaining(challengeStore.records),
     challenge: challengePublicView(record),
+    message: record.status === 'PENDING_DEPOSIT'
+      ? `Pendaftaran tercatat dan kuota terikat. Deposit sampai ${currency} ${min} maks 3 hari sejak daftar; challenge dan gratis Advanced aktif otomatis sesudah saldo terverifikasi. Lewat batas, pendaftaran kedaluwarsa dan kuota lepas.`
+      : 'Mira Challenge 30 Hari aktif. Gratis Advanced 30 hari aktif. Jangan WD sebelum hari ke-30 selesai.',
   });
 });
 

@@ -2,11 +2,21 @@
  * Mira Challenge 30 Hari — modul murni (tanpa I/O, tanpa dependensi).
  *
  * Aturan terkunci:
- * - Hanya akun real, modal awal minimum Rp500.000 (IDR) atau setara
- *   USD $32. Mata uang lain tidak diterima (ditampilkan apa adanya,
- *   tidak dikonversi diam-diam).
+ * - Hanya akun real Standard terhubung (bukan demo/Cent), modal awal
+ *   minimum Rp500.000 (IDR) atau setara USD $32. Mata uang lain tidak
+ *   diterima (ditampilkan apa adanya, tidak dikonversi diam-diam).
+ * - Daftar dulu, deposit sesudahnya diperbolehkan (pengguna 31 Des
+ *   2026): pendaftaran tercatat walau saldo belum minimum, status
+ *   PENDING_DEPOSIT, kuota terikat sejak pendaftaran, batas deposit
+ *   3 hari. Lewat batas tanpa saldo minimum terverifikasi ->
+ *   EXPIRED, kuota lepas, dan hak gratis TIDAK terbakar (satu kali
+ *   gratis hanya terpakai saat aktivasi), jadi boleh daftar lagi.
+ * - Gratis Advanced + aturan challenge aktif hanya sesudah saldo
+ *   minimum terverifikasi (aktivasi); masa 30 hari dihitung sejak
+ *   aktivasi, bukan sejak pendaftaran.
  * - Gratis Advanced 30 hari untuk 50 peserta pertama, satu orang
- *   satu kali (kuota terpakai walau peserta gugur/berhenti).
+ *   satu kali (kuota terpakai walau peserta gugur/berhenti sesudah
+ *   aktivasi).
  * - Lot maksimum 0,01, maksimum 3 posisi terbuka.
  * - Batas rugi harian 10% modal awal (Rp50.000 untuk modal Rp500.000),
  *   batas profit harian 20% modal awal (Rp100.000). Penegakan harian
@@ -35,8 +45,13 @@ export const MAX_OPEN_POSITIONS = 3;
 export const DAILY_LOSS_PCT = 10;
 export const DAILY_PROFIT_PCT = 20;
 export const EQUITY_STOP_PCT = 50;
+/** Batas deposit sesudah pendaftaran (daftar dulu, depo kemudian). */
+export const DEPOSIT_WINDOW_DAYS = 3;
+export const DEPOSIT_WINDOW_MS = DEPOSIT_WINDOW_DAYS * 86_400_000;
 
 export type ChallengeStatus =
+  | 'PENDING_DEPOSIT'
+  | 'EXPIRED'
   | 'ACTIVE'
   | 'DISQUALIFIED_WD'
   | 'STOPPED_EQUITY'
@@ -55,7 +70,18 @@ export interface ChallengeRecord {
   uid: string;
   accountLogin: string;
   currency: string;
+  /** Saldo saat aktivasi; selama PENDING_DEPOSIT = saldo saat daftar. */
   initialBalance: number;
+  /** Waktu pendaftaran (daftar dulu, deposit kemudian). */
+  registeredAtMs?: number;
+  /** Batas akhir deposit terverifikasi (inklusif): daftar + 3 hari. */
+  depositDeadlineMs?: number;
+  /** Waktu saldo minimum terverifikasi dan challenge aktif. */
+  activatedAtMs?: number;
+  /** Waktu pendaftaran kedaluwarsa tanpa deposit (kuota lepas). */
+  expiredAtMs?: number;
+  /** Saldo terakhir terbaca selama menunggu deposit. */
+  lastBalance?: number;
   startAtMs: number;
   /** Eksklusif: tengah malam WIB awal hari ke-31. */
   endAtMs: number;
@@ -343,11 +369,31 @@ export function evaluateChallenge(
 
 /**
  * Sisa kuota peserta. Satu orang satu kali: uid yang sama dihitung
- * sekali, dan slot tetap terpakai walau peserta gugur/berhenti.
+ * sekali. Kuota terikat sejak pendaftaran (PENDING_DEPOSIT ikut
+ * menghitung) dan tetap terpakai walau peserta gugur/berhenti
+ * sesudah aktivasi. Pendaftaran EXPIRED (lewat 3 hari tanpa deposit)
+ * TIDAK menghitung: kuotanya lepas untuk peserta lain.
  */
-export function quotaRemaining(records: Array<Pick<ChallengeRecord, 'uid'>>): number {
-  const uids = new Set((records ?? []).map((r) => String(r?.uid ?? '')).filter(Boolean));
+export function quotaRemaining(
+  records: Array<Pick<ChallengeRecord, 'uid'> & Partial<Pick<ChallengeRecord, 'status'>>>,
+): number {
+  const uids = new Set(
+    (records ?? [])
+      .filter((r) => r?.status !== 'EXPIRED')
+      .map((r) => String(r?.uid ?? ''))
+      .filter(Boolean),
+  );
   return Math.max(0, QUOTA - uids.size);
+}
+
+/**
+ * Apakah hak gratis satu kali orang ini sudah terpakai/terikat.
+ * Terpakai hanya sejak aktivasi; pendaftaran EXPIRED tidak membakar
+ * hak, jadi orangnya boleh daftar lagi. PENDING_DEPOSIT terikat
+ * (sudah tercatat, tidak bisa daftar dobel).
+ */
+export function freeRightUsed(record: Pick<ChallengeRecord, 'status'> | null | undefined): boolean {
+  return Boolean(record) && record!.status !== 'EXPIRED';
 }
 
 export interface OrderCheck {
@@ -361,6 +407,12 @@ export function orderAllowed(
   volumeLot: number,
   openPositions: number,
 ): OrderCheck {
+  if (record.status === 'PENDING_DEPOSIT') {
+    return {
+      ok: false,
+      error: 'Challenge masih menunggu deposit, aturan challenge belum aktif.',
+    };
+  }
   if (record.status !== 'ACTIVE') {
     return { ok: false, error: 'Challenge tidak aktif, order bot tidak diizinkan.' };
   }
@@ -434,6 +486,8 @@ export function createChallengeRecord(input: {
     accountLogin: String(input.accountLogin),
     currency,
     initialBalance: input.initialBalance,
+    registeredAtMs: input.startAtMs,
+    activatedAtMs: input.startAtMs,
     startAtMs: input.startAtMs,
     endAtMs,
     status: 'ACTIVE',
@@ -442,4 +496,171 @@ export function createChallengeRecord(input: {
     discountPriceIdr: DISCOUNT_PRICE_IDR,
     ...challengeLimits(currency, input.initialBalance),
   };
+}
+
+/**
+ * Syarat PENDAFTARAN (daftar dulu, deposit kemudian): akun real dan
+ * mata uang IDR/USD. Saldo belum minimum TIDAK menolak pendaftaran;
+ * saldo minimum hanya syarat aktivasi (validateChallengeStart).
+ */
+export function validateChallengeRegistration(input: {
+  currency: unknown;
+  isReal: boolean;
+}): ChallengeStartCheck {
+  if (!input.isReal) {
+    return { ok: false, error: 'Challenge hanya untuk akun real, bukan demo.' };
+  }
+  if (minBalanceFor(input.currency) === null) {
+    return {
+      ok: false,
+      error: 'Mata uang akun challenge hanya IDR (min Rp500.000) atau USD (min $32).',
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Buat record pendaftaran menunggu deposit. Kuota terikat sejak
+ * record ini tersimpan; gratis Advanced belum aktif
+ * (freeAdvancedUntilMs = 0) dan batas harian belum berlaku sampai
+ * aktivasi. Bila saldo ternyata sudah minimum, pemanggil memakai
+ * createChallengeRecord (langsung ACTIVE) sebagai gantinya.
+ */
+export function createPendingChallengeRecord(input: {
+  uid: string;
+  accountLogin: string;
+  currency: string;
+  balance: number;
+  isReal: boolean;
+  registeredAtMs: number;
+}): ChallengeRecord {
+  const check = validateChallengeRegistration({
+    currency: input.currency,
+    isReal: input.isReal,
+  });
+  if (!check.ok) throw new Error(check.error);
+  const currency = normalizeCurrency(input.currency);
+  const balance = Number.isFinite(input.balance) ? input.balance : 0;
+  return {
+    uid: String(input.uid),
+    accountLogin: String(input.accountLogin),
+    currency,
+    initialBalance: balance,
+    lastBalance: balance,
+    registeredAtMs: input.registeredAtMs,
+    depositDeadlineMs: input.registeredAtMs + DEPOSIT_WINDOW_MS,
+    // Belum mulai: start/end baru ditetapkan saat aktivasi.
+    startAtMs: input.registeredAtMs,
+    endAtMs: input.registeredAtMs,
+    status: 'PENDING_DEPOSIT',
+    freeAdvancedUntilMs: 0,
+    discountEntitled: false,
+    discountPriceIdr: DISCOUNT_PRICE_IDR,
+    dailyLossLimit: 0,
+    dailyProfitLimit: 0,
+    equityStopLevel: 0,
+  };
+}
+
+export type PendingDepositReasonCode =
+  | 'STILL_PENDING'
+  | 'ACTIVATED'
+  | 'REGISTRATION_EXPIRED'
+  | 'NOT_PENDING';
+
+export interface PendingDepositEvaluation {
+  status: ChallengeStatus;
+  changed: boolean;
+  reasonCode: PendingDepositReasonCode;
+  reason: string;
+  /** Salinan record yang sudah diperbarui (record asal tidak diubah). */
+  record: ChallengeRecord;
+}
+
+/**
+ * Evaluasi pendaftaran menunggu deposit terhadap saldo terbaca.
+ * - Saldo >= minimum dan belum lewat batas 3 hari (inklusif) ->
+ *   ACTIVE: modal awal = saldo terverifikasi, masa 30 hari dan
+ *   gratis Advanced mulai sekarang, batas harian ditetapkan.
+ * - Lewat batas 3 hari tanpa saldo minimum terverifikasi ->
+ *   EXPIRED: kuota lepas, hak gratis tidak terbakar.
+ * - Selain itu tetap PENDING_DEPOSIT (saldo terakhir dicatat).
+ * balance null = saldo belum terbaca; sebelum batas tetap menunggu,
+ * sesudah batas kedaluwarsa (deposit tak terverifikasi tepat waktu).
+ */
+export function evaluatePendingDeposit(
+  record: ChallengeRecord,
+  input: { nowMs: number; balance?: number | null },
+): PendingDepositEvaluation {
+  const nowMs = input.nowMs;
+  const balance = typeof input.balance === 'number' && Number.isFinite(input.balance)
+    ? input.balance
+    : null;
+  const next: ChallengeRecord = { ...record };
+  if (balance !== null) next.lastBalance = balance;
+
+  if (record.status !== 'PENDING_DEPOSIT') {
+    return {
+      status: record.status,
+      changed: false,
+      reasonCode: 'NOT_PENDING',
+      reason: 'Pendaftaran tidak sedang menunggu deposit.',
+      record: next,
+    };
+  }
+
+  const deadlineMs = Number.isFinite(record.depositDeadlineMs) && record.depositDeadlineMs! > 0
+    ? record.depositDeadlineMs!
+    : (record.registeredAtMs ?? record.startAtMs) + DEPOSIT_WINDOW_MS;
+  next.depositDeadlineMs = deadlineMs;
+  const min = minBalanceFor(record.currency);
+
+  if (balance !== null && min !== null && balance >= min && nowMs <= deadlineMs) {
+    const endAtMs = challengeEndAtMs(nowMs);
+    next.status = 'ACTIVE';
+    next.initialBalance = balance;
+    next.activatedAtMs = nowMs;
+    next.startAtMs = nowMs;
+    next.endAtMs = endAtMs;
+    next.freeAdvancedUntilMs = endAtMs;
+    Object.assign(next, challengeLimits(record.currency, balance));
+    return {
+      status: next.status,
+      changed: true,
+      reasonCode: 'ACTIVATED',
+      reason: 'Deposit terverifikasi mencapai modal minimum, challenge dan gratis Advanced aktif 30 hari mulai sekarang.',
+      record: next,
+    };
+  }
+
+  if (nowMs > deadlineMs) {
+    next.status = 'EXPIRED';
+    next.expiredAtMs = nowMs;
+    next.freeAdvancedUntilMs = 0;
+    next.discountEntitled = false;
+    return {
+      status: next.status,
+      changed: true,
+      reasonCode: 'REGISTRATION_EXPIRED',
+      reason: 'Batas deposit 3 hari lewat tanpa saldo minimum terverifikasi, pendaftaran kedaluwarsa dan kuota lepas. Hak gratis tidak terbakar, boleh daftar lagi.',
+      record: next,
+    };
+  }
+
+  return {
+    status: 'PENDING_DEPOSIT',
+    changed: false,
+    reasonCode: 'STILL_PENDING',
+    reason: 'Menunggu deposit mencapai modal minimum, batas 3 hari sejak pendaftaran.',
+    record: next,
+  };
+}
+
+/** Sisa waktu deposit (ms); 0 bila bukan menunggu deposit / sudah lewat. */
+export function depositRemainingMs(record: ChallengeRecord, nowMs: number): number {
+  if (record.status !== 'PENDING_DEPOSIT') return 0;
+  const deadlineMs = Number.isFinite(record.depositDeadlineMs) && record.depositDeadlineMs! > 0
+    ? record.depositDeadlineMs!
+    : (record.registeredAtMs ?? record.startAtMs) + DEPOSIT_WINDOW_MS;
+  return Math.max(0, deadlineMs - nowMs);
 }

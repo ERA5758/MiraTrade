@@ -47,6 +47,13 @@ interface ChallengeInfo {
   dailyLossLimit?: number;
   dailyProfitLimit?: number;
   equityStopLevel?: number;
+  registeredAtMs?: number | null;
+  depositDeadlineMs?: number | null;
+  depositWindowDays?: number;
+  depositRemainingMs?: number;
+  minBalance?: number | null;
+  currentBalance?: number;
+  activatedAtMs?: number | null;
   report?: ChallengeReport | null;
 }
 
@@ -64,13 +71,16 @@ interface ChallengeStatusResponse {
 
 const TERMINAL_STATUSES = new Set([
   'DISQUALIFIED',
+  'DISQUALIFIED_WD',
   'GUGUR',
   'COMPLETED',
   'FINISHED',
   'SELESAI',
   'STOPPED',
+  'STOPPED_EQUITY',
   'FAILED',
-  'EXPIRED',
+  // EXPIRED (pendaftaran lewat batas deposit) bukan akhir: hak gratis
+  // tidak terbakar, formulir daftar tampil lagi.
 ]);
 
 function normalizeStatus(status?: string): string {
@@ -98,7 +108,14 @@ function statusLabelId(status?: string): string {
     case 'EXPIRED':
       return 'Berakhir';
     case 'PENDING':
-      return 'Menunggu';
+    case 'PENDING_DEPOSIT':
+      return 'Menunggu deposit';
+    case 'EXPIRED':
+      return 'Pendaftaran kedaluwarsa';
+    case 'DISQUALIFIED_WD':
+      return 'Gugur';
+    case 'STOPPED_EQUITY':
+      return 'Berhenti (evaluasi)';
     default:
       return status ? String(status) : 'Aktif';
   }
@@ -111,6 +128,24 @@ function formatDateId(ms?: number): string | null {
     month: 'long',
     year: 'numeric',
   });
+}
+
+function formatDateTimeId(ms?: number | null): string | null {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return null;
+  return new Date(ms).toLocaleString('id-ID', {
+    day: 'numeric', month: 'long', year: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  });
+}
+
+function formatRemainingId(ms?: number): string {
+  const total = Math.max(0, Math.floor((ms ?? 0) / 1000));
+  const days = Math.floor(total / 86_400);
+  const hours = Math.floor((total % 86_400) / 3_600);
+  const minutes = Math.floor((total % 3_600) / 60);
+  if (days > 0) return `${days} hari ${hours} jam`;
+  if (hours > 0) return `${hours} jam ${minutes} menit`;
+  return `${minutes} menit`;
 }
 
 function formatPct(value?: number, signed = false): string {
@@ -159,15 +194,19 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
   getTokenRef.current = getToken;
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
+  const currencyRef = useRef(currency);
+  currencyRef.current = currency;
 
   const loadStatus = useCallback(async (): Promise<boolean> => {
     setLoading(true);
     setLoadError(null);
     try {
       const token = await getTokenRef.current().catch(() => '');
-      const res = await fetch('/api/challenge/status', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const cur = String(currencyRef.current || '').trim().toUpperCase();
+      const res = await fetch(
+        `/api/challenge/status${cur ? `?currency=${encodeURIComponent(cur)}` : ''}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
       const json = (await res.json().catch(() => null)) as ChallengeStatusResponse | null;
       if (!res.ok || !json || json.ok === false) {
         throw new Error(
@@ -199,8 +238,10 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
 
   const challenge = data?.challenge ?? null;
   const challengeStatus = normalizeStatus(challenge?.status);
+  const isPendingDeposit = challengeStatus === 'PENDING_DEPOSIT';
+  const isExpiredRegistration = challengeStatus === 'EXPIRED';
   const isTerminal = !!challenge && TERMINAL_STATUSES.has(challengeStatus);
-  const isActive = !!challenge && !isTerminal;
+  const isActive = !!challenge && !isTerminal && !isPendingDeposit && !isExpiredRegistration;
 
   const quotaTotal = data?.quotaTotal ?? 50;
   const quotaUsed = data?.quotaUsed ?? 0;
@@ -217,6 +258,8 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
     String(accountType || '').trim().toUpperCase(),
   );
   const accountReady = connected && !!String(accountLogin || '').trim() && isRealAccount;
+  // Daftar dulu, deposit sesudahnya diperbolehkan: saldo belum minimum
+  // tidak menghalangi pendaftaran (maks deposit 3 hari sesudah daftar).
   const balanceReady = minBalance <= 0 || balance >= minBalance;
 
   const blockers: string[] = [];
@@ -226,15 +269,11 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
   } else if (!isRealAccount) {
     blockers.push('Akun yang terhubung masih demo/trial. Challenge hanya untuk akun real.');
   }
-  if (accountReady && !balanceReady) {
-    blockers.push(
-      `Saldo ${formatMoney(balance, { currency: accountCurrency })} di bawah minimum ${formatMoney(minBalance, { currency: accountCurrency })}.`,
-    );
-  }
   if (!riskConsent) blockers.push('Centang persetujuan risiko untuk melanjutkan.');
 
   const canJoin =
-    !!data && !loading && !joining && !challenge && blockers.length === 0;
+    !!data && !loading && !joining &&
+    (!challenge || isExpiredRegistration) && blockers.length === 0;
 
   const handleJoin = async () => {
     if (!canJoin) return;
@@ -262,7 +301,8 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
         await loadStatus();
       }
       onNotifyRef.current?.(
-        'Berhasil ikut Mira Challenge 30 Hari. Gratis Advanced 30 hari aktif. Jangan WD sebelum hari ke-30.',
+        json.message ||
+          'Berhasil ikut Mira Challenge 30 Hari. Gratis Advanced 30 hari aktif. Jangan WD sebelum hari ke-30.',
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal ikut challenge.';
@@ -374,6 +414,64 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
           >
             Coba Lagi
           </button>
+        </div>
+      ) : isPendingDeposit && challenge ? (
+        /* ===== Terdaftar, menunggu deposit ===== */
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-400/10 px-2.5 py-1 text-[11px] font-semibold text-amber-200">
+              <RefreshCw className="w-3.5 h-3.5" />
+              Status: Menunggu deposit
+            </span>
+            <span className="font-mono-num text-xs text-zinc-300">
+              Sisa waktu deposit {formatRemainingId(challenge.depositRemainingMs)}
+            </span>
+          </div>
+
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 space-y-1.5">
+            <p className="text-sm leading-relaxed font-semibold text-amber-100">
+              Pendaftaran tercatat dan kuota Anda terikat. Deposit sampai{' '}
+              {formatMoney(challenge.minBalance ?? minBalance, { currency: challengeCurrency })}{' '}
+              maks 3 hari sejak daftar
+              {formatDateTimeId(challenge.depositDeadlineMs)
+                ? ` (batas ${formatDateTimeId(challenge.depositDeadlineMs)} WIB)`
+                : ''}
+              .
+            </p>
+            <p className="text-xs leading-relaxed text-amber-100/90">
+              Challenge 30 hari dan gratis Advanced aktif otomatis sesudah saldo minimum
+              terverifikasi. Lewat batas 3 hari tanpa deposit terverifikasi, pendaftaran
+              kedaluwarsa dan kuota lepas — hak gratis tidak terbakar, boleh daftar lagi.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+            {statBox(
+              'Saldo terbaca',
+              formatMoney(challenge.currentBalance ?? balance, { currency: challengeCurrency }),
+            )}
+            {statBox(
+              'Target deposit',
+              formatMoney(challenge.minBalance ?? minBalance, { currency: challengeCurrency }),
+            )}
+            {statBox('Sisa waktu', formatRemainingId(challenge.depositRemainingMs))}
+            {statBox('Kuota', 'Terikat untuk Anda')}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void loadStatus()}
+            disabled={loading}
+            className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-gradient-to-r from-amber-400 to-yellow-600 text-black text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
+          >
+            {loading && <RefreshCw className="w-4 h-4 animate-spin" />}
+            <span>Sudah Deposit? Cek Saldo &amp; Aktifkan</span>
+          </button>
+          <p className="text-[11px] leading-relaxed text-zinc-500">
+            Server juga memeriksa saldo berkala, jadi aktivasi berjalan otomatis tanpa
+            menekan tombol ini. Aturan challenge (lot 0,01, maks 3 posisi, jangan WD)
+            berlaku sejak aktivasi.
+          </p>
         </div>
       ) : isActive && challenge ? (
         /* ===== Challenge aktif ===== */
@@ -543,16 +641,32 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
       ) : (
         /* ===== Belum ikut: aturan, peringatan, persetujuan, tombol ===== */
         <div className="space-y-4">
+          {isExpiredRegistration && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-amber-100">
+              Pendaftaran sebelumnya kedaluwarsa karena batas deposit 3 hari lewat.
+              Kuota sudah lepas dan hak gratis Anda tidak terbakar — silakan daftar lagi.
+            </div>
+          )}
+          <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs leading-relaxed text-emerald-100">
+            <strong>Daftar dulu, deposit sesudahnya diperbolehkan.</strong> Pendaftaran
+            tercatat dan kuota terikat walau saldo belum{' '}
+            {minBalance > 0
+              ? formatMoney(minBalance, { currency: accountCurrency })
+              : 'mencapai minimum'}
+            ; deposit maks 3 hari sejak daftar. Challenge dan gratis Advanced aktif
+            sesudah saldo minimum terverifikasi. Lewat 3 hari pendaftaran kedaluwarsa
+            dan kuota lepas.
+          </div>
           <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-xs leading-relaxed text-zinc-200">
             <li>• Lot 0,01, maks 3 posisi bersamaan</li>
             <li>• Ada batas rugi harian &amp; batas profit harian</li>
             <li>• Berhenti bila ekuitas turun ke 50% modal awal</li>
             <li>
-              • Saldo minimum{' '}
+              • Deposit sampai saldo minimum{' '}
               {minBalance > 0
                 ? formatMoney(minBalance, { currency: accountCurrency })
                 : 'sesuai ketentuan'}{' '}
-              di akun real
+              maks 3 hari sesudah daftar
             </li>
           </ul>
           {data?.minCurrencyNote && (
@@ -636,7 +750,9 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
                 ? 'Mendaftarkan…'
                 : quotaFull
                   ? 'Kuota Penuh'
-                  : 'Ikut Mira Challenge 30 Hari'}
+                  : balanceReady
+                    ? 'Ikut Mira Challenge 30 Hari'
+                    : 'Daftar Dulu, Deposit Maks 3 Hari'}
             </span>
           </button>
 
@@ -690,10 +806,14 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
                 <ul className="list-disc pl-4 space-y-1">
                   <li>Akun real (bukan demo/trial) sudah terhubung di MiraTrade.</li>
                   <li>
-                    Saldo minimum{' '}
+                    Daftar dulu, deposit sesudahnya diperbolehkan: saldo minimum{' '}
                     {minBalance > 0
                       ? formatMoney(minBalance, { currency: accountCurrency })
-                      : 'sesuai ketentuan server'}
+                      : 'sesuai ketentuan server'}{' '}
+                    harus terverifikasi maks 3 hari sesudah daftar. Kuota terikat sejak
+                    pendaftaran; lewat batas, pendaftaran kedaluwarsa, kuota lepas, dan
+                    hak gratis tidak terbakar sehingga boleh daftar lagi. Challenge dan
+                    gratis Advanced aktif sesudah deposit terverifikasi.
                     {data?.minCurrencyNote ? ` (${data.minCurrencyNote})` : ''}.
                   </li>
                   <li>Mencentang persetujuan risiko sebelum menekan tombol Ikut.</li>

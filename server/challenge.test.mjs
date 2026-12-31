@@ -19,6 +19,12 @@ import {
   orderAllowed,
   validateChallengeStart,
   createChallengeRecord,
+  DEPOSIT_WINDOW_DAYS,
+  validateChallengeRegistration,
+  createPendingChallengeRecord,
+  evaluatePendingDeposit,
+  depositRemainingMs,
+  freeRightUsed,
 } from './challenge.ts';
 
 // Mulai Kamis 31 Des 2026 09.48 WIB (= 02.48 UTC).
@@ -300,4 +306,133 @@ test('validateChallengeStart dan createChallengeRecord', () => {
     uid: 'x', accountLogin: '1', currency: 'IDR',
     initialBalance: 500_000, isReal: false, startAtMs: START,
   }));
+});
+
+// --- Daftar dulu, deposit kemudian (pengguna 31 Des 2026) ---
+
+test('daftar belum deposit: tercatat menunggu, kuota terikat, gratis belum aktif', () => {
+  assert.equal(DEPOSIT_WINDOW_DAYS, 3);
+
+  // Saldo di bawah minimum tidak menolak pendaftaran.
+  assert.equal(validateChallengeRegistration({ currency: 'IDR', isReal: true }).ok, true);
+  // Demo dan mata uang lain tetap ditolak.
+  assert.equal(validateChallengeRegistration({ currency: 'IDR', isReal: false }).ok, false);
+  assert.equal(validateChallengeRegistration({ currency: 'EUR', isReal: true }).ok, false);
+
+  const pending = createPendingChallengeRecord({
+    uid: 'user-pending', accountLogin: '12345678', currency: 'IDR',
+    balance: 0, isReal: true, registeredAtMs: START,
+  });
+  assert.equal(pending.status, 'PENDING_DEPOSIT');
+  assert.equal(pending.registeredAtMs, START);
+  assert.equal(pending.depositDeadlineMs, START + 3 * DAY);
+  assert.equal(pending.freeAdvancedUntilMs, 0);
+  assert.equal(pending.discountEntitled, false);
+  assert.equal(depositRemainingMs(pending, START), 3 * DAY);
+  assert.equal(depositRemainingMs(pending, START + DAY), 2 * DAY);
+  // Kuota terikat sejak pendaftaran.
+  assert.equal(quotaRemaining([pending]), 49);
+  assert.equal(freeRightUsed(pending), true);
+  // Aturan order challenge belum aktif selama menunggu deposit.
+  assert.equal(orderAllowed(pending, 0.01, 0).ok, false);
+
+  // Saldo masih kurang: tetap menunggu, saldo terakhir dicatat.
+  const still = evaluatePendingDeposit(pending, { nowMs: START + DAY, balance: 200_000 });
+  assert.equal(still.status, 'PENDING_DEPOSIT');
+  assert.equal(still.changed, false);
+  assert.equal(still.reasonCode, 'STILL_PENDING');
+  assert.equal(still.record.lastBalance, 200_000);
+  // Saldo belum terbaca sebelum batas: tetap menunggu.
+  assert.equal(
+    evaluatePendingDeposit(pending, { nowMs: START + DAY, balance: null }).status,
+    'PENDING_DEPOSIT',
+  );
+  assert.throws(() => createPendingChallengeRecord({
+    uid: 'x', accountLogin: '1', currency: 'IDR',
+    balance: 0, isReal: false, registeredAtMs: START,
+  }));
+});
+
+test('aktivasi sesudah deposit: 30 hari dan gratis mulai saat aktivasi', () => {
+  const pending = createPendingChallengeRecord({
+    uid: 'user-pending', accountLogin: '12345678', currency: 'IDR',
+    balance: 100_000, isReal: true, registeredAtMs: START,
+  });
+  const activatedAt = START + 2 * DAY;
+  const result = evaluatePendingDeposit(pending, { nowMs: activatedAt, balance: 500_000 });
+  assert.equal(result.status, 'ACTIVE');
+  assert.equal(result.changed, true);
+  assert.equal(result.reasonCode, 'ACTIVATED');
+  assert.equal(result.record.initialBalance, 500_000);
+  assert.equal(result.record.activatedAtMs, activatedAt);
+  assert.equal(result.record.startAtMs, activatedAt);
+  assert.equal(result.record.endAtMs, challengeEndAtMs(activatedAt));
+  assert.equal(result.record.freeAdvancedUntilMs, result.record.endAtMs);
+  assert.equal(result.record.dailyLossLimit, 50_000);
+  assert.equal(result.record.dailyProfitLimit, 100_000);
+  assert.equal(result.record.equityStopLevel, 250_000);
+  assert.equal(dayNumber(result.record.startAtMs, activatedAt), 1);
+  // Record asal tidak diubah.
+  assert.equal(pending.status, 'PENDING_DEPOSIT');
+
+  // Deposit lebih dari minimum: modal awal saldo terverifikasi apa adanya.
+  const bigger = evaluatePendingDeposit(pending, { nowMs: START + DAY, balance: 750_000 });
+  assert.equal(bigger.record.initialBalance, 750_000);
+  assert.equal(bigger.record.dailyLossLimit, 75_000);
+
+  // USD $32 juga mengaktifkan; $31,99 belum.
+  const usd = createPendingChallengeRecord({
+    uid: 'user-usd', accountLogin: '9', currency: 'USD',
+    balance: 0, isReal: true, registeredAtMs: START,
+  });
+  assert.equal(evaluatePendingDeposit(usd, { nowMs: START, balance: 31.99 }).status, 'PENDING_DEPOSIT');
+  assert.equal(evaluatePendingDeposit(usd, { nowMs: START, balance: 32 }).status, 'ACTIVE');
+
+  // Tepat di batas 3 hari masih boleh aktivasi (inklusif).
+  assert.equal(
+    evaluatePendingDeposit(pending, { nowMs: START + 3 * DAY, balance: 500_000 }).status,
+    'ACTIVE',
+  );
+  // Sudah aktif: evaluasi pending tidak mengubah apa-apa.
+  assert.equal(
+    evaluatePendingDeposit(result.record, { nowMs: activatedAt, balance: 0 }).reasonCode,
+    'NOT_PENDING',
+  );
+});
+
+test('kedaluwarsa 3 hari: kuota lepas, hak gratis tidak terbakar, boleh daftar lagi', () => {
+  const pending = createPendingChallengeRecord({
+    uid: 'user-pending', accountLogin: '12345678', currency: 'IDR',
+    balance: 0, isReal: true, registeredAtMs: START,
+  });
+  // Lewat batas walau saldo akhirnya cukup: tidak terverifikasi tepat waktu.
+  const expired = evaluatePendingDeposit(pending, {
+    nowMs: START + 3 * DAY + 1, balance: 500_000,
+  });
+  assert.equal(expired.status, 'EXPIRED');
+  assert.equal(expired.changed, true);
+  assert.equal(expired.reasonCode, 'REGISTRATION_EXPIRED');
+  assert.equal(expired.record.freeAdvancedUntilMs, 0);
+  assert.equal(depositRemainingMs(expired.record, START + 4 * DAY), 0);
+  // Kuota lepas dan hak gratis utuh.
+  assert.equal(quotaRemaining([expired.record]), 50);
+  assert.equal(freeRightUsed(expired.record), false);
+  assert.equal(freeRightUsed(null), false);
+  // Peserta lain tetap menghitung; yang kedaluwarsa tidak.
+  assert.equal(quotaRemaining([expired.record, { uid: 'lain', status: 'ACTIVE' }]), 49);
+  assert.equal(quotaRemaining([expired.record, { uid: 'lain', status: 'PENDING_DEPOSIT' }]), 49);
+
+  // Saldo belum terbaca sesudah batas: tetap kedaluwarsa.
+  assert.equal(
+    evaluatePendingDeposit(pending, { nowMs: START + 4 * DAY, balance: null }).status,
+    'EXPIRED',
+  );
+  // Daftar lagi sesudah kedaluwarsa: pendaftaran baru menunggu deposit.
+  const again = createPendingChallengeRecord({
+    uid: 'user-pending', accountLogin: '12345678', currency: 'IDR',
+    balance: 0, isReal: true, registeredAtMs: START + 4 * DAY,
+  });
+  assert.equal(again.status, 'PENDING_DEPOSIT');
+  assert.equal(again.depositDeadlineMs, START + 7 * DAY);
+  assert.equal(quotaRemaining([again]), 49);
 });
