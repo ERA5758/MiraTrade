@@ -189,6 +189,7 @@ import { TradingChart } from './components/TradingChart';
 import { TradingViewSymbolPicker } from './components/TradingViewSymbolPicker';
 import { GridConfigPanel } from './components/GridConfigPanel';
 import { EaCatalogView } from './components/EaCatalogView';
+import { MiraOrbitDashboard } from './components/MiraOrbitDashboard';
 import { PositionsLedger } from './components/PositionsLedger';
 import { NewsProtectionBar } from './components/NewsProtectionBar';
 import { AIAnalystView } from './components/AIAnalystView';
@@ -7035,6 +7036,20 @@ export default function App() {
                   </button>
                 </div>
               )}
+
+              <MiraOrbitDashboard
+                language={language}
+                balance={baseBalance}
+                equity={totalEquity}
+                profitTodayRealized={dailyRealizedPnl}
+                floatingPnl={floatingPnl}
+                positions={displayedOpenPositions}
+                activeBots={activeBots}
+                candles={displayedCandles}
+                symbol={config.symbol}
+                isReal={isRealMode}
+                onOpenEaCatalog={() => setActiveTab('ea-catalog')}
+              />
 
               <div className="flex flex-col xl:grid xl:grid-cols-12 gap-4 items-stretch xl:items-start">
               {/* Left 8/9 Columns: Protection Bar + Live Candlestick Chart + Ledger */}
