@@ -71,6 +71,7 @@ interface SettingsViewProps {
   firstLiveConnectedAtMs?: number | null;
   onNotify?: (msg: string) => void;
   onReplayTour?: () => void;
+  onShowOnboardingGuide?: () => void;
 }
 
 function escapeCsvCell(val: string | number | undefined): string {
@@ -108,6 +109,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   firstLiveConnectedAtMs,
   onNotify,
   onReplayTour,
+  onShowOnboardingGuide,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -621,6 +623,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
         </div>
 
+        {onShowOnboardingGuide && (
+          <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2.5">
+              <Compass className="w-4 h-4 text-emerald-500" />
+              <div>
+                <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
+                  {isId ? 'Panduan Cepat Pemula' : 'Beginner Quick Guide'}
+                </div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {isId ? 'Tampilkan lagi panduan yang pernah ditutup.' : 'Show the guide you closed again.'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onShowOnboardingGuide}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer shrink-0"
+            >
+              {isId ? 'Tampilkan panduan' : 'Show guide'}
+            </button>
+          </div>
+        )}
         {onReplayTour && (
           <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-2.5">

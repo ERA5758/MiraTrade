@@ -290,6 +290,7 @@ export default function App() {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
   }, [activeTab]);
   const [tourOpen, setTourOpen] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const tourCheckedUidRef = useRef<string | null>(null);
 
   // Auth & Cloud State
@@ -1419,6 +1420,28 @@ export default function App() {
     },
     [user]
   );
+
+  // Panduan Cepat Pemula bisa ditutup pengguna; pilihan tersimpan per
+  // akun di perangkat ini dan bisa dibuka lagi dari Pengaturan.
+  useEffect(() => {
+    if (!user) { setOnboardingDismissed(false); return; }
+    try {
+      setOnboardingDismissed(Boolean(localStorage.getItem(`miratrade_onboarding_dismissed_${user.uid}`)));
+    } catch { setOnboardingDismissed(false); }
+  }, [user]);
+  const handleDismissOnboarding = useCallback(() => {
+    setOnboardingDismissed(true);
+    if (user) {
+      try { localStorage.setItem(`miratrade_onboarding_dismissed_${user.uid}`, new Date().toISOString()); } catch {}
+    }
+  }, [user]);
+  const handleShowOnboarding = useCallback(() => {
+    setOnboardingDismissed(false);
+    if (user) {
+      try { localStorage.removeItem(`miratrade_onboarding_dismissed_${user.uid}`); } catch {}
+    }
+    setActiveTab('terminal');
+  }, [user]);
 
   const handleTourNavigate = useCallback((tab: TourTab) => {
     setActiveTab(tab);
@@ -7012,7 +7035,7 @@ export default function App() {
                 </div>
               </div>
 
-              {onboardingStepsCompleted < 4 && (
+              {onboardingStepsCompleted < 4 && !onboardingDismissed && (
                 <div className="rounded-xl border border-emerald-500/30 bg-white dark:bg-[#111827] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
                     <CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 shrink-0" />
@@ -7033,6 +7056,16 @@ export default function App() {
                   >
                     <span>{t(language, 'goToAccountGuideBtn')}</span>
                     <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDismissOnboarding}
+                    aria-label={language === 'id' ? 'Tutup panduan' : 'Close guide'}
+                    title={language === 'id' ? 'Sembunyikan panduan' : 'Hide guide'}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 text-xs font-medium whitespace-nowrap shrink-0 hover:text-slate-800 dark:hover:text-white transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>{language === 'id' ? 'Tutup' : 'Close'}</span>
                   </button>
                 </div>
               )}
@@ -7570,6 +7603,7 @@ export default function App() {
               subscriptionExpiresAtMs={subscriptionExpiresAtMs}
               firstLiveConnectedAtMs={firstLiveConnectedAtMs}
               onNotify={showToast}
+              onShowOnboardingGuide={handleShowOnboarding}
               onReplayTour={() => {
                 setActiveMode('demo');
                 setDraftExecutionMode('demo');

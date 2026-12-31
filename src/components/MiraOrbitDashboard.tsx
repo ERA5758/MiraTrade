@@ -138,7 +138,7 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
   const fmtPrice = (v: number) =>
     v.toLocaleString(id ? 'id-ID' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-  const R = 148; // jari-jari orbit px (wadah 340px)
+  const R = 122; // jari-jari orbit px; kartu 68px tetap di dalam wadah 340px
   return (
     <section className="overflow-hidden rounded-2xl border border-amber-400/25 bg-[#070B14] text-slate-100 shadow-[0_0_40px_rgba(245,197,66,0.08)]">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3">
@@ -163,7 +163,7 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
         </button>
       </div>
 
-      <div className="grid grid-cols-3 gap-2 px-4 pt-3 text-center">
+      <div className="grid grid-cols-3 gap-2 px-4 pr-16 pt-3 text-center sm:pr-4">
         {[
           { label: id ? 'SALDO' : 'BALANCE', value: formatMoney(balance), cls: 'text-slate-50' },
           { label: id ? 'EKUITAS' : 'EQUITY', value: formatMoney(equity), cls: 'text-slate-50' },
@@ -183,7 +183,7 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
       {/* Orbit EA mengelilingi Mira */}
       <div
         className="relative mx-auto my-1"
-        style={{ width: 340, height: 340, maxWidth: '92vw', aspectRatio: '1' }}
+        style={{ width: 340, height: 340, maxWidth: 'calc(100vw - 48px)', aspectRatio: '1' }}
         onPointerDown={() => setPaused(true)}
         onPointerUp={() => setPaused(false)}
         onPointerLeave={() => setPaused(false)}
@@ -219,7 +219,7 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
               key={preset.id}
               type="button"
               onClick={() => setSelected(selected === preset.id ? null : preset.id)}
-              className={`absolute w-[74px] -translate-x-1/2 -translate-y-1/2 rounded-lg border px-1 py-1 text-center backdrop-blur-sm transition-colors ${
+              className={`absolute w-[68px] -translate-x-1/2 -translate-y-1/2 rounded-lg border px-1 py-1 text-center backdrop-blur-sm transition-colors ${
                 active
                   ? 'border-amber-300 bg-amber-400/20 shadow-[0_0_16px_rgba(245,197,66,0.55)]'
                   : 'border-slate-600/50 bg-slate-900/70 opacity-60'
