@@ -53,3 +53,10 @@ assert.equal(multi.validUntilMs - multi.scannedAtMs, 3600000);
 assert.ok(multi.session.label.length > 0);
 assert.ok(typeof multi.confluenceNote === 'string' && multi.confluenceNote.length > 0);
 console.log('multi OK', multi.regime, multi.session.label);
+
+// Pasar tutup: candle terakhir lama tetap scan jujur berlabel tutup
+const stale = scanMarketMultiTimeframe('XAUUSD', { H1: up, M15: up, M5: up }, NOW + 3 * 3600000);
+assert.equal(stale.ok, true);
+assert.equal(stale.marketClosed, true);
+assert.ok(stale.dataNote.includes('Pasar tutup'));
+console.log('stale OK', stale.dataAgeMinutes);

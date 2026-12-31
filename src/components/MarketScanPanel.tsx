@@ -39,6 +39,8 @@ interface ScanResult {
   price: number;
   scannedAtMs: number;
   validUntilMs: number;
+  dataNote?: string;
+  marketClosed?: boolean;
 }
 
 const wibTime = (ms: number) =>
@@ -154,6 +156,11 @@ export const MarketScanPanel: React.FC<{ language: Language }> = ({ language }) 
               </span>
             )}
           </div>
+          {scan.dataNote && (
+            <div className={`rounded-md px-2.5 py-2 text-[11px] ${scan.marketClosed ? 'border border-amber-500/50 bg-amber-500/10 font-semibold text-amber-700 dark:text-amber-300' : 'text-slate-500 dark:text-slate-400'}`}>
+              {scan.marketClosed ? '🌙 ' : ''}{scan.dataNote}
+            </div>
+          )}
           <p className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-200">{scan.summary}</p>
           <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">{scan.confluenceNote}</p>
 

@@ -3350,8 +3350,8 @@ async function fetchYahooCandles(symbol: string, timeframe: string, limit: numbe
 
   const tfCfg: Record<string, { interval: string; range: string; aggregateSec?: number }> = {
     M1: { interval: '1m', range: '5d' },
-    M5: { interval: '5m', range: '5d' },
-    M15: { interval: '15m', range: '10d' },
+    M5: { interval: '5m', range: '1mo' },
+    M15: { interval: '15m', range: '1mo' },
     M30: { interval: '30m', range: '15d' },
     H1: { interval: '1h', range: '30d' },
     H4: { interval: '1h', range: '60d', aggregateSec: 14400 },
@@ -5204,11 +5204,17 @@ app.post('/api/market/scan', async (req, res) => {
     fetchYahooCandles(symbolRaw, 'M15', 400).catch(() => null),
     fetchYahooCandles(symbolRaw, 'M5', 500).catch(() => null),
   ]);
-  if (!h1?.length || !m15?.length || !m5?.length) {
+  // Yahoo range pendek kadang kosong di libur akhir tahun (terbukti 31 Des
+  // 2026: GC=F 5m/5d kosong, 5m/1mo berisi). Bila satu timeframe kosong,
+  // turunkan dari candle M5 asli yang sama, jangan karang data.
+  const m5Candles = m5?.length ? m5 : null;
+  const m15Candles = m15?.length ? m15 : m5Candles ? aggregateCandlesByBucket(m5Candles, 900) : null;
+  const h1Candles = h1?.length ? h1 : m5Candles ? aggregateCandlesByBucket(m5Candles, 3600) : m15Candles ? aggregateCandlesByBucket(m15Candles, 3600) : null;
+  if (!h1Candles?.length || !m15Candles?.length || !m5Candles?.length) {
     return res.status(503).json({ ok: false, error: 'Candle pasar H1/M15/M5 belum bisa dibaca lengkap. Coba lagi sebentar.' });
   }
   const now = Date.now();
-  const scan = scanMarketMultiTimeframe(symbolRaw, { H1: h1, M15: m15, M5: m5 }, now);
+  const scan = scanMarketMultiTimeframe(symbolRaw, { H1: h1Candles, M15: m15Candles, M5: m5Candles }, now);
   if (!scan.ok) return res.status(503).json({ ok: false, error: scan.error, serverTime: now });
   return res.json({
     ok: true,

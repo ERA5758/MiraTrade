@@ -428,6 +428,10 @@ export interface MarketScanMultiResult extends MarketScanResult {
   volatilityWarning: string | null;
   scannedAtMs: number;
   validUntilMs: number;
+  lastCandleTime: number;
+  dataAgeMinutes: number;
+  marketClosed: boolean;
+  dataNote: string;
 }
 
 function zonedMinutes(timeZone: string, nowMs: number): number {
@@ -517,8 +521,22 @@ export function scanMarketMultiTimeframe(
       ? `Volatilitas tinggi: ATR sampai ${maxAtrRatio.toLocaleString('id-ID', { maximumFractionDigits: 2 })}× normal. Pakai lot 0,01 dan satu posisi saja, batas rugi harian wajib aktif.`
       : null;
 
+  const lastCloseMs = (m5.lastCandleTime + 300) * 1000;
+  const dataAgeMinutes = Math.max(0, Math.round((nowMs - lastCloseMs) / 60000));
+  const marketClosed = dataAgeMinutes > 20;
+  const lastWib = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(new Date(m5.lastCandleTime * 1000));
+  const dataNote = marketClosed
+    ? `Pasar tutup/sepi: ini kondisi terakhir dari candle tertutup ${lastWib} WIB (${dataAgeMinutes} menit lalu), bukan harga berjalan. Scan ulang saat pasar buka sebelum trading.`
+    : `Candle tertutup terakhir ${lastWib} WIB.`;
+
   return {
     ...m5,
+    lastCandleTime: m5.lastCandleTime,
+    dataAgeMinutes,
+    marketClosed,
+    dataNote,
     confidenceScore: adjusted,
     confidenceLabel: adjusted >= 70 ? 'Tinggi' : adjusted >= 45 ? 'Sedang' : 'Rendah',
     timeframes: ok.map(({ spec, result }) => ({
