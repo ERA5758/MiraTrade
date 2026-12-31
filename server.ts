@@ -42,6 +42,14 @@ import {
 } from './src/engine/scalping.ts';
 import type { PlanId, ScannerJournalEntry } from './src/types/trading.ts';
 import {
+  applyMiraVoiceCharge,
+  currentMiraVoiceUsage,
+  decideMiraVoiceCharge,
+  miraVoiceQuotaState,
+  noteMiraVoiceSegment,
+  type MiraVoiceUsageRecord,
+} from './src/engine/miraVoiceQuota.ts';
+import {
   DAYTRADE_SYMBOLS,
   dayTradeLimitEntriesToday,
   dayTradeSymbolSpec,
@@ -5190,6 +5198,178 @@ app.post('/api/daytrade/analyze', async (req, res) => {
       'Analisis dari aturan terukur atas data historis, bukan prediksi dan bukan saran investasi. Skor pola adalah skor kualitas aturan, bukan peluang menang.',
     serverTime: now,
   });
+});
+
+// ---------------------------------------------------------------------------
+// TTS Mira dashboard orbit (31 Des 2026): penjelasan dinamis dibacakan
+// suara perempuan Muse eksplisit avocado_v2:MAI_01, bukan suara
+// laki-laki default. Klien hanya mengirim teks + token login; secret
+// upstream (MIRA_TTS_API_KEY) hanya di env server, tidak pernah ke
+// klien. Upstream TTS yang kompatibel diatur operator lewat
+// MIRA_TTS_ENDPOINT (https, POST {text, voice, language} -> audio).
+// Bila belum dikonfigurasi, endpoint menjawab 503 jujur dan klien
+// fallback ke speechSynthesis perangkat suara perempuan berlabel —
+// tidak ada suara lain yang disamarkan sebagai MAI_01, dan kuota
+// tidak dipotong untuk kegagalan.
+//
+// Kuota suara per paket (keputusan pengguna 31 Des 2026): Basic 20,
+// Advanced 200, Pro 1.000 penjelasan suara per bulan WIB. Satu
+// penjelasan = satu urutan bicara utuh (explanationId dari klien),
+// bukan per segmen. Audio segmen yang sama di-cache server: cache hit
+// tidak dibuat ulang dan tidak memotong kuota, termasuk saat kuota
+// habis. Kuota habis -> 429 voice_quota_exhausted; klien tetap
+// menggerakkan Mira + menampilkan teks dengan suara cadangan perangkat.
+// ---------------------------------------------------------------------------
+const miraTtsHits = new Map<string, number[]>();
+const miraVoiceQuotaPath = path.join(demoDataDir, 'mira-voice-quota.json');
+interface MiraVoiceQuotaStore { usageByUid: Record<string, MiraVoiceUsageRecord> }
+function loadMiraVoiceQuotaStore(): MiraVoiceQuotaStore {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(miraVoiceQuotaPath, 'utf8'));
+    return { usageByUid: parsed.usageByUid && typeof parsed.usageByUid === 'object' ? parsed.usageByUid : {} };
+  } catch { return { usageByUid: {} }; }
+}
+const miraVoiceQuotaStore: MiraVoiceQuotaStore = loadMiraVoiceQuotaStore();
+function saveMiraVoiceQuotaStore(): void {
+  try {
+    fs.mkdirSync(demoDataDir, { recursive: true });
+    const tmp = `${miraVoiceQuotaPath}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(miraVoiceQuotaStore), { mode: 0o600 });
+    fs.renameSync(tmp, miraVoiceQuotaPath);
+  } catch (err) { console.warn('[mira-voice] simpan kuota gagal', String(err).slice(0, 120)); }
+}
+// Cache audio per hash teks+voice+bahasa; terbatas supaya memori aman.
+const miraTtsAudioCache = new Map<string, { audio: Buffer; contentType: string }>();
+let miraTtsAudioCacheBytes = 0;
+const MIRA_TTS_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+function miraTtsCacheKey(text: string, voice: string, language: string): string {
+  return createHash('sha256').update(`${voice}\n${language}\n${text}`).digest('hex');
+}
+function miraTtsCachePut(key: string, audio: Buffer, contentType: string): void {
+  if (audio.length > 4 * 1024 * 1024) return;
+  const old = miraTtsAudioCache.get(key);
+  if (old) miraTtsAudioCacheBytes -= old.audio.length;
+  miraTtsAudioCache.set(key, { audio, contentType });
+  miraTtsAudioCacheBytes += audio.length;
+  while (miraTtsAudioCacheBytes > MIRA_TTS_CACHE_MAX_BYTES && miraTtsAudioCache.size > 1) {
+    const firstKey = miraTtsAudioCache.keys().next().value as string;
+    const first = miraTtsAudioCache.get(firstKey);
+    if (first) miraTtsAudioCacheBytes -= first.audio.length;
+    miraTtsAudioCache.delete(firstKey);
+  }
+}
+
+app.get('/api/mira/voice-quota', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const planId = await verifiedPlanForCaller(caller);
+  const state = miraVoiceQuotaState(planId, miraVoiceQuotaStore.usageByUid[caller.uid]);
+  return res.json({
+    ok: true,
+    voice: 'avocado_v2:MAI_01',
+    ttsConfigured: String(process.env.MIRA_TTS_ENDPOINT || '').trim().startsWith('https://'),
+    ...state,
+  });
+});
+
+app.post('/api/mira/tts', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const text = String(req.body?.text || '').trim().slice(0, 700);
+  if (!text) return res.status(400).json({ ok: false, error: 'Teks kosong.' });
+  // Voice dipaksa di server: klien tidak bisa mengganti ke suara lain.
+  const voice = 'avocado_v2:MAI_01';
+  const language = req.body?.language === 'en' ? 'en' : 'id';
+  const explanationId =
+    String(req.body?.explanationId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) ||
+    `single-${createHash('sha256').update(`${caller.uid}:${Date.now()}:${text}`).digest('hex').slice(0, 24)}`;
+  const now = Date.now();
+  const hits = (miraTtsHits.get(caller.uid) || []).filter((t) => now - t < 60_000);
+  if (hits.length >= 90) {
+    return res.status(429).json({ ok: false, code: 'tts_rate_limited', error: 'Terlalu banyak permintaan suara. Tunggu sebentar.' });
+  }
+  hits.push(now);
+  miraTtsHits.set(caller.uid, hits);
+
+  const planId = await verifiedPlanForCaller(caller);
+  const usage = currentMiraVoiceUsage(miraVoiceQuotaStore.usageByUid[caller.uid], now);
+  miraVoiceQuotaStore.usageByUid[caller.uid] = usage;
+  const quotaBefore = miraVoiceQuotaState(planId, usage, now);
+  const sendAudio = (audio: Buffer, contentType: string, cacheHit: boolean, charged: boolean) => {
+    const state = miraVoiceQuotaState(planId, miraVoiceQuotaStore.usageByUid[caller.uid]);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Mira-Voice', voice);
+    res.setHeader('X-Mira-Voice-Cache', cacheHit ? 'hit' : 'miss');
+    res.setHeader('X-Mira-Voice-Quota-Charged', charged ? '1' : '0');
+    res.setHeader('X-Mira-Voice-Quota-Remaining', String(state.remaining));
+    res.setHeader('X-Mira-Voice-Quota-Total', String(state.quota));
+    return res.send(audio);
+  };
+
+  // Cache penjelasan sama: tidak dibuat ulang, tidak potong kuota,
+  // tetap dilayani walau kuota bulan ini sudah habis.
+  const cacheKey = miraTtsCacheKey(text, voice, language);
+  const cached = miraTtsAudioCache.get(cacheKey);
+  if (cached) return sendAudio(cached.audio, cached.contentType, true, false);
+
+  const decision = decideMiraVoiceCharge({
+    planId,
+    record: usage,
+    explanationId,
+    cacheHit: false,
+    nowMs: now,
+  });
+  if (decision.action === 'exhausted') {
+    return res.status(429).json({
+      ok: false,
+      code: 'voice_quota_exhausted',
+      voice,
+      error: `Kuota penjelasan suara Mira bulan ini habis (${quotaBefore.used}/${quotaBefore.quota}). Mira tetap bergerak dan teks tampil dengan suara cadangan perangkat.`,
+      ...quotaBefore,
+    });
+  }
+
+  const endpoint = String(process.env.MIRA_TTS_ENDPOINT || '').trim();
+  if (!endpoint.startsWith('https://')) {
+    return res.status(503).json({
+      ok: false,
+      code: 'tts_not_configured',
+      voice,
+      error: 'TTS Mira (avocado_v2:MAI_01) belum terhubung di server.',
+      ...quotaBefore,
+    });
+  }
+  try {
+    const upstream = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(process.env.MIRA_TTS_API_KEY
+          ? { Authorization: `Bearer ${process.env.MIRA_TTS_API_KEY}` }
+          : {}),
+      },
+      body: JSON.stringify({ text, voice, language }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const contentType = upstream.headers.get('content-type') || '';
+    if (!upstream.ok || !contentType.startsWith('audio/')) {
+      return res.status(502).json({ ok: false, code: 'tts_upstream_failed', voice, error: 'TTS Mira gagal.', ...quotaBefore });
+    }
+    const audio = Buffer.from(await upstream.arrayBuffer());
+    miraTtsCachePut(cacheKey, audio, contentType);
+    // Kuota dipotong hanya sesudah audio berhasil dibuat: penjelasan
+    // baru potong 1, segmen lanjutan penjelasan sama tidak potong.
+    if (decision.action === 'charge') {
+      miraVoiceQuotaStore.usageByUid[caller.uid] = applyMiraVoiceCharge(usage, explanationId, now);
+    } else {
+      miraVoiceQuotaStore.usageByUid[caller.uid] = noteMiraVoiceSegment(usage, explanationId, now);
+    }
+    saveMiraVoiceQuotaStore();
+    return sendAudio(audio, contentType, false, decision.action === 'charge');
+  } catch {
+    return res.status(502).json({ ok: false, code: 'tts_upstream_failed', voice, error: 'TTS Mira gagal.', ...quotaBefore });
+  }
 });
 
 // ---------------------------------------------------------------------------

@@ -11,13 +11,13 @@ import { formatWibDateTime } from '../engine/botDeadline';
 
 const PAIRS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD'];
 
-interface ScanIndicator {
+export interface ScanIndicator {
   key: string;
   label: string;
   value: string;
   reading: string;
 }
-interface ScanTimeframe {
+export interface ScanTimeframe {
   timeframe: string;
   role: string;
   regimeLabel: string;
@@ -26,7 +26,7 @@ interface ScanTimeframe {
   confidenceLabel: string;
   indicators: ScanIndicator[];
 }
-interface ScanResult {
+export interface ScanResult {
   regimeLabel: string;
   direction: string;
   confidenceScore: number;
@@ -62,6 +62,15 @@ export interface MarketScanPanelProps {
   /** Bot aktif pengguna; tombol terapkan deadline hanya untuk kategori cocok. */
   activeBots?: ActiveBot[];
   onApplyDeadline?: (botIds: string[], activeUntilMs: number) => void;
+  /**
+   * Hasil scan selesai diteruskan ke App supaya tombol Play penjelasan
+   * Mira di Dashboard Orbit (di atas panel ini) bisa membacakan rezim,
+   * indikator, kategori cocok, dan deadline rekomendasi sambil
+   * menyalakan benang ke EA yang disebut.
+   */
+  onScanComplete?: (scan: ScanResult, symbol: string) => void;
+  /** Tampilkan petunjuk tombol Play penjelasan di dashboard orbit. */
+  orbitExplainHint?: boolean;
 }
 
 export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
@@ -70,6 +79,8 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
   onSymbolChange,
   activeBots = [],
   onApplyDeadline,
+  onScanComplete,
+  orbitExplainHint = false,
 }) => {
   const id = language === 'id';
   const [internalSymbol, setInternalSymbol] = React.useState('XAUUSD');
@@ -112,6 +123,7 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) throw new Error(data?.error || `Server error (${res.status})`);
       setScan(data.scan);
+      onScanComplete?.(data.scan, symbol);
       setApplied(false);
       setSourceLabel(data.sourceLabel || '');
       setDisclaimer(data.disclaimer || '');
@@ -194,6 +206,13 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
               </span>
             )}
           </div>
+          {orbitExplainHint && !expired && (
+            <div className="rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-2 text-[11px] font-semibold text-cyan-700 dark:text-cyan-300">
+              {id
+                ? '▶ Penjelasan Mira siap: tekan tombol Play penjelasan Mira di Dashboard Orbit di atas — Mira menunjuk EA yang disebut sambil menjelaskan rezim, indikator, kategori cocok, dan deadline.'
+                : '▶ Mira explanation ready: press the Play Mira explanation button on the Orbit Dashboard above — Mira points at each EA she names.'}
+            </div>
+          )}
           {scan.dataNote && (
             <div className={`rounded-md px-2.5 py-2 text-[11px] ${scan.marketClosed || scan.dataStale ? 'border border-amber-500/50 bg-amber-500/10 font-semibold text-amber-700 dark:text-amber-300' : 'text-slate-500 dark:text-slate-400'}`}>
               {scan.marketClosed ? '🌙 ' : scan.dataStale ? '⚠️ ' : ''}{scan.dataNote}

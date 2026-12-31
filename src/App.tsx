@@ -190,7 +190,7 @@ import { TradingViewSymbolPicker } from './components/TradingViewSymbolPicker';
 import { GridConfigPanel } from './components/GridConfigPanel';
 import { EaCatalogView } from './components/EaCatalogView';
 import { MiraOrbitDashboard } from './components/MiraOrbitDashboard';
-import { MarketScanPanel } from './components/MarketScanPanel';
+import { MarketScanPanel, type ScanResult } from './components/MarketScanPanel';
 import { botDeadlinePassed, deadlineReminderDue, formatWibDateTime } from './engine/botDeadline';
 import { PositionsLedger } from './components/PositionsLedger';
 import { NewsProtectionBar } from './components/NewsProtectionBar';
@@ -285,6 +285,9 @@ export default function App() {
     return localStorage.getItem('aurum_first_bot') === '1' ? 'terminal' : 'exness';
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  // Hasil Scan Pasar terakhir: tombol Play penjelasan Mira di Dashboard
+  // Orbit membacakan hasil ini sambil menunjuk EA yang disebut.
+  const [lastMarketScan, setLastMarketScan] = useState<{ scan: ScanResult; symbol: string } | null>(null);
 
   // Setiap ganti tab utama mulai dari atas; posisi gulir tab sebelumnya
   // tidak terbawa (Pengaturan dulu bisa terbuka di bagian bawah).
@@ -7186,6 +7189,7 @@ export default function App() {
               onScanSymbolChange={handleSelectChartSymbol}
               activeBots={activeBots}
               onApplyDeadline={handleApplyScanDeadline}
+              onScanComplete={(scan, symbol) => setLastMarketScan({ scan, symbol })}
               setupPanel={showBotCreator ? renderGridPanel('setup') : null}
               onSelectEa={(next) => {
                 // Setup EA tetap di halaman Katalog EA (pengguna
@@ -7215,6 +7219,8 @@ export default function App() {
                 activeBots={activeBots}
                 isReal={isRealMode}
                 onOpenEaCatalog={() => setActiveTab('ea-catalog')}
+                scanExplain={lastMarketScan}
+                onOpenPlans={() => setActiveTab('plans')}
               />
 
               <MarketScanPanel
@@ -7223,6 +7229,8 @@ export default function App() {
                 onSymbolChange={handleSelectChartSymbol}
                 activeBots={activeBots}
                 onApplyDeadline={handleApplyScanDeadline}
+                onScanComplete={(scan, symbol) => setLastMarketScan({ scan, symbol })}
+                orbitExplainHint
               />
 
                 <div data-tour="chart">

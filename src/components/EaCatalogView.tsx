@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { ActiveBot, BotConfig, Language, PlanId, ScannerJournalEntry } from '../types/trading';
-import { MarketScanPanel } from './MarketScanPanel';
+import { MarketScanPanel, type ScanResult } from './MarketScanPanel';
 import { ScalpingCatalog } from './ScalpingScanner';
 import { EaPerformanceDashboard } from './EaPerformanceDashboard';
 
@@ -25,9 +25,11 @@ export const EaCatalogView: React.FC<{
   onScanSymbolChange?: (symbol: string) => void;
   activeBots?: ActiveBot[];
   onApplyDeadline?: (botIds: string[], activeUntilMs: number) => void;
+  /** Hasil scan diteruskan ke App untuk penjelasan Mira di dashboard orbit. */
+  onScanComplete?: (scan: ScanResult, symbol: string) => void;
   /** Panel setup EA (formulir buat bot) tampil di halaman katalog ini. */
   setupPanel?: React.ReactNode;
-}> = ({ config, language, planId, scannerEntries, getIdToken, onOpenPlans, onSelectEa, scanSymbol, onScanSymbolChange, activeBots, onApplyDeadline, setupPanel }) => {
+}> = ({ config, language, planId, scannerEntries, getIdToken, onOpenPlans, onSelectEa, scanSymbol, onScanSymbolChange, activeBots, onApplyDeadline, onScanComplete, setupPanel }) => {
   const id = language === 'id';
   const setupRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -52,6 +54,7 @@ export const EaCatalogView: React.FC<{
         onSymbolChange={onScanSymbolChange}
         activeBots={activeBots}
         onApplyDeadline={onApplyDeadline}
+        onScanComplete={onScanComplete}
       />
 
       {setupPanel && (
