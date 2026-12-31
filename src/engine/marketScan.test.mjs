@@ -61,8 +61,10 @@ assert.equal(stale.marketClosed, true);
 assert.ok(stale.dataNote.includes('Pasar tutup'));
 console.log('stale OK', stale.dataAgeMinutes);
 
+// Yahoo tertinggal tapi harga broker bergerak: BUKAN pasar tutup
 const staleBrokerAlive = scanMarketMultiTimeframe('XAUUSD', { H1: up, M15: up, M5: up }, NOW + 3 * 3600000, { dataSource: 'Yahoo', brokerQuoteFresh: true });
 assert.equal(staleBrokerAlive.marketClosed, false);
 assert.equal(staleBrokerAlive.dataStale, true);
 assert.ok(staleBrokerAlive.dataNote.includes('tertinggal'));
+assert.ok(!staleBrokerAlive.dataNote.includes('Pasar tutup'));
 console.log('stale broker alive OK');
