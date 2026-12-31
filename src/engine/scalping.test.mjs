@@ -14,9 +14,11 @@ import {
   isBreakoutStrategyId,
   isScalpingSessionOpen,
   normalizeEntryFilter,
+  maxOpenPositionsForStrategy,
   normalizeScannerJournalEntry,
   prepareScalpingSeries,
   scannerAllowedForPlan,
+  scalpingPreset,
   scalpingConfigSummary,
 } from './scalping.ts';
 
@@ -136,6 +138,21 @@ function choppySeries(seed) {
   return makeCandles(closes, END_MS, 0.3);
 }
 
+// Seri sideways cepat (ADX<20) + candle rejection tepi bawah untuk EA14.
+function rangeRejectionSeries() {
+  const n = 180; const candles = [];
+  for (let i = 0; i < n; i++) {
+    const close = 2000 + Math.sin(i / 2) * 6;
+    const open = i === 0 ? close : 2000 + Math.sin((i - 1) / 2) * 6;
+    candles.push({ time: Math.floor((END_MS - (n - i) * 5 * 60_000) / 1000),
+      open, high: Math.max(open, close) + 1, low: Math.min(open, close) - 1, close, volume: 100 });
+  }
+  const support = Math.min(...candles.slice(-48).map((c) => c.low));
+  candles.push({ time: Math.floor(END_MS / 1000), open: support + 1.5,
+    high: support + 2.3, low: support - 1, close: support + 2, volume: 100 });
+  return candles;
+}
+
 const datasets = [
   choppySeries(21),
   choppySeries(22),
@@ -151,6 +168,7 @@ const datasets = [
   squeezeSeries(9),
   londonSeries(),
   nyOrbSeries(),
+  rangeRejectionSeries(),
 ];
 
 const found = new Map();
@@ -427,3 +445,68 @@ assert.ok(!ACTIVE_SCALPING_PRESETS.some((p) => p.id === 'ICHIMOKU_KUMO'));
   assert.ok(guard.reasons.some((r) => r.includes('dinonaktifkan')));
 }
 console.log('ichimoku disabled ok');
+
+// EA ke-14 Range Rejection Sideways: skenario terkendali range 48
+// candle (seri sinus cepat ADX<20), rejection tepi, TP tengah range.
+// Backtest awal EA ini negatif; tes ini hanya membuktikan logika sinyal.
+{
+  const preset = scalpingPreset('RANGE_REJECTION_SIDEWAYS');
+  assert.equal(preset.name, 'Mira Range Rejection Sideways');
+  assert.equal(preset.category, 'Sideways');
+  assert.equal(preset.regime, 'REVERSION');
+  assert.equal(preset.defaultSymbol, 'XAUUSD');
+  assert.equal(preset.defaultTimeframe, 'M5');
+  assert.deepEqual(preset.sessions, ['ASIA', 'LONDON', 'NEW_YORK']);
+  assert.equal(preset.maxTradesPerDay, 3);
+  assert.equal(preset.cooldownAfterLossMs, 30 * 60_000);
+  assert.equal(preset.riskLevel, 2);
+  assert.match(preset.weakness, /Backtest awal negatif/);
+  assert.match(preset.weakness, /avgR −0,256/);
+  assert.match(preset.description, /bukan janji profit/);
+  assert.equal(maxOpenPositionsForStrategy('RANGE_REJECTION_SIDEWAYS'), 1, 'maks 1 posisi');
+  assert.equal(isBreakoutStrategyId('RANGE_REJECTION_SIDEWAYS'), false, 'bukan EA breakout');
+  assert.ok(ACTIVE_SCALPING_PRESETS.some((p) => p.id === 'RANGE_REJECTION_SIDEWAYS'), 'EA14 aktif di katalog');
+  assert.equal(ACTIVE_SCALPING_PRESETS.length, 13, '13 EA aktif (Ichimoku nonaktif)');
+
+  const scenario = (makeBar) => {
+    const candles = rangeRejectionSeries().slice(0, -1);
+    const prior = candles.slice(-48);
+    const support = Math.min(...prior.map((c) => c.low));
+    const resistance = Math.max(...prior.map((c) => c.high));
+    candles.push({ time: Math.floor(END_MS / 1000), volume: 100,
+      ...makeBar(support, resistance, (support + resistance) / 2) });
+    const prep = prepareScalpingSeries(candles);
+    return { candles, prep, i: candles.length - 1, support, resistance };
+  };
+
+  const buy = scenario((s) => ({ open: s + 1.5, high: s + 2.3, low: s - 1, close: s + 2 }));
+  assert.ok(buy.prep.adx[buy.i] < 20, `ADX sideways (${buy.prep.adx[buy.i]})`);
+  const buySig = evaluateScalpingSignalAtBar('RANGE_REJECTION_SIDEWAYS', buy.prep, buy.i);
+  assert.equal(buySig?.side, 'BUY', 'rejection tepi bawah entry BUY');
+  assert.match(buySig.reason, /Range sideways 48 candle/);
+  assert.match(buySig.reason, /rejection/);
+  assert.match(buySig.reason, /ADX/);
+  assert.ok(Math.abs(buySig.stopLossDistance - (buySig.referencePrice - (buy.support - 0.3 * buySig.atr))) < 1e-9, 'SL 0,3 ATR di luar support');
+  assert.ok(Math.abs(buySig.takeProfitDistance - ((buy.support + buy.resistance) / 2 - buySig.referencePrice)) < 1e-9, 'TP tengah range');
+  assert.ok(buySig.takeProfitDistance / buySig.stopLossDistance >= 0.5, 'RR >= 0,5');
+
+  const sell = scenario((s, r) => ({ open: r - 1.5, high: r + 1, low: r - 2.3, close: r - 2 }));
+  const sellSig = evaluateScalpingSignalAtBar('RANGE_REJECTION_SIDEWAYS', sell.prep, sell.i);
+  assert.equal(sellSig?.side, 'SELL', 'rejection tepi atas entry SELL');
+  assert.ok(Math.abs(sellSig.stopLossDistance - (sell.resistance + 0.3 * sellSig.atr - sellSig.referencePrice)) < 1e-9, 'SL 0,3 ATR di luar resistance');
+  assert.ok(Math.abs(sellSig.takeProfitDistance - (sellSig.referencePrice - (sell.support + sell.resistance) / 2)) < 1e-9, 'TP tengah range SELL');
+
+  const breakout = scenario((s) => ({ open: s + 1, high: s + 1.2, low: s - 3.2, close: s - 3 }));
+  assert.equal(evaluateScalpingSignalAtBar('RANGE_REJECTION_SIDEWAYS', breakout.prep, breakout.i), null, 'close di luar range = breakout, tidak entry');
+
+  const mid = scenario((s, r, m) => ({ open: m, high: m + 0.3, low: m - 3, close: m + 0.2 }));
+  assert.equal(evaluateScalpingSignalAtBar('RANGE_REJECTION_SIDEWAYS', mid.prep, mid.i), null, 'tengah range tidak entry');
+
+  const adxHigh = scenario((s) => ({ open: s + 1.5, high: s + 2.3, low: s - 1, close: s + 2 }));
+  adxHigh.prep.adx[adxHigh.i] = 35;
+  assert.equal(evaluateScalpingSignalAtBar('RANGE_REJECTION_SIDEWAYS', adxHigh.prep, adxHigh.i), null, 'ADX tinggi tidak entry');
+
+  const ann = buildChartAnnotation('RANGE_REJECTION_SIDEWAYS', buy.candles);
+  assert.ok(ann.indicatorSeries.some((s) => /Donchian/.test(s.label)), 'anotasi Donchian EA14');
+}
+console.log('range rejection sideways ok');

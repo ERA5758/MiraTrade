@@ -13,9 +13,10 @@ import {
   shouldAddGridMicroLevel,
 } from './scalping.ts';
 
-// Katalog 13 EA, GRID Micro EA ke-13 bebas paket.
-assert.equal(SCALPING_PRESETS.length, 13);
+// 14 preset (13 aktif, Ichimoku nonaktif), GRID Micro ke-13, Range Rejection Sideways ke-14 bebas paket.
+assert.equal(SCALPING_PRESETS.length, 14);
 assert.equal(SCALPING_PRESETS[12].id, 'GRID_MICRO');
+assert.equal(SCALPING_PRESETS[13].id, 'RANGE_REJECTION_SIDEWAYS');
 assert.equal(maxOpenPositionsForStrategy('GRID_MICRO'), 4);
 assert.equal(maxOpenPositionsForStrategy('EMA_PULLBACK'), 1);
 assert.match(scalpingPreset('GRID_MICRO').weakness, /tren kuat satu arah/);

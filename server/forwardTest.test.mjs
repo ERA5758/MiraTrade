@@ -90,8 +90,8 @@ engine.start();
 await new Promise((r) => setTimeout(r, 50));
 await engine.tickOnce();
 let dash = engine.getDashboard(nowMs);
-assert.equal(dash.performance.length, 13);
-assert.equal(dash.status.activeEaCount, 12); // Ichimoku dinonaktifkan 31 Des 2026
+assert.equal(dash.performance.length, 14);
+assert.equal(dash.status.activeEaCount, 13); // Ichimoku nonaktif, Range Rejection EA ke-14 aktif
 assert.equal(dash.status.running, true);
 assert.ok(dash.status.lastEvaluatedAt, 'status kesehatan evaluasi terbaca');
 const emaRow = dash.performance.find((r) => r.strategyId === 'EMA_PULLBACK');

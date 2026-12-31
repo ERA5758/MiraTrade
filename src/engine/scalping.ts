@@ -207,6 +207,16 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 4, cooldownAfterLossMs: 30 * 60_000,
     slAtrMult: 2.2, tpR: 0.25, indicatorLabel: 'Grid micro 4 level + VWAP + Donchian(20) + ADX(14)', regime: 'REVERSION',
   },
+  {
+    id: 'RANGE_REJECTION_SIDEWAYS', name: 'Mira Range Rejection Sideways', category: 'Sideways',
+    riskLabel: 'Sedang', riskLevel: 2,
+    description: 'EA ke-14: membeli penolakan di support / menjual penolakan di resistance range 48 candle saat pasar sideways (ADX<20), target tengah range. Backtest awal NEGATIF — uji demo/forward dulu, bukan janji profit.',
+    howItWorks: 'Range support/resistance dari 48 candle sebelum candle sinyal, lebar 2–8×ATR(14), ADX(14)<20. BUY bila candle menyentuh zona 15% terbawah, sumbu bawah ≥50% range candle, dan close kembali di dalam range dekat tepi bawah; SELL cerminannya di tepi atas. SL 0,3 ATR di luar tepi range, TP tengah range. Close kuat di luar range = breakout, tidak entry. Maks 3 trade/hari, 1 posisi.',
+    weakness: 'Backtest awal negatif (XAUUSD M5, TP tengah range): n=137, WR 24,8%, avgR −0,256, PF 0,69, maxDD 49,13R; out-of-sample avgR −0,541. SL tipis 0,3 ATR di luar tepi mudah tersapu retest noise sebelum harga ke tengah range. Uji demo/forward dulu sebelum real; ini bukan janji profit.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M5', sessionLabel: 'Asia, London & New York',
+    sessions: ['ASIA', 'LONDON', 'NEW_YORK'], maxTradesPerDay: 3, cooldownAfterLossMs: 30 * 60_000,
+    slAtrMult: 0.3, tpR: 1, indicatorLabel: 'Range 48 candle + rejection + ADX(14)', regime: 'REVERSION',
+  },
 ];
 
 export const SCALPING_STRATEGY_IDS = SCALPING_PRESETS.map((p) => p.id);
@@ -720,6 +730,52 @@ function evaluateRawScalpingSignalAtBar(
       }
       slDistance = GRID_MICRO_SL_ATR_MULT * atr;
       tpDistance = GRID_MICRO_TP_ATR_MULT * atr;
+      break;
+    }
+    case 'RANGE_REJECTION_SIDEWAYS': {
+      // EA ke-14 (31 Des 2026), definisi sedekat backtest awal yang
+      // hasilnya NEGATIF (lihat weakness preset): range 48 candle
+      // sebelum bar sinyal, ADX<20, rejection di tepi, TP tengah.
+      if (!fin(adx) || adx >= 20) return null;
+      if (barIndex < 48) return null;
+      let support = Infinity;
+      let resistance = -Infinity;
+      for (let i = barIndex - 48; i < barIndex; i++) {
+        support = Math.min(support, candles[i].low);
+        resistance = Math.max(resistance, candles[i].high);
+      }
+      const width = resistance - support;
+      if (!(width >= 2 * atr && width <= 8 * atr)) return null;
+      const candleRange = bar.high - bar.low;
+      if (!(candleRange > 0)) return null;
+      const mid = (support + resistance) / 2;
+      const edge = width * 0.15;
+      const lowerWick = Math.min(bar.open, close) - bar.low;
+      const upperWick = bar.high - Math.max(bar.open, close);
+      // Close di luar range = breakout, bukan rejection: kedua cabang
+      // mensyaratkan close kembali di dalam range dekat tepi.
+      if (
+        bar.low <= support + edge &&
+        close >= support && close <= support + edge &&
+        lowerWick >= 0.5 * candleRange
+      ) {
+        side = 'BUY';
+        slDistance = close - (support - 0.3 * atr);
+        tpDistance = mid - close;
+        reason = `Range sideways 48 candle ${support.toFixed(2)}–${resistance.toFixed(2)}, rejection sumbu bawah di support, close kembali di dalam range dekat tepi bawah, ADX ${adx.toFixed(0)}<20, TP tengah range.`;
+      } else if (
+        bar.high >= resistance - edge &&
+        close <= resistance && close >= resistance - edge &&
+        upperWick >= 0.5 * candleRange
+      ) {
+        side = 'SELL';
+        slDistance = resistance + 0.3 * atr - close;
+        tpDistance = close - mid;
+        reason = `Range sideways 48 candle ${support.toFixed(2)}–${resistance.toFixed(2)}, rejection sumbu atas di resistance, close kembali di dalam range dekat tepi atas, ADX ${adx.toFixed(0)}<20, TP tengah range.`;
+      }
+      if (side && (tpDistance <= 0 || slDistance <= 0 || tpDistance / slDistance < 0.5)) {
+        return null;
+      }
       break;
     }
   }
@@ -1274,6 +1330,7 @@ export function buildChartAnnotation(
     case 'DONCHIAN_BREAKOUT':
     case 'RANGE_STOCHASTIC':
     case 'CCI_EXTREME':
+    case 'RANGE_REJECTION_SIDEWAYS':
       push('Donchian atas', '#38bdf8', prep.donchian.upper); push('Donchian bawah', '#38bdf8', prep.donchian.lower);
       break;
     case 'VWAP_REVERSION':

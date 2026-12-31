@@ -35,7 +35,7 @@ const trades = [
   trade('CCI_EXTREME', 100, NOW - 1 * DAY),
 ];
 const rows = aggregateEaPerformance(trades, NOW);
-assert.equal(rows.length, 13, '13 EA selalu tampil');
+assert.equal(rows.length, 14, '14 EA selalu tampil');
 const ema = rows.find((r) => r.strategyId === 'EMA_PULLBACK');
 assert.equal(ema.closedOrders, 4);
 assert.equal(ema.wins, 2);
