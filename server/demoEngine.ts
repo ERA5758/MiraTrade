@@ -44,6 +44,12 @@ import {
 import { getMarketSessionStatus } from '../src/utils/marketHours.ts';
 import { evaluateDailyMaxLoss, normalizeMaxLoss, wibDayKey } from '../src/engine/dailyLoss.ts';
 import {
+  botDeadlinePassed,
+  deadlineReminderDue,
+  formatWibDateTime,
+  normalizeActiveUntilMs,
+} from '../src/engine/botDeadline.ts';
+import {
   GRID_MICRO_SL_ATR_MULT,
   GRID_MICRO_STEP_ATR_MULT,
   buildChartAnnotation,
@@ -94,6 +100,10 @@ export interface DemoBotRuntime {
   lastLossAtMs?: number;
   consecutiveLosses?: number;
   pendingScannerEntryId?: string;
+  /** Deadline yang sudah diingatkan / ditutup posisinya (idempoten). */
+  deadlineRemindedForMs?: number;
+  deadlineCloseDoneForMs?: number;
+  deadlineNotifiedForMs?: number;
 }
 
 export interface DemoUserState {
@@ -140,7 +150,7 @@ export interface DemoEngineDeps {
   /** Notifikasi WA kejadian demo (order dibuka/tertutup) beserta konteks bot. */
   notifyWaEvent?: (
     uid: string,
-    type: 'order_open' | 'order_close',
+    type: 'order_open' | 'order_close' | 'bot_error',
     line: string,
     dedupeKey: string
   ) => void;
@@ -269,6 +279,9 @@ function sanitizeBotConfig(raw: unknown): BotConfig | null {
     dailyTargetUnit: c.dailyTargetUnit === 'PCT' ? 'PCT' : 'USD',
     dailyTargetUsd: clampNum(c.dailyTargetUsd, 1, 1_000_000, 50),
     dailyTargetPct: clampNum(c.dailyTargetPct, 0.1, 1000, 5),
+    // Batas aktif EA per bot; tanpa deadline = perilaku lama.
+    activeUntilMs: normalizeActiveUntilMs(c.activeUntilMs),
+    closeOnDeadline: Boolean(c.closeOnDeadline),
   };
 }
 
@@ -914,6 +927,15 @@ export class DemoEngine {
       this.persist();
       return state;
     }
+    if (bot && botDeadlinePassed(bot.config, now)) {
+      entry.status = 'EXPIRED';
+      entry.decidedAt = now;
+      entry.reasons = [...entry.reasons, 'Deadline bot sudah lewat; tidak ada entry baru.'];
+      if (runtime.pendingScannerEntryId === entry.id) delete runtime.pendingScannerEntryId;
+      this.touch(state);
+      this.persist();
+      return state;
+    }
     if (!bot || bot.config.botType !== 'SCALPING') {
       entry.status = 'EXPIRED';
       entry.decidedAt = now;
@@ -1415,6 +1437,62 @@ export class DemoEngine {
       }
     }
 
+    // 1c) Batas aktif EA (deadline) demo: pengingat 15 menit sekali,
+    // lewat deadline tidak entry baru (tickBot), dan posisi bot hanya
+    // ditutup bila pengguna memilih closeOnDeadline (idempoten per
+    // deadline; pasar tutup = dicoba lagi tick berikut, jujur belum
+    // tertutup). Tanpa pilihan itu posisi dibiarkan, TP/SL tetap jalan.
+    for (const bot of state.bots) {
+      if (!bot.running || !bot.config.activeUntilMs) continue;
+      const runtime: DemoBotRuntime = state.botRuntime[bot.id] || {};
+      state.botRuntime[bot.id] = runtime;
+      const until = bot.config.activeUntilMs;
+      if (deadlineReminderDue(bot.config, runtime.deadlineRemindedForMs, now)) {
+        runtime.deadlineRemindedForMs = until;
+        mutated = true;
+        this.deps.notifyWaEvent?.(
+          state.uid,
+          'bot_error',
+          `⏰ Bot demo ${bot.config.name} berhenti entry baru 15 menit lagi (deadline ${formatWibDateTime(until)}). Posisi terbuka ${bot.config.closeOnDeadline ? 'akan ditutup saat deadline sesuai pilihan Anda' : 'tidak ditutup paksa'}.`,
+          `demo-deadline-remind-${state.uid}-${bot.id}-${until}`
+        );
+      }
+      if (!botDeadlinePassed(bot.config, now)) continue;
+      if (runtime.deadlineNotifiedForMs !== until) {
+        runtime.deadlineNotifiedForMs = until;
+        mutated = true;
+        this.deps.notifyWaEvent?.(
+          state.uid,
+          'bot_error',
+          `⏰ Deadline bot demo ${bot.config.name} lewat (${formatWibDateTime(until)}): tidak entry baru. ${bot.config.closeOnDeadline ? 'Posisi bot ditutup sesuai pilihan Anda.' : 'Posisi terbuka tidak ditutup paksa.'}`,
+          `demo-deadline-passed-${state.uid}-${bot.id}-${until}`
+        );
+      }
+      if (!bot.config.closeOnDeadline || runtime.deadlineCloseDoneForMs === until) continue;
+      const own = state.openPositions.filter((pos) => pos.botId === bot.id);
+      if (own.length === 0) {
+        runtime.deadlineCloseDoneForMs = until;
+        mutated = true;
+        continue;
+      }
+      const stillOpen: OpenPosition[] = [];
+      let allClosed = true;
+      for (const pos of state.openPositions) {
+        if (pos.botId !== bot.id) { stillOpen.push(pos); continue; }
+        if (!getMarketSessionStatus(pos.symbol, now).isOpen) {
+          stillOpen.push(pos);
+          allClosed = false;
+          continue;
+        }
+        const q = quotes.get(normalizeSymbolCode(pos.symbol));
+        const mark = q ? (pos.side === 'BUY' ? q.bid : q.ask) : pos.currentPrice;
+        closed.push(this.closePositionAt(state, pos, mark, 'SMART_CLOSE', quotes, now));
+        mutated = true;
+      }
+      state.openPositions = stillOpen;
+      if (allClosed) runtime.deadlineCloseDoneForMs = until;
+    }
+
     // 2) Bot entries (port of the client multi-bot effect, demo branch only).
     const runningBots = state.bots.filter((b) => b.running);
     if (runningBots.length > 0 && !maxLossHit) {
@@ -1474,6 +1552,8 @@ export class DemoEngine {
   ): Promise<boolean> {
     const { quotes, newsEvents, now } = ctx;
     const botCfg = bot.config;
+    // Deadline lewat: tidak entry baru di demo server.
+    if (botDeadlinePassed(botCfg, now)) return false;
     const runtime: DemoBotRuntime = state.botRuntime[bot.id] || {};
     state.botRuntime[bot.id] = runtime;
 

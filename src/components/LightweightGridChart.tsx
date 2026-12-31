@@ -31,6 +31,8 @@ export interface LightweightOverlayState {
   bb: boolean;
   volume: boolean;
   grid: boolean;
+  /** Support/resistance dari candle asli yang ditampilkan. */
+  sr?: boolean;
 }
 
 interface LightweightGridChartProps {
@@ -511,7 +513,7 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
     }
     priceLinesRef.current = [];
 
-    if (!overlays.grid || cleanCandles.length === 0) return;
+    if (cleanCandles.length === 0) return;
 
     const addLine = (
       price: number,
@@ -534,6 +536,17 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
       });
       priceLinesRef.current.push(line);
     };
+
+    // Support/resistance: tertinggi/terendah 60 candle asli terakhir
+    // pair yang sedang ditampilkan (mengikuti pair scan/simbol chart).
+    if (overlays.sr !== false) {
+      const tail = cleanCandles.slice(-60);
+      const resistance = Math.max(...tail.map((c) => c.high));
+      const support = Math.min(...tail.map((c) => c.low));
+      addLine(resistance, { color: '#FB7185', lineWidth: 1, lineStyle: LineStyle.Dashed, title: 'R', axisLabelVisible: true });
+      addLine(support, { color: '#34D399', lineWidth: 1, lineStyle: LineStyle.Dashed, title: 'S', axisLabelVisible: true });
+    }
+    if (!overlays.grid) return;
 
     // Anchor line
     addLine(gridProjection.anchorPrice, {
@@ -591,7 +604,7 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
         });
       }
     }
-  }, [cleanCandles.length, gridProjection, openPositions, overlays.grid, theme]);
+  }, [cleanCandles, gridProjection, openPositions, overlays.grid, overlays.sr, theme]);
 
   const activeCandle = hoveredCandle || cleanCandles[cleanCandles.length - 1] || null;
   const isBull = activeCandle ? activeCandle.close >= activeCandle.open : true;

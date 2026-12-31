@@ -29,6 +29,7 @@ const LIGHTWEIGHT_TOGGLES: Array<{ key: keyof LightweightOverlayState; label: st
   { key: 'ema50', label: 'EMA 50' },
   { key: 'bb', label: 'Bollinger' },
   { key: 'volume', label: 'Vol' },
+  { key: 'sr', label: 'S/R' },
 ];
 
 interface TradingChartProps {
@@ -84,6 +85,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     ema50: false,
     bb: false,
     volume: true,
+    sr: true,
   });
 
   const meta = getSymbolMeta(config.symbol, (currentBid + currentAsk) / 2 || undefined);
@@ -315,6 +317,31 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           </span>
         </div>
       </div>
+
+      {chartMode === 'lightweight' && candles.length >= 6 && (() => {
+        const tail = candles.filter((c) => Number.isFinite(c.close)).slice(-60);
+        if (tail.length < 6) return null;
+        const resistance = Math.max(...tail.map((c) => c.high));
+        const support = Math.min(...tail.map((c) => c.low));
+        const last = tail[tail.length - 1];
+        const lastWib = new Intl.DateTimeFormat(language === 'id' ? 'id-ID' : 'en-US', {
+          timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short',
+          hour: '2-digit', minute: '2-digit', hour12: false,
+        }).format(new Date(last.time * 1000));
+        return (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-1 text-[11px] font-mono-num border-b border-slate-100 dark:border-slate-800/60">
+            <strong className="text-slate-800 dark:text-slate-100">{config.symbol} {timeframe}</strong>
+            <span className="text-amber-600 dark:text-amber-400">{last.close.toFixed(meta.decimals)}</span>
+            <span className="text-rose-500">R {resistance.toFixed(meta.decimals)}</span>
+            <span className="text-emerald-600 dark:text-emerald-400">S {support.toFixed(meta.decimals)}</span>
+            <span className="text-slate-500 dark:text-slate-400">
+              {language === 'id'
+                ? `candle terakhir ${lastWib} WIB · S/R dari ${tail.length} candle asli pair ini · ${sourceLabel} · bukan saran investasi`
+                : `last candle ${lastWib} WIB · S/R from ${tail.length} real candles of this pair · ${sourceLabel} · not investment advice`}
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Main Chart Viewport */}
       {chartMode === 'lightweight' ? (

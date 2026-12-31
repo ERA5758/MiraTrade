@@ -98,6 +98,14 @@ import { StrategyLibrary } from './StrategyLibrary';
 import { HelpTip } from './HelpTip';
 import { HELP_TOPICS } from './helpContent';
 import { formatTimeUntilOpen, getMarketSessionStatus } from '../utils/marketHours';
+import {
+  botDeadlinePassed,
+  botDeadlineRemainingMs,
+  formatDeadlineRemaining,
+  formatWibDateTime,
+  nextWibTimeMs,
+  wibHhMm,
+} from '../engine/botDeadline';
 
 interface GridConfigPanelProps {
   draftConfig: BotConfig;
@@ -148,6 +156,11 @@ interface GridConfigPanelProps {
   accountBalance: number;
   /** Harga broker MT5 belum segar (mode Real): order baru ditahan. */
   brokerPriceStale?: boolean;
+  /**
+   * Urutan halaman Robot Saya (31 Des 2026): 'bots' = bot aktif ringkas
+   * (nomor 4), 'add' = Tambah Bot (nomor 6, termasuk formulir buat bot).
+   */
+  section?: 'bots' | 'add';
 }
 
 interface ConfigFieldsProps {
@@ -1794,7 +1807,102 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
             </div>
           );
         })()}
+
+        <BotDeadlineFields config={config} onChange={onChange} language={language} />
       </section>
+    </div>
+  );
+};
+
+
+/** Kontrol batas aktif EA per bot: jam deadline WIB + pilihan tutup posisi. */
+const BotDeadlineFields: React.FC<{
+  config: BotConfig;
+  onChange: (next: BotConfig) => void;
+  language: Language;
+}> = ({ config, onChange, language }) => {
+  const id = language === 'id';
+  const [nowMs, setNowMs] = React.useState(Date.now());
+  React.useEffect(() => {
+    const t = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
+  const until = config.activeUntilMs || null;
+  const passed = botDeadlinePassed(config, nowMs);
+  const remaining = botDeadlineRemainingMs(config, nowMs);
+  return (
+    <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-2.5 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+          ⏰ {id ? 'Batas aktif EA (deadline)' : 'EA active-until (deadline)'}
+        </span>
+        <button
+          type="button"
+          onClick={() =>
+            onChange({
+              ...config,
+              activeUntilMs: until ? null : nextWibTimeMs('22:00', Date.now()),
+              closeOnDeadline: until ? false : config.closeOnDeadline,
+            })
+          }
+          className={`px-2.5 py-0.5 rounded text-[11px] font-mono-num font-semibold transition-colors cursor-pointer ${
+            until
+              ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/50'
+              : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-transparent'
+          }`}
+        >
+          {until ? 'ON' : 'OFF'}
+        </button>
+      </div>
+      {until ? (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="text-[11px] text-slate-500 dark:text-slate-400">
+              {id ? 'Aktif sampai jam (WIB)' : 'Active until (WIB)'}
+            </label>
+            <input
+              type="time"
+              value={wibHhMm(until)}
+              onChange={(e) => {
+                const next = nextWibTimeMs(e.target.value, Date.now());
+                if (next) onChange({ ...config, activeUntilMs: next });
+              }}
+              className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono-num text-slate-900 dark:text-slate-100"
+            />
+            <span className={`text-[11px] font-semibold ${passed ? 'text-rose-500' : 'text-amber-600 dark:text-amber-400'}`}>
+              {formatWibDateTime(until)}
+              {passed
+                ? id ? ' — sudah lewat, tidak entry baru' : ' — passed, no new entries'
+                : remaining !== null ? ` (${formatDeadlineRemaining(remaining, language)})` : ''}
+            </span>
+          </div>
+          <label className="flex items-start gap-2 text-[11px] leading-relaxed text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(config.closeOnDeadline)}
+              onChange={(e) => onChange({ ...config, closeOnDeadline: e.target.checked })}
+              className="mt-0.5"
+            />
+            <span>
+              <strong>{id ? 'Tutup posisi bot ini saat deadline lewat.' : 'Close this bot\'s positions when the deadline passes.'}</strong>{' '}
+              {id
+                ? 'Tanpa centang ini posisi terbuka dibiarkan (TP/SL tetap jalan) dan hanya entry baru yang berhenti. Dengan centang ini posisi ditutup pada harga pasar saat deadline lewat — bisa rugi, dan penutupan bisa gagal bila pasar/broker tidak terbaca (statusnya ditampilkan jujur, dicoba lagi otomatis).'
+                : 'Unchecked, open positions are left alone (TP/SL still run) and only new entries stop. Checked, positions close at market when the deadline passes — possibly at a loss, and closing can fail if market/broker is unreadable (status shown honestly, retried automatically).'}
+            </span>
+          </label>
+          <p className="text-[11px] font-semibold leading-relaxed text-red-600 dark:text-red-300">
+            {id
+              ? '⚠ Lewat deadline EA tidak entry baru dan order pending bot ini dibatalkan. Deadline adalah batas waktu, bukan janji profit. Pengingat tampil 15 menit sebelum deadline.'
+              : '⚠ Past the deadline the EA makes no new entries and its pending orders are cancelled. A deadline is a time limit, not a profit promise. A reminder shows 15 minutes before.'}
+          </p>
+        </>
+      ) : (
+        <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+          {id
+            ? 'Mati = bot aktif tanpa batas jam (perilaku lama). Nyalakan untuk membatasi EA sampai jam tertentu WIB, misalnya mengikuti rekomendasi Scan Pasar.'
+            : 'Off = bot runs with no time limit (previous behaviour). Turn on to limit the EA until a WIB time, e.g. following the Market Scan recommendation.'}
+        </p>
+      )}
     </div>
   );
 };
@@ -2014,6 +2122,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   dailyRealizedPnl,
   accountBalance,
   brokerPriceStale,
+  section = 'bots',
 }) => {
   const quota = PLAN_QUOTAS[planId];
   const canAddMoreAccounts = brokerAccounts.length < quota.maxTraderAccounts;
@@ -2075,7 +2184,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         : t(language, 'dirNeutral');
 
   // If user is currently creating a new bot, display the Create Bot form
-  if (showCreator) {
+  if (showCreator && section === 'add') {
     const draftTargetAcc =
       brokerAccounts.find((a) => a.id === draftBrokerAccountId) || brokerProfile;
     const creatorBalance =
@@ -2205,7 +2314,9 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-slate-100">
-              {activeBotsUsed === 0 ? t(language, 'noActiveBotTitle') : t(language, 'activeBotsLabel')}
+              {section === 'add'
+                ? language === 'id' ? 'Tambah Bot' : 'Add Bot'
+                : activeBotsUsed === 0 ? t(language, 'noActiveBotTitle') : t(language, 'activeBotsLabel')}
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
               {quota.name} ·{' '}
@@ -2215,6 +2326,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
             </p>
           </div>
 
+          {section === 'add' && (
           <button
             type="button"
             onClick={onOpenCreator}
@@ -2223,10 +2335,11 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
             <Plus className="w-3.5 h-3.5" />
             <span>{t(language, 'addBotBtn')}</span>
           </button>
+          )}
         </div>
 
         {/* Mode Pemula 1 ketuk: hanya mode Demo */}
-        {selectedExecutionMode === 'demo' && (
+        {section === 'add' && selectedExecutionMode === 'demo' && (
         <div
           ref={beginnerCardRef}
           className={`rounded-lg border p-3 space-y-2 ${
@@ -2319,7 +2432,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         </div>
         )}
 
-        {selectedExecutionMode === 'exness_bridge' && (
+        {section === 'add' && selectedExecutionMode === 'exness_bridge' && (
           <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-[11px] leading-relaxed font-medium text-rose-700 dark:text-rose-300">
             {brokerProfile.connected && brokerProfile.accountType === 'TRIAL'
               ? language === 'id'
@@ -2331,6 +2444,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           </p>
         )}
 
+        {section === 'bots' && (
         <ExecutionAccountPicker
           modeOnly={selectedExecutionMode}
           value={selectedExecutionMode}
@@ -2345,7 +2459,9 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           label={t(language, 'viewingAccountLabel')}
           canAddMoreAccounts={canAddMoreAccounts}
         />
+        )}
 
+        {section === 'add' && (
         <StrategyLibrary
           planId={planId}
           language={language}
@@ -2357,8 +2473,9 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           }}
           onOpenPlans={onOpenPlans}
         />
+        )}
 
-        {activeBotsUsed === 0 && (
+        {section === 'bots' && activeBotsUsed === 0 && (
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             {language === 'id'
               ? 'Buat Bot GRID atau CUSTOM untuk mulai.'
@@ -2385,7 +2502,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
       </div>
 
       {/* Active Bot Cards */}
-      {runningBots.map((bot, idx) => {
+      {section === 'bots' && runningBots.map((bot, idx) => {
         const isExpanded = expandedBotId === bot.id;
         const botMode: ExecutionMode = bot.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo';
         const botTargetAccount =
@@ -2631,7 +2748,10 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           Boolean(bot.config.dailyTargetEnabled) &&
           botTargetUsd > 0 &&
           botDailyRealizedPnl >= botTargetUsd;
-        const botStatusLabel = !botMarketNow.isOpen
+        const botDeadlinePassedNow = botDeadlinePassed(bot.config);
+        const botStatusLabel = botDeadlinePassedNow
+          ? language === 'id' ? '⏰ Lewat deadline — tidak entry baru' : '⏰ Past deadline — no new entries'
+          : !botMarketNow.isOpen
           ? t(language, 'botStandbyMarketClosed')
           : botTargetHitNow
             ? t(language, 'botTargetReachedLabel')
@@ -2640,7 +2760,9 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               : botMarketNow.reason === 'OPEN_24_7'
                 ? `${t(language, 'botRunning')} · 24/7`
                 : t(language, 'botRunning');
-        const botStatusClass = !botMarketNow.isOpen
+        const botStatusClass = botDeadlinePassedNow
+          ? 'text-rose-500 font-semibold'
+          : !botMarketNow.isOpen
           ? 'text-slate-500 dark:text-slate-400'
           : nonMarketLockNow && !botTargetHitNow
             ? 'text-amber-600 dark:text-amber-400'
@@ -2726,6 +2848,17 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     {botAlertLabel}
                   </span>
                 )}
+                <span className={`px-2 py-0.5 rounded-full border font-semibold ${
+                  !bot.config.activeUntilMs
+                    ? 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                    : botDeadlinePassedNow
+                      ? 'border-rose-500/50 bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                      : 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                }`}>
+                  {bot.config.activeUntilMs
+                    ? `⏰ ${formatWibDateTime(bot.config.activeUntilMs)} · ${botDeadlinePassedNow ? (language === 'id' ? 'sudah lewat' : 'passed') : formatDeadlineRemaining(botDeadlineRemainingMs(bot.config) || 0, language)}`
+                    : language === 'id' ? '⏰ tanpa batas jam' : '⏰ no time limit'}
+                </span>
               </div>
             </div>
 
@@ -3001,6 +3134,26 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                   </button>
                 </div>
               </div>
+              <div className="py-2 flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">⏰ {language === 'id' ? 'Batas aktif EA' : 'EA active-until'}</span>
+                {bot.config.activeUntilMs ? (
+                  <span className={`font-mono-num font-semibold text-right ${botDeadlinePassed(bot.config) ? 'text-rose-500' : 'text-amber-600 dark:text-amber-400'}`}>
+                    {formatWibDateTime(bot.config.activeUntilMs)}
+                    <span className="block text-[10px] font-normal">
+                      {botDeadlinePassed(bot.config)
+                        ? language === 'id' ? 'sudah lewat — tidak entry baru' : 'passed — no new entries'
+                        : formatDeadlineRemaining(botDeadlineRemainingMs(bot.config) || 0, language)}
+                      {bot.config.closeOnDeadline
+                        ? language === 'id' ? ' · tutup posisi saat deadline' : ' · close positions at deadline'
+                        : language === 'id' ? ' · posisi dibiarkan' : ' · positions left open'}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="font-mono-num text-slate-500 dark:text-slate-400">
+                    {language === 'id' ? 'tanpa batas jam' : 'no time limit'}
+                  </span>
+                )}
+              </div>
               {bot.config.botType === 'GRID' &&
                 bot.config.symbol === draftConfig.symbol &&
                 resolveBotTimeframe(bot.config) === chartTimeframe &&
@@ -3106,7 +3259,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
       })}
 
       {/* Global Emergency Kill-Switch if any open positions exist */}
-      {openPositions.length > 0 && (
+      {section === 'bots' && openPositions.length > 0 && (
         <button
           onClick={onKillSwitch}
           className="w-full py-2.5 px-3 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"

@@ -313,6 +313,15 @@ export interface BotConfig {
   dailyTargetUnit?: DailyTargetUnit; // 'USD' ($) or 'PCT' (% of balance)
   dailyTargetUsd?: number; // Target daily realized profit in USD
   dailyTargetPct?: number; // Target daily realized profit in % of account balance
+  /**
+   * Batas aktif EA: epoch ms sampai jam berapa WIB bot boleh entry baru.
+   * null/kosong = tanpa deadline (perilaku lama). Lewat deadline bot
+   * tidak entry baru di semua jalur (demo server, real, penjaga order
+   * server); posisi terbuka tidak ditutup paksa kecuali pilihan di bawah.
+   */
+  activeUntilMs?: number | null;
+  /** Pilihan pengguna: tutup posisi bot ini saat deadline lewat. */
+  closeOnDeadline?: boolean;
 }
 
 export interface Candle {

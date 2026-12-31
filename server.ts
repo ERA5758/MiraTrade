@@ -67,6 +67,13 @@ import {
 import { analyzeLiveDayTrade } from './src/engine/daytradeAnalysis.ts';
 import { scanMarketMultiTimeframe } from './src/engine/marketScan.ts';
 import {
+  botDeadlinePassed, deadlineReminderDue, formatWibDateTime,
+} from './src/engine/botDeadline.ts';
+import {
+  normalizeBotDeadlineRecord, serialPendingIds, serialPositionIds,
+  type BotDeadlineRecord,
+} from './server/botDeadlineGuard.ts';
+import {
   DayTradeCandleStore,
   DayTradeJournalStore,
   clampNumber,
@@ -5199,11 +5206,42 @@ app.post('/api/market/scan', async (req, res) => {
   if (!isDayTradeSymbol(symbolRaw)) {
     return res.status(400).json({ ok: false, error: 'Pair tidak didukung Scan Pasar.' });
   }
-  const [h1, m15, m5] = await Promise.all([
-    fetchYahooCandles(symbolRaw, 'H1', 300).catch(() => null),
-    fetchYahooCandles(symbolRaw, 'M15', 400).catch(() => null),
-    fetchYahooCandles(symbolRaw, 'M5', 500).catch(() => null),
-  ]);
+  // Candle broker Exness akun pengguna didahulukan: Yahoo GC=F berhenti
+  // di libur bursa AS sementara Exness tetap jalan (31 Des 2026 21.02
+  // WIB candle Yahoo terakhir 20.04, scanner salah menulis pasar tutup
+  // padahal harga broker bergerak). Yahoo hanya cadangan.
+  const brokerSession = Array.from(exnessSessions.values())
+    .filter((x): x is Extract<ExnessSession, { method: 'tickerall' }> => x.method === 'tickerall' && x.uid === caller.uid)
+    .sort((a, b) => (b.accountType === 'REAL' ? 1 : 0) - (a.accountType === 'REAL' ? 1 : 0))[0];
+  let broker: { H1: ServerCandle[]; M15: ServerCandle[]; M5: ServerCandle[] } | null = null;
+  let brokerQuoteFresh = false;
+  if (brokerSession) {
+    try {
+      const brokerSymbol = await resolveTickerAllBrokerSymbol(brokerSession, symbolRaw);
+      const [bh1, bm15, bm5, bquote] = await Promise.all([
+        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'H1', 300).catch(() => []),
+        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M15', 400).catch(() => []),
+        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M5', 500).catch(() => []),
+        fetchTickerAllBrokerQuote(brokerSession, symbolRaw, brokerSymbol, null).catch(() => null),
+      ]);
+      if (bm5.length >= 220 && bm15.length >= 220 && bh1.length >= 220) {
+        broker = { H1: bh1, M15: bm15, M5: bm5 };
+      }
+      const lastBrokerM5 = bm5[bm5.length - 1];
+      brokerQuoteFresh = Boolean(
+        bquote && lastBrokerM5 && Date.now() - (lastBrokerM5.time + 300) * 1000 <= 20 * 60_000
+      );
+    } catch {
+      broker = null;
+    }
+  }
+  const [h1, m15, m5] = broker
+    ? [broker.H1, broker.M15, broker.M5]
+    : await Promise.all([
+        fetchYahooCandles(symbolRaw, 'H1', 300).catch(() => null),
+        fetchYahooCandles(symbolRaw, 'M15', 400).catch(() => null),
+        fetchYahooCandles(symbolRaw, 'M5', 500).catch(() => null),
+      ]);
   // Yahoo range pendek kadang kosong di libur akhir tahun (terbukti 31 Des
   // 2026: GC=F 5m/5d kosong, 5m/1mo berisi). Bila satu timeframe kosong,
   // turunkan dari candle M5 asli yang sama, jangan karang data.
@@ -5214,12 +5252,12 @@ app.post('/api/market/scan', async (req, res) => {
     return res.status(503).json({ ok: false, error: 'Candle pasar H1/M15/M5 belum bisa dibaca lengkap. Coba lagi sebentar.' });
   }
   const now = Date.now();
-  const scan = scanMarketMultiTimeframe(symbolRaw, { H1: h1Candles, M15: m15Candles, M5: m5Candles }, now);
+  const scan = scanMarketMultiTimeframe(symbolRaw, { H1: h1Candles, M15: m15Candles, M5: m5Candles }, now, { dataSource: broker ? 'broker Exness via TickerAll' : 'Yahoo', brokerQuoteFresh });
   if (!scan.ok) return res.status(503).json({ ok: false, error: scan.error, serverTime: now });
   return res.json({
     ok: true,
     scan,
-    sourceLabel: `Candle H1/M15/M5 ${symbolRaw} dari Yahoo (${dayTradeSymbolSpec(symbolRaw).yahooSymbol}), candle tertutup terakhir saja. Bukan candle broker Exness.`,
+    sourceLabel: broker ? `Candle H1/M15/M5 ${symbolRaw} dari broker Exness akun Anda via TickerAll, candle tertutup terakhir saja.` : `Candle H1/M15/M5 ${symbolRaw} dari Yahoo (${dayTradeSymbolSpec(symbolRaw).yahooSymbol}), candle tertutup terakhir saja. Bukan candle broker Exness.`,
     disclaimer:
       'Scan Pasar membaca kondisi pasar saat ini dari indikator terukur. Ini bukan sinyal buy/sell, bukan prediksi, dan bukan janji profit. Skor keyakinan adalah kesepakatan indikator, bukan peluang menang.',
     serverTime: now,
@@ -7475,6 +7513,181 @@ app.post('/api/daily-guard/sync', async (req, res) => {
 });
 
 
+
+// ---------------------------------------------------------------------------
+// Batas aktif EA (deadline) bot real: registry per uid|botId dari client,
+// penegakan server walau aplikasi tertutup. Lewat deadline order bot
+// ditolak di /api/exness/order, pending bot itu dibatalkan, posisi hanya
+// ditutup bila pengguna memilih closeOnDeadline (idempoten per deadline,
+// status gagal jujur dan dicoba lagi siklus berikut). Pengingat push/WA
+// 15 menit sebelum, sekali per deadline.
+// ---------------------------------------------------------------------------
+const botDeadlinePath = path.join(demoDataDir, 'bot-deadlines.json');
+function loadBotDeadlineStore(): Record<string, BotDeadlineRecord> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(botDeadlinePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch { return {}; }
+}
+const botDeadlineStore: Record<string, BotDeadlineRecord> = loadBotDeadlineStore();
+function saveBotDeadlineStore(): void {
+  try {
+    fs.mkdirSync(demoDataDir, { recursive: true });
+    const tmp = `${botDeadlinePath}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(botDeadlineStore), { mode: 0o600 });
+    fs.renameSync(tmp, botDeadlinePath);
+  } catch (err) { console.warn('[bot-deadline] simpan gagal', String(err).slice(0, 120)); }
+}
+const botDeadlineKey = (uid: string, botId: string) => `${uid}|${botId}`;
+function botDeadlineRecordFor(uid: string, botId: string): BotDeadlineRecord | null {
+  return botDeadlineStore[botDeadlineKey(uid, botId)] || null;
+}
+
+app.post('/api/bot-deadline/sync', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const rawBots = Array.isArray(req.body?.bots) ? req.body.bots.slice(0, 50) : [];
+  const seen = new Set<string>();
+  for (const raw of rawBots) {
+    const rec = normalizeBotDeadlineRecord(raw);
+    if (!rec) continue;
+    const key = botDeadlineKey(caller.uid, rec.botId);
+    seen.add(key);
+    const prev = botDeadlineStore[key];
+    // Pertahankan penanda idempoten hanya untuk deadline yang sama.
+    botDeadlineStore[key] = {
+      ...rec,
+      remindedForMs: prev?.activeUntilMs === rec.activeUntilMs ? prev.remindedForMs : null,
+      notifiedForMs: prev?.activeUntilMs === rec.activeUntilMs ? prev.notifiedForMs : null,
+      pendingCancelledForMs: prev?.activeUntilMs === rec.activeUntilMs ? prev.pendingCancelledForMs : null,
+      closeDoneForMs: prev?.activeUntilMs === rec.activeUntilMs && prev?.closeOnDeadline === rec.closeOnDeadline
+        ? prev.closeDoneForMs : null,
+      closeStatus: prev?.activeUntilMs === rec.activeUntilMs ? prev.closeStatus : null,
+    };
+  }
+  // Bot real yang tidak lagi dilaporkan client (dihapus/pindah demo)
+  // dibersihkan supaya registry tidak mengunci bot yang sudah tiada.
+  for (const key of Object.keys(botDeadlineStore)) {
+    if (key.startsWith(`${caller.uid}|`) && !seen.has(key)) delete botDeadlineStore[key];
+  }
+  saveBotDeadlineStore();
+  void runBotDeadlineCycle();
+  return res.json({
+    ok: true,
+    deadlines: [...seen].map((key) => {
+      const r = botDeadlineStore[key];
+      return {
+        botId: r.botId, activeUntilMs: r.activeUntilMs,
+        closeOnDeadline: r.closeOnDeadline, closeStatus: r.closeStatus || null,
+        passed: botDeadlinePassed(r),
+      };
+    }),
+  });
+});
+
+let botDeadlineRunning = false;
+async function runBotDeadlineCycle(): Promise<void> {
+  if (botDeadlineRunning) return;
+  botDeadlineRunning = true;
+  try {
+    const now = Date.now();
+    let dirty = false;
+    for (const [key, rec] of Object.entries(botDeadlineStore)) {
+      if (!rec.activeUntilMs) continue;
+      const uid = key.slice(0, key.indexOf('|'));
+      const label = `${rec.serial || rec.botId}${rec.name ? ` "${rec.name}"` : ''}`;
+      if (deadlineReminderDue(rec, rec.remindedForMs, now)) {
+        rec.remindedForMs = rec.activeUntilMs;
+        dirty = true;
+        const msg = `⏰ Bot ${label} berhenti entry baru 15 menit lagi (deadline ${formatWibDateTime(rec.activeUntilMs)}). Posisi terbuka ${rec.closeOnDeadline ? 'akan ditutup saat deadline sesuai pilihan Anda' : 'tidak ditutup paksa'}.`;
+        enqueueWaNotification(uid, 'bot_error', msg,
+          `bot-deadline-remind-${key}-${rec.activeUntilMs}`, 24 * 60 * 60_000);
+        void sendPushToUser(uid, {
+          title: 'Deadline EA 15 menit lagi', body: msg,
+          tag: `miratrade-deadline-remind-${rec.botId}-${rec.activeUntilMs}`, url: '/',
+        }).catch(() => null);
+      }
+      if (!botDeadlinePassed(rec, now)) continue;
+      const needPending = rec.pendingCancelledForMs !== rec.activeUntilMs;
+      const needClose = rec.closeOnDeadline && rec.closeDoneForMs !== rec.activeUntilMs;
+      if (rec.notifiedForMs !== rec.activeUntilMs && !needPending && !needClose) {
+        rec.notifiedForMs = rec.activeUntilMs;
+        dirty = true;
+      }
+      if (!needPending && !needClose) continue;
+      // Cari sesi broker akun bot ini; tidak terbaca = jujur menunggu,
+      // dicoba lagi siklus berikut (order baru tetap ditolak server).
+      const session = [...exnessSessions.values()].find(
+        (x) => x.method === 'tickerall' && x.uid === uid &&
+          (!rec.accountLogin || x.accountLogin === rec.accountLogin)
+      ) as Extract<ExnessSession, { method: 'tickerall' }> | undefined;
+      if (!session) {
+        if (rec.closeStatus !== 'menunggu sesi broker terhubung') {
+          rec.closeStatus = 'menunggu sesi broker terhubung';
+          dirty = true;
+        }
+        continue;
+      }
+      const detail = await fetchTickerAllAccountDetail(
+        session.tickerAllAccountId, session.apiToken, 12000).catch(() => null);
+      if (!detail?.info?.online) {
+        if (rec.closeStatus !== 'akun broker belum terbaca, dicoba lagi otomatis') {
+          rec.closeStatus = 'akun broker belum terbaca, dicoba lagi otomatis';
+          dirty = true;
+        }
+        continue;
+      }
+      if (needPending) {
+        let allOk = true;
+        for (const orderId of serialPendingIds(detail.orders, rec.serial)) {
+          const r = await tickerAllFetchJson(
+            `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders/${encodeURIComponent(orderId)}`,
+            session.apiToken, { method: 'DELETE' }, 15000).catch(() => null);
+          if (!(r?.ok || r?.status === 404)) allOk = false;
+        }
+        if (allOk) { rec.pendingCancelledForMs = rec.activeUntilMs; dirty = true; }
+      }
+      let closedCount = 0;
+      let closeFailed = false;
+      if (needClose) {
+        for (const posId of serialPositionIds(detail.positions, rec.serial)) {
+          const r = await tickerAllFetchJson(
+            `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/positions/${encodeURIComponent(posId)}`,
+            session.apiToken, { method: 'DELETE' }, 15000).catch(() => null);
+          if (r?.ok || r?.status === 404) closedCount += 1;
+          else closeFailed = true;
+        }
+        if (!closeFailed) {
+          rec.closeDoneForMs = rec.activeUntilMs;
+          rec.closeStatus = closedCount > 0
+            ? `${closedCount} posisi ditutup saat deadline`
+            : 'tidak ada posisi bot saat deadline';
+        } else {
+          rec.closeStatus = 'penutupan posisi gagal sebagian, dicoba lagi otomatis';
+        }
+        dirty = true;
+      }
+      if (rec.notifiedForMs !== rec.activeUntilMs &&
+          rec.pendingCancelledForMs === rec.activeUntilMs &&
+          (!rec.closeOnDeadline || rec.closeDoneForMs === rec.activeUntilMs)) {
+        rec.notifiedForMs = rec.activeUntilMs;
+        dirty = true;
+        const msg = `⏰ Deadline bot ${label} lewat (${formatWibDateTime(rec.activeUntilMs)}): tidak entry baru, pending bot dibatalkan. ${rec.closeOnDeadline ? `Posisi bot ditutup sesuai pilihan Anda (${rec.closeStatus || 'selesai'}).` : 'Posisi terbuka tidak ditutup paksa.'} Ubah jam di kartu bot untuk mengaktifkan lagi.`;
+        enqueueWaNotification(uid, 'bot_error', msg,
+          `bot-deadline-passed-${key}-${rec.activeUntilMs}`, 24 * 60 * 60_000);
+        void sendPushToUser(uid, {
+          title: 'Deadline EA lewat', body: msg,
+          tag: `miratrade-deadline-passed-${rec.botId}-${rec.activeUntilMs}`, url: '/',
+        }).catch(() => null);
+        console.log(`[bot-deadline] ${label} lewat deadline close=${rec.closeOnDeadline} ditutup=${closedCount} status=${rec.closeStatus || '-'}`);
+      }
+    }
+    if (dirty) saveBotDeadlineStore();
+  } finally { botDeadlineRunning = false; }
+}
+const botDeadlineTimer = setInterval(() => { void runBotDeadlineCycle(); }, 20_000);
+botDeadlineTimer.unref?.();
+
 // ---------------------------------------------------------------------------
 // Mira Challenge 30 Hari: status, ikut, dan penyapu aktivasi deposit/
 // kedaluwarsa pendaftaran/WD/ekuitas/selesai. Penyapu berkala (60 detik)
@@ -8984,6 +9197,14 @@ app.post('/api/exness/order', async (req, res) => {
       executed: false,
       blockedBy: 'BOT_TOMBSTONED',
       error: `Order ditolak: bot ${cleanBotSerial || cleanBotId} sudah dihentikan/dihapus dan tidak boleh membuka order baru.`,
+    });
+  }
+  const deadlineRec = botDeadlineRecordFor(orderCaller.uid, cleanBotId);
+  if (deadlineRec && botDeadlinePassed(deadlineRec)) {
+    return res.status(403).json({
+      executed: false,
+      blockedBy: 'BOT_DEADLINE_PASSED',
+      error: `Order ditolak: deadline bot ${cleanBotSerial || cleanBotId} sudah lewat (${deadlineRec.activeUntilMs ? formatWibDateTime(deadlineRec.activeUntilMs) : ''}). EA tidak entry baru; ubah jam batas aktif di kartu bot untuk mengaktifkan lagi.`,
     });
   }
   if (session.method === 'tickerall' && session.accountType === 'REAL' &&

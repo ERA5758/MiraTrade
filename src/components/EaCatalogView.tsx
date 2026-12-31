@@ -1,5 +1,5 @@
 import React from 'react';
-import type { BotConfig, Language, PlanId, ScannerJournalEntry } from '../types/trading';
+import type { ActiveBot, BotConfig, Language, PlanId, ScannerJournalEntry } from '../types/trading';
 import { MarketScanPanel } from './MarketScanPanel';
 import { ScalpingCatalog } from './ScalpingScanner';
 import { EaPerformanceDashboard } from './EaPerformanceDashboard';
@@ -21,7 +21,11 @@ export const EaCatalogView: React.FC<{
   getIdToken: () => Promise<string>;
   onOpenPlans: () => void;
   onSelectEa: (next: BotConfig) => void;
-}> = ({ config, language, planId, scannerEntries, getIdToken, onOpenPlans, onSelectEa }) => {
+  scanSymbol?: string;
+  onScanSymbolChange?: (symbol: string) => void;
+  activeBots?: ActiveBot[];
+  onApplyDeadline?: (botIds: string[], activeUntilMs: number) => void;
+}> = ({ config, language, planId, scannerEntries, getIdToken, onOpenPlans, onSelectEa, scanSymbol, onScanSymbolChange, activeBots, onApplyDeadline }) => {
   const id = language === 'id';
   return (
     <div className="mx-auto w-full max-w-3xl space-y-4">
@@ -36,7 +40,13 @@ export const EaCatalogView: React.FC<{
         </p>
       </div>
 
-      <MarketScanPanel language={language} />
+      <MarketScanPanel
+        language={language}
+        symbol={scanSymbol}
+        onSymbolChange={onScanSymbolChange}
+        activeBots={activeBots}
+        onApplyDeadline={onApplyDeadline}
+      />
 
       <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#111827]">
         <ScalpingCatalog

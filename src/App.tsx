@@ -190,6 +190,8 @@ import { TradingViewSymbolPicker } from './components/TradingViewSymbolPicker';
 import { GridConfigPanel } from './components/GridConfigPanel';
 import { EaCatalogView } from './components/EaCatalogView';
 import { MiraOrbitDashboard } from './components/MiraOrbitDashboard';
+import { MarketScanPanel } from './components/MarketScanPanel';
+import { botDeadlinePassed, deadlineReminderDue, formatWibDateTime } from './engine/botDeadline';
 import { PositionsLedger } from './components/PositionsLedger';
 import { NewsProtectionBar } from './components/NewsProtectionBar';
 import { AIAnalystView } from './components/AIAnalystView';
@@ -3214,6 +3216,8 @@ export default function App() {
       const flightKey = `${bot.id}|${params.gridLevel}|${params.side}|${params.orderKind || 'market'}`;
       if (inFlightBrokerOrderRef.current[flightKey]) return;
       if (botTombstonesRef.current.has(bot.id)) return;
+      // Deadline lewat: tidak ada order baru, termasuk antrean retry.
+      if (botDeadlinePassed(bot.config)) return;
       const lastErrAt = brokerOrderErrorCooldownRef.current[bot.id] || 0;
       if (Date.now() - lastErrAt < ERROR_COOLDOWN_MS) return;
 
@@ -3389,6 +3393,10 @@ export default function App() {
       }
       // Demo bots run on the server engine 24/7 — never execute them here.
       if (botMode === 'demo') continue;
+      // Batas aktif EA lewat: bot tidak entry baru (posisi terbuka
+      // tidak ditutup paksa kecuali pilihan tutup saat deadline,
+      // yang dieksekusi penjaga server).
+      if (botDeadlinePassed(bot.config, now)) continue;
       const targetAccount =
         botMode === 'exness_bridge' ? resolveBrokerAccount(bot.brokerAccountId) : undefined;
       if (botMode === 'exness_bridge') {
@@ -5005,6 +5013,143 @@ export default function App() {
     }
     setConfig(normalizedCfg);
   };
+
+  // Satu simbol untuk chart utama + Scan Pasar (sinkron dua arah):
+  // ketuk pair scan mengganti chart, cari simbol di chart mengganti
+  // pair scan. Simbol di luar 6 pair scan tampil apa adanya di panel
+  // scan dengan catatan jujur.
+  const handleSelectChartSymbol = (sym: string) => {
+    if (sym === config.symbol) return;
+    const defaults = getDefaultPointsForSymbol(sym, quotes[sym]?.mid);
+    setConfig((prev) => {
+      const nextCfg: BotConfig = {
+        ...prev,
+        symbol: sym as BotConfig['symbol'],
+        gridStepPoints: defaults.gridStepPoints,
+        takeProfitPoints: defaults.takeProfitPoints,
+        stopLossPoints: defaults.stopLossPoints,
+        maxSpreadPoints: defaults.maxSpreadPoints,
+      };
+      if (isStaleOrAutoBotName(prev.name, prev, { executionMode: activeMode })) {
+        nextCfg.name = buildDefaultBotName(nextCfg, { executionMode: activeMode });
+      }
+      return nextCfg;
+    });
+    const toastLot = config.botType === 'GRID' ? config.orderPerLevelLot : config.baseVolumeLot;
+    const tpMoney = formatUsdInAccountMoney(
+      pointsToAccountMoney(sym, defaults.takeProfitPoints, toastLot), { signed: true });
+    const slMoney = formatUsdInAccountMoney(
+      -pointsToAccountMoney(sym, defaults.stopLossPoints, toastLot), { signed: true });
+    showToast(
+      language === 'id'
+        ? `Chart & Scan Pasar beralih ke ${sym} · TP ${tpMoney} (${defaults.takeProfitPoints} poin) / SL ${slMoney} (${defaults.stopLossPoints} poin)`
+        : `Chart & Market Scan switched to ${sym} · TP ${tpMoney} (${defaults.takeProfitPoints} pts) / SL ${slMoney} (${defaults.stopLossPoints} pts)`
+    );
+  };
+
+  // Terapkan rekomendasi deadline Scan Pasar ke bot kategori cocok
+  // (satu ketuk). Tetap bisa diubah manual di kartu/formulir bot.
+  const handleApplyScanDeadline = (botIds: string[], activeUntilMs: number) => {
+    const targets = activeBots.filter((b) => botIds.includes(b.id));
+    if (targets.length === 0) return;
+    setActiveBots((prev) =>
+      prev.map((b) => (botIds.includes(b.id) ? { ...b, config: { ...b.config, activeUntilMs } } : b))
+    );
+    if (user) {
+      for (const bot of targets) {
+        const nextCfg = { ...bot.config, activeUntilMs };
+        if (bot.executionMode !== 'exness_bridge') {
+          void demoCommand((token) =>
+            updateDemoBotConfig(token, bot.id, nextCfg, resolveBotTimeframe(nextCfg))
+          ).catch((err) =>
+            showToast(err instanceof Error ? err.message : 'Gagal menyimpan deadline bot demo di server.')
+          );
+        } else {
+          void saveActiveBotToCloud({ ...bot, config: nextCfg });
+        }
+      }
+    }
+    showToast(
+      language === 'id'
+        ? `⏰ Batas aktif ${formatWibDateTime(activeUntilMs)} diterapkan ke ${targets.length} bot. Lewat jam itu tidak entry baru; posisi terbuka tidak ditutup paksa kecuali pilihan tutup saat deadline di kartu bot.`
+        : `⏰ Active-until ${formatWibDateTime(activeUntilMs)} applied to ${targets.length} bots. No new entries after that; open positions are not force-closed unless chosen on the bot card.`
+    );
+  };
+
+  // Pengingat deadline 15 menit sebelum + pemberitahuan lewat deadline,
+  // sekali per deadline per bot (tidak spam). Server juga mengirim
+  // push/WA untuk bot real walau aplikasi tertutup.
+  useEffect(() => {
+    const check = () => {
+      const now = Date.now();
+      for (const bot of activeBots) {
+        if (!bot.running || !bot.config.activeUntilMs) continue;
+        const until = bot.config.activeUntilMs;
+        try {
+          const remindKey = `miratrade_deadline_reminded_${bot.id}_${until}`;
+          if (deadlineReminderDue(bot.config, localStorage.getItem(remindKey) ? until : null, now)) {
+            localStorage.setItem(remindKey, '1');
+            showToast(
+              language === 'id'
+                ? `⏰ ${botSerialLabel(bot.id, bot.serial)} berhenti entry baru 15 menit lagi (${formatWibDateTime(until)}). Posisi terbuka ${bot.config.closeOnDeadline ? 'akan ditutup saat deadline' : 'dibiarkan, tidak ditutup paksa'}.`
+                : `⏰ ${botSerialLabel(bot.id, bot.serial)} stops new entries in 15 minutes (${formatWibDateTime(until)}).`
+            );
+          }
+          const passedKey = `miratrade_deadline_passed_${bot.id}_${until}`;
+          if (botDeadlinePassed(bot.config, now) && !localStorage.getItem(passedKey)) {
+            localStorage.setItem(passedKey, '1');
+            showToast(
+              language === 'id'
+                ? `⏰ Deadline ${botSerialLabel(bot.id, bot.serial)} lewat (${formatWibDateTime(until)}): tidak entry baru. ${bot.config.closeOnDeadline ? 'Posisi bot ditutup sesuai pilihan Anda.' : 'Posisi terbuka tidak ditutup paksa.'} Ubah jam di kartu bot untuk mengaktifkan lagi.`
+                : `⏰ ${botSerialLabel(bot.id, bot.serial)} deadline passed (${formatWibDateTime(until)}): no new entries.`
+            );
+          }
+        } catch { /* storage penuh: pengingat server tetap jalan */ }
+      }
+    };
+    check();
+    const id = setInterval(check, 30_000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeBots, language]);
+
+  // Sinkronkan deadline bot real ke penjaga server: order ditolak
+  // server sesudah deadline, pending dibatalkan, dan pilihan tutup
+  // posisi dieksekusi server walau aplikasi tertutup.
+  const realBotDeadlinesKey = activeBots
+    .filter((b) => b.executionMode === 'exness_bridge')
+    .map((b) => `${b.id}|${b.config.activeUntilMs || 0}|${b.config.closeOnDeadline ? 1 : 0}|${resolveBrokerAccount(b.brokerAccountId)?.accountLogin || ''}`)
+    .join(';');
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    const sync = async () => {
+      try {
+        const token = firebaseTokenRef.current ||
+          (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
+        if (!token || cancelled) return;
+        const bots = activeBots
+          .filter((b) => b.executionMode === 'exness_bridge')
+          .map((b) => ({
+            botId: b.id,
+            serial: botSerialLabel(b.id, b.serial),
+            name: resolveDisplayBotName(b.config, { executionMode: b.executionMode }),
+            accountLogin: resolveBrokerAccount(b.brokerAccountId)?.accountLogin || '',
+            activeUntilMs: b.config.activeUntilMs || null,
+            closeOnDeadline: Boolean(b.config.closeOnDeadline),
+          }));
+        await fetch('/api/bot-deadline/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ bots }),
+        });
+      } catch { /* dicoba lagi siklus berikut */ }
+    };
+    void sync();
+    const id = setInterval(() => void sync(), 60_000);
+    return () => { cancelled = true; clearInterval(id); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, realBotDeadlinesKey]);
 
   const handleClosePosition = async (posId: string) => {
     const demoTarget = demoOpenPositions.find((p) => p.id === posId);
@@ -6737,6 +6882,64 @@ export default function App() {
     (isReferralVerified ? 1 : 0) +
     (hasSelectedPlan ? 1 : 0);
 
+
+  // Panel bot dipakai dua tempat sesuai urutan halaman Robot Saya:
+  // bot aktif ringkas (4) dan Tambah Bot (6), props sama persis.
+  const renderGridPanel = (section: 'bots' | 'add') => (
+    <GridConfigPanel
+      section={section}
+      draftConfig={config}
+      onChangeDraft={setConfig}
+      draftExecutionMode={draftExecutionMode}
+      draftBrokerAccountId={draftBrokerAccountId}
+      onChangeDraftExecutionMode={(mode, brokerAccId) => {
+        setDraftExecutionMode(mode);
+        if (brokerAccId !== undefined) setDraftBrokerAccountId(brokerAccId);
+      }}
+      selectedExecutionMode={activeMode}
+      onChangeExecutionMode={handleSelectExecutionMode}
+      onChangeBotExecutionMode={handleChangeBotExecutionMode}
+      brokerProfile={brokerProfile}
+      brokerAccounts={brokerAccounts}
+      realTradeUnlocked={realTradeUnlocked}
+      demoBalance={demoBalance}
+      onOpenAccountSetup={(startAddingNew) => {
+        setActiveTab('exness');
+        if (startAddingNew) setStartAddNewAccountTrigger((n) => n + 1);
+      }}
+      activeBots={activeBots.filter((b) => (b.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo') === activeMode)}
+      totalActiveBotsUsed={activeBotsUsed}
+      showCreator={showBotCreator}
+      onOpenCreator={handleOpenBotCreator}
+      onCloseCreator={() => setShowBotCreator(false)}
+      expandedBotId={expandedBotId}
+      onExpandBot={setExpandedBotId}
+      onOpenBotProfile={(botId, tab = 'overview') => {
+        setProfileBotId(botId);
+        setProfileInitialTab(tab);
+      }}
+      onLaunchDraftBot={handleLaunchDraftBot}
+      onLaunchBeginnerDemo={handleLaunchBeginnerDemo}
+      onUpdateActiveBotConfig={handleUpdateActiveBotConfig}
+      onStopBot={handleStopBot}
+      onSaveToCloud={handleSaveConfigToCloud}
+      onKillSwitch={handleKillSwitch}
+      savingCloud={savingCloud}
+      protection={protection}
+      planId={planId}
+      onOpenPlans={() => setActiveTab('plans')}
+      onOpenEaCatalog={() => setActiveTab('ea-catalog')}
+      language={language}
+      openPositions={displayedOpenPositions}
+      closedTrades={displayedClosedTrades}
+      candles={displayedCandles}
+      brokerPriceStale={brokerPriceStale}
+      chartTimeframe={timeframe}
+      dailyRealizedPnl={dailyRealizedPnl}
+      accountBalance={baseBalance}
+    />
+  );
+
   return (
     <>
       {!authReady ? (
@@ -6977,6 +7180,10 @@ export default function App() {
                 auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('')
               }
               onOpenPlans={() => setActiveTab('plans')}
+              scanSymbol={config.symbol}
+              onScanSymbolChange={handleSelectChartSymbol}
+              activeBots={activeBots}
+              onApplyDeadline={handleApplyScanDeadline}
               onSelectEa={(next) => {
                 setConfig(next);
                 setActiveTab('terminal');
@@ -6986,90 +7193,12 @@ export default function App() {
           )}
           {activeTab === 'terminal' && (
             <div className="space-y-4">
-              {/* Compact Plan Validity Strip */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <Clock
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      planValidity.status === 'ACTIVE'
-                        ? 'text-emerald-500'
-                        : planValidity.status === 'EXPIRED'
-                          ? 'text-rose-500'
-                          : 'text-amber-500'
-                    }`}
-                  />
-                  <span className="font-semibold text-slate-900 dark:text-white">
-                    {language === 'id' ? 'Paket' : 'Plan'} {planValidity.planName}
-                  </span>
-                  <span aria-hidden="true" className="text-slate-400">·</span>
-                  <span
-                    className={`font-mono-num font-medium ${
-                      planValidity.status === 'ACTIVE'
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : planValidity.status === 'EXPIRED'
-                          ? 'text-rose-500'
-                          : 'text-amber-600 dark:text-amber-400'
-                    }`}
-                  >
-                    {planValidity.headline}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-3 shrink-0">
-                  {planValidity.status === 'PENDING_LIVE' && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('exness')}
-                      className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap cursor-pointer"
-                    >
-                      {language === 'id' ? 'Hubungkan Live' : 'Connect Live'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('plans')}
-                    className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 whitespace-nowrap cursor-pointer"
-                  >
-                    {t(language, 'upgradeNowBtn')}
-                  </button>
-                </div>
-              </div>
-
-              {onboardingStepsCompleted < 4 && !onboardingDismissed && (
-                <div className="rounded-xl border border-emerald-500/30 bg-white dark:bg-[#111827] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-display font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                        <span>{t(language, 'onboardingBannerTitle')}</span>
-                        <span className="font-mono-num text-[11px] text-emerald-600 dark:text-emerald-400">
-                          {onboardingStepsCompleted}/4
-                        </span>
-                        <HelpTip topic={HELP_TOPICS.onboarding} />
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('exness')}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
-                  >
-                    <span>{t(language, 'goToAccountGuideBtn')}</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDismissOnboarding}
-                    aria-label={language === 'id' ? 'Tutup panduan' : 'Close guide'}
-                    title={language === 'id' ? 'Sembunyikan panduan' : 'Hide guide'}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 text-xs font-medium whitespace-nowrap shrink-0 hover:text-slate-800 dark:hover:text-white transition-colors"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                    <span>{language === 'id' ? 'Tutup' : 'Close'}</span>
-                  </button>
-                </div>
-              )}
-
+              {/* Urutan halaman Robot Saya (persetujuan pengguna 31 Des 2026):
+                  1 Dashboard Orbit Mira · 2 Scan Pasar Mira · 3 SATU chart
+                  mengikuti pair scan · 4 bot aktif ringkas + sisa deadline ·
+                  5 Maksimal Profit/Loss penjaga server · 6 Tambah Bot.
+                  Jurnal Scanner Pro + kalender ekonomi dilipat, panduan
+                  pemula + paket satu baris kecil di bawah. */}
               <MiraOrbitDashboard
                 language={language}
                 balance={baseBalance}
@@ -7078,218 +7207,123 @@ export default function App() {
                 floatingPnl={floatingPnl}
                 positions={displayedOpenPositions}
                 activeBots={activeBots}
-                candles={displayedCandles}
-                symbol={config.symbol}
                 isReal={isRealMode}
                 onOpenEaCatalog={() => setActiveTab('ea-catalog')}
               />
 
-              <div className="flex flex-col xl:grid xl:grid-cols-12 gap-4 items-stretch xl:items-start">
-              {/* Left 8/9 Columns: Protection Bar + Live Candlestick Chart + Ledger */}
-              <div className="order-2 xl:order-1 xl:col-span-8 2xl:col-span-9 space-y-4 min-w-0">
-                <NewsProtectionBar
-                  protection={protection}
-                  newsEvents={effectiveNewsEvents}
-                  simulatedNewsActive={simulatedNewsActive}
-                  onToggleSimNews={() => setSimulatedNewsActive((v) => !v)}
-                  accountScopeLabel={activeAccountScopeLabel}
-                  accountIsReal={isRealMode}
-                  accountBalance={baseBalance}
-                  activeAccountBotCount={activeAccountBots.length}
-                  sumOfBotTargetsUsd={sumOfBotTargetsUsd}
-                  globalTarget={activeGlobalTarget}
-                  effectiveGlobalTargetUsd={effectiveGlobalTargetUsd}
-                  accountDailyRealizedPnl={dailyRealizedPnl}
-                  accountDailyBotPnl={activeDailyMaxLoss.dailyPnl}
-                  maxLossHit={activeDailyMaxLoss.hit}
-                  serverGuard={serverDailyGuard}
-                  onUpdateGlobalTarget={handleUpdateGlobalTarget}
-                  language={language}
-                />
+              <MarketScanPanel
+                language={language}
+                symbol={config.symbol}
+                onSymbolChange={handleSelectChartSymbol}
+                activeBots={activeBots}
+                onApplyDeadline={handleApplyScanDeadline}
+              />
 
                 <div data-tour="chart">
-                <TradingChart
-                  candles={candlesSymbol === config.symbol ? displayedCandles : []}
-                  config={config}
-                  timeframe={timeframe}
-                  onTimeframeChange={setTimeframe}
-                  gridProjection={gridProjection}
-                  openPositions={displayedOpenPositions.filter((p) => p.symbol === config.symbol)}
-                  protection={protection}
-                  theme={theme}
-                  language={language}
-                  currentBid={currentBid}
-                  currentAsk={currentAsk}
-                  onOpenSymbolPicker={() => setShowSymbolPicker(true)}
-                  onReloadChart={() => setChartReloadNonce((n) => n + 1)}
-                  feedStale={isRealMode ? brokerPriceStale : feedStale}
-                  feedUpdatedAt={feedQuoteAt || lastCandleAt}
-                  chartModeKey={activeMode}
-                  dataSource={
-                    isRealMode
-                      ? brokerPriceStale
-                        ? `broker:${language === 'id' ? 'Harga broker MT5 belum segar — order Real ditahan' : 'MT5 broker price not fresh — Real orders held'}`
-                        : `broker:${language === 'id' ? 'Harga broker Exness' : 'Exness broker price'} · ${brokerChartQuote?.brokerSymbol || config.symbol} · ${brokerChartQuote ? new Date(brokerChartQuote.timestamp).toLocaleTimeString(language === 'id' ? 'id-ID' : 'en-US') : ''}`
-                      : activeQuote?.source || candlesSource
-                  }
-                />
-                </div>
-
+              <TradingChart
+                candles={candlesSymbol === config.symbol ? displayedCandles : []}
+                config={config}
+                timeframe={timeframe}
+                onTimeframeChange={setTimeframe}
+                gridProjection={gridProjection}
+                openPositions={displayedOpenPositions.filter((p) => p.symbol === config.symbol)}
+                protection={protection}
+                theme={theme}
+                language={language}
+                currentBid={currentBid}
+                currentAsk={currentAsk}
+                onOpenSymbolPicker={() => setShowSymbolPicker(true)}
+                onReloadChart={() => setChartReloadNonce((n) => n + 1)}
+                feedStale={isRealMode ? brokerPriceStale : feedStale}
+                feedUpdatedAt={feedQuoteAt || lastCandleAt}
+                chartModeKey={activeMode}
+                dataSource={
+                  isRealMode
+                    ? brokerPriceStale
+                      ? `broker:${language === 'id' ? 'Harga broker MT5 belum segar — order Real ditahan' : 'MT5 broker price not fresh — Real orders held'}`
+                      : `broker:${language === 'id' ? 'Harga broker Exness' : 'Exness broker price'} · ${brokerChartQuote?.brokerSymbol || config.symbol} · ${brokerChartQuote ? new Date(brokerChartQuote.timestamp).toLocaleTimeString(language === 'id' ? 'id-ID' : 'en-US') : ''}`
+                    : activeQuote?.source || candlesSource
+                }
+              />
                 <TradingViewSymbolPicker
                   isOpen={showSymbolPicker}
                   onClose={() => setShowSymbolPicker(false)}
                   currentSymbol={config.symbol}
-                  onSelectSymbol={(sym) => {
-                    const defaults = getDefaultPointsForSymbol(sym, quotes[sym]?.mid);
-                    setConfig((prev) => {
-                      const nextCfg: BotConfig = {
-                        ...prev,
-                        symbol: sym,
-                        gridStepPoints: defaults.gridStepPoints,
-                        takeProfitPoints: defaults.takeProfitPoints,
-                        stopLossPoints: defaults.stopLossPoints,
-                        maxSpreadPoints: defaults.maxSpreadPoints,
-                      };
-                      if (isStaleOrAutoBotName(prev.name, prev, { executionMode: activeMode })) {
-                        nextCfg.name = buildDefaultBotName(nextCfg, { executionMode: activeMode });
-                      }
-                      return nextCfg;
-                    });
-                    const toastLot =
-                      config.botType === 'GRID' ? config.orderPerLevelLot : config.baseVolumeLot;
-                    const tpMoney = formatUsdInAccountMoney(
-                      pointsToAccountMoney(sym, defaults.takeProfitPoints, toastLot),
-                      { signed: true }
-                    );
-                    const slMoney = formatUsdInAccountMoney(
-                      -pointsToAccountMoney(sym, defaults.stopLossPoints, toastLot),
-                      { signed: true }
-                    );
-                    showToast(
-                      language === 'id'
-                        ? `Instrumen beralih ke ${sym} · TP ${tpMoney} (${defaults.takeProfitPoints} poin) / SL ${slMoney} (${defaults.stopLossPoints} poin)`
-                        : `Instrument switched to ${sym} · TP ${tpMoney} (${defaults.takeProfitPoints} pts) / SL ${slMoney} (${defaults.stopLossPoints} pts)`
-                    );
-                  }}
+                  onSelectSymbol={handleSelectChartSymbol}
                   quotes={quotes}
                   language={language}
                 />
-
-                <div data-tour="positions-ledger">
-                <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
-                  <summary className="px-4 py-3 cursor-pointer text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    {language === 'id' ? `Posisi & Jurnal Hasil (Lanjutan) · ${displayedOpenPositions.length} terbuka` : `Positions & Results Journal (Advanced) · ${displayedOpenPositions.length} open`}
-                  </summary>
-                <PositionsLedger
-                  symbol={config.symbol}
-                  openPositions={displayedOpenPositions}
-                  closedTrades={displayedClosedTrades}
-                  projectedLevels={projectedLevelsAllBots}
-                  pendingOrders={activeMode === 'exness_bridge' ? brokerPendingOrders : []}
-                  botLabels={botLabels}
-                  onClosePosition={handleClosePosition}
-                  language={language}
-                  isDemo={activeMode !== 'exness_bridge'}
-                  journalError={activeMode === 'exness_bridge' ? brokerJournalError : null}
-                />
-                </details>
                 </div>
+
+              <div data-tour="bot-panel" className="space-y-3">
+              {activeMode === 'exness_bridge' && executorIsThisTab !== null && (
+                <div className={`mb-3 rounded-lg border px-3 py-2.5 text-xs leading-relaxed ${executorIsThisTab ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200' : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'}`}>
+                  <span className="inline-flex items-center gap-1">
+                    {executorIsThisTab
+                      ? language === 'id' ? 'Tab ini eksekutor bot' : 'This tab executes bots'
+                      : language === 'id' ? '⚠ Eksekutor di tab lain' : '⚠ Executor in another tab'}
+                    <HelpTip topic={HELP_TOPICS.executorRisk} />
+                  </span>
+                </div>
+              )}
+              {(() => {
+                const modeRunning = runningBots.filter(
+                  (b) => (b.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo') === activeMode
+                );
+                if (modeRunning.length < 2) return null;
+                let totalLot = 0;
+                let totalLoss: number | null = 0;
+                for (const b of modeRunning) {
+                  const c = b.config;
+                  const perOrderLot = c.botType === 'GRID' ? c.orderPerLevelLot : c.baseVolumeLot;
+                  const orders = c.botType === 'GRID' ? 2 * Math.max(1, c.gridLevels || 1) : c.botType === 'SCALPING' ? 1 : c.customRule?.maxPositions ?? 1;
+                  totalLot += perOrderLot * orders;
+                  if (totalLoss !== null) {
+                    totalLoss = c.stopLossPoints > 0
+                      ? totalLoss + pointsToAccountMoney(c.symbol, c.stopLossPoints, perOrderLot) * orders
+                      : null;
+                  }
+                }
+                return (
+                  <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+                    <strong>{language === 'id' ? `Total risiko ${modeRunning.length} bot aktif: ` : `Total risk of ${modeRunning.length} active bots: `}</strong>
+                    {language === 'id'
+                      ? `${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? ` · rugi maks ±${formatUsdInAccountMoney(totalLoss)}` : ' · ⚠ ada bot tanpa batas rugi'}`
+                      : `${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? ` · max loss ±${formatUsdInAccountMoney(totalLoss)}` : ' · ⚠ a bot has no loss limit'}`}
+                    <HelpTip topic={HELP_TOPICS.executorRisk} />
+                  </div>
+                );
+              })()}
+                {renderGridPanel('bots')}
               </div>
 
-              {/* Right 4/3 Columns: Multi-Bot Add / Active Bot Summary / Rincian Bot Panel */}
-              <div data-tour="bot-panel" className="order-1 xl:order-2 xl:col-span-4 2xl:col-span-3">
-                {activeMode === 'exness_bridge' && executorIsThisTab !== null && (
-                  <div className={`mb-3 rounded-lg border px-3 py-2.5 text-xs leading-relaxed ${executorIsThisTab ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200' : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'}`}>
-                    <span className="inline-flex items-center gap-1">
-                      {executorIsThisTab
-                        ? language === 'id' ? 'Tab ini eksekutor bot' : 'This tab executes bots'
-                        : language === 'id' ? '⚠ Eksekutor di tab lain' : '⚠ Executor in another tab'}
-                      <HelpTip topic={HELP_TOPICS.executorRisk} />
-                    </span>
-                  </div>
-                )}
-                {(() => {
-                  const modeRunning = runningBots.filter(
-                    (b) => (b.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo') === activeMode
-                  );
-                  if (modeRunning.length < 2) return null;
-                  let totalLot = 0;
-                  let totalLoss: number | null = 0;
-                  for (const b of modeRunning) {
-                    const c = b.config;
-                    const perOrderLot = c.botType === 'GRID' ? c.orderPerLevelLot : c.baseVolumeLot;
-                    const orders = c.botType === 'GRID' ? 2 * Math.max(1, c.gridLevels || 1) : c.botType === 'SCALPING' ? 1 : c.customRule?.maxPositions ?? 1;
-                    totalLot += perOrderLot * orders;
-                    if (totalLoss !== null) {
-                      totalLoss = c.stopLossPoints > 0
-                        ? totalLoss + pointsToAccountMoney(c.symbol, c.stopLossPoints, perOrderLot) * orders
-                        : null;
-                    }
-                  }
-                  return (
-                    <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
-                      <strong>{language === 'id' ? `Total risiko ${modeRunning.length} bot aktif: ` : `Total risk of ${modeRunning.length} active bots: `}</strong>
-                      {language === 'id'
-                        ? `${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? ` · rugi maks ±${formatUsdInAccountMoney(totalLoss)}` : ' · ⚠ ada bot tanpa batas rugi'}`
-                        : `${Number(totalLot.toFixed(2))} lot${totalLoss !== null ? ` · max loss ±${formatUsdInAccountMoney(totalLoss)}` : ' · ⚠ a bot has no loss limit'}`}
-                      <HelpTip topic={HELP_TOPICS.executorRisk} />
-                    </div>
-                  );
-                })()}
-                <GridConfigPanel
-                  draftConfig={config}
-                  onChangeDraft={setConfig}
-                  draftExecutionMode={draftExecutionMode}
-                  draftBrokerAccountId={draftBrokerAccountId}
-                  onChangeDraftExecutionMode={(mode, brokerAccId) => {
-                    setDraftExecutionMode(mode);
-                    if (brokerAccId !== undefined) setDraftBrokerAccountId(brokerAccId);
-                  }}
-                  selectedExecutionMode={activeMode}
-                  onChangeExecutionMode={handleSelectExecutionMode}
-                  onChangeBotExecutionMode={handleChangeBotExecutionMode}
-                  brokerProfile={brokerProfile}
-                  brokerAccounts={brokerAccounts}
-                  realTradeUnlocked={realTradeUnlocked}
-                  demoBalance={demoBalance}
-                  onOpenAccountSetup={(startAddingNew) => {
-                    setActiveTab('exness');
-                    if (startAddingNew) {
-                      setStartAddNewAccountTrigger((n) => n + 1);
-                    }
-                  }}
-                  activeBots={activeBots.filter((b) => (b.executionMode === 'exness_bridge' ? 'exness_bridge' : 'demo') === activeMode)}
-                  totalActiveBotsUsed={activeBotsUsed}
-                  showCreator={showBotCreator}
-                  onOpenCreator={handleOpenBotCreator}
-                  onCloseCreator={() => setShowBotCreator(false)}
-                  expandedBotId={expandedBotId}
-                  onExpandBot={setExpandedBotId}
-                  onOpenBotProfile={(botId, tab = 'overview') => {
-                    setProfileBotId(botId);
-                    setProfileInitialTab(tab);
-                  }}
-                  onLaunchDraftBot={handleLaunchDraftBot}
-                  onLaunchBeginnerDemo={handleLaunchBeginnerDemo}
-                  onUpdateActiveBotConfig={handleUpdateActiveBotConfig}
-                  onStopBot={handleStopBot}
-                  onSaveToCloud={handleSaveConfigToCloud}
-                  onKillSwitch={handleKillSwitch}
-                  savingCloud={savingCloud}
-                  protection={protection}
-                  planId={planId}
-                  onOpenPlans={() => setActiveTab('plans')}
-                  onOpenEaCatalog={() => setActiveTab('ea-catalog')}
-                  language={language}
-                  openPositions={displayedOpenPositions}
-                  closedTrades={displayedClosedTrades}
-                  candles={displayedCandles}
-                  brokerPriceStale={brokerPriceStale}
-                  chartTimeframe={timeframe}
-                  dailyRealizedPnl={dailyRealizedPnl}
-                  accountBalance={baseBalance}
-                />
-                <div className="mt-4">
+              <NewsProtectionBar
+                protection={protection}
+                newsEvents={effectiveNewsEvents}
+                simulatedNewsActive={simulatedNewsActive}
+                onToggleSimNews={() => setSimulatedNewsActive((v) => !v)}
+                accountScopeLabel={activeAccountScopeLabel}
+                accountIsReal={isRealMode}
+                accountBalance={baseBalance}
+                activeAccountBotCount={activeAccountBots.length}
+                sumOfBotTargetsUsd={sumOfBotTargetsUsd}
+                globalTarget={activeGlobalTarget}
+                effectiveGlobalTargetUsd={effectiveGlobalTargetUsd}
+                accountDailyRealizedPnl={dailyRealizedPnl}
+                accountDailyBotPnl={activeDailyMaxLoss.dailyPnl}
+                maxLossHit={activeDailyMaxLoss.hit}
+                serverGuard={serverDailyGuard}
+                onUpdateGlobalTarget={handleUpdateGlobalTarget}
+                language={language}
+              />
+
+              <div>{renderGridPanel('add')}</div>
+
+              <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+                <summary className="px-4 py-3 cursor-pointer text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {language === 'id' ? 'Jurnal Scanner Pro (Lanjutan)' : 'Scanner Pro Journal (Advanced)'}
+                </summary>
+                <div className="px-3 pb-3">
                   <ScannerJournal
                     entries={scannerJournal}
                     language={language}
@@ -7299,7 +7333,80 @@ export default function App() {
                     }}
                   />
                 </div>
+              </details>
+
+              <div data-tour="positions-ledger">
+              <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+                <summary className="px-4 py-3 cursor-pointer text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {language === 'id' ? `Posisi & Jurnal Hasil (Lanjutan) · ${displayedOpenPositions.length} terbuka` : `Positions & Results Journal (Advanced) · ${displayedOpenPositions.length} open`}
+                </summary>
+              <PositionsLedger
+                symbol={config.symbol}
+                openPositions={displayedOpenPositions}
+                closedTrades={displayedClosedTrades}
+                projectedLevels={projectedLevelsAllBots}
+                pendingOrders={activeMode === 'exness_bridge' ? brokerPendingOrders : []}
+                botLabels={botLabels}
+                onClosePosition={handleClosePosition}
+                language={language}
+                isDemo={activeMode !== 'exness_bridge'}
+                journalError={activeMode === 'exness_bridge' ? brokerJournalError : null}
+              />
+              </details>
               </div>
+
+              {/* Panduan pemula + paket: satu baris kecil */}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300">
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {language === 'id' ? 'Paket' : 'Plan'} {planValidity.planName}
+                </span>
+                <span aria-hidden="true" className="text-slate-400">·</span>
+                <span className={`font-mono-num font-medium ${
+                  planValidity.status === 'ACTIVE'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : planValidity.status === 'EXPIRED'
+                      ? 'text-rose-500'
+                      : 'text-amber-600 dark:text-amber-400'
+                }`}>
+                  {planValidity.headline}
+                </span>
+                {onboardingStepsCompleted < 4 && !onboardingDismissed && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-400">·</span>
+                    <span>{t(language, 'onboardingBannerTitle')} {onboardingStepsCompleted}/4</span>
+                    <HelpTip topic={HELP_TOPICS.onboarding} />
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('exness')}
+                      className="font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      {t(language, 'goToAccountGuideBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDismissOnboarding}
+                      className="font-medium text-slate-500 dark:text-slate-400 hover:underline cursor-pointer"
+                    >
+                      {language === 'id' ? 'Tutup panduan' : 'Close guide'}
+                    </button>
+                  </>
+                )}
+                {planValidity.status === 'PENDING_LIVE' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('exness')}
+                    className="font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    {language === 'id' ? 'Hubungkan Live' : 'Connect Live'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('plans')}
+                  className="ml-auto font-medium text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                >
+                  {t(language, 'upgradeNowBtn')}
+                </button>
               </div>
             </div>
           )}

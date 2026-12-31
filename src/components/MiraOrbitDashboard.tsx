@@ -1,10 +1,10 @@
 import React from 'react';
-import type { ActiveBot, Candle, Language, OpenPosition } from '../types/trading';
+import type { ActiveBot, Language, OpenPosition } from '../types/trading';
 import { ACTIVE_SCALPING_PRESETS } from '../engine/scalping';
 import { eaCategoryLabel } from '../engine/eaCategories';
 import { formatMoney } from '../utils/money';
 import { MiraSpeaking } from './MiraSpeaking';
-import { MarketScanPanel } from './MarketScanPanel';
+import { botDeadlinePassed, botDeadlineRemainingMs, formatDeadlineRemaining, formatWibDateTime } from '../engine/botDeadline';
 
 // Dashboard orbit MiraTrade (31 Des 2026, mockup dashboard Mira orbit
 // hidup): Mira cutout transparan hidup di tengah, 13 EA aktif mengorbit
@@ -40,8 +40,6 @@ export interface MiraOrbitDashboardProps {
   floatingPnl: number;
   positions: OpenPosition[];
   activeBots: ActiveBot[];
-  candles: Candle[];
-  symbol: string;
   isReal: boolean;
   onOpenEaCatalog: () => void;
 }
@@ -54,8 +52,6 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
   floatingPnl,
   positions,
   activeBots,
-  candles,
-  symbol,
   isReal,
   onOpenEaCatalog,
 }) => {
@@ -97,6 +93,21 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
   }, [positions, botStrategy]);
 
   const activeEaIds = [...byEa.map.keys()];
+  const [nowMs, setNowMs] = React.useState(Date.now());
+  React.useEffect(() => {
+    const t = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
+  // Bot EA per strategi untuk status deadline orbit (bot pertama yang jalan).
+  const botByEa = React.useMemo(() => {
+    const map = new Map<string, ActiveBot>();
+    for (const b of activeBots) {
+      if (b.running && b.config.scalpingStrategyId && !map.has(b.config.scalpingStrategyId)) {
+        map.set(b.config.scalpingStrategyId, b);
+      }
+    }
+    return map;
+  }, [activeBots]);
   const profitToday = profitTodayRealized + floatingPnl;
 
   // Kepala Mira mengikuti EA berposisi pertama di orbit.
@@ -118,22 +129,6 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
         ? `${positions.length} open positions from ${activeEaIds.length} EAs. Floating ${formatMoney(floatingPnl, { signed: true })}.`
         : 'No open positions yet. All EAs are waiting for a signal.');
 
-  // Support/resistance dari candle asli yang ditampilkan.
-  const chart = React.useMemo(() => {
-    const cs = candles.filter((c) => Number.isFinite(c.close)).slice(-60);
-    if (cs.length < 6) return null;
-    const hi = Math.max(...cs.map((c) => c.high));
-    const lo = Math.min(...cs.map((c) => c.low));
-    const pad = (hi - lo) * 0.08 || 1;
-    const top = hi + pad;
-    const bottom = lo - pad;
-    const W = 640;
-    const H = 180;
-    const x = (i: number) => (i / (cs.length - 1)) * (W - 90) + 8;
-    const y = (v: number) => ((top - v) / (top - bottom)) * (H - 24) + 12;
-    const line = cs.map((c, i) => `${x(i)},${y(c.close)}`).join(' ');
-    return { cs, hi, lo, last: cs[cs.length - 1].close, W, H, x, y, line };
-  }, [candles]);
 
   const fmtPrice = (v: number) =>
     v.toLocaleString(id ? 'id-ID' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -211,7 +206,10 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
           const cx = 170 + Math.cos(rad) * R;
           const cy = 170 + Math.sin(rad) * R;
           const pos = byEa.map.get(preset.id) || [];
-          const active = pos.length > 0;
+          const eaBot = botByEa.get(preset.id);
+          const deadlinePassed = eaBot ? botDeadlinePassed(eaBot.config, nowMs) : false;
+          const deadlineRemaining = eaBot ? botDeadlineRemainingMs(eaBot.config, nowMs) : null;
+          const active = pos.length > 0 && !deadlinePassed;
           const floating = pos.reduce((s, p) => s + Number(p.unrealizedPnl || 0), 0);
           const side = pos[0]?.side;
           return (
@@ -220,9 +218,11 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
               type="button"
               onClick={() => setSelected(selected === preset.id ? null : preset.id)}
               className={`absolute w-[68px] -translate-x-1/2 -translate-y-1/2 rounded-lg border px-1 py-1 text-center backdrop-blur-sm transition-colors ${
-                active
-                  ? 'border-amber-300 bg-amber-400/20 shadow-[0_0_16px_rgba(245,197,66,0.55)]'
-                  : 'border-slate-600/50 bg-slate-900/70 opacity-60'
+                deadlinePassed
+                  ? 'border-rose-500/60 bg-rose-950/70 opacity-70'
+                  : active
+                    ? 'border-amber-300 bg-amber-400/20 shadow-[0_0_16px_rgba(245,197,66,0.55)]'
+                    : 'border-slate-600/50 bg-slate-900/70 opacity-60'
               } ${selected === preset.id ? 'ring-2 ring-cyan-300' : ''}`}
               style={{ left: cx, top: cy }}
               title={`${preset.name} · ${eaCategoryLabel(preset.id, language)}`}
@@ -230,12 +230,21 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
               <span className={`block truncate text-[9px] font-bold leading-tight ${active ? 'text-amber-100' : 'text-slate-300'}`}>
                 {SHORT[preset.id] || preset.name.replace(/^Mira /, '')}
               </span>
-              {active ? (
+              {deadlinePassed ? (
+                <span className="block text-[8px] font-semibold text-rose-300">
+                  {id ? '⏰ Lewat deadline' : '⏰ Past deadline'}
+                  {pos.length > 0 ? ` · ${side} ${formatMoney(floating, { signed: true })}` : ''}
+                </span>
+              ) : active ? (
                 <span className={`block text-[9px] font-semibold tabular-nums ${floating >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
                   {side} {formatMoney(floating, { signed: true })}
                 </span>
               ) : (
-                <span className="block text-[8px] text-slate-500">{id ? 'Menunggu' : 'Waiting'}</span>
+                <span className="block text-[8px] text-slate-500">
+                  {deadlineRemaining !== null
+                    ? `⏰ ${formatDeadlineRemaining(deadlineRemaining, language)}`
+                    : id ? 'Menunggu' : 'Waiting'}
+                </span>
               )}
             </button>
           );
@@ -250,6 +259,19 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
           <div className="mx-4 mb-3 rounded-xl border border-cyan-300/30 bg-cyan-400/[0.06] px-3 py-2 text-[11px] leading-relaxed">
             <strong className="text-cyan-100">{preset.name}</strong>
             {' · '}{eaCategoryLabel(preset.id, language)}
+            {(() => {
+              const eaBot = botByEa.get(preset.id);
+              if (!eaBot?.config.activeUntilMs) return null;
+              const passed = botDeadlinePassed(eaBot.config, nowMs);
+              return (
+                <div className={passed ? 'font-semibold text-rose-300' : 'text-amber-200'}>
+                  ⏰ {id ? 'Aktif sampai' : 'Active until'} {formatWibDateTime(eaBot.config.activeUntilMs)}
+                  {passed
+                    ? id ? ' — sudah lewat, tidak entry baru. Posisi terbuka tidak ditutup paksa kecuali pilihan tutup saat deadline aktif.' : ' — passed, no new entries.'
+                    : ` (${formatDeadlineRemaining(botDeadlineRemainingMs(eaBot.config, nowMs) || 0, language)})`}
+                </div>
+              );
+            })()}
             {pos.length > 0
               ? pos.map((p) => (
                   <div key={p.id} className="tabular-nums text-slate-200">
@@ -276,34 +298,7 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
         </div>
       )}
 
-      {/* Chart candle asli + support/resistance */}
-      <div className="mx-4 mb-3 rounded-xl border border-slate-700/60 bg-white/[0.02] px-3 py-2">
-        <div className="flex items-center justify-between text-[11px]">
-          <strong className="text-slate-100">{symbol}</strong>
-          {chart && <span className="tabular-nums text-amber-300">{fmtPrice(chart.last)}</span>}
-        </div>
-        {chart ? (
-          <svg viewBox={`0 0 ${chart.W} ${chart.H}`} className="mt-1 w-full" role="img" aria-label={`${symbol} chart support resistance`}>
-            <line x1={8} x2={chart.W - 82} y1={chart.y(chart.hi)} y2={chart.y(chart.hi)} stroke="#fb7185" strokeDasharray="5 4" strokeWidth="1.2" />
-            <line x1={8} x2={chart.W - 82} y1={chart.y(chart.lo)} y2={chart.y(chart.lo)} stroke="#34d399" strokeDasharray="5 4" strokeWidth="1.2" />
-            <polyline points={chart.line} fill="none" stroke="#f5c542" strokeWidth="1.8" />
-            <text x={chart.W - 78} y={chart.y(chart.hi) + 3} fill="#fb7185" fontSize="11">R {fmtPrice(chart.hi)}</text>
-            <text x={chart.W - 78} y={chart.y(chart.lo) + 3} fill="#34d399" fontSize="11">S {fmtPrice(chart.lo)}</text>
-          </svg>
-        ) : (
-          <p className="py-4 text-center text-[11px] text-slate-500">
-            {id ? 'Menunggu candle asli…' : 'Waiting for real candles…'}
-          </p>
-        )}
-        <p className="text-[9px] text-slate-500">
-          {id
-            ? 'Support/resistance dari candle asli yang ditampilkan. Bukan saran investasi.'
-            : 'Support/resistance from the real candles shown. Not investment advice.'}
-        </p>
-      </div>
-
       <div className="px-4 pb-4">
-        <MarketScanPanel language={language} />
         <button
           type="button"
           onClick={onOpenEaCatalog}
