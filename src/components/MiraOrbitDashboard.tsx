@@ -457,8 +457,8 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
         </svg>
 
         <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-          <div className="absolute left-1/2 top-1/2 h-28 w-28 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-400/10 blur-2xl" />
-          <div className="mx-auto flex h-[118px] items-start justify-center overflow-hidden">
+          <div className="absolute left-1/2 top-1/2 h-24 w-24 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-400/10" />
+          <div className="mx-auto flex items-center justify-center">
             <MiraSpeaking
               speechText={currentSegment?.text}
               speakSignal={speakSignal}
@@ -471,7 +471,8 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
               onSpeakingChange={onSpeakingChange}
               onVoiceSourceChange={onVoiceSourceChange}
               onQuotaChange={onQuotaChange}
-              sizePx={150}
+              sizePx={92}
+              variant="circle"
             />
           </div>
           <div className="mt-0.5 text-center text-[10px] font-bold tracking-widest text-cyan-200">

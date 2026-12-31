@@ -77,6 +77,8 @@ export interface MiraSpeakingProps {
   /** Sisa kuota suara dari server sesudah segmen ini. */
   onQuotaChange?: (info: MiraVoiceQuotaInfo) => void;
   sizePx?: number;
+  /** 'circle' = avatar bulat berbingkai emas/cyan seperti chat melayang, tanpa kotak background. */
+  variant?: 'full' | 'circle';
   onSpeakingChange?: (speaking: boolean) => void;
 }
 
@@ -103,6 +105,7 @@ export const MiraSpeaking: React.FC<MiraSpeakingProps> = ({
   explanationId,
   onQuotaChange,
   sizePx = 190,
+  variant = 'full',
   onSpeakingChange,
 }) => {
   const [speaking, setSpeaking] = React.useState(false);
@@ -339,8 +342,16 @@ export const MiraSpeaking: React.FC<MiraSpeakingProps> = ({
   const pointing = gesture === 'point-left' || gesture === 'point-right';
   return (
     <div
-      className="relative select-none"
-      style={{ width: sizePx * 0.52, height: sizePx }}
+      className={
+        variant === 'circle'
+          ? 'relative select-none overflow-hidden rounded-full border-2 border-amber-300 shadow-[0_0_0_2px_rgba(34,211,238,0.55),0_0_22px_rgba(245,197,66,0.35)]'
+          : 'relative select-none'
+      }
+      style={
+        variant === 'circle'
+          ? { width: sizePx, height: sizePx, background: 'transparent' }
+          : { width: sizePx * 0.52, height: sizePx }
+      }
       data-mira-gesture={gesture}
       aria-label={speaking ? 'Mira sedang bicara' : 'Mira'}
     >
@@ -380,7 +391,11 @@ export const MiraSpeaking: React.FC<MiraSpeakingProps> = ({
             src={MIRA_IMG}
             alt="Mira AI"
             draggable={false}
-            className="h-full w-full object-contain drop-shadow-[0_0_18px_rgba(34,211,238,0.35)]"
+            className={
+              variant === 'circle'
+                ? 'h-full w-full object-cover object-[50%_0%]'
+                : 'h-full w-full object-contain drop-shadow-[0_0_18px_rgba(34,211,238,0.35)]'
+            }
           />
           {/* Mulut bicara: overlay cutout mulut terbuka, opasitas = amplitudo/ritme */}
           <img
@@ -388,10 +403,17 @@ export const MiraSpeaking: React.FC<MiraSpeakingProps> = ({
             alt=""
             aria-hidden="true"
             draggable={false}
-            className="absolute inset-0 h-full w-full object-contain"
+            className={
+              variant === 'circle'
+                ? 'absolute inset-0 h-full w-full object-cover object-[50%_0%]'
+                : 'absolute inset-0 h-full w-full object-contain'
+            }
             style={{
               opacity: speaking ? Math.min(0.95, mouth) : 0,
-              clipPath: 'ellipse(9% 3.2% at 42% 17.6%)',
+              clipPath:
+              variant === 'circle'
+                ? 'ellipse(10% 7% at 42% 38%)'
+                : 'ellipse(9% 3.2% at 42% 17.6%)',
               transition: 'opacity 60ms linear',
             }}
           />
@@ -401,7 +423,11 @@ export const MiraSpeaking: React.FC<MiraSpeakingProps> = ({
               aria-hidden="true"
               viewBox="0 0 40 16"
               className="absolute drop-shadow-[0_0_5px_rgba(251,191,36,0.8)]"
-              style={{ left: '35%', top: '16.4%', width: '15%' }}
+              style={{
+                left: '35%',
+                top: variant === 'circle' ? '35%' : '16.4%',
+                width: '15%',
+              }}
             >
               <path d="M4 3 Q20 15 36 3" fill="none" stroke="#fda4af" strokeWidth="3" strokeLinecap="round" />
             </svg>
@@ -412,9 +438,9 @@ export const MiraSpeaking: React.FC<MiraSpeakingProps> = ({
             className="absolute rounded-full bg-[#1c1410]/85"
             style={{
               left: '31%',
-              top: '11.2%',
+              top: variant === 'circle' ? '24%' : '11.2%',
               width: '27%',
-              height: blink ? '1.5%' : '0%',
+              height: blink ? (variant === 'circle' ? '3%' : '1.5%') : '0%',
               transition: 'height 70ms ease',
             }}
           />
@@ -427,7 +453,7 @@ export const MiraSpeaking: React.FC<MiraSpeakingProps> = ({
           aria-hidden="true"
           className="absolute top-[38%] text-cyan-300 drop-shadow-[0_0_6px_rgba(34,211,238,0.9)]"
           style={{
-            [gesture === 'point-left' ? 'left' : 'right']: -14,
+            [gesture === 'point-left' ? 'left' : 'right']: variant === 'circle' ? 2 : -14,
             animation: 'miraGlowPulse 1.1s ease-in-out infinite',
             fontSize: 20,
             lineHeight: 1,
@@ -445,7 +471,7 @@ export const MiraSpeaking: React.FC<MiraSpeakingProps> = ({
               aria-hidden="true"
               className="absolute top-[30%] h-[34%] w-4 rounded-full border-cyan-300/70"
               style={{
-                [side]: -10,
+                [side]: variant === 'circle' ? 2 : -10,
                 borderLeftWidth: side === 'left' ? 2 : 0,
                 borderRightWidth: side === 'right' ? 2 : 0,
                 animation: 'miraGlowPulse 1.4s ease-in-out infinite',
