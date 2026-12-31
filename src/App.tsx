@@ -32,6 +32,7 @@ import {
   Clock,
   UserCheck,
   Target,
+  LayoutGrid,
 } from 'lucide-react';
 import {
   computeSubscriptionExpiryMs,
@@ -188,6 +189,7 @@ import { t } from './i18n/translations';
 import { TradingChart } from './components/TradingChart';
 import { TradingViewSymbolPicker } from './components/TradingViewSymbolPicker';
 import { GridConfigPanel } from './components/GridConfigPanel';
+import { EaCatalogView } from './components/EaCatalogView';
 import { PositionsLedger } from './components/PositionsLedger';
 import { NewsProtectionBar } from './components/NewsProtectionBar';
 import { AIAnalystView } from './components/AIAnalystView';
@@ -216,7 +218,7 @@ import {
   type OrderNotificationItem,
 } from './components/OrderNotifications';
 
-type NavTab = 'exness' | 'terminal' | 'daytrade' | 'settings' | 'ai' | 'backtest' | 'plans' | 'admin' | 'mira';
+type NavTab = 'exness' | 'terminal' | 'ea-catalog' | 'daytrade' | 'settings' | 'ai' | 'backtest' | 'plans' | 'admin' | 'mira';
 
 function getTodayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
@@ -6700,6 +6702,7 @@ export default function App() {
   const navItems: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
     { id: 'exness', label: t(language, 'navAccount'), icon: Activity },
     { id: 'terminal', label: t(language, 'navMyBots'), icon: Brain },
+    { id: 'ea-catalog', label: language === 'id' ? 'Katalog EA' : 'EA Catalog', icon: LayoutGrid },
     { id: 'daytrade', label: 'Mira DayTrade', icon: Target },
     { id: 'settings', label: t(language, 'navSettings'), icon: CreditCard },
     ...(isAdminUser ? [{ id: 'admin' as const, label: t(language, 'navAdmin'), icon: UserCheck }] : []),
@@ -6767,7 +6770,13 @@ export default function App() {
               </div>
               <span
                 aria-hidden="true"
-                className={`mt-1 h-1 w-1 rounded-full ${active ? 'bg-emerald-500' : 'bg-transparent'}`}
+                className="mt-0.5 max-w-[3.5rem] truncate text-[9px] font-semibold leading-none"
+              >
+                {item.label}
+              </span>
+              <span
+                aria-hidden="true"
+                className={`mt-0.5 h-1 w-1 rounded-full ${active ? 'bg-emerald-500' : 'bg-transparent'}`}
               />
             </button>
           );
@@ -6935,6 +6944,18 @@ export default function App() {
 
         {/* Main Viewport */}
         <main className={activeTab === 'mira' ? 'flex min-h-0 w-full flex-1 pb-16' : 'flex-1 p-3 sm:p-4 pb-24 w-full mx-auto'}>
+          {activeTab === 'ea-catalog' && (
+            <EaCatalogView
+              config={config}
+              language={language}
+              planId={planId}
+              onSelectEa={(next) => {
+                setConfig(next);
+                setActiveTab('terminal');
+                handleOpenBotCreator();
+              }}
+            />
+          )}
           {activeTab === 'terminal' && (
             <div className="space-y-4">
               {/* Compact Plan Validity Strip */}
@@ -7206,6 +7227,7 @@ export default function App() {
                   protection={protection}
                   planId={planId}
                   onOpenPlans={() => setActiveTab('plans')}
+                  onOpenEaCatalog={() => setActiveTab('ea-catalog')}
                   language={language}
                   openPositions={displayedOpenPositions}
                   closedTrades={displayedClosedTrades}

@@ -84,8 +84,7 @@ import { fetchMarketCandlesResilient } from '../engine/marketDataFallback';
 import { buildBeginnerDemoPlan } from '../engine/beginnerMode';
 import { buildBotHumanStatus } from '../engine/botStatus';
 import { BotChartPreview } from './BotChartPreview';
-import { EntryFilterSettings, ScalpingCatalog, ScannerSettings } from './ScalpingScanner';
-import { MarketScanPanel } from './MarketScanPanel';
+import { EntryFilterSettings, ScannerSettings } from './ScalpingScanner';
 import {
   applyScalpingPreset,
   entryFilterLabel,
@@ -136,6 +135,8 @@ interface GridConfigPanelProps {
   protection: ProtectionStatus;
   planId: PlanId;
   onOpenPlans: () => void;
+  /** Buka menu Katalog EA terpisah (dock bawah). */
+  onOpenEaCatalog?: () => void;
   language: Language;
   openPositions: OpenPosition[];
   closedTrades: ClosedTrade[];
@@ -161,6 +162,7 @@ interface ConfigFieldsProps {
   statusOpenPositions?: Array<{ side: 'BUY' | 'SELL'; unrealizedPnl: number }>;
   planId?: PlanId;
   onOpenPlans?: () => void;
+  onOpenEaCatalog?: () => void;
   brokerPriceStale?: boolean;
   /** Candle harga broker (mode Real) untuk pratinjau/analisa panel. */
   brokerCandles?: Candle[];
@@ -254,6 +256,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
   statusOpenPositions = [],
   planId = 'BASIC',
   onOpenPlans,
+  onOpenEaCatalog,
   brokerPriceStale,
   brokerCandles,
   executionMode = 'demo',
@@ -1037,8 +1040,33 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
           </>
         ) : config.botType === 'SCALPING' ? (
           <div className="space-y-3">
-            <MarketScanPanel language={language} />
-            <ScalpingCatalog config={config} onChange={onChange} language={language} planId={planId || 'BASIC'} />
+            {/* Katalog EA + Scan Pasar Mira kini menu sendiri di dock
+                bawah; formulir hanya menampilkan EA terpilih + tautan
+                kecil supaya tidak perlu gulir katalog di sini. */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2">
+              <div className="min-w-0 text-[11px] text-slate-600 dark:text-slate-300">
+                {language === 'id' ? 'EA terpilih: ' : 'Selected EA: '}
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  {scalpingPreset(config.scalpingStrategyId).name}
+                </span>
+                {scalpingPreset(config.scalpingStrategyId).disabled
+                  ? language === 'id'
+                    ? ' · ⛔ nonaktif, pilih EA aktif lain di katalog.'
+                    : ' · ⛔ disabled, pick another active EA in the catalog.'
+                  : ''}
+              </div>
+              {onOpenEaCatalog && (
+                <button
+                  type="button"
+                  onClick={onOpenEaCatalog}
+                  className="shrink-0 text-[11px] font-semibold text-amber-700 dark:text-amber-300 hover:underline"
+                >
+                  {language === 'id'
+                    ? 'Lihat Katalog EA & Scan Pasar Mira ›'
+                    : 'View EA Catalog & Mira Market Scan ›'}
+                </button>
+              )}
+            </div>
             <EntryFilterSettings config={config} onChange={onChange} language={language} />
             <ScannerSettings
               config={config}
@@ -1977,6 +2005,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
   protection,
   planId,
   onOpenPlans,
+  onOpenEaCatalog,
   language,
   openPositions,
   closedTrades,
@@ -2124,6 +2153,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
           accountBalance={creatorBalance}
           planId={planId}
           onOpenPlans={onOpenPlans}
+          onOpenEaCatalog={onOpenEaCatalog}
           brokerPriceStale={brokerPriceStale}
           brokerCandles={brokerPriceStale !== undefined ? candles : undefined}
           executionMode={draftExecutionMode}
@@ -2547,6 +2577,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                 statusOpenPositions={botOpenPositions}
                 planId={planId}
                 onOpenPlans={onOpenPlans}
+                onOpenEaCatalog={onOpenEaCatalog}
                 brokerPriceStale={botMode === 'exness_bridge' ? brokerPriceStale : undefined}
                 brokerCandles={
                   botMode === 'exness_bridge' && bot.config.symbol === draftConfig.symbol
