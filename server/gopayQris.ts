@@ -51,6 +51,8 @@ export interface QrisInvoiceRecord {
   activeUntilMs?: number;
   /** Invoice Basic 1M memakai promo pengguna baru Rp49.000. */
   promoApplied?: boolean;
+  /** Invoice Advanced 1M memakai diskon 80% Mira Challenge (Rp118.000). */
+  challengeDiscountApplied?: boolean;
   /** ID mutasi GoPay Merchant yang melunaskan invoice (anti klaim dobel). */
   mutationId?: string;
   paidVia?: 'GOPAY_MERCHANT_MUTATION' | 'GOBIZ_MUTATION' | 'ADMIN_MANUAL' | 'MIRAPAY_HUB';

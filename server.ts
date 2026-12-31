@@ -96,6 +96,15 @@ import {
   type DailyGuardConfig,
 } from './server/dailyGuard.ts';
 import {
+  QUOTA as CHALLENGE_QUOTA, DAYS as CHALLENGE_DAYS,
+  DISCOUNT_PRICE_IDR as CHALLENGE_DISCOUNT_PRICE_IDR,
+  minBalanceFor as challengeMinBalanceFor, dayNumber as challengeDayNumber,
+  remainingDays as challengeRemainingDays, normalizeBalanceOperations,
+  evaluateChallenge, quotaRemaining as challengeQuotaRemaining,
+  orderAllowed as challengeOrderAllowed, createChallengeRecord,
+  type ChallengeRecord,
+} from './server/challenge.ts';
+import {
   TICKERALL_BASE,
   getTickerAllApiKey,
   tickerAllFetchJson,
@@ -3990,6 +3999,53 @@ const demoPersistent = Boolean(
     (process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim()
 );
 
+// ---------------------------------------------------------------------------
+// Mira Challenge 30 Hari (keputusan pengguna 31 Des 2026): akun real saja,
+// gratis Advanced 30 hari untuk 50 peserta pertama, WD sebelum hari ke-30
+// menggugurkan dan mencabut gratis, selesai tanpa WD berhak diskon 80%
+// Advanced bulan berikutnya (Rp118.000). Catatan persisten di volume yang
+// sama dengan daily-guard; satu uid satu kali gratis selamanya.
+// ---------------------------------------------------------------------------
+interface ChallengeStore { records: ChallengeRecord[] }
+const challengePath = path.join(demoDataDir, 'challenge.json');
+function loadChallengeStore(): ChallengeStore {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(challengePath, 'utf8'));
+    return { records: Array.isArray(parsed.records) ? parsed.records : [] };
+  } catch { return { records: [] }; }
+}
+const challengeStore: ChallengeStore = loadChallengeStore();
+function saveChallengeStore(): void {
+  try {
+    fs.mkdirSync(demoDataDir, { recursive: true });
+    const tmp = `${challengePath}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(challengeStore), { mode: 0o600 });
+    fs.renameSync(tmp, challengePath);
+  } catch (err) { console.warn('[challenge] simpan gagal', String(err).slice(0, 120)); }
+}
+function challengeForUid(uid: string): ChallengeRecord | null {
+  return challengeStore.records.find((r) => r.uid === uid) || null;
+}
+function challengeFreeAdvancedActive(uid: string, nowMs = Date.now()): ChallengeRecord | null {
+  const r = challengeForUid(uid);
+  if (!r) return null;
+  if (r.status === 'DISQUALIFIED_WD') return null;
+  return nowMs < r.freeAdvancedUntilMs ? r : null;
+}
+function challengeDiscountAvailable(uid: string): ChallengeRecord | null {
+  const r = challengeForUid(uid);
+  if (!r || r.status !== 'COMPLETED' || !r.discountEntitled) return null;
+  return (r as ChallengeRecord & { discountUsedAtMs?: number }).discountUsedAtMs ? null : r;
+}
+function consumeChallengeDiscount(uid: string): void {
+  const r = challengeDiscountAvailable(uid);
+  if (!r) return;
+  (r as ChallengeRecord & { discountUsedAtMs?: number }).discountUsedAtMs = Date.now();
+  saveChallengeStore();
+  console.log(`[challenge] diskon 80% Advanced dipakai uid=${uid.slice(0, 6)}…`);
+}
+
+
 const demoEngine = new DemoEngine({
   dataDir: demoDataDir,
   persistent: demoPersistent,
@@ -6944,6 +7000,21 @@ async function fetchCallerSubscription(
       checkedAtMs: Date.now(),
     };
   }
+  // Gratis Advanced Mira Challenge: peserta aktif naik minimal Advanced
+  // sampai freeAdvancedUntilMs, walau profil Firestore masih Basic/habis.
+  // Paket berbayar yang lebih tinggi (Pro) tidak diturunkan.
+  const challengeGrant = challengeFreeAdvancedActive(caller.uid);
+  if (challengeGrant) {
+    const rank = { BASIC: 0, ADVANCED: 1, PRO: 2 } as const;
+    state = {
+      ...state,
+      status: 'ACTIVE',
+      planId: rank[state.planId] >= rank.ADVANCED && state.status !== 'EXPIRED'
+        ? state.planId : 'ADVANCED',
+      expiresAtMs: Math.max(state.expiresAtMs || 0, challengeGrant.freeAdvancedUntilMs),
+      basicPromoDemoOnly: false,
+    };
+  }
   callerSubscriptionCache.set(caller.uid, { state, fetchedAtMs: Date.now() });
   applySubscriptionToSessions(caller.uid, state);
   return state;
@@ -7325,6 +7396,194 @@ app.post('/api/daily-guard/sync', async (req, res) => {
       currency: cfg?.currency || 'USD', lastCheckAt: null, readable: false,
       dayKey: wibDayKey(Date.now()),
     },
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Mira Challenge 30 Hari: status, ikut, dan penyapu WD/ekuitas/selesai.
+// Deteksi WD dari GET /v1/accounts/:id/balance-operations TickerAll
+// (type withdrawal terpisah dari deal trading; deposit ulang tidak
+// menutup WD karena transaksinya tetap tercatat).
+// ---------------------------------------------------------------------------
+function challengePublicView(r: ChallengeRecord | null, nowMs = Date.now()) {
+  if (!r) return null;
+  const equity = r.lastEquity ?? r.initialBalance;
+  return {
+    status: r.status,
+    dayNumber: Math.min(CHALLENGE_DAYS, Math.max(1, challengeDayNumber(r.startAtMs, nowMs))),
+    remainingDays: challengeRemainingDays(r.startAtMs, nowMs),
+    currency: r.currency,
+    initialBalance: r.initialBalance,
+    equity,
+    dailyPnl: r.lastDailyPnl ?? null,
+    progressPct: r.initialBalance > 0
+      ? Number((((equity - r.initialBalance) / r.initialBalance) * 100).toFixed(2)) : 0,
+    freeAdvancedUntilMs: r.freeAdvancedUntilMs,
+    startAtMs: r.startAtMs,
+    endAtMs: r.endAtMs,
+    discountEntitled: Boolean(r.discountEntitled) &&
+      !(r as ChallengeRecord & { discountUsedAtMs?: number }).discountUsedAtMs,
+    discountPriceIdr: CHALLENGE_DISCOUNT_PRICE_IDR,
+    dailyLossLimit: r.dailyLossLimit,
+    dailyProfitLimit: r.dailyProfitLimit,
+    equityStopLevel: r.equityStopLevel,
+    wdDetectedAtMs: r.wdDetectedAtMs ?? null,
+    wdAmount: r.wdAmount ?? null,
+    report: r.report ? {
+      finalEquity: r.report.finalEquity,
+      totalPnl: r.report.totalPnl,
+      totalPnlPct: r.initialBalance > 0 && r.report.totalPnl !== null
+        ? Number(((r.report.totalPnl / r.initialBalance) * 100).toFixed(2)) : 0,
+      daysCompleted: r.report.daysElapsed,
+      completedWithoutWd: r.status === 'COMPLETED',
+      outcome: r.report.outcome,
+    } : null,
+  };
+}
+function challengeSessionFor(uid: string, accountLogin?: string) {
+  for (const session of exnessSessions.values()) {
+    if (session.method !== 'tickerall' || session.uid !== uid) continue;
+    if (accountLogin && session.accountLogin !== accountLogin) continue;
+    return session;
+  }
+  return null;
+}
+let challengeCycleRunning = false;
+async function evaluateChallengeRecord(r: ChallengeRecord): Promise<void> {
+  if (r.status !== 'ACTIVE') return;
+  const session = challengeSessionFor(r.uid, r.accountLogin);
+  if (!session) return; // akun belum terhubung: tidak menebak, coba siklus berikut
+  const detail = await fetchTickerAllAccountDetail(
+    session.tickerAllAccountId, session.apiToken, 12000).catch(() => null);
+  if (!detail?.info?.online) return;
+  const opsRes = await tickerAllFetchJson(
+    `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/balance-operations?limit=200`,
+    session.apiToken, { method: 'GET' }, 20000).catch(() => null);
+  const ops = opsRes?.ok ? normalizeBalanceOperations(opsRes.data) : [];
+  const guardStatus = dailyGuardStore.status[dailyGuardKey(r.uid, r.accountLogin)];
+  const ev = evaluateChallenge(r, {
+    nowMs: Date.now(),
+    equity: detail.info.equity,
+    dailyPnl: guardStatus?.dailyPnl ?? undefined,
+    ops,
+  });
+  const idx = challengeStore.records.findIndex((x) => x.uid === r.uid);
+  if (idx >= 0) challengeStore.records[idx] = ev.record;
+  saveChallengeStore();
+  if (ev.changed) {
+    callerSubscriptionCache.delete(r.uid);
+    console.log(`[challenge] uid=${r.uid.slice(0, 6)}… status=${ev.status} alasan=${ev.reasonCode}`);
+    const title = ev.status === 'DISQUALIFIED_WD'
+      ? 'Challenge gugur: WD terdeteksi'
+      : ev.status === 'STOPPED_EQUITY'
+        ? 'Challenge berhenti: ekuitas mencapai batas evaluasi'
+        : 'Challenge 30 hari selesai';
+    const body = ev.status === 'DISQUALIFIED_WD'
+      ? 'Withdrawal terdeteksi sebelum hari ke-30. Challenge gugur dan gratis Advanced dicabut hari ini.'
+      : ev.status === 'STOPPED_EQUITY'
+        ? 'Ekuitas mencapai 50% modal awal. Challenge berhenti untuk evaluasi terbuka; hasil apa adanya tercatat di panel.'
+        : 'Selamat, 30 hari selesai tanpa WD. Anda berhak diskon 80% Advanced bulan berikutnya (Rp118.000) di halaman Paket.';
+    enqueueWaNotification(r.uid, 'bot_error', `${title}. ${body}`,
+      `challenge-${r.uid}-${ev.status}`, 30 * 24 * 60 * 60_000);
+    void sendPushToUser(r.uid, {
+      title, body, tag: `miratrade-challenge-${ev.status}`, url: '/',
+    }).catch(() => null);
+  }
+}
+async function runChallengeCycle(): Promise<void> {
+  if (challengeCycleRunning) return;
+  challengeCycleRunning = true;
+  try {
+    for (const r of [...challengeStore.records]) {
+      if (r.status === 'ACTIVE') await evaluateChallengeRecord(r).catch(() => null);
+    }
+  } finally { challengeCycleRunning = false; }
+}
+const challengeTimer = setInterval(() => { void runChallengeCycle(); }, 60_000);
+challengeTimer.unref?.();
+
+app.get('/api/challenge/status', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const mine = challengeForUid(caller.uid);
+  if (mine?.status === 'ACTIVE') await evaluateChallengeRecord(mine).catch(() => null);
+  const currency = String(req.query.currency || mine?.currency || 'IDR').toUpperCase();
+  return res.json({
+    ok: true,
+    quotaTotal: CHALLENGE_QUOTA,
+    quotaUsed: CHALLENGE_QUOTA - challengeQuotaRemaining(challengeStore.records),
+    quotaRemaining: challengeQuotaRemaining(challengeStore.records),
+    challenge: challengePublicView(challengeForUid(caller.uid)),
+    minBalance: challengeMinBalanceFor(currency),
+    minCurrencyNote: 'Modal minimum Rp500.000 untuk akun IDR, atau $32 untuk akun USD.',
+    discountPriceIdr: CHALLENGE_DISCOUNT_PRICE_IDR,
+  });
+});
+
+app.post('/api/challenge/join', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  if (req.body?.riskConsent !== true) {
+    return res.status(400).json({ ok: false, error: 'Persetujuan risiko uang asli wajib dicentang.' });
+  }
+  if (challengeForUid(caller.uid)) {
+    return res.status(409).json({ ok: false, error: 'Anda sudah pernah ikut Mira Challenge. Gratis Advanced hanya satu kali per orang.' });
+  }
+  if (challengeQuotaRemaining(challengeStore.records) <= 0) {
+    return res.status(409).json({ ok: false, error: 'Kuota 50 peserta pertama sudah penuh.' });
+  }
+  const accountLogin = String(req.body?.accountLogin || '').replace(/[^0-9]/g, '').slice(0, 20);
+  const session = challengeSessionFor(caller.uid, accountLogin || undefined);
+  if (!session || session.accountType !== 'REAL') {
+    return res.status(400).json({ ok: false, error: 'Hubungkan dulu akun real Exness Standard Anda. Challenge tidak bisa memakai akun demo/Trial.' });
+  }
+  const detail = await fetchTickerAllAccountDetail(
+    session.tickerAllAccountId, session.apiToken, 15000).catch(() => null);
+  if (!detail?.info?.online || detail.isDemo === true || detail.info.isDemo === true) {
+    return res.status(400).json({ ok: false, error: 'Akun real belum terbaca online dari broker. Coba hubungkan ulang lalu ikut lagi.' });
+  }
+  const currency = (detail.info.currency || session.currency || '').toUpperCase();
+  if (isCentCurrency(currency)) {
+    return res.status(403).json({ ok: false, error: CENT_REJECTED_MESSAGE });
+  }
+  const min = challengeMinBalanceFor(currency);
+  if (min === null) {
+    return res.status(400).json({ ok: false, error: `Challenge hanya untuk akun IDR (min Rp500.000) atau USD (min $32). Mata uang akun Anda ${currency || 'belum terbaca'}.` });
+  }
+  if (detail.info.balance < min) {
+    return res.status(400).json({ ok: false, error: `Saldo akun belum mencapai modal minimum challenge (${currency} ${min}). Saldo terbaca ${currency} ${detail.info.balance}.` });
+  }
+  let record: ChallengeRecord;
+  try {
+    record = createChallengeRecord({
+      uid: caller.uid, accountLogin: session.accountLogin, currency,
+      initialBalance: detail.info.balance, isReal: true, startAtMs: Date.now(),
+    });
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: String((err as Error)?.message || err) });
+  }
+  // Cek kuota sekali lagi tepat sebelum simpan (anti balapan dua klik).
+  if (challengeForUid(caller.uid) || challengeQuotaRemaining(challengeStore.records) <= 0) {
+    return res.status(409).json({ ok: false, error: 'Kuota baru saja penuh atau Anda sudah tercatat.' });
+  }
+  challengeStore.records.push(record);
+  saveChallengeStore();
+  // Penegak batas harian: penjaga server Maksimal Loss/Profit diatur otomatis.
+  dailyGuardStore.settings[dailyGuardKey(caller.uid, session.accountLogin)] =
+    normalizeDailyGuardConfig({
+      enabled: true, unit: 'USD', usd: record.dailyProfitLimit,
+      maxLossEnabled: true, maxLoss: record.dailyLossLimit, currency,
+    });
+  saveDailyGuardStore();
+  callerSubscriptionCache.delete(caller.uid);
+  void runDailyGuardCycle();
+  console.log(`[challenge] peserta baru uid=${caller.uid.slice(0, 6)}… akun=#....${session.accountLogin.slice(-4)} ${currency} ${record.initialBalance} kuotaSisa=${challengeQuotaRemaining(challengeStore.records)}`);
+  return res.status(201).json({
+    ok: true,
+    quotaTotal: CHALLENGE_QUOTA,
+    quotaRemaining: challengeQuotaRemaining(challengeStore.records),
+    challenge: challengePublicView(record),
   });
 });
 
@@ -8570,6 +8829,27 @@ app.post('/api/exness/order', async (req, res) => {
       blockedBy: 'DAILY_GUARD_LOCKED',
       error: 'Order ditolak: penjaga server Maksimal Profit/Loss mengunci bot akun ini hari ini. Reset besok 00.00 WIB.',
     });
+  }
+  // Aturan Mira Challenge: lot maks 0,01 dan maks 3 posisi bersamaan di
+  // akun challenge. Posisi terbaca dari broker; tidak terbaca = order
+  // ditahan jujur, bukan ditebak.
+  if (session.method === 'tickerall' && session.accountType === 'REAL') {
+    const challenge = challengeForUid(orderCaller.uid);
+    if (challenge?.status === 'ACTIVE' && challenge.accountLogin === session.accountLogin) {
+      const lotCheck = challengeOrderAllowed(challenge, volumeLot, 0);
+      if (!lotCheck.ok) {
+        return res.status(403).json({ executed: false, blockedBy: 'CHALLENGE_LOT_LIMIT', error: lotCheck.error });
+      }
+      const detail = await fetchTickerAllAccountDetail(
+        session.tickerAllAccountId, session.apiToken, 12000).catch(() => null);
+      if (!detail?.info?.online) {
+        return res.status(503).json({ executed: false, blockedBy: 'CHALLENGE_UNREADABLE', error: 'Order ditahan: posisi akun challenge belum terbaca dari broker untuk memeriksa batas maks 3 posisi.' });
+      }
+      const posCheck = challengeOrderAllowed(challenge, volumeLot, detail.positions.length);
+      if (!posCheck.ok) {
+        return res.status(403).json({ executed: false, blockedBy: 'CHALLENGE_POSITION_LIMIT', error: posCheck.error });
+      }
+    }
   }
   const guardSymbol = String(symbol || '')
     .trim()
@@ -9937,7 +10217,8 @@ async function pollGopayMerchantMutations(force = false): Promise<void> {
       if (!match) continue;
       const activeUntilMs =
         inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, match.timeMs);
-      qrisInvoiceStore.markPaidByMutation(inv.transactionId, match, activeUntilMs);
+      const paidInv = qrisInvoiceStore.markPaidByMutation(inv.transactionId, match, activeUntilMs);
+      if (paidInv?.challengeDiscountApplied) consumeChallengeDiscount(paidInv.uid);
     }
   })().finally(() => {
     qrisPollInFlight = null;
@@ -9996,7 +10277,9 @@ function settleHubInvoice(inv: QrisInvoiceRecord, hub: HubInvoiceResponse): Qris
   if (hub.external_id !== inv.externalId || hub.amount_payable !== inv.amountIdr) return null;
   const paidAtMs = hub.paid_at ? Date.parse(hub.paid_at) || Date.now() : Date.now();
   const activeUntilMs = inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, paidAtMs);
-  return qrisInvoiceStore.markPaidByHub(inv.transactionId, hub.invoice_id, paidAtMs, activeUntilMs);
+  const paidInv = qrisInvoiceStore.markPaidByHub(inv.transactionId, hub.invoice_id, paidAtMs, activeUntilMs);
+  if (paidInv?.challengeDiscountApplied) consumeChallengeDiscount(paidInv.uid);
+  return paidInv;
 }
 async function pollHubInvoices(): Promise<void> {
   if (!paymentHubConfig()) return;
@@ -10081,9 +10364,16 @@ app.post('/api/billing/qris/checkout', async (req, res) => {
   const billingCycle = rawCycle as QrisInvoiceRecord['billingCycle'];
   const promoApplied =
     planId === 'BASIC' && billingCycle === '1M' && (await isBasicPromoEligible(caller));
+  // Hak diskon 80% Mira Challenge: Advanced 1M jadi Rp118.000 sekali pakai,
+  // dikonsumsi saat invoice lunas (bukan saat dibuat).
+  const challengeDiscountApplied =
+    planId === 'ADVANCED' && billingCycle === '1M' &&
+    Boolean(challengeDiscountAvailable(caller.uid));
   const baseAmountIdr = promoApplied
     ? BASIC_PROMO_PRICE_IDR
-    : PLAN_BILLING_PRICING[planId][billingCycle];
+    : challengeDiscountApplied
+      ? CHALLENGE_DISCOUNT_PRICE_IDR
+      : PLAN_BILLING_PRICING[planId][billingCycle];
   if (baseAmountIdr <= 0) {
     return res.status(400).json({ error: 'Selected plan does not require payment' });
   }
@@ -10141,7 +10431,8 @@ app.post('/api/billing/qris/checkout', async (req, res) => {
       status: 'PENDING',
       qrisPayload: hubInvoice.qris_payload,
       hubInvoiceId: hubInvoice.invoice_id,
-      ...(promoApplied ? { promoApplied: true } : {}),
+       ...(promoApplied ? { promoApplied: true } : {}),
+      ...(challengeDiscountApplied ? { challengeDiscountApplied: true } : {}),
       createdAtMs: nowMsHub,
       expiresAtMs: nowMsHub + QRIS_INVOICE_TTL_MS,
       ...(plannedActiveUntilMsHub ? { activeUntilMs: plannedActiveUntilMsHub } : {}),
@@ -10203,7 +10494,8 @@ app.post('/api/billing/qris/checkout', async (req, res) => {
     amountIdr: picked.amountIdr,
     status: 'PENDING',
     qrisPayload,
-    ...(promoApplied ? { promoApplied: true } : {}),
+     ...(promoApplied ? { promoApplied: true } : {}),
+      ...(challengeDiscountApplied ? { challengeDiscountApplied: true } : {}),
     createdAtMs: nowMs,
     expiresAtMs: nowMs + QRIS_INVOICE_TTL_MS,
     ...(plannedActiveUntilMs ? { activeUntilMs: plannedActiveUntilMs } : {}),
@@ -10512,6 +10804,7 @@ app.post('/api/admin/billing/qris/invoices/:transactionId/mark-paid', async (req
     activeUntilMs
   );
   if (!updated) return res.status(409).json({ error: 'Invoice sudah tidak bisa ditandai lunas.' });
+  if (updated.challengeDiscountApplied) consumeChallengeDiscount(updated.uid);
   return res.json(qrisInvoiceResponse(updated));
 });
 

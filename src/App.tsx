@@ -194,6 +194,7 @@ import { AIAnalystView } from './components/AIAnalystView';
 import { BacktestView } from './components/BacktestView';
 import { ExnessRiskView } from './components/ExnessRiskView';
 import { UsagePlanView } from './components/UsagePlanView';
+import { ChallengePanel } from './components/ChallengePanel';
 import { MiraAssistantView, type MiraCustomBotDraft, type MiraProposal } from './components/MiraAssistantView';
 import { MiraChatButton } from './components/MiraChatButton';
 import { SettingsView } from './components/SettingsView';
@@ -7459,6 +7460,18 @@ export default function App() {
           )}
 
           {activeTab === 'plans' && (
+            <div className="space-y-4">
+            <ChallengePanel
+              getToken={async () => (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '')}
+              accountLogin={brokerProfile.accountLogin || ''}
+              accountType={brokerProfile.accountType || ''}
+              connected={Boolean(brokerProfile.connected)}
+              currency={brokerProfile.currency || 'USD'}
+              balance={brokerBalance}
+              equity={brokerEquity}
+              onNotify={showToast}
+              onOpenLiveConnect={() => setActiveTab('exness')}
+            />
             <UsagePlanView
               planId={planId}
               billingCycle={billingCycle}
@@ -7490,6 +7503,7 @@ export default function App() {
               }
               onOpenLiveConnect={() => setActiveTab('exness')}
             />
+            </div>
           )}
 
           {activeTab === 'settings' && (
