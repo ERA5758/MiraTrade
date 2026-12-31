@@ -184,7 +184,6 @@ import {
 import { ScannerJournal, ScannerPopup } from './components/ScalpingScanner';
 import { DayTradeView } from './components/DayTradeView';
 import { dayTradePremiumAllowedForPlan, demoConnectAllowedForPlan } from './engine/daytrade';
-import { EaPerformanceDashboard } from './components/EaPerformanceDashboard';
 import { t } from './i18n/translations';
 import { TradingChart } from './components/TradingChart';
 import { TradingViewSymbolPicker } from './components/TradingViewSymbolPicker';
@@ -6949,6 +6948,11 @@ export default function App() {
               config={config}
               language={language}
               planId={planId}
+              scannerEntries={scannerJournal}
+              getIdToken={() =>
+                auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('')
+              }
+              onOpenPlans={() => setActiveTab('plans')}
               onSelectEa={(next) => {
                 setConfig(next);
                 setActiveTab('terminal');
@@ -7237,17 +7241,6 @@ export default function App() {
                   dailyRealizedPnl={dailyRealizedPnl}
                   accountBalance={baseBalance}
                 />
-                <div className="mt-4">
-                  <EaPerformanceDashboard
-                    language={language}
-                    planId={planId}
-                    scannerEntries={scannerJournal}
-                    getIdToken={() =>
-                      auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('')
-                    }
-                    onOpenPlans={() => setActiveTab('plans')}
-                  />
-                </div>
                 <div className="mt-4">
                   <ScannerJournal
                     entries={scannerJournal}

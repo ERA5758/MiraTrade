@@ -1,7 +1,8 @@
 import React from 'react';
-import type { BotConfig, Language, PlanId } from '../types/trading';
+import type { BotConfig, Language, PlanId, ScannerJournalEntry } from '../types/trading';
 import { MarketScanPanel } from './MarketScanPanel';
 import { ScalpingCatalog } from './ScalpingScanner';
+import { EaPerformanceDashboard } from './EaPerformanceDashboard';
 
 // Menu Katalog EA terpisah (dock bawah), bukan lagi terkubur di formulir
 // bot Robot Saya. Urutan dari atas: judul, panel Scan Pasar Mira (pair +
@@ -9,13 +10,18 @@ import { ScalpingCatalog } from './ScalpingScanner';
 // server), lalu katalog EA aktif dengan filter kategori
 // Semua/Breakout/Sideways/Reversal/Penerusan Tren. Memilih kartu EA atau
 // preset langsung lanjut ke formulir buat bot EA Scalping terpilih;
-// tidak ada order yang dieksekusi dari halaman ini.
+// tidak ada order yang dieksekusi dari halaman ini. Dashboard performa
+// EA juga hanya di sini (di bawah katalog), tidak lagi campur di halaman
+// Robot Saya/open market.
 export const EaCatalogView: React.FC<{
   config: BotConfig;
   language: Language;
   planId: PlanId;
+  scannerEntries: ScannerJournalEntry[];
+  getIdToken: () => Promise<string>;
+  onOpenPlans: () => void;
   onSelectEa: (next: BotConfig) => void;
-}> = ({ config, language, planId, onSelectEa }) => {
+}> = ({ config, language, planId, scannerEntries, getIdToken, onOpenPlans, onSelectEa }) => {
   const id = language === 'id';
   return (
     <div className="mx-auto w-full max-w-3xl space-y-4">
@@ -40,6 +46,14 @@ export const EaCatalogView: React.FC<{
           planId={planId}
         />
       </div>
+
+      <EaPerformanceDashboard
+        language={language}
+        planId={planId}
+        scannerEntries={scannerEntries}
+        getIdToken={getIdToken}
+        onOpenPlans={onOpenPlans}
+      />
     </div>
   );
 };
