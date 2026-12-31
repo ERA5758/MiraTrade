@@ -76,7 +76,7 @@ export interface ScalpingPreset {
 
 export const SCALPING_PRESETS: ScalpingPreset[] = [
   {
-    id: 'EMA_PULLBACK', name: 'Mira EMA Pullback', category: 'Ikut tren',
+    id: 'EMA_PULLBACK', name: 'Mira EMA Pullback', category: 'Penerusan Tren',
     riskLabel: 'Sedang-rendah', riskLevel: 1,
     description: 'Mengikuti tren yang sudah terbentuk, menunggu harga mundur sebentar ke EMA 20 lalu masuk lagi searah tren. Paling mudah dipahami pemula.',
     howItWorks: 'Tren naik: EMA 20 di atas EMA 50 dan harga di atas EMA 200. BUY bila harga menyentuh EMA 20 lalu candle ditutup naik kembali di atasnya. SELL kebalikannya. RSI menyaring harga yang sudah terlalu jenuh.',
@@ -86,7 +86,7 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     slAtrMult: 1, tpR: 1.2, indicatorLabel: 'EMA 20/50/200 + RSI(14)', regime: 'TREND',
   },
   {
-    id: 'SUPERTREND_MOMENTUM', name: 'Mira Supertrend Momentum', category: 'Ikut tren',
+    id: 'SUPERTREND_MOMENTUM', name: 'Mira Supertrend Momentum', category: 'Penerusan Tren',
     riskLabel: 'Sedang', riskLevel: 2,
     description: 'Entry saat Supertrend berbalik arah dan momentum cukup kuat menurut ADX. Sinyalnya tegas, tidak terlalu sering.',
     howItWorks: 'BUY bila Supertrend berbalik naik dan ADX di atas 25. SELL bila berbalik turun dan ADX di atas 25. ADX di bawah 20 berarti belum ada tren jelas, EA diam.',
@@ -96,7 +96,7 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     slAtrMult: 1.2, tpR: 1.5, indicatorLabel: 'Supertrend(10,3) + ADX(14)', regime: 'TREND',
   },
   {
-    id: 'ICHIMOKU_KUMO', name: 'Mira Ichimoku Kumo Scalp', category: 'Ikut tren',
+    id: 'ICHIMOKU_KUMO', name: 'Mira Ichimoku Kumo Scalp', category: 'Penerusan Tren',
     riskLabel: 'Sedang', riskLevel: 2,
     description: 'Hanya membeli di atas awan Kumo dan hanya menjual di bawah awan, dengan konfirmasi Tenkan/Kijun dan Chikou.',
     howItWorks: 'BUY bila Tenkan memotong Kijun ke atas, harga di atas Kumo, dan Chikou bebas. SELL kebalikannya. Harga di dalam Kumo berarti arah belum jelas, tidak entry.',
@@ -128,7 +128,7 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     slAtrMult: 1, tpR: 1.5, indicatorLabel: 'Donchian(20) + EMA 200', regime: 'BREAKOUT',
   },
   {
-    id: 'LONDON_BREAKOUT', name: 'Mira London Breakout', category: 'Breakout sesi',
+    id: 'LONDON_BREAKOUT', name: 'Mira London Breakout', category: 'Breakout',
     riskLabel: 'Sedang', riskLevel: 2,
     description: 'Menandai range sesi Asia yang tenang, lalu mengikuti arah harga keluar saat sesi London dibuka.',
     howItWorks: 'Range Asia pukul 06.00-14.00 WIB dicatat. BUY/SELL bila candle awal London ditutup menembus batas range. Range Asia terlalu lebar berarti gerakan sudah terjadi, EA tidak entry.',
@@ -158,7 +158,7 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     slAtrMult: 0.7, tpR: 1, indicatorLabel: 'Donchian(20) + Stochastic(14) + ADX(14)', regime: 'REVERSION',
   },
   {
-    id: 'MACD_ZERO', name: 'Mira MACD Zero Momentum', category: 'Momentum tren',
+    id: 'MACD_ZERO', name: 'Mira MACD Zero Momentum', category: 'Penerusan Tren',
     riskLabel: 'Sedang', riskLevel: 2,
     description: 'Hanya mengambil perpotongan MACD yang searah posisi terhadap garis nol dan searah tren besar EMA 200.',
     howItWorks: 'BUY bila MACD di atas garis nol, garis MACD memotong signal ke atas, harga di atas EMA 200. SELL kebalikannya.',
@@ -168,7 +168,7 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     slAtrMult: 1, tpR: 1.3, indicatorLabel: 'MACD(12,26,9) garis nol + EMA 200', regime: 'TREND',
   },
   {
-    id: 'KELTNER_PULLBACK', name: 'Mira Keltner Pullback', category: 'Ikut tren',
+    id: 'KELTNER_PULLBACK', name: 'Mira Keltner Pullback', category: 'Penerusan Tren',
     riskLabel: 'Sedang', riskLevel: 2,
     description: 'Seperti EMA Pullback tetapi salurannya memakai ATR, jadi lebarnya menyesuaikan volatilitas. Adaptif untuk emas.',
     howItWorks: 'Tren naik: garis tengah Keltner miring ke atas, harga di atas EMA 200, mundur ke garis tengah lalu candle ditutup naik lagi. SELL kebalikannya.',
@@ -178,7 +178,7 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     slAtrMult: 1, tpR: 1.2, indicatorLabel: 'Keltner(20,2) + EMA 200', regime: 'TREND',
   },
   {
-    id: 'CCI_EXTREME', name: 'Mira CCI Extreme Reversal', category: 'Reversal cepat',
+    id: 'CCI_EXTREME', name: 'Mira CCI Extreme Reversal', category: 'Reversal',
     riskLabel: 'Tinggi', riskLevel: 3,
     description: 'Mencari harga yang bergerak terlalu cepat sampai CCI ekstrem, lalu mengambil reversal pendek saat tenaga habis. Paling agresif.',
     howItWorks: 'SELL bila CCI melewati +100 lalu turun kembali ke bawah +100 dengan candle penolakan di resistance. BUY kebalikannya. Mati saat ADX sangat tinggi.',
@@ -188,7 +188,7 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     slAtrMult: 0.7, tpR: 1, indicatorLabel: 'CCI(20) ekstrem + Donchian(20)', regime: 'REVERSION',
   },
   {
-    id: 'NY_OPENING_RANGE', name: 'Mira New York Opening Range', category: 'Breakout sesi',
+    id: 'NY_OPENING_RANGE', name: 'Mira New York Opening Range', category: 'Breakout',
     riskLabel: 'Sedang-tinggi', riskLevel: 3,
     description: 'Mencatat high/low 30 menit pertama pembukaan pasar Amerika, lalu mengikuti penembusannya. Pas untuk yang aktif malam WIB.',
     howItWorks: 'Range pembukaan Amerika dicatat otomatis mengikuti daylight saving. BUY/SELL bila candle M5 ditutup menembus batas range. Range terlalu lebar berarti tidak entry.',
@@ -198,7 +198,7 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     slAtrMult: 1, tpR: 1.5, indicatorLabel: 'Opening range Amerika 30 menit', regime: 'BREAKOUT',
   },
   {
-    id: 'GRID_MICRO', name: 'Mira GRID Micro Scalping', category: 'Grid sideways',
+    id: 'GRID_MICRO', name: 'Mira GRID Micro Scalping', category: 'Sideways',
     riskLabel: 'Tinggi', riskLevel: 3,
     description: 'Varian GRID jarak rapat khusus scalping pasar sideways: masuk bertahap maksimal 4 level lot sama saat harga bergerak melawan, lalu keluar bersama di target basket. Bukan martingale — lot tidak pernah naik.',
     howItWorks: 'Hanya saat ADX rendah dan harga menjauh dari VWAP/range tengah: BUY grid bila harga di bawah VWAP, SELL grid bila di atas. Level berikutnya dibuka tiap harga bergerak melawan sekitar 0,35 ATR, maksimal 4 level lot sama. Semua level berbagi satu SL keseluruhan 2,2 ATR dari entry awal dan satu TP basket 0,55 ATR, plus time-stop 12 jam.',

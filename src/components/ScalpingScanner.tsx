@@ -25,6 +25,13 @@ import {
   scannerStatusLabel,
   scalpingPreset,
 } from '../engine/scalping';
+import {
+  EA_CATEGORIES,
+  countEaByCategory,
+  eaCategoryLabel,
+  filterEaByCategory,
+  type EaCategoryId,
+} from '../engine/eaCategories';
 import { HelpTip } from './HelpTip';
 import { HELP_TOPICS, eaHelpTopic, presetHelpTopic } from './helpContent';
 
@@ -38,7 +45,10 @@ function fmtPrice(v: number | null | undefined): string {
   return abs >= 100 ? v.toFixed(2) : abs >= 10 ? v.toFixed(3) : v.toFixed(5);
 }
 
-// --- Katalog EA aktif (terbuka semua paket) + preset siap pakai ------------
+// --- Katalog EA aktif (terbuka semua paket) + menu kategori + preset --------
+// Kategori: Breakout / Sideways / Reversal / Penerusan Tren (eaCategories.ts).
+// Hitungan kategori dari EA aktif saja; EA nonaktif (mis. Ichimoku) tidak
+// tampil di katalog, label kategorinya tetap ada untuk bot lama.
 
 export const ScalpingCatalog: React.FC<{
   config: BotConfig;
@@ -47,6 +57,10 @@ export const ScalpingCatalog: React.FC<{
   planId?: PlanId;
 }> = ({ config, onChange, language, planId = 'BASIC' }) => {
   const selected = scalpingPreset(config.scalpingStrategyId);
+  const [categoryFilter, setCategoryFilter] = React.useState<EaCategoryId | 'ALL'>('ALL');
+  const categoryCounts = countEaByCategory(ACTIVE_SCALPING_PRESETS);
+  const visiblePresets = filterEaByCategory(ACTIVE_SCALPING_PRESETS, categoryFilter);
+  const activeCategory = EA_CATEGORIES.find((c) => c.id === categoryFilter);
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-1">
@@ -104,8 +118,49 @@ export const ScalpingCatalog: React.FC<{
           ))}
         </div>
       </div>
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap gap-1" role="tablist" aria-label={language === 'id' ? 'Kategori EA' : 'EA category'}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={categoryFilter === 'ALL'}
+            onClick={() => setCategoryFilter('ALL')}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+              categoryFilter === 'ALL'
+                ? 'bg-amber-500 text-black border-amber-500'
+                : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {language === 'id' ? 'Semua' : 'All'} ({ACTIVE_SCALPING_PRESETS.length})
+          </button>
+          {EA_CATEGORIES.map((category) => (
+            <button
+              key={category.id}
+              type="button"
+              role="tab"
+              aria-selected={categoryFilter === category.id}
+              onClick={() => setCategoryFilter(category.id)}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                categoryFilter === category.id
+                  ? 'bg-amber-500 text-black border-amber-500'
+                  : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {language === 'id' ? category.label : category.labelEn} ({categoryCounts[category.id]})
+            </button>
+          ))}
+        </div>
+        {activeCategory && (
+          <p className="text-[11px] leading-snug text-slate-600 dark:text-slate-300">
+            {language === 'id' ? activeCategory.suitableWhen : activeCategory.suitableWhenEn}{' '}
+            <span className="text-slate-500 dark:text-slate-400">
+              {language === 'id' ? activeCategory.weakness : activeCategory.weaknessEn}
+            </span>
+          </p>
+        )}
+      </div>
       <div className="grid grid-cols-2 gap-2">
-        {ACTIVE_SCALPING_PRESETS.map((preset) => {
+        {visiblePresets.map((preset) => {
           const active = preset.id === selected.id;
           return (
             <div
@@ -142,6 +197,9 @@ export const ScalpingCatalog: React.FC<{
                 <div className="pr-8 text-[11px] font-semibold text-slate-800 dark:text-slate-100 leading-snug">
                   {preset.name}
                 </div>
+                <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[9px] font-bold uppercase tracking-wide">
+                  {eaCategoryLabel(preset.id, language)}
+                </span>
                 <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
                   {preset.defaultSymbol} {preset.defaultTimeframe} · {preset.sessionLabel}
                 </div>
@@ -165,7 +223,7 @@ export const ScalpingCatalog: React.FC<{
       <div className="flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2">
         <div className="min-w-0 flex-1">
           <div className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
-            {selected.name} · {selected.sessionLabel}
+            {selected.name} · {eaCategoryLabel(selected.id, language)} · {selected.sessionLabel}
           </div>
           <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
             SL {selected.slAtrMult}×ATR · TP {selected.tpR}R · maks {selected.maxTradesPerDay}{' '}
