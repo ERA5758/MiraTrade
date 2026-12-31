@@ -78,7 +78,7 @@ import {
   botDeadlinePassed, deadlineReminderDue, formatWibDateTime,
 } from './src/engine/botDeadline.ts';
 import {
-  normalizeBotDeadlineRecord, serialPendingIds, serialPositionIds,
+  normalizeBotDeadlineRecord, serialPositionIds, cancelSerialPendingVerified,
   type BotDeadlineRecord,
 } from './server/botDeadlineGuard.ts';
 import {
@@ -7743,6 +7743,9 @@ app.post('/api/bot-deadline/sync', async (req, res) => {
       closeDoneForMs: prev?.activeUntilMs === rec.activeUntilMs && prev?.closeOnDeadline === rec.closeOnDeadline
         ? prev.closeDoneForMs : null,
       closeStatus: prev?.activeUntilMs === rec.activeUntilMs ? prev.closeStatus : null,
+      pendingStatus: prev?.activeUntilMs === rec.activeUntilMs ? prev.pendingStatus : null,
+      pendingRemaining: prev?.activeUntilMs === rec.activeUntilMs ? prev.pendingRemaining : null,
+      pendingCheckedAt: prev?.activeUntilMs === rec.activeUntilMs ? prev.pendingCheckedAt : null,
     };
   }
   // Bot real yang tidak lagi dilaporkan client (dihapus/pindah demo)
@@ -7759,6 +7762,8 @@ app.post('/api/bot-deadline/sync', async (req, res) => {
       return {
         botId: r.botId, activeUntilMs: r.activeUntilMs,
         closeOnDeadline: r.closeOnDeadline, closeStatus: r.closeStatus || null,
+        pendingStatus: r.pendingStatus || null,
+        pendingRemaining: r.pendingRemaining ?? null,
         passed: botDeadlinePassed(r),
       };
     }),
@@ -7788,52 +7793,117 @@ async function runBotDeadlineCycle(): Promise<void> {
         }).catch(() => null);
       }
       if (!botDeadlinePassed(rec, now)) continue;
-      const needPending = rec.pendingCancelledForMs !== rec.activeUntilMs;
+      // Pending broker diperiksa SETIAP siklus selama deadline lewat,
+      // bukan sekali pakai: pending yang belum terlihat di bacaan
+      // pertama (detail akun basi/kosong, baru muncul di MT5, sesi
+      // baru tersambung) tetap dibatalkan sebelum sempat terpicu.
+      // Bug 1 Jan 2027: penanda pendingCancelledForMs sekali pakai
+      // membuat pending resting lolos sampai masuk posisi 01.40 WIB.
       const needClose = rec.closeOnDeadline && rec.closeDoneForMs !== rec.activeUntilMs;
-      if (rec.notifiedForMs !== rec.activeUntilMs && !needPending && !needClose) {
-        rec.notifiedForMs = rec.activeUntilMs;
-        dirty = true;
-      }
-      if (!needPending && !needClose) continue;
-      // Cari sesi broker akun bot ini; tidak terbaca = jujur menunggu,
-      // dicoba lagi siklus berikut (order baru tetap ditolak server).
-      const session = [...exnessSessions.values()].find(
+      // Cari sesi broker akun bot ini; bila aplikasi tertutup/server
+      // restart sesi in-memory hilang, cari akun yang sama di roster
+      // TickerAll (login 4 digit terakhir + server bila diketahui,
+      // hanya bila cocok tunggal) supaya pending tetap dibatalkan.
+      let session = [...exnessSessions.values()].find(
         (x) => x.method === 'tickerall' && x.uid === uid &&
           (!rec.accountLogin || x.accountLogin === rec.accountLogin)
       ) as Extract<ExnessSession, { method: 'tickerall' }> | undefined;
-      if (!session) {
-        if (rec.closeStatus !== 'menunggu sesi broker terhubung') {
-          rec.closeStatus = 'menunggu sesi broker terhubung';
+      let brokerAccountId = session?.tickerAllAccountId || '';
+      let brokerToken = session?.apiToken || '';
+      if (!brokerAccountId && rec.accountLogin) {
+        const apiKey = getTickerAllApiKey();
+        const roster = apiKey ? await listTickerAllAccounts(apiKey).catch(() => null) : null;
+        const last4 = rec.accountLogin.slice(-4);
+        const matches = (roster || []).filter((a) =>
+          a.accountNumber.replace(/[^0-9]/g, '').endsWith(last4) &&
+          (!rec.serverName || a.server.toLowerCase() === rec.serverName.toLowerCase()));
+        if (matches.length === 1 && apiKey) {
+          brokerAccountId = matches[0].id;
+          brokerToken = apiKey;
+        } else if (matches.length > 1) {
+          if (rec.pendingStatus !== 'akun broker ambigu di TickerAll, pending belum dibatalkan') {
+            rec.pendingStatus = 'akun broker ambigu di TickerAll, pending belum dibatalkan';
+            dirty = true;
+          }
+          continue;
+        }
+      }
+      if (!brokerAccountId || !brokerToken) {
+        if (rec.pendingStatus !== 'menunggu sesi broker terhubung, pending belum dibatalkan') {
+          rec.pendingStatus = 'menunggu sesi broker terhubung, pending belum dibatalkan';
           dirty = true;
         }
         continue;
       }
-      const detail = await fetchTickerAllAccountDetail(
-        session.tickerAllAccountId, session.apiToken, 12000).catch(() => null);
+      let detail = await fetchTickerAllAccountDetail(
+        brokerAccountId, brokerToken, 12000).catch(() => null);
       if (!detail?.info?.online) {
-        if (rec.closeStatus !== 'akun broker belum terbaca, dicoba lagi otomatis') {
-          rec.closeStatus = 'akun broker belum terbaca, dicoba lagi otomatis';
+        // Sesi dingin: pending tetap resting di broker. Hangatkan
+        // sekali per siklus supaya bisa dibaca dan dibatalkan.
+        const reconnectRes = await tickerAllFetchJson(
+          `/v1/accounts/${encodeURIComponent(brokerAccountId)}/reconnect`,
+          brokerToken, { method: 'POST', body: JSON.stringify({}) }, 30000
+        ).catch(() => null);
+        if (reconnectRes?.ok) {
+          detail = await fetchTickerAllAccountDetail(
+            brokerAccountId, brokerToken, 12000).catch(() => null);
+        }
+      }
+      if (!detail?.info?.online) {
+        if (rec.pendingStatus !== 'akun broker belum terbaca, pending dicoba lagi otomatis') {
+          rec.pendingStatus = 'akun broker belum terbaca, pending dicoba lagi otomatis';
           dirty = true;
         }
         continue;
       }
-      if (needPending) {
-        let allOk = true;
-        for (const orderId of serialPendingIds(detail.orders, rec.serial)) {
-          const r = await tickerAllFetchJson(
-            `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders/${encodeURIComponent(orderId)}`,
-            session.apiToken, { method: 'DELETE' }, 15000).catch(() => null);
-          if (!(r?.ok || r?.status === 404)) allOk = false;
+      // Daftar pending otoritatif dari endpoint /orders (detail akun
+      // bisa tidak membawa orders); gagal baca = jujur belum selesai.
+      const fetchPending = async () => {
+        const ordRes = await tickerAllFetchJson(
+          `/v1/accounts/${encodeURIComponent(brokerAccountId)}/orders`,
+          brokerToken, { method: 'GET' }, 12000).catch(() => null);
+        const rows = ordRes?.ok && ordRes.data && !Array.isArray(ordRes.data)
+          ? ((ordRes.data as Record<string, unknown>).orders as unknown[])
+          : Array.isArray(ordRes?.data) ? ordRes.data : null;
+        return Array.isArray(rows) ? normalizeTickerAllOrders(rows) : null;
+      };
+      const pendingBefore = await fetchPending();
+      if (!pendingBefore) {
+        if (rec.pendingStatus !== 'daftar pending broker belum terbaca, dicoba lagi otomatis') {
+          rec.pendingStatus = 'daftar pending broker belum terbaca, dicoba lagi otomatis';
+          dirty = true;
         }
-        if (allOk) { rec.pendingCancelledForMs = rec.activeUntilMs; dirty = true; }
+        continue;
       }
+      const cancelResult = await cancelSerialPendingVerified(
+        pendingBefore, rec.serial,
+        async (orderId) => {
+          const r = await tickerAllFetchJson(
+            `/v1/accounts/${encodeURIComponent(brokerAccountId)}/orders/${encodeURIComponent(orderId)}`,
+            brokerToken, { method: 'DELETE' }, 15000).catch(() => null);
+          return Boolean(r && (r.ok || r.status === 404));
+        },
+        fetchPending
+      );
+      rec.pendingCheckedAt = now;
+      rec.pendingRemaining = cancelResult.remainingIds.length;
+      if (cancelResult.verified) {
+        rec.pendingCancelledForMs = rec.activeUntilMs;
+        rec.pendingStatus = cancelResult.attempted > 0
+          ? `${cancelResult.attempted} pending bot dibatalkan dan terverifikasi hilang di broker`
+          : 'tidak ada pending bot di broker (terverifikasi)';
+      } else {
+        rec.pendingStatus = `${cancelResult.remainingIds.length} pending bot masih ada di broker, pembatalan dicoba lagi otomatis`;
+        console.warn(`[bot-deadline] ${label} pending broker masih ${cancelResult.remainingIds.length} sesudah DELETE, dicoba lagi siklus berikut`);
+      }
+      dirty = true;
       let closedCount = 0;
       let closeFailed = false;
       if (needClose) {
         for (const posId of serialPositionIds(detail.positions, rec.serial)) {
           const r = await tickerAllFetchJson(
-            `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/positions/${encodeURIComponent(posId)}`,
-            session.apiToken, { method: 'DELETE' }, 15000).catch(() => null);
+            `/v1/accounts/${encodeURIComponent(brokerAccountId)}/positions/${encodeURIComponent(posId)}`,
+            brokerToken, { method: 'DELETE' }, 15000).catch(() => null);
           if (r?.ok || r?.status === 404) closedCount += 1;
           else closeFailed = true;
         }
@@ -7848,18 +7918,18 @@ async function runBotDeadlineCycle(): Promise<void> {
         dirty = true;
       }
       if (rec.notifiedForMs !== rec.activeUntilMs &&
-          rec.pendingCancelledForMs === rec.activeUntilMs &&
+          cancelResult.verified &&
           (!rec.closeOnDeadline || rec.closeDoneForMs === rec.activeUntilMs)) {
         rec.notifiedForMs = rec.activeUntilMs;
         dirty = true;
-        const msg = `⏰ Deadline bot ${label} lewat (${formatWibDateTime(rec.activeUntilMs)}): tidak entry baru, pending bot dibatalkan. ${rec.closeOnDeadline ? `Posisi bot ditutup sesuai pilihan Anda (${rec.closeStatus || 'selesai'}).` : 'Posisi terbuka tidak ditutup paksa.'} Ubah jam di kartu bot untuk mengaktifkan lagi.`;
+        const msg = `⏰ Deadline bot ${label} lewat (${formatWibDateTime(rec.activeUntilMs)}): tidak entry baru, pending bot dibatalkan dan terverifikasi hilang di broker. ${rec.closeOnDeadline ? `Posisi bot ditutup sesuai pilihan Anda (${rec.closeStatus || 'selesai'}).` : 'Posisi terbuka tidak ditutup paksa.'} Ubah jam di kartu bot untuk mengaktifkan lagi.`;
         enqueueWaNotification(uid, 'bot_error', msg,
           `bot-deadline-passed-${key}-${rec.activeUntilMs}`, 24 * 60 * 60_000);
         void sendPushToUser(uid, {
           title: 'Deadline EA lewat', body: msg,
           tag: `miratrade-deadline-passed-${rec.botId}-${rec.activeUntilMs}`, url: '/',
         }).catch(() => null);
-        console.log(`[bot-deadline] ${label} lewat deadline close=${rec.closeOnDeadline} ditutup=${closedCount} status=${rec.closeStatus || '-'}`);
+        console.log(`[bot-deadline] ${label} lewat deadline close=${rec.closeOnDeadline} pendingDibatalkan=${cancelResult.attempted} ditutup=${closedCount} status=${rec.closeStatus || '-'}`);
       }
     }
     if (dirty) saveBotDeadlineStore();

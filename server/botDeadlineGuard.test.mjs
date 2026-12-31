@@ -4,6 +4,7 @@ import {
   normalizeBotDeadlineRecord,
   serialPendingIds,
   serialPositionIds,
+  cancelSerialPendingVerified,
 } from './botDeadlineGuard.ts';
 
 const NOW = Date.UTC(2026, 11, 31, 14, 2);
@@ -30,3 +31,21 @@ assert.deepEqual(serialPendingIds(positions, 'BOT-008'), ['2']);
 assert.equal(isSerialComment('MiraTrade-BOT-007', ''), false);
 
 console.log('botDeadlineGuard.test.mjs OK');
+
+// Komentar broker berubah kapitalisasi/sufiks tetap dikenali, seri lain tidak
+assert.equal(isSerialComment('miratrade-bot-007 [tp]', 'BOT-007'), true);
+assert.equal(isSerialComment('MiraTrade-BOT-0071', 'BOT-007'), false);
+
+// Verifikasi bacaan ulang: DELETE ok tetapi pending masih ada = belum selesai
+let refetchRows = [{ id: '9', comment: 'MiraTrade-BOT-007' }];
+let r = await cancelSerialPendingVerified(refetchRows, 'BOT-007', async () => true, async () => refetchRows);
+assert.equal(r.verified, false); assert.deepEqual(r.remainingIds, ['9']);
+// Siklus berikut pending benar hilang = terverifikasi; idempoten tanpa pending
+r = await cancelSerialPendingVerified(refetchRows, 'BOT-007', async () => true, async () => []);
+assert.equal(r.verified, true);
+r = await cancelSerialPendingVerified([], 'BOT-007', async () => true, async () => [{ id: '2', comment: 'MiraTrade-BOT-008' }]);
+assert.equal(r.verified, true); assert.equal(r.attempted, 0);
+// Bacaan ulang gagal = tidak diklaim selesai
+r = await cancelSerialPendingVerified(refetchRows, 'BOT-007', async () => true, async () => null);
+assert.equal(r.verified, false);
+console.log('pending verified cancel OK');

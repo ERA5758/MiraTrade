@@ -5127,7 +5127,7 @@ export default function App() {
   // posisi dieksekusi server walau aplikasi tertutup.
   const realBotDeadlinesKey = activeBots
     .filter((b) => b.executionMode === 'exness_bridge')
-    .map((b) => `${b.id}|${b.config.activeUntilMs || 0}|${b.config.closeOnDeadline ? 1 : 0}|${resolveBrokerAccount(b.brokerAccountId)?.accountLogin || ''}`)
+    .map((b) => `${b.id}|${b.config.activeUntilMs || 0}|${b.config.closeOnDeadline ? 1 : 0}|${resolveBrokerAccount(b.brokerAccountId)?.accountLogin || ''}|${resolveBrokerAccount(b.brokerAccountId)?.serverName || ''}`)
     .join(';');
   useEffect(() => {
     if (!user) return;
@@ -5144,6 +5144,7 @@ export default function App() {
             serial: botSerialLabel(b.id, b.serial),
             name: resolveDisplayBotName(b.config, { executionMode: b.executionMode }),
             accountLogin: resolveBrokerAccount(b.brokerAccountId)?.accountLogin || '',
+            serverName: resolveBrokerAccount(b.brokerAccountId)?.serverName || '',
             activeUntilMs: b.config.activeUntilMs || null,
             closeOnDeadline: Boolean(b.config.closeOnDeadline),
           }));
