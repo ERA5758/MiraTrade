@@ -91,6 +91,14 @@ export type ScalpingStrategyId =
 /** Mode Mira AI Scanner Pro (khusus paket Pro). */
 export type ScannerMode = 'FILTER' | 'INFO' | 'APPROVAL';
 
+/**
+ * Filter entry pilihan pengguna khusus 4 EA breakout (Bollinger Squeeze,
+ * Donchian, London, NY Opening Range). 'none' = perilaku lama, entry
+ * langsung saat breakout. Filter lain menunda/menyaring entry; bukan
+ * janji hasil — pilihan pengguna sendiri, bawaan 'none'.
+ */
+export type EntryFilter = 'none' | 'rejection' | 'fvg' | 'momentum';
+
 export type ScannerDecisionStatus =
   | 'PASSED'
   | 'HELD'
@@ -270,6 +278,12 @@ export interface BotConfig {
    */
   scannerEnabled?: boolean;
   scannerMode?: ScannerMode;
+  /**
+   * Filter entry EA breakout pilihan pengguna. Bot lama tanpa field ini
+   * dibaca 'none' (entry langsung breakout, perilaku lama). Diabaikan
+   * untuk EA non-breakout.
+   */
+  entryFilter?: EntryFilter;
   /** Id strategi tersimpan asal bot ini (perpustakaan strategi), bila ada. */
   strategyId?: string;
   strategyName?: string;
@@ -1321,6 +1335,7 @@ export const DEFAULT_BOT_CONFIG: BotConfig = {
   direction: 'REVERSAL',
   timeframe: DEFAULT_BOT_TIMEFRAME,
   customRule: DEFAULT_CUSTOM_RULE,
+  entryFilter: 'none',
   baseVolumeLot: 0.02,
   strategyMode: 'CUSTOM',
   dynamicGridEnabled: true,

@@ -84,8 +84,15 @@ import { fetchMarketCandlesResilient } from '../engine/marketDataFallback';
 import { buildBeginnerDemoPlan } from '../engine/beginnerMode';
 import { buildBotHumanStatus } from '../engine/botStatus';
 import { BotChartPreview } from './BotChartPreview';
-import { ScalpingCatalog, ScannerSettings } from './ScalpingScanner';
-import { applyScalpingPreset, scalpingConfigSummary, scalpingPreset } from '../engine/scalping';
+import { EntryFilterSettings, ScalpingCatalog, ScannerSettings } from './ScalpingScanner';
+import {
+  applyScalpingPreset,
+  entryFilterLabel,
+  isBreakoutStrategyId,
+  normalizeEntryFilter,
+  scalpingConfigSummary,
+  scalpingPreset,
+} from '../engine/scalping';
 import { ConfirmationEditor } from './ConfirmationEditor';
 import { StrategyLibrary } from './StrategyLibrary';
 import { HelpTip } from './HelpTip';
@@ -1030,6 +1037,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
         ) : config.botType === 'SCALPING' ? (
           <div className="space-y-3">
             <ScalpingCatalog config={config} onChange={onChange} language={language} planId={planId || 'BASIC'} />
+            <EntryFilterSettings config={config} onChange={onChange} language={language} />
             <ScannerSettings
               config={config}
               onChange={onChange}
@@ -2836,6 +2844,13 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                       {planId === 'PRO' && bot.config.scannerEnabled !== false
                         ? `AI Scanner Pro aktif (${bot.config.scannerMode || 'FILTER'})`
                         : 'AI Scanner khusus Pro'}
+                      {normalizeEntryFilter(bot.config.entryFilter) !== 'none' &&
+                      isBreakoutStrategyId(bot.config.scalpingStrategyId) ? (
+                        <span className="block">
+                          {language === 'id' ? 'Filter entry: ' : 'Entry filter: '}
+                          {entryFilterLabel(bot.config.entryFilter)}
+                        </span>
+                      ) : null}
                     </span>
                   </span>
                 ) : (

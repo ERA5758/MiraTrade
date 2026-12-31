@@ -251,7 +251,8 @@ function runSinglePass(
         const signal = evaluateScalpingSignalAtBar(
           scalpingPreset(config.scalpingStrategyId).id,
           scalpingPrep,
-          i - 1
+          i - 1,
+          config.entryFilter
         );
         const guard = evaluateScalpingGuardrails({
           strategyId: scalpingPreset(config.scalpingStrategyId).id,
@@ -265,6 +266,7 @@ function runSinglePass(
           consecutiveLosses: scalpingConsecutiveLosses,
           spreadPoints: meta.typicalSpreadPoints,
           maxSpreadPoints: config.maxSpreadPoints,
+          entryFilter: config.entryFilter,
         });
         if (signal && guard.allowed && openPositions.length === 0) {
           const fillPrice =

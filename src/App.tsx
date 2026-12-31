@@ -3866,7 +3866,7 @@ export default function App() {
           }
           continue;
         }
-        const signal = latestScalpingSignal(preset.id, liveCandles);
+        const signal = latestScalpingSignal(preset.id, liveCandles, botCfg.entryFilter);
         if (!signal) continue;
         if (lastScalpingSignalBarRef.current[bot.id] === signal.barTime) continue;
         const botClosed = closedTrades
@@ -3892,6 +3892,7 @@ export default function App() {
           consecutiveLosses,
           spreadPoints: symSpread,
           maxSpreadPoints: botCfg.maxSpreadPoints,
+          entryFilter: botCfg.entryFilter,
         });
         const softGuardOnly = guard.reasons.every(
           (r) =>

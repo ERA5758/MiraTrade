@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
 import {
+  ENTRY_FILTER_OPTIONS,
   SCALPING_PRESETS,
+  applyScalpingPreset,
   buildChartAnnotation,
+  entryFilterLabel,
   evaluateScalpingGuardrails,
   evaluateScalpingSignalAtBar,
   evaluateScanner,
   formatScannerCaption,
+  isBreakoutStrategyId,
   isScalpingSessionOpen,
+  normalizeEntryFilter,
   normalizeScannerJournalEntry,
   prepareScalpingSeries,
   scannerAllowedForPlan,
+  scalpingConfigSummary,
 } from './scalping.ts';
 
 // PRNG deterministik supaya tes stabil.
@@ -232,5 +238,167 @@ for (const needle of ['Mira AI Scanner Pro', 'Skor kualitas sinyal', 'Alasan pem
   assert.ok(caption.includes(needle), `caption memuat ${needle}`);
 }
 assert.ok(!/saldo|nomor akun/i.test(caption));
+
+
+// --- Filter entry EA breakout (pilihan pengguna, bawaan 'none') -------------
+assert.deepEqual(
+  ENTRY_FILTER_OPTIONS.map((o) => o.id),
+  ['none', 'rejection', 'fvg', 'momentum']
+);
+assert.equal(normalizeEntryFilter('fvg'), 'fvg');
+assert.equal(normalizeEntryFilter('ngawur'), 'none');
+assert.equal(normalizeEntryFilter(undefined), 'none');
+assert.equal(entryFilterLabel('rejection'), 'Retest + Rejection');
+for (const id of ['BOLLINGER_SQUEEZE', 'DONCHIAN_BREAKOUT', 'LONDON_BREAKOUT', 'NY_OPENING_RANGE']) {
+  assert.equal(isBreakoutStrategyId(id), true, `${id} EA breakout`);
+}
+assert.equal(isBreakoutStrategyId('EMA_PULLBACK'), false);
+
+// Pindah antar EA breakout mempertahankan filter; ke EA lain direset.
+const cfgFvg = { entryFilter: 'fvg', baseVolumeLot: 0.01, scannerEnabled: true };
+assert.equal(applyScalpingPreset(cfgFvg, 'DONCHIAN_BREAKOUT').entryFilter, 'fvg');
+assert.equal(applyScalpingPreset(cfgFvg, 'EMA_PULLBACK').entryFilter, 'none');
+assert.ok(
+  scalpingConfigSummary({ scalpingStrategyId: 'DONCHIAN_BREAKOUT', entryFilter: 'fvg' }).includes(
+    'filter FVG searah'
+  )
+);
+assert.ok(
+  !scalpingConfigSummary({ scalpingStrategyId: 'DONCHIAN_BREAKOUT', entryFilter: 'none' }).includes(
+    'filter'
+  )
+);
+
+// 'none' = perilaku lama persis; EA non-breakout mengabaikan filter.
+for (const preset of SCALPING_PRESETS) {
+  for (const candles of datasets) {
+    const prep = prepareScalpingSeries(candles);
+    for (let i = 40; i < candles.length; i++) {
+      assert.deepEqual(
+        evaluateScalpingSignalAtBar(preset.id, prep, i, 'none'),
+        evaluateScalpingSignalAtBar(preset.id, prep, i)
+      );
+      if (!isBreakoutStrategyId(preset.id)) {
+        assert.deepEqual(
+          evaluateScalpingSignalAtBar(preset.id, prep, i, 'rejection'),
+          evaluateScalpingSignalAtBar(preset.id, prep, i)
+        );
+      }
+    }
+  }
+}
+
+// Skenario Donchian terkendali: tren naik, plateau 25 candle di 2030,
+// lalu candle breakout + ekor candle sesuai skenario filter.
+function donchianScenario(tail) {
+  const bars = [];
+  let price = 2000;
+  for (let i = 0; i < 275; i++) {
+    const open = price;
+    price += 0.1;
+    bars.push({ open, high: price + 0.05, low: open - 0.05, close: price, volume: 100 });
+  }
+  for (let i = 0; i < 25; i++) {
+    bars.push({ open: 2030, high: 2030.1, low: 2029.9, close: 2030, volume: 100 });
+  }
+  for (const [open, high, low, close] of tail) {
+    bars.push({ open, high, low, close, volume: 100 });
+  }
+  return bars.map((b, i) => ({
+    ...b,
+    time: Math.floor((END_MS - (bars.length - 1 - i) * 5 * 60_000) / 1000),
+  }));
+}
+
+// Momentum: breakout body kuat + RSI searah lolos; body lemah ditahan.
+{
+  const strong = donchianScenario([[2030, 2032.1, 2029.95, 2032]]);
+  const prep = prepareScalpingSeries(strong);
+  const at = strong.length - 1;
+  assert.equal(evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, at)?.side, 'BUY');
+  const mom = evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, at, 'momentum');
+  assert.equal(mom?.side, 'BUY', 'momentum body kuat lolos');
+  assert.equal(mom?.entryFilter, 'momentum');
+  // Filter tertunda tidak entry di candle breakout itu sendiri.
+  assert.equal(evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, at, 'rejection'), null);
+  assert.equal(evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, at, 'fvg'), null);
+
+  const weak = donchianScenario([[2030, 2031.5, 2029.9, 2030.3]]);
+  const prepWeak = prepareScalpingSeries(weak);
+  const atWeak = weak.length - 1;
+  assert.equal(evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prepWeak, atWeak)?.side, 'BUY');
+  assert.equal(
+    evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prepWeak, atWeak, 'momentum'),
+    null,
+    'momentum body lemah ditahan'
+  );
+}
+
+// Rejection: breakout, retest level, candle penolakan searah -> entry
+// di candle penolakan pertama saja, tidak berulang.
+{
+  const candles = donchianScenario([
+    [2030, 2032.1, 2029.95, 2032], // breakout, level 2030.1
+    [2031.8, 2031.9, 2030.0, 2031.6], // retest menyentuh level
+    [2030.6, 2031.4, 2030.0, 2031.3], // candle rejection BUY
+    [2030.6, 2031.4, 2030.0, 2031.3], // rejection lagi: tidak berulang
+  ]);
+  const prep = prepareScalpingSeries(candles);
+  const b = candles.length - 4;
+  assert.equal(evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, b, 'rejection'), null);
+  assert.equal(evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, b + 1, 'rejection'), null);
+  const sig = evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, b + 2, 'rejection');
+  assert.equal(sig?.side, 'BUY', 'rejection sesudah retest entry');
+  assert.equal(sig?.entryFilter, 'rejection');
+  assert.equal(sig?.barIndex, b + 2);
+  assert.equal(
+    evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, b + 3, 'rejection'),
+    null,
+    'satu breakout satu sinyal rejection'
+  );
+  // Tanpa retest (harga lari terus) tidak ada entry rejection.
+  const runaway = donchianScenario([
+    [2030, 2032.1, 2029.95, 2032],
+    [2032, 2033.2, 2031.9, 2033],
+    [2033, 2034.2, 2032.9, 2034],
+  ]);
+  const prepRun = prepareScalpingSeries(runaway);
+  for (let i = runaway.length - 3; i < runaway.length; i++) {
+    assert.equal(evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prepRun, i, 'rejection'), null);
+  }
+}
+
+// FVG: breakout meninggalkan FVG searah, harga masuk lagi ke zona ->
+// entry di candle retest pertama saja.
+{
+  const candles = donchianScenario([
+    [2030.5, 2032.6, 2030.4, 2032.5], // breakout + FVG zona 2030.1-2030.4
+    [2032, 2032.1, 2031.5, 2031.8], // belum retest
+    [2030.9, 2031.0, 2030.25, 2030.8], // masuk zona FVG, close di atas dasar zona
+    [2030.9, 2031.0, 2030.25, 2030.8], // masuk lagi: tidak berulang
+  ]);
+  const prep = prepareScalpingSeries(candles);
+  const b = candles.length - 4;
+  assert.equal(evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, b, 'fvg'), null);
+  assert.equal(evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, b + 1, 'fvg'), null);
+  const sig = evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, b + 2, 'fvg');
+  assert.equal(sig?.side, 'BUY', 'retest FVG searah entry');
+  assert.equal(sig?.entryFilter, 'fvg');
+  assert.equal(
+    evaluateScalpingSignalAtBar('DONCHIAN_BREAKOUT', prep, b + 3, 'fvg'),
+    null,
+    'satu breakout satu sinyal FVG'
+  );
+}
+
+// Guardrail sesi: pemicu rejection/FVG yang jatuh sesudah sesi utama
+// berakhir tetap boleh (sesi dinilai saat breakout); 'none' tetap ditahan.
+{
+  const afterNyOpen = Date.UTC(2026, 11, 28, 18, 0); // 13.00 EST, NY_OPEN tutup
+  const base = { ...guardBase, strategyId: 'NY_OPENING_RANGE', nowMs: afterNyOpen };
+  assert.equal(evaluateScalpingGuardrails(base).allowed, false);
+  assert.equal(evaluateScalpingGuardrails({ ...base, entryFilter: 'rejection' }).allowed, true);
+  assert.equal(evaluateScalpingGuardrails({ ...base, entryFilter: 'momentum' }).allowed, false);
+}
 
 console.log('scalping.test: semua lolos');

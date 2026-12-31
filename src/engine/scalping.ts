@@ -18,6 +18,7 @@ import type {
   BotConfig,
   Candle,
   ChartAnnotation,
+  EntryFilter,
   NewsEvent,
   PlanId,
   ScannerCheck,
@@ -215,6 +216,80 @@ export function normalizeScannerMode(raw: unknown): ScannerMode {
   return raw === 'INFO' || raw === 'APPROVAL' ? raw : 'FILTER';
 }
 
+// --- Filter entry EA breakout (pilihan pengguna, bawaan tanpa filter) ------
+
+/** 4 EA breakout yang mendukung filter entry pilihan pengguna. */
+export const BREAKOUT_STRATEGY_IDS: ScalpingStrategyId[] = [
+  'BOLLINGER_SQUEEZE',
+  'DONCHIAN_BREAKOUT',
+  'LONDON_BREAKOUT',
+  'NY_OPENING_RANGE',
+];
+
+export function isBreakoutStrategyId(raw: unknown): boolean {
+  return typeof raw === 'string' && (BREAKOUT_STRATEGY_IDS as string[]).includes(raw);
+}
+
+export function normalizeEntryFilter(raw: unknown): EntryFilter {
+  return raw === 'rejection' || raw === 'fvg' || raw === 'momentum' ? raw : 'none';
+}
+
+export interface EntryFilterOption {
+  id: EntryFilter;
+  label: string;
+  labelEn: string;
+  description: string;
+  descriptionEn: string;
+}
+
+/**
+ * Pilihan filter entry untuk UI konfigurasi EA breakout. Penjelasan
+ * apa adanya tanpa klaim hasil: filter menunda/menyaring entry, jumlah
+ * trade bisa jauh lebih sedikit dan hasil bisa lebih baik atau lebih
+ * buruk tergantung pasar.
+ */
+export const ENTRY_FILTER_OPTIONS: EntryFilterOption[] = [
+  {
+    id: 'none',
+    label: 'Tanpa filter',
+    labelEn: 'No filter',
+    description: 'Entry langsung saat candle ditutup menembus level breakout (perilaku bawaan).',
+    descriptionEn: 'Enter immediately when a candle closes through the breakout level (default).',
+  },
+  {
+    id: 'rejection',
+    label: 'Retest + Rejection',
+    labelEn: 'Retest + Rejection',
+    description:
+      'Tunggu harga kembali menyentuh area level breakout (maks 12 candle), lalu candle penolakan searah breakout. Entry lebih sabar, sinyal yang tidak retest dilewati.',
+    descriptionEn:
+      'Wait for price to return to the breakout level (max 12 candles), then a rejection candle in the breakout direction. More patient entries; breakouts without a retest are skipped.',
+  },
+  {
+    id: 'fvg',
+    label: 'FVG searah',
+    labelEn: 'Directional FVG',
+    description:
+      'Tunggu harga masuk kembali ke Fair Value Gap searah breakout (maks 12 candle). Breakout tanpa FVG atau tanpa retest dilewati.',
+    descriptionEn:
+      'Wait for price to re-enter a Fair Value Gap in the breakout direction (max 12 candles). Breakouts without an FVG or retest are skipped.',
+  },
+  {
+    id: 'momentum',
+    label: 'Konfirmasi momentum',
+    labelEn: 'Momentum confirmation',
+    description:
+      'Hanya entry bila candle breakout berbadan kuat (body ≥60% range) dan RSI searah (≥55 untuk BUY, ≤45 untuk SELL). Breakout lemah dilewati.',
+    descriptionEn:
+      'Only enter when the breakout candle has a strong body (≥60% of its range) and RSI agrees (≥55 for BUY, ≤45 for SELL). Weak breakouts are skipped.',
+  },
+];
+
+export function entryFilterLabel(raw: unknown): string {
+  const filter = normalizeEntryFilter(raw);
+  return ENTRY_FILTER_OPTIONS.find((o) => o.id === filter)?.label || 'Tanpa filter';
+}
+
 /** Scanner hanya paket Pro; 13 EA-nya sendiri bebas semua paket. */
 export function scannerAllowedForPlan(planId: PlanId | string | null | undefined): boolean {
   return String(planId || '').toUpperCase() === 'PRO';
@@ -343,6 +418,10 @@ export interface ScalpingSignal {
   stopLossDistance: number;
   takeProfitDistance: number;
   reason: string;
+  /** Level yang ditembus (hanya 4 EA breakout), untuk filter retest/FVG. */
+  breakoutLevel?: number;
+  /** Filter entry yang menghasilkan sinyal ini ('none' = langsung). */
+  entryFilter?: EntryFilter;
 }
 
 const fin = (v: number | undefined): v is number =>
@@ -377,7 +456,7 @@ function computeSessionRange(
  * tidak cocok, atau data pemanasan belum cukup. SL/TP dari ATR candle
  * itu, bukan poin tetap.
  */
-export function evaluateScalpingSignalAtBar(
+function evaluateRawScalpingSignalAtBar(
   strategyId: ScalpingStrategyId,
   prep: PreparedScalping,
   barIndex: number
@@ -396,6 +475,7 @@ export function evaluateScalpingSignalAtBar(
   const close = bar.close;
   let side: 'BUY' | 'SELL' | null = null;
   let reason = '';
+  let breakoutLevel: number | undefined;
   let slDistance = preset.slAtrMult * atr;
   let tpDistance = slDistance * preset.tpR;
 
@@ -464,9 +544,11 @@ export function evaluateScalpingSignalAtBar(
       const atrPrev = prep.atr[barIndex - 1];
       if (!fin(prevWidth) || prevWidth > squeezeLimit || !fin(atrPrev) || atr <= atrPrev) return null;
       if (close > prep.bb.upper[barIndex] && prev.close <= prep.bb.upper[barIndex - 1]) {
-        side = 'BUY'; reason = 'Bollinger squeeze lalu candle ditutup menembus band atas, ATR membesar.';
+        side = 'BUY'; breakoutLevel = prep.bb.upper[barIndex];
+        reason = 'Bollinger squeeze lalu candle ditutup menembus band atas, ATR membesar.';
       } else if (close < prep.bb.lower[barIndex] && prev.close >= prep.bb.lower[barIndex - 1]) {
-        side = 'SELL'; reason = 'Bollinger squeeze lalu candle ditutup menembus band bawah, ATR membesar.';
+        side = 'SELL'; breakoutLevel = prep.bb.lower[barIndex];
+        reason = 'Bollinger squeeze lalu candle ditutup menembus band bawah, ATR membesar.';
       }
       break;
     }
@@ -476,9 +558,11 @@ export function evaluateScalpingSignalAtBar(
       const e200 = prep.ema200[barIndex];
       if (!fin(upper) || !fin(lower)) return null;
       if (close > upper && prev.close <= prep.donchian.upper[barIndex - 1] && close > e200) {
-        side = 'BUY'; reason = 'Candle ditutup menembus high Donchian 20 searah EMA 200.';
+        side = 'BUY'; breakoutLevel = upper;
+        reason = 'Candle ditutup menembus high Donchian 20 searah EMA 200.';
       } else if (close < lower && prev.close >= prep.donchian.lower[barIndex - 1] && close < e200) {
-        side = 'SELL'; reason = 'Candle ditutup menembus low Donchian 20 searah EMA 200.';
+        side = 'SELL'; breakoutLevel = lower;
+        reason = 'Candle ditutup menembus low Donchian 20 searah EMA 200.';
       }
       break;
     }
@@ -490,10 +574,12 @@ export function evaluateScalpingSignalAtBar(
       const width = range.high - range.low;
       if (width <= 0 || width > 3.5 * atr) return null;
       if (close > range.high && prev.close <= range.high) {
-        side = 'BUY'; reason = 'Candle awal London ditutup menembus high range Asia.';
+        side = 'BUY'; breakoutLevel = range.high;
+        reason = 'Candle awal London ditutup menembus high range Asia.';
         slDistance = Math.min(Math.max(close - (range.high + range.low) / 2, 0.5 * atr), atr);
       } else if (close < range.low && prev.close >= range.low) {
-        side = 'SELL'; reason = 'Candle awal London ditutup menembus low range Asia.';
+        side = 'SELL'; breakoutLevel = range.low;
+        reason = 'Candle awal London ditutup menembus low range Asia.';
         slDistance = Math.min(Math.max((range.high + range.low) / 2 - close, 0.5 * atr), atr);
       }
       tpDistance = Math.max(slDistance * preset.tpR, Math.min(width, slDistance * 2));
@@ -588,10 +674,12 @@ export function evaluateScalpingSignalAtBar(
       const width = range.high - range.low;
       if (width <= 0 || width > 3.5 * atr) return null;
       if (close > range.high && prev.close <= range.high) {
-        side = 'BUY'; reason = 'Candle ditutup menembus high opening range Amerika 30 menit.';
+        side = 'BUY'; breakoutLevel = range.high;
+        reason = 'Candle ditutup menembus high opening range Amerika 30 menit.';
         slDistance = Math.min(Math.max(close - (range.high + range.low) / 2, 0.5 * atr), atr);
       } else if (close < range.low && prev.close >= range.low) {
-        side = 'SELL'; reason = 'Candle ditutup menembus low opening range Amerika 30 menit.';
+        side = 'SELL'; breakoutLevel = range.low;
+        reason = 'Candle ditutup menembus low opening range Amerika 30 menit.';
         slDistance = Math.min(Math.max((range.high + range.low) / 2 - close, 0.5 * atr), atr);
       }
       tpDistance = slDistance * preset.tpR;
@@ -632,17 +720,166 @@ export function evaluateScalpingSignalAtBar(
     stopLossDistance: slDistance,
     takeProfitDistance: tpDistance,
     reason,
+    ...(breakoutLevel !== undefined ? { breakoutLevel } : {}),
+    entryFilter: 'none',
   };
+}
+
+/** Maks candle menunggu retest sesudah breakout (filter rejection/FVG). */
+export const ENTRY_FILTER_MAX_WAIT_BARS = 12;
+
+function isRejectionCandle(bar: Candle, side: 'BUY' | 'SELL'): boolean {
+  const range = bar.high - bar.low;
+  if (!(range > 0)) return false;
+  if (side === 'BUY') {
+    const wick = Math.min(bar.open, bar.close) - bar.low;
+    return bar.close > bar.open && wick >= 0.4 * range && bar.close >= bar.low + 0.6 * range;
+  }
+  const wick = bar.high - Math.max(bar.open, bar.close);
+  return bar.close < bar.open && wick >= 0.4 * range && bar.close <= bar.high - 0.6 * range;
+}
+
+/**
+ * Pemicu filter tertunda pada candle `barIndex` untuk breakout di
+ * `breakout` (bar breakout + level). Mengembalikan true hanya pada
+ * candle pemicu PERTAMA sesudah breakout, supaya satu breakout tidak
+ * menghasilkan sinyal berulang di candle-candle berikutnya.
+ */
+function entryFilterTriggeredAtBar(
+  filter: 'rejection' | 'fvg',
+  prep: PreparedScalping,
+  breakout: ScalpingSignal,
+  barIndex: number
+): boolean {
+  const { candles } = prep;
+  const b = breakout.barIndex;
+  const level = breakout.breakoutLevel;
+  if (level === undefined || barIndex <= b || barIndex > b + ENTRY_FILTER_MAX_WAIT_BARS) {
+    return false;
+  }
+  const side = breakout.side;
+  const atrB = breakout.atr > 0 ? breakout.atr : prep.atr[b];
+  if (!fin(atrB) || atrB <= 0) return false;
+
+  if (filter === 'rejection') {
+    // Retest = harga kembali menyentuh area level (dalam 0,25 ATR).
+    // Batal bila candle ditutup balik melewati level lebih dari 0,5 ATR.
+    let touched = false;
+    for (let j = b + 1; j <= barIndex; j++) {
+      const bar = candles[j];
+      if (side === 'BUY' && bar.close < level - 0.5 * atrB) return false;
+      if (side === 'SELL' && bar.close > level + 0.5 * atrB) return false;
+      if (side === 'BUY' && bar.low <= level + 0.25 * atrB) touched = true;
+      if (side === 'SELL' && bar.high >= level - 0.25 * atrB) touched = true;
+      if (touched && isRejectionCandle(bar, side)) return j === barIndex;
+    }
+    return false;
+  }
+
+  // FVG searah yang terbentuk di candle breakout atau 3 candle
+  // sesudahnya; pemicu = candle pertama yang masuk kembali ke zona
+  // FVG dan ditutup tetap di sisi searah zona.
+  const zones: Array<{ bottom: number; top: number; formedAt: number }> = [];
+  for (let k = b; k <= Math.min(b + 3, candles.length - 1); k++) {
+    if (k < 2) continue;
+    if (side === 'BUY' && candles[k].low > candles[k - 2].high) {
+      zones.push({ bottom: candles[k - 2].high, top: candles[k].low, formedAt: k });
+    } else if (side === 'SELL' && candles[k].high < candles[k - 2].low) {
+      zones.push({ bottom: candles[k].high, top: candles[k - 2].low, formedAt: k });
+    }
+  }
+  if (zones.length === 0) return false;
+  for (let j = b + 1; j <= barIndex; j++) {
+    const bar = candles[j];
+    const hit = zones.some(
+      (z) =>
+        z.formedAt < j &&
+        bar.low <= z.top &&
+        bar.high >= z.bottom &&
+        (side === 'BUY' ? bar.close > z.bottom : bar.close < z.top)
+    );
+    if (hit) return j === barIndex;
+  }
+  return false;
+}
+
+/**
+ * Nilai sinyal satu EA pada candle tertutup `barIndex`, dengan filter
+ * entry pilihan pengguna untuk 4 EA breakout. 'none' (bawaan) dan EA
+ * non-breakout berperilaku persis seperti sebelumnya. Filter dinilai
+ * hanya dari candle tertutup: momentum menyaring candle breakout itu
+ * sendiri; rejection/FVG menunggu pemicu maks 12 candle sesudah
+ * breakout, SL/TP tetap jarak dari sinyal breakout asalnya.
+ */
+export function evaluateScalpingSignalAtBar(
+  strategyId: ScalpingStrategyId,
+  prep: PreparedScalping,
+  barIndex: number,
+  entryFilter: EntryFilter | string | null | undefined = 'none'
+): ScalpingSignal | null {
+  const filter = normalizeEntryFilter(entryFilter);
+  if (filter === 'none' || !isBreakoutStrategyId(strategyId)) {
+    return evaluateRawScalpingSignalAtBar(strategyId, prep, barIndex);
+  }
+
+  if (filter === 'momentum') {
+    const signal = evaluateRawScalpingSignalAtBar(strategyId, prep, barIndex);
+    if (!signal) return null;
+    const bar = prep.candles[barIndex];
+    const range = bar.high - bar.low;
+    const rsi = prep.rsi[barIndex];
+    if (!(range > 0) || !fin(rsi)) return null;
+    const body = Math.abs(bar.close - bar.open);
+    const strong =
+      body >= 0.6 * range &&
+      (signal.side === 'BUY'
+        ? bar.close > bar.open && rsi >= 55
+        : bar.close < bar.open && rsi <= 45);
+    if (!strong) return null;
+    return {
+      ...signal,
+      entryFilter: 'momentum',
+      reason: `${signal.reason} Filter momentum lolos: body candle breakout ${Math.round((body / range) * 100)}% range, RSI ${rsi.toFixed(0)} searah.`,
+    };
+  }
+
+  // rejection / fvg: cari breakout mentah terbaru dalam 12 candle
+  // sebelumnya. Breakout yang lebih baru menggantikan yang lama.
+  for (
+    let b = barIndex - 1;
+    b >= Math.max(30, barIndex - ENTRY_FILTER_MAX_WAIT_BARS);
+    b--
+  ) {
+    const breakout = evaluateRawScalpingSignalAtBar(strategyId, prep, b);
+    if (!breakout) continue;
+    if (!entryFilterTriggeredAtBar(filter, prep, breakout, barIndex)) return null;
+    const bar = prep.candles[barIndex];
+    const atrNow = prep.atr[barIndex];
+    return {
+      ...breakout,
+      barTime: bar.time,
+      barIndex,
+      referencePrice: bar.close,
+      atr: fin(atrNow) && atrNow > 0 ? atrNow : breakout.atr,
+      entryFilter: filter,
+      reason:
+        filter === 'rejection'
+          ? `${breakout.reason} Filter Retest + Rejection: harga kembali ke level breakout lalu candle penolakan searah ${barIndex - b} candle sesudahnya.`
+          : `${breakout.reason} Filter FVG searah: harga masuk kembali ke Fair Value Gap searah breakout ${barIndex - b} candle sesudahnya.`,
+    };
+  }
+  return null;
 }
 
 /** Sinyal pada candle tertutup terakhir (candles terakhir = berjalan). */
 export function latestScalpingSignal(
   strategyId: ScalpingStrategyId,
-  candles: Candle[]
+  candles: Candle[],
+  entryFilter: EntryFilter | string | null | undefined = 'none'
 ): ScalpingSignal | null {
   if (candles.length < 40) return null;
   const prep = prepareScalpingSeries(candles);
-  return evaluateScalpingSignalAtBar(strategyId, prep, candles.length - 2);
+  return evaluateScalpingSignalAtBar(strategyId, prep, candles.length - 2, entryFilter);
 }
 
 // --- Guardrail umum semua EA ------------------------------------------------
@@ -660,6 +897,13 @@ export interface ScalpingGuardInput {
   consecutiveLosses?: number;
   spreadPoints?: number;
   maxSpreadPoints?: number;
+  /**
+   * Filter entry bot. Untuk rejection/FVG, sesi dinilai saat breakout
+   * (sinyal hanya lahir maks 12 candle sesudah breakout dalam sesi),
+   * jadi pemicu yang jatuh sedikit sesudah sesi utama berakhir tetap
+   * boleh entry.
+   */
+  entryFilter?: EntryFilter | string | null;
 }
 
 export function evaluateScalpingGuardrails(input: ScalpingGuardInput): {
@@ -696,7 +940,11 @@ export function evaluateScalpingGuardrails(input: ScalpingGuardInput): {
   ) {
     reasons.push(`Spread ${Math.round(input.spreadPoints)} poin melewati batas ${Math.round(input.maxSpreadPoints)} poin.`);
   }
-  if (!presetSessionOpen(preset, input.nowMs)) {
+  const delayedFilter =
+    isBreakoutStrategyId(preset.id) &&
+    (normalizeEntryFilter(input.entryFilter) === 'rejection' ||
+      normalizeEntryFilter(input.entryFilter) === 'fvg');
+  if (!delayedFilter && !presetSessionOpen(preset, input.nowMs)) {
     reasons.push(`Di luar sesi utama ${preset.name} (${preset.sessionLabel}).`);
   }
   return { allowed: reasons.length === 0, reasons };
@@ -1356,6 +1604,11 @@ export function applyScalpingPreset(config: BotConfig, strategyId: ScalpingStrat
     name: `${preset.defaultSymbol} ${preset.name}`,
     scannerEnabled: config.scannerEnabled !== false,
     scannerMode: normalizeScannerMode(config.scannerMode),
+    // Filter entry hanya untuk EA breakout: dipertahankan saat pindah
+    // antar EA breakout, direset ke 'none' untuk EA lain.
+    entryFilter: isBreakoutStrategyId(preset.id)
+      ? normalizeEntryFilter(config.entryFilter)
+      : 'none',
     ...(preset.id === 'GRID_MICRO'
       ? { gridLevels: GRID_MICRO_MAX_LEVELS, orderPerLevelLot: config.baseVolumeLot }
       : {}),
@@ -1364,5 +1617,10 @@ export function applyScalpingPreset(config: BotConfig, strategyId: ScalpingStrat
 
 export function scalpingConfigSummary(config: BotConfig): string {
   const preset = scalpingPreset(config.scalpingStrategyId);
-  return `${preset.name} · ${preset.indicatorLabel} · sesi ${preset.sessionLabel}`;
+  const filter = normalizeEntryFilter(config.entryFilter);
+  const filterPart =
+    filter !== 'none' && isBreakoutStrategyId(preset.id)
+      ? ` · filter ${entryFilterLabel(filter)}`
+      : '';
+  return `${preset.name} · ${preset.indicatorLabel} · sesi ${preset.sessionLabel}${filterPart}`;
 }

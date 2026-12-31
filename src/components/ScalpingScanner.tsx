@@ -7,12 +7,16 @@ import type {
   ChartAnnotation,
   Language,
   PlanId,
+  EntryFilter,
   ScannerJournalEntry,
   ScannerMode,
 } from '../types/trading';
 import {
   BOT_READY_PRESETS,
+  ENTRY_FILTER_OPTIONS,
   SCALPING_PRESETS,
+  isBreakoutStrategyId,
+  normalizeEntryFilter,
   applyBotReadyPreset,
   applyScalpingPreset,
   maxOpenPositionsForStrategy,
@@ -262,6 +266,58 @@ export const ScannerSettings: React.FC<{
           : mode === 'INFO'
             ? 'Skor saja, EA tetap entry.'
             : 'Menunggu keputusan Anda ±45 detik.'}
+      </p>
+    </div>
+  );
+};
+
+// --- Filter entry EA breakout (pilihan pengguna, bawaan tanpa filter) ---------
+
+/**
+ * Pilihan filter entry khusus 4 EA breakout. Hanya tampil bila EA
+ * terpilih adalah EA breakout; EA lain tidak terpengaruh. Tanpa klaim
+ * hasil — penjelasan apa adanya, keputusan di pengguna.
+ */
+export const EntryFilterSettings: React.FC<{
+  config: BotConfig;
+  onChange: (next: BotConfig) => void;
+  language: Language;
+}> = ({ config, onChange, language }) => {
+  if (!isBreakoutStrategyId(config.scalpingStrategyId)) return null;
+  const selected: EntryFilter = normalizeEntryFilter(config.entryFilter);
+  const active = ENTRY_FILTER_OPTIONS.find((o) => o.id === selected) || ENTRY_FILTER_OPTIONS[0];
+  return (
+    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-3 space-y-2.5">
+      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+        {language === 'id' ? 'Filter Entry Breakout' : 'Breakout Entry Filter'}
+        <span className="ml-1.5 text-[10px] font-normal text-slate-500 dark:text-slate-400">
+          {language === 'id' ? 'pilihan Anda · bawaan Tanpa filter' : 'your choice · default No filter'}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+        {ENTRY_FILTER_OPTIONS.map((option) => (
+          <button
+            key={option.id}
+            type="button"
+            aria-pressed={selected === option.id}
+            onClick={() => onChange({ ...config, entryFilter: option.id })}
+            className={`py-1.5 px-1 rounded-md text-[11px] font-semibold ${
+              selected === option.id
+                ? 'bg-amber-500 text-black'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            {language === 'id' ? option.label : option.labelEn}
+          </button>
+        ))}
+      </div>
+      <p className="text-[11px] leading-snug text-slate-600 dark:text-slate-300">
+        {language === 'id' ? active.description : active.descriptionEn}
+      </p>
+      <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+        {language === 'id'
+          ? 'Filter menyaring/menunda entry, bukan jaminan hasil lebih baik. Uji dulu di demo.'
+          : 'A filter delays/filters entries; it does not guarantee better results. Test on demo first.'}
       </p>
     </div>
   );

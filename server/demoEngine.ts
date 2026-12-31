@@ -51,6 +51,7 @@ import {
   evaluateScanner,
   isScalpingStrategyId,
   latestScalpingSignal,
+  normalizeEntryFilter,
   normalizeScannerJournalEntry,
   normalizeScannerMode,
   scannerAllowedForPlan,
@@ -240,6 +241,9 @@ function sanitizeBotConfig(raw: unknown): BotConfig | null {
         : {}),
     scannerEnabled: c.scannerEnabled !== false,
     scannerMode: normalizeScannerMode(c.scannerMode),
+    // Filter entry EA breakout pilihan pengguna; nilai tak dikenal
+    // dibaca 'none' (perilaku lama), tersimpan per bot di server.
+    entryFilter: normalizeEntryFilter(c.entryFilter),
     baseVolumeLot: clampNum(c.baseVolumeLot, 0.01, 10, 0.02),
     strategyMode,
     dynamicGridEnabled: c.dynamicGridEnabled !== false,
@@ -948,6 +952,7 @@ export class DemoEngine {
       consecutiveLosses: runtime.consecutiveLosses,
       spreadPoints: spread,
       maxSpreadPoints: bot.config.maxSpreadPoints,
+      entryFilter: bot.config.entryFilter,
     });
     if (!guard.allowed) {
       throw new Error(guard.reasons.join(' '));
@@ -1716,7 +1721,7 @@ export class DemoEngine {
           return true;
         }
       }
-      const signal = latestScalpingSignal(preset.id, liveCandles);
+      const signal = latestScalpingSignal(preset.id, liveCandles, botCfg.entryFilter);
       if (!signal) return false;
       if (runtime.lastScalpingSignalBar === signal.barTime) return false;
       const ownPositions = state.openPositions.filter((pos) => pos.botId === bot.id);
@@ -1739,6 +1744,7 @@ export class DemoEngine {
         consecutiveLosses: runtime.consecutiveLosses,
         spreadPoints: symSpread,
         maxSpreadPoints: botCfg.maxSpreadPoints,
+        entryFilter: botCfg.entryFilter,
       });
       const softGuardOnly = guard.reasons.every(
         (r) => r.startsWith('Spread') || r.startsWith('Di luar sesi') || r.startsWith('Batas rugi harian')
