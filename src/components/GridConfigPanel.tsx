@@ -85,6 +85,7 @@ import { buildBeginnerDemoPlan } from '../engine/beginnerMode';
 import { buildBotHumanStatus } from '../engine/botStatus';
 import { BotChartPreview } from './BotChartPreview';
 import { EntryFilterSettings, ScalpingCatalog, ScannerSettings } from './ScalpingScanner';
+import { MarketScanPanel } from './MarketScanPanel';
 import {
   applyScalpingPreset,
   entryFilterLabel,
@@ -1036,6 +1037,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
           </>
         ) : config.botType === 'SCALPING' ? (
           <div className="space-y-3">
+            <MarketScanPanel language={language} />
             <ScalpingCatalog config={config} onChange={onChange} language={language} planId={planId || 'BASIC'} />
             <EntryFilterSettings config={config} onChange={onChange} language={language} />
             <ScannerSettings

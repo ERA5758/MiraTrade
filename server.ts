@@ -65,6 +65,7 @@ import {
   type DayTradeSymbol,
 } from './src/engine/daytrade.ts';
 import { analyzeLiveDayTrade } from './src/engine/daytradeAnalysis.ts';
+import { scanMarketMultiTimeframe } from './src/engine/marketScan.ts';
 import {
   DayTradeCandleStore,
   DayTradeJournalStore,
@@ -5180,6 +5181,41 @@ app.post('/api/daytrade/analyze', async (req, res) => {
       `Candle M5 ${symbol} dari Yahoo (${dayTradeSymbolSpec(symbol).yahooSymbol}). Bukan candle broker Exness.`,
     disclaimer:
       'Analisis dari aturan terukur atas data historis, bukan prediksi dan bukan saran investasi. Skor pola adalah skor kualitas aturan, bukan peluang menang.',
+    serverTime: now,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Mira Scan Pasar (31 Des 2026): sebelum mulai trading, pengguna menekan
+// scan dan Mira membaca rezim pasar dari candle M5 asli tertutup
+// (ADX/EMA/Bollinger/RSI/ATR/efficiency ratio) lalu merekomendasikan
+// kategori EA yang cocok/dihindari. Bukan sinyal buy/sell, bukan janji
+// profit, tidak ada eksekusi order. Semua paket.
+// ---------------------------------------------------------------------------
+app.post('/api/market/scan', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const symbolRaw = String(req.body?.symbol || 'XAUUSD').toUpperCase();
+  if (!isDayTradeSymbol(symbolRaw)) {
+    return res.status(400).json({ ok: false, error: 'Pair tidak didukung Scan Pasar.' });
+  }
+  const [h1, m15, m5] = await Promise.all([
+    fetchYahooCandles(symbolRaw, 'H1', 300).catch(() => null),
+    fetchYahooCandles(symbolRaw, 'M15', 400).catch(() => null),
+    fetchYahooCandles(symbolRaw, 'M5', 500).catch(() => null),
+  ]);
+  if (!h1?.length || !m15?.length || !m5?.length) {
+    return res.status(503).json({ ok: false, error: 'Candle pasar H1/M15/M5 belum bisa dibaca lengkap. Coba lagi sebentar.' });
+  }
+  const now = Date.now();
+  const scan = scanMarketMultiTimeframe(symbolRaw, { H1: h1, M15: m15, M5: m5 }, now);
+  if (!scan.ok) return res.status(503).json({ ok: false, error: scan.error, serverTime: now });
+  return res.json({
+    ok: true,
+    scan,
+    sourceLabel: `Candle H1/M15/M5 ${symbolRaw} dari Yahoo (${dayTradeSymbolSpec(symbolRaw).yahooSymbol}), candle tertutup terakhir saja. Bukan candle broker Exness.`,
+    disclaimer:
+      'Scan Pasar membaca kondisi pasar saat ini dari indikator terukur. Ini bukan sinyal buy/sell, bukan prediksi, dan bukan janji profit. Skor keyakinan adalah kesepakatan indikator, bukan peluang menang.',
     serverTime: now,
   });
 });
