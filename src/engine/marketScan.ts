@@ -421,16 +421,7 @@ export interface MarketScanTimeframe {
   lastCandleTime: number;
 }
 
-export interface MarketScanDeadlineRecommendation {
-  /** Epoch ms deadline yang disarankan (jam WIB ditampilkan UI). */
-  activeUntilMs: number;
-  reason: string;
-  /** Label kategori EA yang cocok menerima deadline ini. */
-  categories: string[];
-}
-
 export interface MarketScanMultiResult extends MarketScanResult {
-  deadlineRecommendation: MarketScanDeadlineRecommendation;
   timeframes: MarketScanTimeframe[];
   confluenceNote: string;
   session: { label: string; isOpen: boolean; note: string };
@@ -457,79 +448,6 @@ function zonedMinutes(timeZone: string, nowMs: number): number {
   const weekday = get('weekday');
   if (weekday === 'Sat' || weekday === 'Sun') return -1;
   return Number(get('hour')) * 60 + Number(get('minute'));
-}
-
-
-/** Epoch ms berikutnya untuk jam dinding zona waktu tertentu (DST sadar). */
-function nextZonedTimeMs(timeZone: string, hour: number, minute: number, nowMs: number): number {
-  const targetMinutes = hour * 60 + minute;
-  const partsOf = (ms: number) => {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', hour12: false,
-    }).formatToParts(new Date(ms));
-    const get = (t: string) => Number(parts.find((x) => x.type === t)?.value || 0);
-    return { y: get('year'), mo: get('month'), d: get('day'), minutes: get('hour') * 60 + get('minute') };
-  };
-  // Tebak dari dinding UTC lalu koreksi selisih zona sampai stabil.
-  let guess = nowMs + 60_000;
-  for (let i = 0; i < 4; i++) {
-    const z = partsOf(guess);
-    const wallAsUtc = Date.UTC(z.y, z.mo - 1, z.d, 0, z.minutes);
-    const diff = guess - wallAsUtc; // offset zona saat itu
-    let candidate = Date.UTC(z.y, z.mo - 1, z.d, 0, targetMinutes) + diff;
-    if (candidate <= nowMs) candidate += 24 * 3_600_000;
-    if (Math.abs(candidate - guess) < 60_000) { guess = candidate; break; }
-    guess = candidate;
-  }
-  return guess;
-}
-
-/**
- * Rekomendasi deadline aktif EA dari rezim + sesi (31 Des 2026).
- * Bukan sinyal: hanya batas waktu supaya EA kategori cocok tidak jalan
- * melewati perubahan karakter sesi. Hasil scan sendiri berlaku 1 jam;
- * rezim volatil/transisi tidak disarankan lebih lama dari itu.
- */
-export function recommendScanDeadline(
-  regime: MarketRegime,
-  suitableCategories: string[],
-  nowMs: number
-): MarketScanDeadlineRecommendation {
-  const validUntilMs = nowMs + 60 * 60_000;
-  const londonOpen = nextZonedTimeMs('Europe/London', 8, 0, nowMs);
-  const newYorkOpen = nextZonedTimeMs('America/New_York', 9, 30, nowMs);
-  const newYorkClose = nextZonedTimeMs('America/New_York', 16, 0, nowMs);
-  const minAhead = 15 * 60_000;
-  const pick = (candidate: number, reason: string): MarketScanDeadlineRecommendation => ({
-    activeUntilMs: candidate - nowMs >= minAhead ? candidate : validUntilMs,
-    reason: candidate - nowMs >= minAhead
-      ? reason
-      : 'Batas sesi berikutnya terlalu dekat; pakai masa berlaku hasil scan (1 jam) lalu scan ulang.',
-    categories: suitableCategories,
-  });
-  if (regime === 'VOLATIL' || regime === 'TRANSISI') {
-    return {
-      activeUntilMs: validUntilMs,
-      reason: 'Rezim belum stabil: batasi EA hanya selama hasil scan berlaku (1 jam), lalu scan ulang sebelum lanjut.',
-      categories: suitableCategories,
-    };
-  }
-  if (regime === 'SIDEWAYS') {
-    if (londonOpen < newYorkOpen) {
-      return pick(londonOpen, 'Sideways sesi Asia biasanya berubah saat London buka; EA sideways/reversal dibatasi sampai London buka.');
-    }
-    return pick(newYorkOpen, 'Sideways sebelum New York buka; EA sideways/reversal dibatasi sampai New York buka karena karakter pasar bisa berubah.');
-  }
-  if (regime === 'SQUEEZE_BREAKOUT_WATCH') {
-    return pick(newYorkOpen, 'Squeeze menunggu tembusan; EA breakout dibatasi sampai New York buka, sesudah itu scan ulang untuk melihat arah tembusan.');
-  }
-  // Trending: penerusan/breakout London dibatasi sampai New York buka;
-  // bila New York sudah buka (batas berikutnya tutup NY), sampai tutup NY.
-  if (newYorkOpen - nowMs <= 6 * 3_600_000 && londonOpen > newYorkOpen) {
-    return pick(newYorkOpen, 'Tren sesi London: EA penerusan/breakout dibatasi sampai New York buka, lalu scan ulang karena overlap bisa mengubah arah.');
-  }
-  return pick(newYorkClose, 'Tren sedang jalan di sesi New York: EA penerusan/breakout dibatasi sampai New York tutup.');
 }
 
 export function marketSessionInfo(nowMs: number): { label: string; isOpen: boolean; note: string } {
@@ -612,7 +530,6 @@ export function scanMarketMultiTimeframe(
   // Candle Yahoo tertinggal BUKAN bukti pasar tutup: GC=F berhenti di
   // libur bursa AS sementara Exness tetap jalan (terbukti 31 Des 2026
   // 21.02 WIB, candle Yahoo terakhir 20.04, harga broker bergerak).
-  // Bila quote broker segar, pasar tidak dinyatakan tutup.
   const marketClosed = dataStale && !opts?.brokerQuoteFresh;
   const dataSource = opts?.dataSource || 'Yahoo';
   const lastWib = new Intl.DateTimeFormat('id-ID', {
@@ -650,10 +567,5 @@ export function scanMarketMultiTimeframe(
     volatilityWarning,
     scannedAtMs: nowMs,
     validUntilMs: nowMs + 60 * 60 * 1000,
-    deadlineRecommendation: recommendScanDeadline(
-      m5.regime,
-      m5.suitableCategories.map((c) => c.category),
-      nowMs
-    ),
   };
 }

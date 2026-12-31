@@ -60,3 +60,9 @@ assert.equal(stale.ok, true);
 assert.equal(stale.marketClosed, true);
 assert.ok(stale.dataNote.includes('Pasar tutup'));
 console.log('stale OK', stale.dataAgeMinutes);
+
+const staleBrokerAlive = scanMarketMultiTimeframe('XAUUSD', { H1: up, M15: up, M5: up }, NOW + 3 * 3600000, { dataSource: 'Yahoo', brokerQuoteFresh: true });
+assert.equal(staleBrokerAlive.marketClosed, false);
+assert.equal(staleBrokerAlive.dataStale, true);
+assert.ok(staleBrokerAlive.dataNote.includes('tertinggal'));
+console.log('stale broker alive OK');
