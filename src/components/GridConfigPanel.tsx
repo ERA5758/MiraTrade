@@ -158,9 +158,9 @@ interface GridConfigPanelProps {
   brokerPriceStale?: boolean;
   /**
    * Urutan halaman Robot Saya (31 Des 2026): 'bots' = bot aktif ringkas
-   * (nomor 4), 'add' = Tambah Bot (nomor 6, termasuk formulir buat bot).
+   * (nomor 4), 'add' = Tambah Bot (nomor 6), 'setup' = formulir setup EA di halaman Katalog EA (pengguna 31 Des 2026: setup jangan pindah halaman).
    */
-  section?: 'bots' | 'add';
+  section?: 'bots' | 'add' | 'setup';
 }
 
 interface ConfigFieldsProps {
@@ -2184,7 +2184,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
         : t(language, 'dirNeutral');
 
   // If user is currently creating a new bot, display the Create Bot form
-  if (showCreator && section === 'add') {
+  if (showCreator && (section === 'add' || section === 'setup')) {
     const draftTargetAcc =
       brokerAccounts.find((a) => a.id === draftBrokerAccountId) || brokerProfile;
     const creatorBalance =

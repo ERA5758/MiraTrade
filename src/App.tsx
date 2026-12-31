@@ -4780,6 +4780,12 @@ export default function App() {
     setHasStartedFirstBot(true);
     localStorage.setItem('aurum_first_bot', '1');
     setShowBotCreator(false);
+    if (activeTab === 'ea-catalog') {
+      // EA sudah aktif: barulah pindah ke Robot Saya tempat bot aktif
+      // tampil (setup-nya sendiri tetap di Katalog EA).
+      setActiveTab('terminal');
+      showToast(language === 'id' ? 'EA aktif — bot tampil di Robot Saya.' : 'EA active — the bot is in My Bots.');
+    }
     setExpandedBotId(null);
     if (
       mode === 'exness_bridge' &&
@@ -6885,7 +6891,7 @@ export default function App() {
 
   // Panel bot dipakai dua tempat sesuai urutan halaman Robot Saya:
   // bot aktif ringkas (4) dan Tambah Bot (6), props sama persis.
-  const renderGridPanel = (section: 'bots' | 'add') => (
+  const renderGridPanel = (section: 'bots' | 'add' | 'setup') => (
     <GridConfigPanel
       section={section}
       draftConfig={config}
@@ -7184,9 +7190,13 @@ export default function App() {
               onScanSymbolChange={handleSelectChartSymbol}
               activeBots={activeBots}
               onApplyDeadline={handleApplyScanDeadline}
+              setupPanel={showBotCreator ? renderGridPanel('setup') : null}
               onSelectEa={(next) => {
+                // Setup EA tetap di halaman Katalog EA (pengguna
+                // 31 Des 2026 bingung halaman berubah); panel setup
+                // muncul di katalog, sesudah EA aktif baru pindah
+                // ke Robot Saya (di launchBot).
                 setConfig(next);
-                setActiveTab('terminal');
                 handleOpenBotCreator();
               }}
             />

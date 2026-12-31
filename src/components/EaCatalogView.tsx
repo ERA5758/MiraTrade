@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import type { ActiveBot, BotConfig, Language, PlanId, ScannerJournalEntry } from '../types/trading';
 import { MarketScanPanel } from './MarketScanPanel';
 import { ScalpingCatalog } from './ScalpingScanner';
@@ -25,8 +25,14 @@ export const EaCatalogView: React.FC<{
   onScanSymbolChange?: (symbol: string) => void;
   activeBots?: ActiveBot[];
   onApplyDeadline?: (botIds: string[], activeUntilMs: number) => void;
-}> = ({ config, language, planId, scannerEntries, getIdToken, onOpenPlans, onSelectEa, scanSymbol, onScanSymbolChange, activeBots, onApplyDeadline }) => {
+  /** Panel setup EA (formulir buat bot) tampil di halaman katalog ini. */
+  setupPanel?: React.ReactNode;
+}> = ({ config, language, planId, scannerEntries, getIdToken, onOpenPlans, onSelectEa, scanSymbol, onScanSymbolChange, activeBots, onApplyDeadline, setupPanel }) => {
   const id = language === 'id';
+  const setupRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (setupPanel) setupRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [Boolean(setupPanel)]);
   return (
     <div className="mx-auto w-full max-w-3xl space-y-4">
       <div>
@@ -35,8 +41,8 @@ export const EaCatalogView: React.FC<{
         </h2>
         <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
           {id
-            ? 'Scan pasar dulu, lalu ketuk kartu EA untuk lanjut buat bot EA Scalping terpilih. Semua paket · uji demo dulu · bukan janji profit.'
-            : 'Scan the market first, then tap an EA card to continue creating a bot with that EA. All plans · demo first · no profit guarantee.'}
+            ? 'Scan pasar dulu, lalu ketuk kartu EA atau preset: setup-nya tetap di halaman ini. Sesudah EA aktif, bot tampil di Robot Saya. Semua paket · uji demo dulu · bukan janji profit.'
+            : 'Scan first, then tap an EA card or preset: setup stays on this page. Once active, the bot appears in My Bots. All plans · demo first · no profit guarantee.'}
         </p>
       </div>
 
@@ -47,6 +53,15 @@ export const EaCatalogView: React.FC<{
         activeBots={activeBots}
         onApplyDeadline={onApplyDeadline}
       />
+
+      {setupPanel && (
+        <div ref={setupRef} className="scroll-mt-4">
+          <p className="mb-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+            {id ? 'Setup EA di sini — sesudah aktif, bot tampil di Robot Saya.' : 'Set up the EA here — once active, it appears in My Bots.'}
+          </p>
+          {setupPanel}
+        </div>
+      )}
 
       <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#111827]">
         <ScalpingCatalog
