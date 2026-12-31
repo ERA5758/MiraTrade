@@ -92,7 +92,7 @@ import { authProxy } from './server/authProxy.ts';
 import { AUTH_REQUIRED_MESSAGE, callerFromFirebaseLookup } from './server/firebaseCallerAuth.ts';
 import { buildBrokerJournal, type BrokerDeal } from './server/brokerJournal.ts';
 import {
-  normalizeDailyGuardConfig, dailyGuardActive, evaluateDailyGuard,
+  normalizeDailyGuardConfig, dailyGuardActive, evaluateDailyGuard, shouldUnlockDailyGuard,
   botFloatingPnl, botRealizedToday, botPositionIds, botPendingIds, wibDayKey,
   type DailyGuardConfig,
 } from './server/dailyGuard.ts';
@@ -7278,10 +7278,13 @@ interface DailyGuardStatus {
   lastCheckAt: number | null;
   readable: boolean;
   dayKey: string;
+  lockLimit?: number | null;
+  lockPnl?: number | null;
+  lockedAt?: number | null;
 }
 interface DailyGuardStore {
   settings: Record<string, DailyGuardConfig>;
-  locks: Record<string, { dayKey: string; hit: 'PROFIT' | 'LOSS'; at: number; notified: boolean }>;
+  locks: Record<string, { dayKey: string; hit: 'PROFIT' | 'LOSS'; at: number; notified: boolean; limit?: number; dailyPnl?: number }> ;
   status: Record<string, DailyGuardStatus>;
 }
 const dailyGuardPath = path.join(demoDataDir, 'daily-guard.json');
@@ -7373,11 +7376,19 @@ async function runDailyGuardCycle(): Promise<void> {
         continue;
       }
       const ev = evaluateDailyGuard(cfg, realized, floating, detail.info.balance);
-      const alreadyLocked = dailyGuardLockedToday(uid, session.accountLogin);
+      let alreadyLocked = dailyGuardLockedToday(uid, session.accountLogin);
+      if (alreadyLocked && shouldUnlockDailyGuard(dailyGuardStore.locks[key], cfg, ev)) {
+        // Panel adalah sumber pengaturan: batas diubah dan P&L belum
+        // mencapai batas baru, kunci hari ini dibuka.
+        delete dailyGuardStore.locks[key];
+        alreadyLocked = false;
+        saveDailyGuardStore();
+        console.log(`[daily-guard] kunci dibuka uid=${uid.slice(0, 6)}… akun=#....${session.accountLogin.slice(-4)} pnl=${ev.dailyPnl} batasProfit=${ev.profitLimit} batasLoss=${ev.lossLimit} ${cfg.currency}`);
+      }
       if (ev.hit || alreadyLocked) {
         const hit = ev.hit || dailyGuardStore.locks[key].hit;
         if (!alreadyLocked) {
-          dailyGuardStore.locks[key] = { dayKey: wibDayKey(now), hit, at: now, notified: false };
+          dailyGuardStore.locks[key] = { dayKey: wibDayKey(now), hit, at: now, notified: false, limit: hit === 'LOSS' ? ev.lossLimit : ev.profitLimit, dailyPnl: ev.dailyPnl };
           saveDailyGuardStore();
         }
         // Batalkan pending bot + tutup posisi bot (idempoten; manual selamat).
@@ -7416,6 +7427,9 @@ async function runDailyGuardCycle(): Promise<void> {
         dailyPnl: ev.dailyPnl, profitLimit: ev.profitLimit, lossLimit: ev.lossLimit,
         currency: detail.info.currency || cfg.currency, lastCheckAt: now,
         readable: true, dayKey: wibDayKey(now),
+        lockLimit: dailyGuardStore.locks[key]?.limit ?? null,
+        lockPnl: dailyGuardStore.locks[key]?.dailyPnl ?? null,
+        lockedAt: dailyGuardStore.locks[key]?.at ?? null,
       };
     }
     saveDailyGuardStore();
@@ -7434,6 +7448,11 @@ app.post('/api/daily-guard/sync', async (req, res) => {
   if (req.body?.config) {
     dailyGuardStore.settings[key] = normalizeDailyGuardConfig(
       { ...req.body.config, currency: req.body.currency || req.body.config.currency });
+    dailyGuardDealsCache.delete(key);
+    dailyGuardLastCheck.delete(key);
+    if (!dailyGuardActive(dailyGuardStore.settings[key])) {
+      delete dailyGuardStore.locks[key];
+    }
     saveDailyGuardStore();
     void runDailyGuardCycle();
   }
@@ -7443,8 +7462,12 @@ app.post('/api/daily-guard/sync', async (req, res) => {
     guard: dailyGuardStore.status[key] || {
       active: cfg ? dailyGuardActive(cfg) : false,
       locked: dailyGuardLockedToday(caller.uid, accountLogin),
-      hit: null, dailyPnl: null, profitLimit: 0,
+      hit: dailyGuardStore.locks[key]?.hit ?? null, dailyPnl: null,
+      profitLimit: cfg?.profitEnabled ? cfg.profitAmount : 0,
       lossLimit: cfg?.maxLossEnabled ? cfg.maxLoss : 0,
+      lockLimit: dailyGuardStore.locks[key]?.limit ?? null,
+      lockPnl: dailyGuardStore.locks[key]?.dailyPnl ?? null,
+      lockedAt: dailyGuardStore.locks[key]?.at ?? null,
       currency: cfg?.currency || 'USD', lastCheckAt: null, readable: false,
       dayKey: wibDayKey(Date.now()),
     },

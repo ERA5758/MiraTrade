@@ -53,6 +53,30 @@ export function normalizeDailyGuardConfig(raw: unknown, nowMs = Date.now()): Dai
   };
 }
 
+export interface DailyGuardLock {
+  dayKey: string; hit: 'PROFIT' | 'LOSS'; at: number; notified: boolean;
+  limit?: number; dailyPnl?: number;
+}
+
+/**
+ * Kunci dibuka bila pengaturan panel diubah sesudah kunci dibuat dan
+ * P&L bot hari ini belum mencapai batas yang berlaku sekarang
+ * (mis. Maksimal Loss dinaikkan Rp50.000 -> Rp100.000 sedangkan
+ * P&L -Rp51.510). Kunci lama tanpa field limit memakai updatedAt
+ * panel sebagai bukti batas sekarang. Tanpa perubahan batas, kunci
+ * tetap berlaku sampai reset 00.00 WIB.
+ */
+export function shouldUnlockDailyGuard(
+  lock: DailyGuardLock, c: DailyGuardConfig, ev: DailyGuardEvaluation
+): boolean {
+  if (ev.hit) return false;
+  const currentLimit = lock.hit === 'LOSS' ? ev.lossLimit : ev.profitLimit;
+  if (typeof lock.limit === 'number' && lock.limit > 0) {
+    return currentLimit === 0 || currentLimit > lock.limit;
+  }
+  return c.updatedAt > lock.at;
+}
+
 export function dailyGuardActive(c: DailyGuardConfig): boolean {
   return (c.profitEnabled && (c.profitAmount > 0 || c.profitPct > 0)) ||
     (c.maxLossEnabled && c.maxLoss > 0);

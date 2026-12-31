@@ -59,7 +59,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
   const targetHit =
     globalTarget.enabled &&
     effectiveGlobalTargetUsd > 0 &&
-    accountDailyRealizedPnl >= effectiveGlobalTargetUsd;
+    accountDailyBotPnl >= effectiveGlobalTargetUsd;
   const isTargetLock = protection.reasonCode === 'DAILY_PROFIT_TARGET' || targetHit;
   const isMarketClosed = protection.reasonCode === 'MARKET_CLOSED';
   const reopenCountdown = isMarketClosed
@@ -67,7 +67,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
     : '';
   const pctProgress =
     effectiveGlobalTargetUsd > 0
-      ? Math.max(0, Math.min(100, (accountDailyRealizedPnl / effectiveGlobalTargetUsd) * 100))
+      ? Math.max(0, Math.min(100, (accountDailyBotPnl / effectiveGlobalTargetUsd) * 100))
       : 0;
 
   const activeAndUpcomingEvents = useMemo(
@@ -210,9 +210,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
               </span>
               <span className="text-[11px] font-mono-num opacity-80 shrink-0">
                 (
-                {accountDailyRealizedPnl >= 0
-                  ? `${formatMoney(accountDailyRealizedPnl, { signed: true })}`
-                  : `${formatMoney(accountDailyRealizedPnl, { signed: true })}`}
+                {formatMoney(accountDailyBotPnl, { signed: true })}
                 )
               </span>
             </button>
@@ -348,9 +346,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
                 </div>
               )}
               <div>
-                {accountDailyRealizedPnl >= 0
-                  ? `${formatMoney(accountDailyRealizedPnl, { signed: true })}`
-                  : `${formatMoney(accountDailyRealizedPnl, { signed: true })}`}{' '}
+                {formatMoney(accountDailyBotPnl, { signed: true })}{' '}
                 / {formatMoney(effectiveGlobalTargetUsd)}
               </div>
             </div>
@@ -442,7 +438,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
                 {language === 'id' ? 'Penjaga server: ' : 'Server guard: '}
                 {serverGuard
                   ? serverGuard.locked
-                    ? (language === 'id' ? 'TERKUNCI hari ini' : 'LOCKED today')
+                    ? `${language === 'id' ? 'TERKUNCI hari ini' : 'LOCKED today'} · ${serverGuard.hit === 'LOSS' ? 'Maksimal Loss' : serverGuard.hit === 'PROFIT' ? 'Maksimal Profit' : ''}${serverGuard.lockLimit ? ` ${formatMoney(serverGuard.lockLimit)}` : ''}${serverGuard.lockPnl != null ? ` · P&L saat kunci ${formatMoney(serverGuard.lockPnl, { signed: true })}` : ''} · ${language === 'id' ? 'batas server sekarang' : 'server limits now'} profit ${formatMoney(serverGuard.profitLimit ?? 0)} / loss ${formatMoney(serverGuard.lossLimit ?? 0)} · P&L bot ${formatMoney(serverGuard.dailyPnl ?? 0, { signed: true })}`
                     : serverGuard.active
                       ? serverGuard.readable
                         ? `${language === 'id' ? 'aktif' : 'active'} · P&L ${formatMoney(serverGuard.dailyPnl ?? 0, { signed: true })} · ${language === 'id' ? 'cek terakhir' : 'last check'} ${serverGuard.lastCheckAt ? new Date(serverGuard.lastCheckAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '-'}`
