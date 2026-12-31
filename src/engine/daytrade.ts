@@ -96,6 +96,10 @@ export interface DayTradeLotResult {
   slDistance: number;
   lot: number;
   actualRiskUsd: number;
+  /** Risiko USD bila memakai lot minimum 0,01 pada jarak SL ini. */
+  minLotRiskUsd: number;
+  /** Persen ekuitas yang dibutuhkan agar lot minimum 0,01 muat. */
+  requiredRiskPct: number | null;
   /** true bila lot minimum 0,01 saja sudah melebihi max loss. */
   belowMinimum: boolean;
 }
@@ -112,8 +116,19 @@ export function calcDayTradeLot(args: {
   const slDistance = Math.abs(args.entry - args.stopLoss);
   const maxLossUsd = Math.max(0, (args.equityUsd * args.riskPct) / 100);
   const perUnit = spec.usdPerPriceUnit(args.entry);
+  const minLotRiskUsd = slDistance > 0 && perUnit > 0 ? 0.01 * slDistance * perUnit : 0;
+  const requiredRiskPct =
+    args.equityUsd > 0 && minLotRiskUsd > 0 ? (minLotRiskUsd / args.equityUsd) * 100 : null;
   if (!(slDistance > 0) || !(maxLossUsd > 0) || !(perUnit > 0)) {
-    return { maxLossUsd, slDistance, lot: 0, actualRiskUsd: 0, belowMinimum: true };
+    return {
+      maxLossUsd: round2(maxLossUsd),
+      slDistance,
+      lot: 0,
+      actualRiskUsd: 0,
+      minLotRiskUsd: round2(minLotRiskUsd),
+      requiredRiskPct,
+      belowMinimum: true,
+    };
   }
   const rawLot = maxLossUsd / (slDistance * perUnit);
   const lot = Math.floor(rawLot * 100 + 1e-9) / 100;
@@ -122,6 +137,8 @@ export function calcDayTradeLot(args: {
     slDistance,
     lot,
     actualRiskUsd: round2(lot * slDistance * perUnit),
+    minLotRiskUsd: round2(minLotRiskUsd),
+    requiredRiskPct,
     belowMinimum: lot < 0.01,
   };
 }
@@ -236,7 +253,9 @@ export interface DayTradeRiskVerdict {
 
 export const DAYTRADE_MAX_PLANS_PER_DAY = 3;
 export const DAYTRADE_MIN_REWARD_RISK = 1.2;
-export const DAYTRADE_MAX_RISK_PCT = 1;
+export const DAYTRADE_MAX_RISK_PCT = 10;
+/** Di atas ini risk gate memberi WARN risiko tinggi (bukan BLOCK). */
+export const DAYTRADE_HIGH_RISK_WARN_PCT = 2;
 export const DAYTRADE_SPREAD_WARN_POINTS = 35;
 export const DAYTRADE_SPREAD_BLOCK_POINTS = 50;
 export const DAYTRADE_NEWS_BLOCK_MINUTES = 30;
@@ -296,8 +315,14 @@ export function evaluateDayTradeRisk(
   push(
     'risk_pct',
     `Risiko per trade maksimum ${DAYTRADE_MAX_RISK_PCT}% ekuitas`,
-    ctx.riskPct > 0 && ctx.riskPct <= DAYTRADE_MAX_RISK_PCT ? 'PASS' : 'BLOCK',
-    `Risiko dipilih ${String(ctx.riskPct).replace('.', ',')}% · max rugi ${fmtUsd(lot.maxLossUsd)}.`
+    !(ctx.riskPct > 0) || ctx.riskPct > DAYTRADE_MAX_RISK_PCT
+      ? 'BLOCK'
+      : ctx.riskPct > DAYTRADE_HIGH_RISK_WARN_PCT
+        ? 'WARN'
+        : 'PASS',
+    ctx.riskPct > DAYTRADE_HIGH_RISK_WARN_PCT && ctx.riskPct <= DAYTRADE_MAX_RISK_PCT
+      ? `PERINGATAN RISIKO TINGGI: risiko dipilih ${String(ctx.riskPct).replace('.', ',')}% · max rugi ${fmtUsd(lot.maxLossUsd)}. Satu SL menghapus ${String(ctx.riskPct).replace('.', ',')}% ekuitas; pilihan aman umumnya 0,5–2%.`
+      : `Risiko dipilih ${String(ctx.riskPct).replace('.', ',')}% · max rugi ${fmtUsd(lot.maxLossUsd)}.`
   );
 
   push(
@@ -305,7 +330,7 @@ export function evaluateDayTradeRisk(
     'Lot dari max loss',
     lot.belowMinimum ? 'BLOCK' : 'PASS',
     lot.belowMinimum
-      ? 'Lot minimum 0,01 saja sudah melebihi max loss. Perkecil jarak SL atau naikkan batas rugi (maks 1%).'
+      ? `Lot 0,00 karena max loss ${fmtUsd(lot.maxLossUsd)} belum cukup: lot minimum 0,01 pada jarak SL ini berisiko ${fmtUsd(lot.minLotRiskUsd)}${lot.requiredRiskPct !== null ? ` (butuh risiko ±${lot.requiredRiskPct.toFixed(1).replace('.', ',')}% ekuitas)` : ''}. ${lot.requiredRiskPct !== null && lot.requiredRiskPct > DAYTRADE_MAX_RISK_PCT ? `Bahkan batas maksimum ${DAYTRADE_MAX_RISK_PCT}% belum cukup; perkecil jarak SL atau tambah ekuitas.` : 'Perkecil jarak SL atau naikkan risiko per trade dengan sadar risikonya.'}`
       : `Lot ${lot.lot.toFixed(2).replace('.', ',')} · risiko aktual ${fmtUsd(lot.actualRiskUsd)}.`
   );
 

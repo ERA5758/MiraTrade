@@ -663,10 +663,10 @@ export const DayTradeView: React.FC<{
     plansToday: passToday.length,
     planSidesToday: passToday.filter((e) => (e.symbol || 'XAUUSD') === symbol).map((e) => e.side),
     dailyLossUsd: 0,
-    dailyLossLimitUsd: equityUsd * 0.03,
+    dailyLossLimitUsd: equityUsd * Math.max(3, riskPct) / 100,
     openRiskUsd: openRisk.openRiskUsd,
     openPositionsWithoutSl: openRisk.withoutSl,
-    accountRiskLimitPct: 3,
+    accountRiskLimitPct: Math.max(3, riskPct),
     accountCurrency: accountCtx.currency,
     usdToAccountRate: activeAccount.usdToAccountRate || 0,
     nowMs: Date.now(),
@@ -706,8 +706,8 @@ export const DayTradeView: React.FC<{
           accountCurrency: accountCtx.currency,
           usdToAccountRate: activeAccount.usdToAccountRate || 0,
           riskPct,
-          dailyLossLimitUsd: equityUsd * 0.03,
-          accountRiskLimitPct: 3,
+          dailyLossLimitUsd: equityUsd * Math.max(3, riskPct) / 100,
+          accountRiskLimitPct: Math.max(3, riskPct),
           spreadPoints: pairSpreadPoints,
           brokerOpenRiskUsd: brokerRisk.openRiskUsd,
           brokerPositionsWithoutSl: brokerRisk.withoutSl,
@@ -816,10 +816,10 @@ export const DayTradeView: React.FC<{
           plansToday: passToday.length,
           planSidesToday: passToday.filter((e) => (e.symbol || 'XAUUSD') === symbol).map((e) => e.side),
           dailyLossUsd: 0,
-          dailyLossLimitUsd: equityUsd * 0.03,
+          dailyLossLimitUsd: equityUsd * Math.max(3, riskPct) / 100,
           openRiskUsd: openRisk.openRiskUsd,
           openPositionsWithoutSl: openRisk.withoutSl,
-          accountRiskLimitPct: 3,
+          accountRiskLimitPct: Math.max(3, riskPct),
           accountCurrency: accountCtx.currency,
           usdToAccountRate: activeAccount.usdToAccountRate || 0,
           nowMs: Date.now(),
@@ -1700,13 +1700,23 @@ export const DayTradeView: React.FC<{
                 <input
                   type="range"
                   min={0.1}
-                  max={2}
+                  max={10}
                   step={0.1}
                   value={riskPct}
                   aria-label={id ? 'Risiko per trade persen' : 'Risk per trade percent'}
                   onChange={(e) => { setRiskPct(Number(e.target.value)); setServerChecks(null); }}
                   className="w-full accent-amber-500"
                 />
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  {id ? '0,1–10% · aman umumnya 0,5–2% (default 0,5%)' : '0.1–10% · safer range is usually 0.5–2% (default 0.5%)'}
+                </p>
+                {riskPct > 2 ? (
+                  <p className="mt-2 rounded-xl border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-[11px] font-bold leading-relaxed text-rose-600 dark:text-rose-300">
+                    {id
+                      ? `⚠️ Risiko tinggi: satu SL menghapus ${String(riskPct).replace('.', ',')}% ekuitas (${formatUsdInAccountMoney(preview.lot.maxLossUsd)}). Risk gate tetap memeriksa batas gabungan, rugi harian, dan lot minimum.`
+                      : `⚠️ High risk: one SL wipes out ${riskPct}% of equity. The risk gate still checks combined risk, daily loss, and minimum lot.`}
+                  </p>
+                ) : null}
               </div>
             </div>
             <div className="mt-3 grid grid-cols-3 gap-2 text-center">
@@ -1721,6 +1731,13 @@ export const DayTradeView: React.FC<{
                 </div>
               ))}
             </div>
+            {preview.lot.belowMinimum ? (
+              <p className="mt-3 rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold leading-relaxed text-amber-700 dark:text-amber-300">
+                {id
+                  ? `Lot 0,00: max loss ${formatUsdInAccountMoney(preview.lot.maxLossUsd)} belum cukup untuk lot minimum 0,01 yang berisiko ${formatUsdInAccountMoney(preview.lot.minLotRiskUsd)} pada jarak SL ini${preview.lot.requiredRiskPct !== null ? ` (butuh risiko ±${preview.lot.requiredRiskPct.toFixed(1).replace('.', ',')}% ekuitas)` : ''}. ${preview.lot.requiredRiskPct !== null && preview.lot.requiredRiskPct > 10 ? 'Bahkan risiko 10% belum cukup; perkecil jarak SL atau tambah ekuitas.' : 'Perkecil jarak SL atau naikkan risiko per trade dengan sadar risikonya.'}`
+                  : `Lot 0.00: max loss is below the minimum-lot risk at this SL distance. Tighten the SL, add equity, or consciously raise risk per trade.`}
+              </p>
+            ) : null}
           </section>
 
           <section className={cardCls} aria-label="Risk gate">

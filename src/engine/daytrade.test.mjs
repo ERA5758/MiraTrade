@@ -70,9 +70,44 @@ assert.equal(v.verdict, 'PASS');
 assert.equal(v.rewardRisk, 1.5);
 assert.equal(v.lot.lot, 0.01);
 
+// Risiko sampai 10% boleh dipilih pengguna; di atas 2% WARN risiko tinggi.
 v = evaluateDayTradeRisk(basePlan, { ...baseCtx, riskPct: 2 });
+assert.equal(v.verdict, 'PASS');
+v = evaluateDayTradeRisk(basePlan, {
+  ...baseCtx, riskPct: 5, dailyLossLimitUsd: 50, accountRiskLimitPct: 5,
+});
+assert.equal(v.verdict, 'PASS');
+assert.equal(v.checks.find((c) => c.id === 'risk_pct').status, 'WARN');
+assert.match(v.checks.find((c) => c.id === 'risk_pct').detail, /PERINGATAN RISIKO TINGGI/);
+v = evaluateDayTradeRisk(basePlan, {
+  ...baseCtx, riskPct: 10, dailyLossLimitUsd: 100, accountRiskLimitPct: 10,
+});
+assert.equal(v.verdict, 'PASS');
+assert.equal(v.lot.lot, 0.2);
+v = evaluateDayTradeRisk(basePlan, {
+  ...baseCtx, riskPct: 10.1, dailyLossLimitUsd: 101, accountRiskLimitPct: 10.1,
+});
 assert.equal(v.verdict, 'BLOCK');
-assert.match(v.blockReason, /Risiko per trade/);
+assert.match(v.blockReason, /Risiko per trade maksimum 10%/);
+
+// Kasus screenshot 31 Des 2026: ekuitas Rp371.413 (~$20,09), risiko 2%
+// max Rp7.396, jarak SL $5 -> lot minimum berisiko $5, butuh ~24,9%.
+lot = calcDayTradeLot({ equityUsd: 371413 / 18485, riskPct: 2, entry: 3603.2, stopLoss: 3598.2 });
+assert.equal(lot.lot, 0);
+assert.equal(lot.belowMinimum, true);
+assert.equal(lot.minLotRiskUsd, 5);
+assert.ok(lot.requiredRiskPct > 24 && lot.requiredRiskPct < 25.5);
+// Bahkan 10% belum cukup untuk jarak SL itu; alasan jujur di risk gate.
+v = evaluateDayTradeRisk(
+  { ...basePlan, entry: 3603.2, stopLoss: 3598.2, takeProfit: 3610.7 },
+  { ...baseCtx, equityUsd: 371413 / 18485, riskPct: 10, dailyLossLimitUsd: 3, accountRiskLimitPct: 10 }
+);
+assert.equal(v.verdict, 'BLOCK');
+assert.match(v.checks.find((c) => c.id === 'lot_minimum').detail, /Bahkan batas maksimum 10% belum cukup/);
+// Bila max loss cukup untuk lot minimum, lot tidak 0,00.
+lot = calcDayTradeLot({ equityUsd: 371413 / 18485, riskPct: 10, entry: 3603.2, stopLoss: 3602.9 });
+assert.equal(lot.belowMinimum, false);
+assert.equal(lot.lot, 0.06);
 
 v = evaluateDayTradeRisk({ ...basePlan, takeProfit: 4334 }, baseCtx); // RR 0,8
 assert.equal(v.verdict, 'BLOCK');

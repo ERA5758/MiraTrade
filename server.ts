@@ -4954,7 +4954,7 @@ app.post('/api/daytrade/plans', async (req, res) => {
   // harian; rencana dilewati/tidak diambil dan BLOCK tidak terhitung.
   const passToday = dayTradeLimitEntriesToday(entries, dayKey);
   const equityUsd = clampNumber(req.body?.equityUsd, 10, 1_000_000, 10000);
-  const riskPct = clampNumber(req.body?.riskPct, 0.01, 5, 0.5);
+  const riskPct = clampNumber(req.body?.riskPct, 0.01, 10, 0.5);
 
   // Risiko terbuka: posisi demo server (EA/GRID internal) dihitung server;
   // posisi broker dilaporkan klien dan di-clamp, labelnya jujur di respons.
@@ -5776,10 +5776,10 @@ app.post('/api/daytrade/plans/:id/execute', async (req, res) => {
       plansToday: passToday.length,
       planSidesToday: passToday.filter((e) => (e.symbol || 'XAUUSD') === entrySymbol).map((e) => e.side),
       dailyLossUsd: Math.round((demoDailyLoss + journalDailyLoss) * 100) / 100,
-      dailyLossLimitUsd: entry.equityUsd * 0.03,
+      dailyLossLimitUsd: entry.equityUsd * Math.max(3, entry.riskPct) / 100,
       openRiskUsd: Math.round((demoRisk.openRiskUsd + brokerOpenRisk.openRiskUsd) * 100) / 100,
       openPositionsWithoutSl: demoRisk.withoutSl + brokerOpenRisk.withoutSl,
-      accountRiskLimitPct: 3,
+      accountRiskLimitPct: Math.max(3, entry.riskPct),
       accountCurrency: entry.accountCurrency || 'USD',
       usdToAccountRate: entry.usdToAccountRate || 0,
       nowMs: now,
