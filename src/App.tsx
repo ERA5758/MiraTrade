@@ -6988,7 +6988,7 @@ export default function App() {
               onClick={() => setActiveTab(item.id)}
               className={`relative flex h-12 w-14 flex-col items-center justify-center rounded-xl transition-colors ${
                 active
-                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
@@ -7000,15 +7000,11 @@ export default function App() {
                   </span>
                 )}
               </div>
+              {/* Dock ikon saja (mockup menu simple 31 Des 2026); nama menu
+                  tetap di aria-label/title untuk aksesibilitas. */}
               <span
                 aria-hidden="true"
-                className="mt-0.5 max-w-[3.5rem] truncate text-[9px] font-semibold leading-none"
-              >
-                {item.label}
-              </span>
-              <span
-                aria-hidden="true"
-                className={`mt-0.5 h-1 w-1 rounded-full ${active ? 'bg-emerald-500' : 'bg-transparent'}`}
+                className={`mt-1 h-1 w-1 rounded-full ${active ? 'bg-amber-500' : 'bg-transparent'}`}
               />
             </button>
           );
@@ -7634,6 +7630,49 @@ export default function App() {
 
           {activeTab === 'admin' && isAdminUser && (
             <div className="space-y-5">
+              {/* Admin (mockup menu simple): ringkasan angka penting di
+                  atas, daftar/tabel di bawah. Angka dari data yang memang
+                  ada di aplikasi; kuota challenge 50 sesuai aturan event. */}
+              <div>
+                <h2 className="font-display text-lg font-bold text-amber-500">
+                  Admin
+                </h2>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  {[
+                    {
+                      label: language === 'id' ? 'Antrean verifikasi' : 'Verification queue',
+                      value: String(pendingAdminVerificationCount),
+                    },
+                    {
+                      label: language === 'id' ? 'Challenge' : 'Challenge',
+                      value: language === 'id' ? 'Kuota 50' : 'Quota 50',
+                    },
+                    {
+                      label: language === 'id' ? 'Bot aktif' : 'Active bots',
+                      value: String(activeBots.length),
+                    },
+                    {
+                      label: language === 'id' ? 'EA aktif' : 'Active EAs',
+                      value: '13',
+                    },
+                  ].map((card) => (
+                    <div
+                      key={card.label}
+                      className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#111827]"
+                    >
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">{card.label}</div>
+                      <div className="mt-0.5 font-display text-base font-bold text-slate-900 dark:text-white">
+                        {card.value}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  {language === 'id'
+                    ? 'Daftar pengguna, challenge, QRIS, dan saluran scanner di bawah ringkasan ini.'
+                    : 'User, challenge, QRIS, and scanner-channel lists are below this summary.'}
+                </p>
+              </div>
               <AdminReferralView language={language} onNotify={showToast} />
               <AdminQrisView language={language} onNotify={showToast} />
               <AdminScannerChannelView language={language} onNotify={showToast} />

@@ -754,8 +754,18 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                     </div>
 
                     <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {language === 'id' ? 'Saldo' : 'Balance'}
+                      </div>
                       <div className="font-mono-num font-bold text-3xl text-slate-900 dark:text-white tracking-tight">
+                        {formatUsdAmount(selectedSlideAcc.connected ? selectedSlideAcc.balance ?? selectedSlideAcc.equity ?? 0 : 0, selectedSlideAcc.currency)}
+                      </div>
+                      <div className={`text-xs mt-1 font-mono-num font-semibold ${floatingPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                        {language === 'id' ? 'Ekuitas' : 'Equity'}{' '}
                         {formatUsdAmount(selectedSlideAcc.connected ? selectedSlideAcc.equity ?? selectedSlideAcc.balance ?? 0 : 0, selectedSlideAcc.currency)}
+                        {isActiveHeaderAcc
+                          ? ` · Floating ${formatMoney(floatingPnl, { signed: true, currency: selectedSlideAcc.currency })}`
+                          : ''}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-num">
                         {selectedSlideAcc.serverName} · {t(language, 'freeMarginShort')}:{' '}
@@ -1146,37 +1156,34 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             )}
           </div>
 
-          {/* Plan Validity Status Strip */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="space-y-0.5 min-w-0">
-              <div className="flex items-center gap-2 text-xs font-medium text-slate-900 dark:text-white">
-                <Clock
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    planValidity.status === 'ACTIVE'
-                      ? 'text-emerald-500'
-                      : planValidity.status === 'EXPIRED'
-                        ? 'text-rose-500'
-                        : 'text-amber-500'
-                  }`}
-                />
-                <span>
-                  {language === 'id' ? 'Masa Berlaku Paket' : 'Plan Validity'} ({planValidity.planName})
-                </span>
-              </div>
-              <div
-                className={`text-xs font-mono-num font-semibold ${
+          {/* Paket satu baris kecil (mockup menu simple); rincian masa
+              berlaku tetap di Pengaturan > Akun. */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 items-center gap-2 text-xs">
+              <Clock
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  planValidity.status === 'ACTIVE'
+                    ? 'text-emerald-500'
+                    : planValidity.status === 'EXPIRED'
+                      ? 'text-rose-500'
+                      : 'text-amber-500'
+                }`}
+              />
+              <span className="font-medium text-slate-900 dark:text-white">
+                {language === 'id' ? 'Paket' : 'Plan'} {planValidity.planName}
+              </span>
+              <span
+                className={`truncate font-mono-num font-semibold ${
                   planValidity.status === 'ACTIVE'
                     ? 'text-emerald-600 dark:text-emerald-400'
                     : planValidity.status === 'EXPIRED'
                       ? 'text-rose-500'
                       : 'text-amber-600 dark:text-amber-400'
                 }`}
+                title={planValidity.subline}
               >
-                {planValidity.headline}
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                {planValidity.subline}
-              </div>
+                · {planValidity.headline}
+              </span>
             </div>
             <button
               type="button"
@@ -1187,8 +1194,15 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
             </button>
           </div>
 
-          {/* Buka / Tertunda / Ditutup Tabbed List (Matches Screenshot Bottom) */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
+          {/* Riwayat Buka/Tertunda/Ditutup dilipat (mockup menu simple);
+              jumlahnya tetap terlihat di baris lipatan. */}
+          <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+            <summary className="cursor-pointer px-4 py-3 text-xs font-semibold text-slate-900 dark:text-slate-100">
+              {language === 'id'
+                ? `Riwayat & pengaturan akun — ${openPositions.length} terbuka · ${pendingLevels.length} tertunda · ${dedupeClosedTrades(closedTrades).length} ditutup · ketuk untuk buka`
+                : `History & account settings — ${openPositions.length} open · ${pendingLevels.length} pending · ${dedupeClosedTrades(closedTrades).length} closed · tap to open`}
+            </summary>
+          <div className="overflow-hidden border-t border-slate-200 dark:border-slate-800">
             <div className="px-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-6">
               {(
                 [
@@ -1368,6 +1382,7 @@ export const ExnessRiskView: React.FC<ExnessRiskViewProps> = ({
                 ))}
             </div>
           </div>
+          </details>
         </div>
       </div>
 

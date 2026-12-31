@@ -188,14 +188,19 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
         <div className="absolute inset-3 rounded-full border border-dashed border-cyan-300/25" />
         <div className="absolute inset-10 rounded-full border border-amber-300/15" />
         <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-          <div className="absolute left-1/2 top-1/2 h-40 w-40 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-400/10 blur-2xl" />
-          <MiraSpeaking
-            speechText={speechText}
-            speakSignal={speakSignal}
-            lookAngleDeg={lookAngle}
-            sizePx={196}
-            onSpeakingChange={setSpeaking}
-          />
+          <div className="absolute left-1/2 top-1/2 h-28 w-28 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-400/10 blur-2xl" />
+          {/* Mira diperkecil setengah badan (pengguna 31 Des 2026):
+              wadah memotong bagian bawah cutout, EA orbit tetap terbaca
+              dan tidak tertutup Mira. */}
+          <div className="mx-auto flex h-[118px] items-start justify-center overflow-hidden">
+            <MiraSpeaking
+              speechText={speechText}
+              speakSignal={speakSignal}
+              lookAngleDeg={lookAngle}
+              sizePx={150}
+              onSpeakingChange={setSpeaking}
+            />
+          </div>
           <div className="mt-0.5 text-center text-[10px] font-bold tracking-widest text-cyan-200">
             MIRA · {id ? 'SIAP DITANYA' : 'ASK ME'}
           </div>

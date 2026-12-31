@@ -118,6 +118,13 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({ open, language, onNaviga
     if (!step?.target) return null;
     const el = document.querySelector<HTMLElement>(`[data-tour="${step.target}"]`);
     if (!el) return null;
+    // Target bisa di dalam kelompok lipat Pengaturan (menu simple):
+    // buka lipatannya supaya sorotan tur tetap mengenai elemen asli.
+    let ancestor: HTMLElement | null = el.parentElement;
+    while (ancestor) {
+      if (ancestor.tagName === 'DETAILS') (ancestor as HTMLDetailsElement).open = true;
+      ancestor = ancestor.parentElement;
+    }
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) return null;
     if (window.getComputedStyle(el).display === 'none') return null;

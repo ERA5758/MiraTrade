@@ -36,7 +36,7 @@ export const EaCatalogView: React.FC<{
   return (
     <div className="mx-auto w-full max-w-3xl space-y-4">
       <div>
-        <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
+        <h2 className="font-display text-lg font-bold text-amber-500">
           {id ? 'Katalog EA' : 'EA Catalog'}
         </h2>
         <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
@@ -72,13 +72,22 @@ export const EaCatalogView: React.FC<{
         />
       </div>
 
-      <EaPerformanceDashboard
-        language={language}
-        planId={planId}
-        scannerEntries={scannerEntries}
-        getIdToken={getIdToken}
-        onOpenPlans={onOpenPlans}
-      />
+      {/* Dashboard Performa EA dilipat di bawah katalog (mockup menu
+          simple); ketuk untuk membuka, fitur tidak dihilangkan. */}
+      <details className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]">
+        <summary className="cursor-pointer px-4 py-3 text-xs font-semibold text-slate-900 dark:text-slate-100">
+          {id ? 'Dashboard Performa EA — dilipat, ketuk untuk buka' : 'EA Performance Dashboard — folded, tap to open'}
+        </summary>
+        <div className="px-3 pb-3">
+          <EaPerformanceDashboard
+            language={language}
+            planId={planId}
+            scannerEntries={scannerEntries}
+            getIdToken={getIdToken}
+            onOpenPlans={onOpenPlans}
+          />
+        </div>
+      </details>
     </div>
   );
 };

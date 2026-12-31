@@ -453,6 +453,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </p>
       </div>
 
+      {/* Kelompok lipat satu baris (mockup menu simple 31 Des 2026) */}
+      <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+        <summary className="cursor-pointer px-4 py-3">
+          <span className="block font-display text-sm font-bold text-slate-900 dark:text-white">{isId ? 'Akun' : 'Account'}</span>
+          <span className="block text-[11px] text-slate-500 dark:text-slate-400">{isId ? 'Profil · paket · keamanan' : 'Profile · plan · security'} · {isId ? 'ketuk untuk buka' : 'tap to open'}</span>
+        </summary>
+        <div className="space-y-4 px-3 pb-3">
       {/* Account Profile Card */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
         <div className="flex items-center justify-between">
@@ -503,173 +510,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <PasswordSecurityPanel user={user} language={language} onNotify={onNotify} />
       )}
 
-      {/* Preferences Section */}
+      {/* Plan & Subscription Card */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
         <div className="flex items-center gap-1">
           <h2 className="font-display font-semibold text-xs text-slate-400 uppercase tracking-wider">
-            {isId ? 'Preferensi Tampilan' : 'Preferences'}
+            {isId ? 'Paket Langganan & Masa Berlaku' : 'Subscription Plan & Validity'}
           </h2>
-          <HelpTip topic={HELP_TOPICS.settingsPreferences} />
+          <HelpTip topic={HELP_TOPICS.settingsPlan} />
         </div>
-
-        <div className="flex items-center justify-between py-1">
-          <div className="flex items-center gap-2.5">
-            {theme === 'dark' ? (
-              <Moon className="w-4 h-4 text-emerald-400" />
-            ) : (
-              <Sun className="w-4 h-4 text-amber-500" />
-            )}
-            <span className="text-xs text-slate-800 dark:text-slate-200 font-medium">
-              {isId ? 'Mode Gelap / Terang' : 'Dark / Light Theme'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
-          >
-            {theme === 'dark' ? 'Dark' : 'Light'}
-          </button>
-        </div>
-
-        <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <Globe className="w-4 h-4 text-sky-500" />
-            <span className="text-xs text-slate-800 dark:text-slate-200 font-medium">
-              {isId ? 'Bahasa (Language)' : 'Language'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onToggleLanguage}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono-num font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
-          >
-            {isId ? 'Bahasa Indonesia (ID)' : 'English (EN)'}
-          </button>
-        </div>
-
-        <div data-tour="notif-settings" className="space-y-1">
-        <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <Bell className="w-4 h-4 text-amber-500" />
-            <div>
-              <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
-                {isId ? 'Notifikasi Browser / HP' : 'Device Push Notifications'}
-              </div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                {isId ? 'Peringatan tutup order di latar.' : 'Order-close alert in background.'}
-              </div>
+        <div className="flex items-start justify-between gap-2">
+          <div className="space-y-1 min-w-0">
+            <div className="font-display font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+              <span>{planValidity.planName} Plan</span>
+              <span className="text-xs font-normal font-mono-num text-slate-500 dark:text-slate-400">
+                · {billingCycle === '12M' ? (isId ? '12 Bulan' : '12 Months') : isId ? '1 Bulan' : '1 Month'}
+              </span>
             </div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={browserNotifEnabled}
-            aria-label={isId ? 'Notifikasi Browser / HP' : 'Device Push Notifications'}
-            onClick={onToggleBrowserNotif}
-            className="inline-flex items-center gap-2 cursor-pointer shrink-0"
-          >
-            <span
-              className={`text-xs font-medium ${
-                browserNotifEnabled
+            <div
+              className={`text-xs font-mono-num font-semibold ${
+                planValidity.status === 'ACTIVE'
                   ? 'text-emerald-600 dark:text-emerald-400'
-                  : 'text-slate-500 dark:text-slate-400'
+                  : planValidity.status === 'EXPIRED'
+                    ? 'text-rose-500'
+                    : 'text-amber-600 dark:text-amber-400'
               }`}
             >
-              {browserNotifEnabled ? (isId ? 'Aktif' : 'On') : isId ? 'Mati' : 'Off'}
-            </span>
-            <span
-              aria-hidden="true"
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                browserNotifEnabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'
-              }`}
-            >
-              <span
-                className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                  browserNotifEnabled ? 'translate-x-[22px]' : 'translate-x-0.5'
-                }`}
-              />
-            </span>
+              {planValidity.headline}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {planValidity.status === 'EXPIRED'
+                ? isId
+                  ? 'Bot berhenti. Posisi terbuka tidak ditutup paksa.'
+                  : 'Bots stop. Open positions are not force-closed.'
+                : planValidity.status === 'PENDING_LIVE'
+                  ? isId
+                    ? 'Mulai saat akun live pertama tersambung.'
+                    : 'Starts on first live account connection.'
+                  : planValidity.startsAtMs
+                    ? isId
+                      ? `Sejak koneksi live pertama: ${new Date(planValidity.startsAtMs).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}`
+                      : `Since first live connection: ${new Date(planValidity.startsAtMs).toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: 'numeric' })}`
+                    : isId
+                      ? `Paket aktif ${planValidity.durationDays} hari.`
+                      : `${planValidity.durationDays}-day plan active.`}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenPlansModal}
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+          >
+            <CreditCard className="w-3.5 h-3.5" />
+            <span>{t(language, 'upgradeNowBtn')}</span>
           </button>
         </div>
-
-        <div className="py-1 border-t border-slate-100 dark:border-slate-800 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-[10px] text-slate-500 dark:text-slate-400">
-              {isId ? 'Uji push di luar aplikasi.' : 'Test push outside the app.'}
-            </div>
-            <button
-              type="button"
-              onClick={handleSendPushTest}
-              disabled={pushTestBusy || Boolean(pushTestLockedReason)}
-              title={pushTestLockedReason ?? undefined}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
-            >
-              {pushTestBusy
-                ? isId
-                  ? 'Mengirim…'
-                  : 'Sending…'
-                : isId
-                  ? 'Kirim notifikasi uji'
-                  : 'Send test notification'}
-            </button>
-          </div>
-          {pushTestLockedReason && (
-            <p className="text-[11px] text-amber-600 dark:text-amber-400">{pushTestLockedReason}</p>
-          )}
-          {pushTestResult && (
-            <p className="text-[11px] text-slate-600 dark:text-slate-300">{pushTestResult}</p>
-          )}
-        </div>
-        </div>
-
-        {onShowOnboardingGuide && (
-          <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-2.5">
-              <Compass className="w-4 h-4 text-emerald-500" />
-              <div>
-                <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
-                  {isId ? 'Panduan Cepat Pemula' : 'Beginner Quick Guide'}
-                </div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                  {isId ? 'Tampilkan lagi panduan yang pernah ditutup.' : 'Show the guide you closed again.'}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onShowOnboardingGuide}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer shrink-0"
-            >
-              {isId ? 'Tampilkan panduan' : 'Show guide'}
-            </button>
-          </div>
-        )}
-        {onReplayTour && (
-          <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-2.5">
-              <Compass className="w-4 h-4 text-emerald-500" />
-              <div>
-                <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
-                  {isId ? 'Tur Panduan' : 'Guided Tour'}
-                </div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                  {isId ? 'Pengenalan aplikasi untuk pemula.' : 'App introduction for beginners.'}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onReplayTour}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer shrink-0"
-            >
-              {isId ? 'Lihat tur panduan lagi' : 'Replay guided tour'}
-            </button>
-          </div>
-        )}
       </div>
+        </div>
+      </details>
 
-
+      {/* Kelompok lipat satu baris (mockup menu simple 31 Des 2026) */}
+      <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+        <summary className="cursor-pointer px-4 py-3">
+          <span className="block font-display text-sm font-bold text-slate-900 dark:text-white">{isId ? 'Notifikasi WhatsApp' : 'WhatsApp Notifications'}</span>
+          <span className="block text-[11px] text-slate-500 dark:text-slate-400">{isId ? 'Grup · kuota · snapshot' : 'Group · quota · snapshot'} · {isId ? 'ketuk untuk buka' : 'tap to open'}</span>
+        </summary>
+        <div className="space-y-4 px-3 pb-3">
       {/* Notifikasi WhatsApp ke grup pilihan pelanggan lewat MiraHub-nya sendiri */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -933,7 +838,203 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </>
         )}
       </div>
+        </div>
+      </details>
 
+      {/* Kelompok lipat satu baris (mockup menu simple 31 Des 2026) */}
+      <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+        <summary className="cursor-pointer px-4 py-3">
+          <span className="block font-display text-sm font-bold text-slate-900 dark:text-white">{isId ? 'Bahasa' : 'Language'}</span>
+          <span className="block text-[11px] text-slate-500 dark:text-slate-400">{isId ? 'Bahasa Indonesia · tema · notifikasi HP' : 'Language · theme · device notifications'} · {isId ? 'ketuk untuk buka' : 'tap to open'}</span>
+        </summary>
+        <div className="space-y-4 px-3 pb-3">
+      {/* Preferences Section */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
+        <div className="flex items-center gap-1">
+          <h2 className="font-display font-semibold text-xs text-slate-400 uppercase tracking-wider">
+            {isId ? 'Preferensi Tampilan' : 'Preferences'}
+          </h2>
+          <HelpTip topic={HELP_TOPICS.settingsPreferences} />
+        </div>
+
+        <div className="flex items-center justify-between py-1">
+          <div className="flex items-center gap-2.5">
+            {theme === 'dark' ? (
+              <Moon className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <Sun className="w-4 h-4 text-amber-500" />
+            )}
+            <span className="text-xs text-slate-800 dark:text-slate-200 font-medium">
+              {isId ? 'Mode Gelap / Terang' : 'Dark / Light Theme'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+          >
+            {theme === 'dark' ? 'Dark' : 'Light'}
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <Globe className="w-4 h-4 text-sky-500" />
+            <span className="text-xs text-slate-800 dark:text-slate-200 font-medium">
+              {isId ? 'Bahasa (Language)' : 'Language'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onToggleLanguage}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono-num font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
+          >
+            {isId ? 'Bahasa Indonesia (ID)' : 'English (EN)'}
+          </button>
+        </div>
+
+        <div data-tour="notif-settings" className="space-y-1">
+        <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <Bell className="w-4 h-4 text-amber-500" />
+            <div>
+              <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
+                {isId ? 'Notifikasi Browser / HP' : 'Device Push Notifications'}
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                {isId ? 'Peringatan tutup order di latar.' : 'Order-close alert in background.'}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={browserNotifEnabled}
+            aria-label={isId ? 'Notifikasi Browser / HP' : 'Device Push Notifications'}
+            onClick={onToggleBrowserNotif}
+            className="inline-flex items-center gap-2 cursor-pointer shrink-0"
+          >
+            <span
+              className={`text-xs font-medium ${
+                browserNotifEnabled
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {browserNotifEnabled ? (isId ? 'Aktif' : 'On') : isId ? 'Mati' : 'Off'}
+            </span>
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                browserNotifEnabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                  browserNotifEnabled ? 'translate-x-[22px]' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+          </button>
+        </div>
+
+        <div className="py-1 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              {isId ? 'Uji push di luar aplikasi.' : 'Test push outside the app.'}
+            </div>
+            <button
+              type="button"
+              onClick={handleSendPushTest}
+              disabled={pushTestBusy || Boolean(pushTestLockedReason)}
+              title={pushTestLockedReason ?? undefined}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+            >
+              {pushTestBusy
+                ? isId
+                  ? 'Mengirim…'
+                  : 'Sending…'
+                : isId
+                  ? 'Kirim notifikasi uji'
+                  : 'Send test notification'}
+            </button>
+          </div>
+          {pushTestLockedReason && (
+            <p className="text-[11px] text-amber-600 dark:text-amber-400">{pushTestLockedReason}</p>
+          )}
+          {pushTestResult && (
+            <p className="text-[11px] text-slate-600 dark:text-slate-300">{pushTestResult}</p>
+          )}
+        </div>
+        </div>
+
+      </div>
+        </div>
+      </details>
+
+      {/* Kelompok lipat satu baris (mockup menu simple 31 Des 2026) */}
+      <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+        <summary className="cursor-pointer px-4 py-3">
+          <span className="block font-display text-sm font-bold text-slate-900 dark:text-white">{isId ? 'Panduan' : 'Guide'}</span>
+          <span className="block text-[11px] text-slate-500 dark:text-slate-400">{isId ? 'Panduan Cepat Pemula · tur panduan' : 'Beginner Quick Guide · guided tour'} · {isId ? 'ketuk untuk buka' : 'tap to open'}</span>
+        </summary>
+        <div className="space-y-4 px-3 pb-3">
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
+        {onShowOnboardingGuide && (
+          <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2.5">
+              <Compass className="w-4 h-4 text-emerald-500" />
+              <div>
+                <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
+                  {isId ? 'Panduan Cepat Pemula' : 'Beginner Quick Guide'}
+                </div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {isId ? 'Tampilkan lagi panduan yang pernah ditutup.' : 'Show the guide you closed again.'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onShowOnboardingGuide}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer shrink-0"
+            >
+              {isId ? 'Tampilkan panduan' : 'Show guide'}
+            </button>
+          </div>
+        )}
+        {onReplayTour && (
+          <div className="flex items-center justify-between py-1 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2.5">
+              <Compass className="w-4 h-4 text-emerald-500" />
+              <div>
+                <div className="text-xs text-slate-800 dark:text-slate-200 font-medium">
+                  {isId ? 'Tur Panduan' : 'Guided Tour'}
+                </div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {isId ? 'Pengenalan aplikasi untuk pemula.' : 'App introduction for beginners.'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onReplayTour}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer shrink-0"
+            >
+              {isId ? 'Lihat tur panduan lagi' : 'Replay guided tour'}
+            </button>
+          </div>
+        )}
+      </div>
+        </div>
+      </details>
+
+      {/* Kelompok lipat satu baris (mockup menu simple 31 Des 2026) */}
+      <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+        <summary className="cursor-pointer px-4 py-3">
+          <span className="block font-display text-sm font-bold text-slate-900 dark:text-white">{isId ? 'Bantuan' : 'Help'}</span>
+          <span className="block text-[11px] text-slate-500 dark:text-slate-400">{isId ? 'Suara order · ekspor riwayat · pasang aplikasi · sistem' : 'Order sound · export history · install app · system'} · {isId ? 'ketuk untuk buka' : 'tap to open'}</span>
+        </summary>
+        <div className="space-y-4 px-3 pb-3">
       {/* Custom Take Profit Notification Sound Settings Panel */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3.5">
         <div className="flex items-center justify-between gap-2">
@@ -1148,62 +1249,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* Plan & Subscription Card */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
-        <div className="flex items-center gap-1">
-          <h2 className="font-display font-semibold text-xs text-slate-400 uppercase tracking-wider">
-            {isId ? 'Paket Langganan & Masa Berlaku' : 'Subscription Plan & Validity'}
-          </h2>
-          <HelpTip topic={HELP_TOPICS.settingsPlan} />
-        </div>
-        <div className="flex items-start justify-between gap-2">
-          <div className="space-y-1 min-w-0">
-            <div className="font-display font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
-              <span>{planValidity.planName} Plan</span>
-              <span className="text-xs font-normal font-mono-num text-slate-500 dark:text-slate-400">
-                · {billingCycle === '12M' ? (isId ? '12 Bulan' : '12 Months') : isId ? '1 Bulan' : '1 Month'}
-              </span>
-            </div>
-            <div
-              className={`text-xs font-mono-num font-semibold ${
-                planValidity.status === 'ACTIVE'
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : planValidity.status === 'EXPIRED'
-                    ? 'text-rose-500'
-                    : 'text-amber-600 dark:text-amber-400'
-              }`}
-            >
-              {planValidity.headline}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {planValidity.status === 'EXPIRED'
-                ? isId
-                  ? 'Bot berhenti. Posisi terbuka tidak ditutup paksa.'
-                  : 'Bots stop. Open positions are not force-closed.'
-                : planValidity.status === 'PENDING_LIVE'
-                  ? isId
-                    ? 'Mulai saat akun live pertama tersambung.'
-                    : 'Starts on first live account connection.'
-                  : planValidity.startsAtMs
-                    ? isId
-                      ? `Sejak koneksi live pertama: ${new Date(planValidity.startsAtMs).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}`
-                      : `Since first live connection: ${new Date(planValidity.startsAtMs).toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: 'numeric' })}`
-                    : isId
-                      ? `Paket aktif ${planValidity.durationDays} hari.`
-                      : `${planValidity.durationDays}-day plan active.`}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenPlansModal}
-            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-          >
-            <CreditCard className="w-3.5 h-3.5" />
-            <span>{t(language, 'upgradeNowBtn')}</span>
-          </button>
-        </div>
-      </div>
-
       {/* Install Mobile PWA Card */}
       <PWAInstallButton language={language} variant="card" />
 
@@ -1220,6 +1265,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             : 'Smart protection + Exness MT5 execution active.'}
         </p>
       </div>
+        </div>
+      </details>
+
     </div>
   );
 };

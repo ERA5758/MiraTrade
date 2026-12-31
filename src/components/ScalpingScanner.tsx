@@ -75,15 +75,15 @@ export const ScalpingCatalog: React.FC<{
       <div className="space-y-2">
         <div className="flex items-center gap-1">
           <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
-            {language === 'id' ? 'Preset Siap Pakai' : 'Ready Presets'}
+            {language === 'id' ? 'Preset Siap Pakai → geser' : 'Ready Presets → swipe'}
           </div>
           <HelpTip topic={HELP_TOPICS.readyPresets} />
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="flex snap-x gap-2 overflow-x-auto pb-1">
           {BOT_READY_PRESETS.map((ready) => (
             <div
               key={ready.id}
-              className="relative rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2.5"
+              className="relative min-w-[220px] max-w-[240px] shrink-0 snap-start rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5"
             >
               <div className="absolute right-1 top-1">
                 <HelpTip
@@ -110,7 +110,7 @@ export const ScalpingCatalog: React.FC<{
               <button
                 type="button"
                 onClick={() => onChange(applyBotReadyPreset(config, ready.id, planId))}
-                className="mt-2 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-emerald-500"
+                className="mt-2 rounded-md bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-black transition-colors hover:bg-amber-400"
               >
                 {language === 'id' ? 'Pakai preset' : 'Use preset'}
               </button>
