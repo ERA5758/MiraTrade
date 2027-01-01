@@ -7,6 +7,8 @@ import {
   waControlOtpCanSend,
   waControlOtpCheckState,
   formatWaMoney,
+  selectWaActiveBots,
+  formatWaActiveBotLine,
   WA_CONTROL_OTP_TTL_MS,
 } from './waControl.ts';
 
@@ -78,5 +80,24 @@ assert.deepEqual(
 
 assert.equal(formatWaMoney(476699, 'IDR'), 'Rp476.699');
 assert.equal(formatWaMoney(-1234.5, 'USD'), '-$1,234.50');
+
+
+// Bot aktif: hanya lease heartbeat hidup / demo running. Konteks
+// historis tanpa lease (kasus BOT-002/BOT-003, aplikasi 0/25),
+// tombstone, dan deadline lewat tidak terhitung aktif.
+const aktif = selectWaActiveBots([
+  { botId: 'a', serial: 'BOT-002', name: 'Range Stochastic', symbol: 'EURUSD', accountLabel: 'Akun demo MiraTrade', source: 'lease', leaseExpiresAtMs: now - 1, tombstoned: false },
+  { botId: 'b', serial: 'BOT-003', name: 'Range Rejection', symbol: 'XAUUSD', accountLabel: 'AKUN REAL •••7940', source: 'lease', leaseExpiresAtMs: now + 60_000, tombstoned: true },
+  { botId: 'c', serial: 'BOT-015', name: 'Range Rejection', symbol: 'BTCUSD', accountLabel: 'AKUN REAL •••7940', source: 'lease', leaseExpiresAtMs: now + 60_000, tombstoned: false },
+  { botId: 'd', serial: '', name: 'Donchian Demo', symbol: 'XAUUSD', accountLabel: 'Akun demo MiraTrade', source: 'demo', running: true, tombstoned: false },
+  { botId: 'e', serial: '', name: 'Demo Berhenti', symbol: 'XAUUSD', accountLabel: 'Akun demo MiraTrade', source: 'demo', running: false, tombstoned: false },
+  { botId: 'f', serial: 'BOT-016', name: 'Lewat Deadline', symbol: 'XAUUSD', accountLabel: 'AKUN REAL •••7940', source: 'lease', leaseExpiresAtMs: now + 60_000, tombstoned: false, deadlineMs: now - 1 },
+], now);
+assert.deepEqual(aktif.map((b) => b.botId), ['c', 'd']);
+assert.equal(
+  formatWaActiveBotLine(aktif[0]),
+  '• BOT-015 Range Rejection · BTCUSD · AKUN REAL •••7940'
+);
+assert.equal(selectWaActiveBots([], now).length, 0);
 
 console.log('waControl.test.mjs: semua lulus');

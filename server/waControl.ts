@@ -168,3 +168,49 @@ export function formatWaMoney(amount: number, currency: string): string {
   if (cur === 'IDR') return `${sign}Rp${Math.round(abs).toLocaleString('id-ID')}`;
   return `${sign}$${abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
+
+export interface WaActiveBotCandidate {
+  botId: string;
+  serial: string;
+  name: string;
+  symbol: string;
+  /** Label akun tersamar, mis. "AKUN REAL •••7940" / "Akun demo MiraTrade". */
+  accountLabel: string;
+  source: 'lease' | 'demo';
+  /** Lease eksekutor heartbeat aplikasi; kedaluwarsa = tidak aktif. */
+  leaseExpiresAtMs?: number | null;
+  running?: boolean;
+  tombstoned: boolean;
+  deadlineMs?: number | null;
+}
+
+/**
+ * Bot aktif = sumber yang sama dengan aplikasi: bot broker yang
+ * heartbeat lease eksekutornya masih hidup, atau bot demo server
+ * yang running. Konteks/registri historis (waBotContexts, deadline)
+ * hanya metadata, TIDAK membuat bot terhitung aktif — bug 1 Jan
+ * 2027 status WA bilang 2 aktif padahal aplikasi 0/25 karena bot
+ * lama dari konteks historis ikut dihitung. Tombstone dan deadline
+ * lewat selalu tidak aktif.
+ */
+export function selectWaActiveBots(
+  candidates: WaActiveBotCandidate[],
+  now = Date.now()
+): WaActiveBotCandidate[] {
+  const byId = new Map<string, WaActiveBotCandidate>();
+  for (const bot of candidates || []) {
+    if (!bot?.botId || bot.tombstoned) continue;
+    if (bot.deadlineMs && bot.deadlineMs <= now) continue;
+    if (bot.source === 'lease' && (!bot.leaseExpiresAtMs || bot.leaseExpiresAtMs <= now)) continue;
+    if (bot.source === 'demo' && bot.running !== true) continue;
+    if (!byId.has(bot.botId)) byId.set(bot.botId, bot);
+  }
+  return [...byId.values()].sort((a, b) =>
+    (a.serial || a.name).localeCompare(b.serial || b.name));
+}
+
+export function formatWaActiveBotLine(bot: WaActiveBotCandidate, deadlineText = ''): string {
+  const head = [bot.serial, bot.name].filter(Boolean).join(' ');
+  const parts = [head, bot.symbol, bot.accountLabel, deadlineText].filter(Boolean);
+  return `• ${parts.join(' · ')}`;
+}

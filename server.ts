@@ -217,6 +217,9 @@ import {
   waControlOtpCheckState,
   formatWaControlAuditLine,
   formatWaMoney,
+  selectWaActiveBots,
+  formatWaActiveBotLine,
+  type WaActiveBotCandidate,
   WA_CONTROL_OTP_TTL_MS,
   WA_CONTROL_CONFIRM_TTL_MS,
 } from './server/waControl.ts';
@@ -8069,54 +8072,112 @@ function waControlAudit(uid: string, sender: string, command: string, outcome: s
   }
 }
 
-interface WaControlBot {
-  botId: string;
-  serial: string;
-  name: string;
-  symbol: string;
+interface WaControlBot extends WaActiveBotCandidate {
   accountLogin: string;
-  tombstoned: boolean;
-  deadlineMs: number | null;
 }
 
-/** Daftar bot real dikenal server: registri deadline + konteks WA. */
+function waControlAccountLabel(
+  accountType: string,
+  accountLogin: string
+): string {
+  const masked = accountLogin ? ` •••${accountLogin.slice(-4)}` : '';
+  if (accountType === 'REAL') return `AKUN REAL${masked}`;
+  if (accountType === 'TRIAL' || accountType === 'DEMO') return `Akun demo Exness${masked}`;
+  return masked ? `Akun${masked}` : 'Akun broker';
+}
+
+/**
+ * Bot aktif sumber yang sama dengan aplikasi: lease eksekutor
+ * heartbeat masih hidup (bot broker real/demo Exness yang sedang
+ * dieksekusi aplikasi) + bot demo server yang running. Registri
+ * deadline dan konteks WA historis hanya metadata nama/seri/akun;
+ * bot lama di sana TIDAK terhitung aktif (bug 1 Jan 2027: status
+ * WA 2 aktif BOT-002/BOT-003 padahal aplikasi 0/25). Tombstone
+ * dan deadline lewat tidak aktif.
+ */
 function waControlBots(uid: string): WaControlBot[] {
-  const byKey = new Map<string, WaControlBot>();
+  const candidates: WaControlBot[] = [];
+  const now = Date.now();
+  for (const [key, lease] of Object.entries(botExecGuard.leases)) {
+    if (lease.uid !== uid || lease.expiresAt <= now) continue;
+    const keyParts = key.split('|');
+    const leaseSymbol = (lease as { symbol?: string }).symbol || keyParts[keyParts.length - 1] || '';
+    const sessionKey = (lease as { sessionKey?: string }).sessionKey
+      || keyParts.slice(1, -1).join('|');
+    const session = sessionKey ? exnessSessions.get(sessionKey) : undefined;
+    const sessionLogin = session && session.method === 'tickerall' ? session.accountLogin : '';
+    for (const botId of lease.botIds || []) {
+      const rec = botDeadlineRecordFor(uid, botId);
+      const ctx = waBotContexts[uid]?.[botId]
+        || (rec?.serial ? waBotContexts[uid]?.[rec.serial] : undefined);
+      const serial = rec?.serial
+        || String(ctx?.label || '').match(/BOT-\d{3,4}/)?.[0]
+        || '';
+      const accountLogin = rec?.accountLogin || sessionLogin || '';
+      candidates.push({
+        botId,
+        serial,
+        name: ctx?.strategyName || rec?.name || ctx?.label.split('\n')[0] || serial || botId,
+        symbol: leaseSymbol,
+        accountLogin,
+        accountLabel: waControlAccountLabel(session?.accountType || '', accountLogin),
+        source: 'lease',
+        leaseExpiresAtMs: lease.expiresAt,
+        tombstoned: Boolean(botExecGuard.tombstones[uid]?.[botId]),
+        deadlineMs: rec?.activeUntilMs || null,
+      });
+    }
+  }
+  const demoState = demoEngine.getState(uid);
+  for (const bot of demoState?.bots || []) {
+    candidates.push({
+      botId: bot.id,
+      serial: '',
+      name: bot.config?.strategyName || bot.config?.name || bot.id,
+      symbol: bot.config?.symbol || '',
+      accountLogin: '',
+      accountLabel: 'Akun demo MiraTrade',
+      source: 'demo',
+      running: bot.running === true,
+      tombstoned: Boolean(botExecGuard.tombstones[uid]?.[bot.id]),
+      deadlineMs: null,
+    });
+  }
+  return selectWaActiveBots(candidates, now) as WaControlBot[];
+}
+
+/**
+ * Bot dikenal untuk hapus pending: bot aktif + registri deadline
+ * (pending bot yang baru dihentikan tetap bisa dibersihkan lewat
+ * WA). Ini bukan daftar aktif dan tidak dipakai EA status.
+ */
+function waControlKnownBots(uid: string): WaControlBot[] {
+  const byId = new Map<string, WaControlBot>();
+  for (const bot of waControlBots(uid)) byId.set(bot.botId, bot);
   for (const [key, rec] of Object.entries(botDeadlineStore)) {
-    if (!key.startsWith(`${uid}|`)) continue;
-    byKey.set(rec.botId, {
+    if (!key.startsWith(`${uid}|`) || byId.has(rec.botId)) continue;
+    byId.set(rec.botId, {
       botId: rec.botId,
       serial: rec.serial || '',
       name: rec.name || rec.serial || rec.botId,
-      symbol: rec.symbol || '',
+      symbol: '',
       accountLogin: rec.accountLogin || '',
+      accountLabel: waControlAccountLabel('', rec.accountLogin || ''),
+      source: 'lease',
+      leaseExpiresAtMs: null,
       tombstoned: Boolean(botExecGuard.tombstones[uid]?.[rec.botId]),
       deadlineMs: rec.activeUntilMs || null,
     });
   }
-  for (const [key, ctx] of Object.entries(waBotContexts[uid] || {})) {
-    if (!/^BOT-\d{3,4}$/.test(key)) continue;
-    const existing = [...byKey.values()].find((b) => b.serial === key);
-    if (existing) continue;
-    // botId pasangan serial dari kunci non-serial berlabel sama.
-    const pair = Object.entries(waBotContexts[uid] || {}).find(
-      ([k, v]) => !/^BOT-\d{3,4}$/.test(k) && v.label === ctx.label
-    );
-    const botId = pair ? pair[0] : '';
-    byKey.set(botId || key, {
-      botId,
-      serial: key,
-      name: ctx.strategyName || ctx.label.split('\n')[0] || key,
-      symbol: '',
-      accountLogin: '',
-      tombstoned: Boolean(botId && botExecGuard.tombstones[uid]?.[botId]),
-      deadlineMs: null,
-    });
-  }
-  return [...byKey.values()].sort((a, b) => a.serial.localeCompare(b.serial));
+  return [...byId.values()];
 }
 
 function waControlTombstone(uid: string, bots: WaControlBot[]): void {
+  for (const bot of bots) {
+    if (bot.source === 'demo') {
+      try { demoEngine.removeBot(uid, bot.botId); } catch { /* tombstone tetap */ }
+    }
+  }
   if (!botExecGuard.tombstones[uid]) botExecGuard.tombstones[uid] = {};
   for (const bot of bots) {
     if (bot.botId) botExecGuard.tombstones[uid][bot.botId] = Date.now();
@@ -8134,6 +8195,9 @@ async function waControlCancelPending(
   uid: string,
   bot: WaControlBot
 ): Promise<{ verified: boolean; attempted: number; status: string }> {
+  if (bot.source === 'demo') {
+    return { verified: true, attempted: 0, status: 'bot demo, tidak ada pending broker' };
+  }
   if (!bot.serial) return { verified: false, attempted: 0, status: 'seri bot tidak dikenal' };
   const session = [...exnessSessions.values()].find(
     (x) => x.method === 'tickerall' && x.uid === uid &&
@@ -8284,8 +8348,8 @@ async function waControlExecute(
     case 'status': {
       const posText = await waControlAccountLines(uid, 'positions');
       const botLines = alive.length
-        ? alive.map((b) => `• ${b.serial || b.botId} ${b.name}${b.symbol ? ` · ${b.symbol}` : ''}${b.deadlineMs ? ` · aktif s.d. ${formatWibDateTime(b.deadlineMs)}` : ''}`)
-        : ['Tidak ada EA aktif yang dikenal server.'];
+        ? alive.map((b) => formatWaActiveBotLine(b, b.deadlineMs ? `aktif s.d. ${formatWibDateTime(b.deadlineMs)}` : ''))
+        : ['Tidak ada EA aktif. Sama seperti di aplikasi: 0 EA berjalan.'];
       return {
         reply: `🤖 Status EA (${alive.length} aktif)\n${botLines.join('\n')}\n\n${posText}`,
         command: 'status', outcome: 'ok',
@@ -8306,7 +8370,7 @@ async function waControlExecute(
       }
       if (matches.length > 1) {
         return {
-          reply: `Ada ${matches.length} EA cocok "${cmd.target}":\n${matches.map((b) => `• ${b.serial} ${b.name}`).join('\n')}\nSebut seri persisnya, mis. EA matikan ${matches[0].serial}.`,
+          reply: `Ada ${matches.length} EA cocok "${cmd.target}":\n${matches.map((b) => formatWaActiveBotLine(b)).join('\n')}\nSebut seri persisnya, mis. EA matikan ${matches[0].serial}.`,
           command: 'stop_one', outcome: 'ambigu',
         };
       }
@@ -8314,18 +8378,18 @@ async function waControlExecute(
       waControlTombstone(uid, [bot]);
       const pending = await waControlCancelPending(uid, bot);
       return {
-        reply: `⏹ EA dimatikan: ${bot.serial} ${bot.name}. Entry baru ditolak server; aplikasi berhenti di heartbeat berikut.\nPending: ${pending.status}.\nPosisi terbuka tidak ditutup.`,
+        reply: `⏹ EA dimatikan: ${bot.serial} ${bot.name} (${bot.accountLabel}). Entry baru ditolak server; aplikasi berhenti di heartbeat berikut.\nPending: ${pending.status}.\nPosisi terbuka tidak ditutup.`,
         command: 'stop_one', outcome: pending.verified ? 'ok' : 'pending_belum_terverifikasi',
       };
     }
     case 'stop_all_request': {
       if (alive.length === 0) {
-        return { reply: 'Tidak ada EA aktif yang dikenal server.', command: 'stop_all', outcome: 'kosong' };
+        return { reply: 'Tidak ada EA aktif. Sama seperti di aplikasi: 0 EA berjalan.', command: 'stop_all', outcome: 'kosong' };
       }
       record.controlPendingConfirm = { action: 'stop_all', expiresAtMs: Date.now() + WA_CONTROL_CONFIRM_TTL_MS };
       waStore.set(uid, record);
       return {
-        reply: `⚠️ Matikan SEMUA ${alive.length} EA aktif?\n${alive.map((b) => `• ${b.serial} ${b.name}`).join('\n')}\nPending bot dibatalkan, posisi terbuka TIDAK ditutup.\nBalas YA dalam 5 menit untuk lanjut, atau BATAL.`,
+        reply: `⚠️ Matikan SEMUA ${alive.length} EA aktif?\n${alive.map((b) => formatWaActiveBotLine(b)).join('\n')}\nPending bot dibatalkan, posisi terbuka TIDAK ditutup.\nBalas YA dalam 5 menit untuk lanjut, atau BATAL.`,
         command: 'stop_all_request', outcome: 'menunggu_konfirmasi',
       };
     }
@@ -8340,7 +8404,7 @@ async function waControlExecute(
       const results: string[] = [];
       for (const bot of alive) {
         const pending = await waControlCancelPending(uid, bot);
-        results.push(`• ${bot.serial} ${bot.name}: ${pending.status}`);
+        results.push(`• ${bot.serial || bot.name} (${bot.accountLabel}): ${pending.status}`);
       }
       return {
         reply: `⏹ Semua EA dimatikan (${alive.length}). Entry baru ditolak server.\n${results.join('\n')}\nPosisi terbuka tidak ditutup.`,
@@ -8358,16 +8422,17 @@ async function waControlExecute(
     }
     case 'cancel_pending': {
       const target = cmd.target.toLowerCase();
+      const known = waControlKnownBots(uid);
       const targets = target
-        ? bots.filter((b) => b.serial.toLowerCase() === target || b.name.toLowerCase().includes(target))
-        : bots;
+        ? known.filter((b) => b.serial.toLowerCase() === target || b.name.toLowerCase().includes(target))
+        : known;
       if (targets.length === 0) {
         return { reply: 'Tidak ada bot yang dikenal server untuk pending-nya.', command: 'cancel_pending', outcome: 'kosong' };
       }
       const results: string[] = [];
       for (const bot of targets) {
         const pending = await waControlCancelPending(uid, bot);
-        results.push(`• ${bot.serial} ${bot.name}: ${pending.status}`);
+        results.push(`• ${bot.serial || bot.name} (${bot.accountLabel}): ${pending.status}`);
       }
       return {
         reply: `🧹 Hapus pending bot\n${results.join('\n')}\nPending manual dan posisi terbuka tidak disentuh.`,
@@ -9966,7 +10031,7 @@ interface BotExecGuardState {
   tombstones: Record<string, Record<string, number>>;
   leases: Record<
     string,
-    { uid: string; clientSessionId: string; botIds: string[]; expiresAt: number }
+    { uid: string; clientSessionId: string; botIds: string[]; expiresAt: number; sessionKey?: string; symbol?: string }
   >;
 }
 
@@ -10043,6 +10108,8 @@ function claimBotExecLease(
     clientSessionId,
     botIds: botIds.slice(0, 20),
     expiresAt: now + BOT_EXEC_LEASE_TTL_MS,
+    sessionKey,
+    symbol,
   };
   persistBotExecGuard();
   return true;
