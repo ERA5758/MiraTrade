@@ -624,7 +624,7 @@ export function MiraAssistantView({
       if (apLocked) {
         pushMiraMessage(
           id
-            ? 'Mira Autopilot khusus paket Pro (120 keputusan Astra/bulan, Co-pilot + Autopilot Demo). Upgrade ke Pro untuk menyalakannya.'
+            ? 'Mira Autopilot khusus paket Pro (120 keputusan Astra/bulan, Co-pilot + Demo + Real preset kecil). Upgrade ke Pro untuk menyalakannya.'
             : 'Mira Autopilot is Pro-only. Upgrade to Pro to turn it on.'
         );
         return;

@@ -466,7 +466,7 @@ export function validateAutopilotDecision(raw: unknown, nowMs = Date.now()): Aut
   }
   const symbol = normalizeAutopilotSymbol(d.symbol);
   if (!symbol) return null;
-  const reason = String(d.reason || '').trim().slice(0, 600);
+  const reason = String(d.reason || '').trim().slice(0, 900);
   if (!reason) return null;
   let strategyId: ScalpingStrategyId | undefined;
   if (action === 'activate' || action === 'deactivate') {
@@ -516,7 +516,7 @@ export function sanitizeAutopilotReason(
     .filter(Boolean)
     .filter((s) => !crossMode.test(s) && !alwaysBad.test(s))
     .filter((s) => !vagueStale.test(s) || /\d+\s*(menit|jam)/i.test(s));
-  if (segments.length) return segments.join('. ').slice(0, 600) + '.';
+  if (segments.length) return segments.join('. ').slice(0, 900) + '.';
   return mode === 'real'
     ? 'Keputusan mengikuti rezim pasar dan pagar preset AKUN REAL. Risiko tetap ada, tidak ada janji hasil.'
     : 'Keputusan mengikuti rezim pasar dan pagar preset akun demo. Risiko tetap ada, tidak ada janji hasil.';
@@ -959,6 +959,89 @@ export function engineFallbackDecision(
 }
 
 /** Jeda minimal antar panggilan Astra otomatis (manual tetap boleh). */
+/**
+ * Ringkasan padat SEMUA pair centang untuk satu keputusan Astra mode
+ * Otomatis (perbaikan 2 Jan 2027: pengguna bertanya kenapa dari 6 pair
+ * hanya BTCUSD yang dicek — radar memang scan semuanya, tetapi Astra
+ * hanya diberi detail pair terbaik lalu berhenti saat pair itu tahan).
+ * Sekarang Astra menilai tiap pair tercentang dalam satu panggilan
+ * (tetap 1 kuota): rezim, bias, skor, kategori cocok/hindari, dan
+ * status spek/risiko lot minimum; pair gagal/tutup/dilewati beralasan.
+ */
+export function buildAutopilotAllPairsContext(
+  pairs: Array<{
+    symbol: string;
+    regimeLabel?: string | null;
+    regime?: string | null;
+    direction?: string | null;
+    suitableCategories?: string[];
+    avoidCategories?: string[];
+    confidenceScore?: number | null;
+    marketClosed?: boolean;
+    best?: boolean;
+    error?: string | null;
+    specOk?: boolean | null;
+    specReason?: string | null;
+    effectiveLot?: number | null;
+    riskAmount?: number | null;
+    currency?: string | null;
+  }>
+): string {
+  const lines = pairs.map((x) => {
+    if (x.error && !x.regime) return `- ${x.symbol}: DILEWATI (${x.error})`;
+    if (x.marketClosed) return `- ${x.symbol}: pasar tutup, dilewati`;
+    const spec =
+      x.specOk === true
+        ? `spek lolos${x.effectiveLot ? ` lot efektif ${x.effectiveLot}` : ''}${
+            x.riskAmount != null ? ` risiko SL ±${x.currency || ''} ${Math.round(x.riskAmount)}` : ''
+          }`
+        : x.specOk === false
+          ? `spek BELUM lolos (${x.specReason || x.error || 'tidak terbaca'}), jangan aktifkan`
+          : 'spek tidak wajib dicek';
+    return (
+      `- ${x.symbol}${x.best ? ' (terbaik menurut engine, bukan wajib dipilih)' : ''}: ` +
+      `${x.regimeLabel || x.regime || 'rezim tidak terbaca'}, bias ${x.direction || 'NETRAL'}, ` +
+      `skor indikator ${x.confidenceScore ?? '-'}/100, cocok ${(x.suitableCategories || []).join('/') || 'tidak ada'}, ` +
+      `hindari ${(x.avoidCategories || []).join('/') || 'tidak ada'}, ${spec}`
+    );
+  });
+  return (
+    `Penilaian SEMUA pair centangmu (${pairs.length} pair, satu keputusan):\n` +
+    lines.join('\n')
+  );
+}
+
+/**
+ * Engine cadangan mode Otomatis (kuota Astra habis, hanya Demo):
+ * nilai semua pair tercentang, bukan berhenti di pair terbaik.
+ */
+export function engineFallbackDecisionAllPairs(
+  scans: AutopilotScanSummary[],
+  preset: AutopilotPreset,
+  runningStrategyIds: string[]
+): AutopilotDecisionInput {
+  const ordered = [...scans].sort((a, b) => b.confidenceScore - a.confidenceScore);
+  for (const scan of ordered) {
+    const decision = engineFallbackDecision(scan, preset, runningStrategyIds);
+    if (decision.action === 'activate') {
+      return {
+        ...decision,
+        reason:
+          `${decision.reason} Pair lain yang dinilai: ` +
+          `${ordered.filter((x) => x.symbol !== scan.symbol).map((x) => x.symbol).join(', ') || 'tidak ada'}.`,
+      };
+    }
+  }
+  const first = ordered[0];
+  return {
+    action: 'hold',
+    symbol: (first?.symbol || preset.symbol).toUpperCase(),
+    reason:
+      `Engine menilai semua pair centang (${ordered.map((x) => x.symbol).join(', ') || preset.symbol}) ` +
+      'dan belum ada kategori EA yang cocok dengan preset. Tahan dulu. Ini keputusan engine, bukan Astra.',
+  };
+}
+
 export const AUTOPILOT_ASTRA_COOLDOWN_MS = 30 * 60_000;
 
 /**
@@ -1458,14 +1541,17 @@ export const AUTOPILOT_DECISION_TOOL = {
         reason: {
           type: 'string',
           description:
-            'Alasan bahasa Indonesia awam 1-2 kalimat: rezim, posisi harga/indikator, kategori EA, risiko/pagar preset mode aktif saja. Tanpa janji profit, tanpa menyinggung mode akun lain, tanpa feed umum lama, tanpa frasa basi kabur.',
+            'Alasan bahasa Indonesia awam 1-3 kalimat: rezim, posisi harga/indikator, kategori EA, risiko/pagar preset mode aktif saja. Mode Otomatis wajib menyebut pair terpilih dan kenapa pair centang lain dilewati secara ringkas. Tanpa janji profit, tanpa menyinggung mode akun lain, tanpa feed umum lama, tanpa frasa basi kabur.',
         },
       },
     },
   },
 } as const;
 
-export function buildAutopilotSystemPrompt(mode: AutopilotMode = 'demo'): string {
+export function buildAutopilotSystemPrompt(
+  mode: AutopilotMode = 'demo',
+  pairMode: AutopilotPairMode = 'manual'
+): string {
   const eaList = ACTIVE_SCALPING_PRESETS.map(
     (p) => `${p.id} (${p.name}, kategori ${EA_CATEGORY_BY_STRATEGY[p.id]}, risiko ${p.riskLabel})`
   ).join('; ');
@@ -1481,8 +1567,13 @@ export function buildAutopilotSystemPrompt(mode: AutopilotMode = 'demo'): string
     'Pilih EA hanya dari katalog aktif ini: ' + eaList + '.',
     'Range Rejection Sideways backtest awalnya negatif; jangan jadikan pilihan utama.',
     'Bila rezim tidak jelas, kategori cocok kosong, atau data scan basi, pilih hold.',
+    ...(pairMode === 'auto'
+      ? [
+          'Mode Otomatis: nilai SEMUA pair tercentang pengguna yang diringkas di pesan, bukan hanya pair terbaik menurut engine. Kamu boleh memilih EA di pair centang mana pun yang speknya lolos, dan hanya boleh hold sesudah menilai semuanya. Alasan wajib menyebut pair terpilih dan kenapa pair lain dilewati secara ringkas.',
+        ]
+      : []),
     'Alasan bahasa Indonesia awam, jujur, tanpa janji profit/winrate, tanpa menyebut skor scan sebagai peluang menang.',
-    'Alasan 1-2 kalimat ringkas dan HANYA soal pasar + pagar preset mode ini: sebut rezim, posisi harga/indikator, kategori EA yang cocok atau tidak cocok, dan risikonya.',
+    'Alasan 1-3 kalimat ringkas dan HANYA soal pasar + pagar preset mode ini: sebut rezim, posisi harga/indikator, kategori EA yang cocok atau tidak cocok, dan risikonya.',
     mode === 'real'
       ? 'Mode ini AKUN REAL: JANGAN menyebut demo, uji demo, akun demo, trial, atau konfirmasi uji apa pun di alasan — itu bukan bagian keputusan ini.'
       : 'Mode ini akun DEMO: JANGAN menyebut akun real atau uang asli di alasan — itu bukan bagian keputusan ini.',

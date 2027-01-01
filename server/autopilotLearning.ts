@@ -42,6 +42,10 @@ export interface AutopilotJournalEntry {
   executedBotId?: string;
   /** Harga pair saat keputusan (dari scan candle broker), bila terbaca. */
   priceAtDecision?: number;
+  /** Mode Otomatis: semua pair centang yang dinilai keputusan ini. */
+  evaluatedSymbols?: string[];
+  /** Ringkasan padat penilaian semua pair (rezim/kategori/spek). */
+  pairAssessmentSummary?: string;
   verdict: AutopilotJournalVerdict;
   evaluatedAtMs?: number;
   /** Hasil bersih aktivasi EA, mata uang akun apa adanya. */
@@ -60,7 +64,12 @@ export const HOLD_CORRECT_MAX_MOVE_PCT = 0.8;
 
 export function journalEntryFromDecision(
   entry: AutopilotDecisionRecord,
-  opts: { priceAtDecision?: number; regimeLabel?: string } = {}
+  opts: {
+    priceAtDecision?: number;
+    regimeLabel?: string;
+    evaluatedSymbols?: string[];
+    pairAssessmentSummary?: string;
+  } = {}
 ): AutopilotJournalEntry {
   return {
     id: entry.id,
@@ -78,6 +87,12 @@ export function journalEntryFromDecision(
       opts.priceAtDecision && Number.isFinite(opts.priceAtDecision) && opts.priceAtDecision > 0
         ? opts.priceAtDecision
         : undefined,
+    evaluatedSymbols: opts.evaluatedSymbols?.length
+      ? [...new Set(opts.evaluatedSymbols.map((x) => String(x).toUpperCase()))]
+      : undefined,
+    pairAssessmentSummary: opts.pairAssessmentSummary
+      ? String(opts.pairAssessmentSummary).slice(0, 1200)
+      : undefined,
     verdict: 'waiting',
     note: 'Menunggu penilaian 24 jam.',
   };
@@ -126,6 +141,13 @@ export function sanitizeJournal(raw: unknown): AutopilotJournalEntry[] {
       status: String(j.status || ''),
       executedBotId: typeof j.executedBotId === 'string' ? j.executedBotId : undefined,
       priceAtDecision: Number(j.priceAtDecision) > 0 ? Number(j.priceAtDecision) : undefined,
+      evaluatedSymbols: Array.isArray(j.evaluatedSymbols)
+        ? [...new Set(j.evaluatedSymbols.map((x) => String(x).toUpperCase()).filter(Boolean))].slice(0, 11)
+        : undefined,
+      pairAssessmentSummary:
+        typeof j.pairAssessmentSummary === 'string'
+          ? j.pairAssessmentSummary.slice(0, 1200)
+          : undefined,
       verdict,
       evaluatedAtMs: Number(j.evaluatedAtMs) > 0 ? Number(j.evaluatedAtMs) : undefined,
       netResult: Number.isFinite(Number(j.netResult)) && j.netResult !== undefined ? Number(j.netResult) : undefined,
@@ -308,10 +330,17 @@ export interface AutopilotRadarPair {
   regimeLabel: string | null;
   direction: string | null;
   suitableCategories: string[];
+  avoidCategories?: string[];
   confidenceScore: number | null;
   marketClosed: boolean;
   best: boolean;
   error: string | null;
+  /** Cek spek/risiko lot minimum pair baru; null = tidak wajib dicek. */
+  specOk?: boolean | null;
+  specReason?: string | null;
+  effectiveLot?: number | null;
+  riskAmount?: number | null;
+  currency?: string | null;
 }
 
 export interface AutopilotRadarState {

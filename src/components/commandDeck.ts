@@ -49,6 +49,29 @@ export interface CommandDeckOutcome {
 export const COMMAND_DECK_TIMEOUT_MS = 30_000;
 
 /**
+ * Label mode overlay mengikuti mode server asli (bug 2 Jan 2027:
+ * Command Deck AKUN REAL tertulis "Autopilot Demo · akun demo saja").
+ * Real wajib terbaca uang asli, Co-pilot menunggu persetujuan.
+ */
+export function commandDeckModeDetail(
+  mode: CommandDeckMode,
+  language: 'id' | 'en' = 'id'
+): string {
+  if (language === 'en') {
+    return mode === 'real'
+      ? 'REAL Autopilot · real money · skip anytime'
+      : mode === 'copilot'
+        ? 'Co-pilot · waiting for your approval · skip anytime'
+        : 'Demo Autopilot · demo account only · skip anytime';
+  }
+  return mode === 'real'
+    ? 'Autopilot AKUN REAL · uang asli · kamu bisa lewati kapan saja'
+    : mode === 'copilot'
+      ? 'Co-pilot · menunggu persetujuanmu · kamu bisa lewati kapan saja'
+      : 'Autopilot Demo · akun demo saja · kamu bisa lewati kapan saja';
+}
+
+/**
  * Menyalakan switch / pindah ke Autopilot Demo hanya meminta keputusan
  * baru (memotong 1 kuota Astra) bila keputusan terakhir sudah lebih
  * lama dari ini. Toggle berulang dalam jendela ini tidak membakar

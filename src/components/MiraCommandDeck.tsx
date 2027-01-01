@@ -3,6 +3,7 @@ import { MIRA_COMMAND_DECK_IMG } from './miraCommandDeckAsset';
 import {
   COMMAND_DECK_TIMEOUT_MS,
   commandDeckErrorOutcome,
+  commandDeckModeDetail,
   commandDeckTimeoutOutcome,
   type CommandDeckMode,
   type CommandDeckOutcome,
@@ -172,9 +173,7 @@ export const MiraCommandDeckOverlay: React.FC<{
         ? id
           ? 'Lot, jam aktif, posisi, dan batas harian tidak bisa dilanggar Mira.'
           : 'Lot, hours, positions and daily limits cannot be overridden by Mira.'
-        : id
-          ? `${mode === 'copilot' ? 'Co-pilot' : 'Autopilot Demo'} · akun demo saja · kamu bisa lewati kapan saja`
-          : `${mode === 'copilot' ? 'Co-pilot' : 'Demo Autopilot'} · demo account only · skip anytime`;
+        : commandDeckModeDetail(mode, language);
 
   return (
     <div
@@ -251,9 +250,13 @@ export const MiraCommandDeckOverlay: React.FC<{
                     ? 'rekomendasi · belum jalan'
                     : 'recommendation · not running yet'
                   : outcome.kind === 'demo_active'
-                    ? id
-                      ? 'jalan di akun demo'
-                      : 'running on demo'
+                    ? mode === 'real'
+                      ? id
+                        ? 'jalan di AKUN REAL'
+                        : 'running on REAL account'
+                      : id
+                        ? 'jalan di akun demo'
+                        : 'running on demo'
                     : outcome.symbol || symbol}
               </span>
             </div>
@@ -337,7 +340,7 @@ export const MiraCommandDeckOverlay: React.FC<{
             {phaseLabel}
           </div>
           <div className="mt-1 text-[26px] font-black leading-tight text-white">{title}</div>
-          <p className="mx-auto mt-1 max-w-[340px] text-[12.5px] leading-relaxed text-slate-300">
+          <p className={`mx-auto mt-1 max-w-[340px] text-[12.5px] leading-relaxed ${mode === 'real' && !finished ? 'font-bold text-rose-300' : 'text-slate-300'}`}>
             {detail}
           </p>
           <div className="mx-auto mt-3 h-1 w-44 overflow-hidden rounded-full bg-white/15">

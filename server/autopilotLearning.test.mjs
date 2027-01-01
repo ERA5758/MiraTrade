@@ -162,3 +162,25 @@ assert.match(lessonsAstraContext(realLessonJournal, 'real'), /Range Stochastic/)
 assert.equal(lessonsAstraContext(realLessonJournal, 'demo'), '');
 
 console.log('autopilotLearning.test.mjs OK');
+
+// Jurnal mode Otomatis mencatat semua pair yang dinilai.
+{
+  const { journalEntryFromDecision, sanitizeJournal } = await import('./autopilotLearning.ts');
+  const entry = journalEntryFromDecision(
+    {
+      id: 'dec-allpairs', atMs: 1, mode: 'real', source: 'astra', status: 'held',
+      scanRegime: 'SIDEWAYS',
+      decision: { action: 'hold', symbol: 'ETHUSD', reason: 'nilai 6 pair' },
+    },
+    {
+      evaluatedSymbols: ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','DOGEUSD'],
+      pairAssessmentSummary: 'Penilaian SEMUA pair centangmu (6 pair)',
+    }
+  );
+  assert.equal(entry.symbol, 'ETHUSD');
+  assert.equal(entry.evaluatedSymbols.length, 6);
+  const restored = sanitizeJournal([entry]);
+  assert.deepEqual(restored[0].evaluatedSymbols, entry.evaluatedSymbols);
+  assert.match(restored[0].pairAssessmentSummary, /6 pair/);
+}
+console.log('autopilotLearning all-pairs journal tests ok');

@@ -420,7 +420,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     ['scanner', isId ? 'AI Scanner Pro (snapshot chart + alasan)' : 'AI Scanner Pro (chart snapshot + reasons)'],
     ['daily_summary', isId ? 'Ringkasan harian 05.30 WIB (sesudah sesi New York)' : 'Daily summary 05:30 WIB (after New York session)'],
     ['daytrade', isId ? 'DayTrade eksekusi demo (snapshot chart + rencana)' : 'DayTrade demo execution (chart snapshot + plan)'],
-    ['autopilot', isId ? 'Mira Autopilot Demo (keputusan + kill-switch)' : 'Mira Autopilot Demo (decisions + kill-switch)'],
+    ['autopilot', isId ? 'Mira Autopilot (keputusan + kill-switch)' : 'Mira Autopilot (decisions + kill-switch)'],
   ];
 
   const planValidity = evaluatePlanValidity({

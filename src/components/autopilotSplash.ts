@@ -13,7 +13,7 @@ export const AUTOPILOT_SPLASH_REDUCED_MS = 900;
 export interface AutopilotSplashState {
   enabled: boolean;
   mode: 'copilot' | 'demo' | 'real';
-  preset?: { symbol: string };
+  preset?: { symbol: string; pairMode?: string; symbols?: string[] };
   quota: number;
   quotaRemaining: number;
 }
@@ -45,7 +45,10 @@ export function autopilotSplashStatusText(
     if (statusFailed) return id ? 'Status belum terbaca' : 'Status unavailable';
     return id ? 'Memuat status…' : 'Loading status…';
   }
-  const pair = state.preset?.symbol || 'XAUUSD';
+  const pair =
+    state.preset?.pairMode === 'auto' && state.preset.symbols?.length
+      ? `Otomatis ${state.preset.symbols.join('/')}`
+      : state.preset?.symbol || 'XAUUSD';
   const quota = `Astra ${state.quotaRemaining}/${state.quota}`;
   if (!state.enabled) {
     return id

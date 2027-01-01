@@ -430,3 +430,67 @@ assert.match(buildAutopilotSystemPrompt('real'), /waktu pembaruan data belum jel
 assert.match(buildAutopilotSystemPrompt('real'), /candle broker Exness via TickerAll/);
 
 console.log('autopilot.test.mjs OK');
+
+// Mode Otomatis menilai SEMUA pair centang dalam satu keputusan
+// (bug 2 Jan 2027: dari 6 pair hanya BTCUSD yang dinilai Astra).
+{
+  const { buildAutopilotAllPairsContext, engineFallbackDecisionAllPairs } =
+    await import('./autopilot.ts');
+  const pairs = ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','DOGEUSD'].map((symbol, i) => ({
+    symbol,
+    regime: 'SIDEWAYS', regimeLabel: 'Sideways / Range', direction: 'NETRAL',
+    suitableCategories: ['Sideways'], avoidCategories: ['Breakout'],
+    confidenceScore: 60 - i, marketClosed: false, best: i === 0,
+    error: symbol === 'DOGEUSD' ? 'candle broker belum tersedia' : null,
+    specOk: symbol === 'DOGEUSD' ? null : true,
+    effectiveLot: 0.01, riskAmount: 12000, currency: 'IDR',
+  }));
+  const ctx = buildAutopilotAllPairsContext(pairs);
+  for (const sym of ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','DOGEUSD']) {
+    assert.match(ctx, new RegExp(sym), `konteks Astra memuat ${sym}`);
+  }
+  assert.match(ctx, /6 pair, satu keputusan/);
+  assert.match(ctx, /bukan wajib dipilih/);
+  assert.match(ctx, /spek lolos/);
+  // System prompt Otomatis mewajibkan menilai semuanya.
+  assert.match(buildAutopilotSystemPrompt('real', 'auto'), /nilai SEMUA pair tercentang/);
+  assert.match(buildAutopilotSystemPrompt('real', 'auto'), /kenapa pair lain dilewati/);
+  assert.doesNotMatch(buildAutopilotSystemPrompt('real', 'manual'), /nilai SEMUA pair/);
+  // Pilihan pair bukan terbaik diterima risk gate; di luar centang ditolak.
+  const autoPreset = sanitizeAutopilotPreset({
+    pairMode: 'auto', symbols: ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','DOGEUSD'],
+    maxLot: 0.01, maxPositions: 2, categories: ['SIDEWAYS'],
+  });
+  const gateBase = {
+    preset: autoPreset, planId: 'PRO', planExpired: false, enabled: true,
+    mode: 'real', demoVerified: true, realPresetConfigured: true,
+    realConsent: true, realVerified: true, openDemoPositions: 0,
+    openRealPositions: 0, guardLocked: false, alreadyRunningSameBot: false,
+    nowMs: Date.UTC(2027, 0, 2, 0, 0),
+    symbolSpecCheck: { ok: true, symbol: 'ETHUSD', effectiveLot: 0.01, reason: 'lolos' },
+  };
+  const ethGate = evaluateAutopilotRiskGate({
+    ...gateBase,
+    decision: { action: 'activate', strategyId: 'RANGE_STOCHASTIC', symbol: 'ETHUSD', reason: 'ETH dinilai dari 6 pair.' },
+  });
+  assert.equal(ethGate.pass, true, ethGate.reasons.join(' '));
+  const outsideGate = evaluateAutopilotRiskGate({
+    ...gateBase,
+    decision: { action: 'activate', strategyId: 'RANGE_STOCHASTIC', symbol: 'XAUUSD', reason: 'di luar centang' },
+  });
+  assert.equal(outsideGate.pass, false);
+  assert.match(outsideGate.reasons.join(' '), /tidak ada di centang Otomatis/);
+  // Engine cadangan Otomatis tidak berhenti di pair terbaik.
+  const mkScan = (symbol, score, cats) => ({
+    symbol, regime: 'SIDEWAYS', regimeLabel: 'Sideways / Range', direction: 'NETRAL',
+    confidenceScore: score, summary: '', sourceLabel: 'broker',
+    suitableCategories: cats, avoidCategories: [],
+  });
+  const engineDecision = engineFallbackDecisionAllPairs(
+    [mkScan('BTCUSD', 90, []), mkScan('ETHUSD', 50, [{ category: 'Sideways', eaNames: [], reason: 'range' }])],
+    autoPreset, []
+  );
+  assert.equal(engineDecision.action, 'activate');
+  assert.equal(engineDecision.symbol, 'ETHUSD');
+}
+console.log('autopilot all-pairs tests ok');

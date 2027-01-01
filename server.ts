@@ -201,8 +201,10 @@ import {
   astraProviderErrorDetail,
   buildAstraResponsesPayload,
   buildAutopilotLiveView,
+  buildAutopilotAllPairsContext,
   buildAutopilotSystemPrompt,
   engineFallbackDecision,
+  engineFallbackDecisionAllPairs,
   sanitizeAutopilotReason,
   estimateAstraCostUsd,
   evaluateAutopilotRiskGate,
@@ -9127,17 +9129,27 @@ function recordAutopilotJournal(
   record: AutopilotUserRecord,
   entry: AutopilotDecisionRecord,
   priceAtDecision?: number,
-  regimeLabel?: string
+  regimeLabel?: string,
+  pairAssessment?: { evaluatedSymbols: string[]; pairAssessmentSummary: string }
 ): void {
   ensureAutopilotJournal(record);
   if (!record.journal.some((j) => j.id === entry.id)) {
-    record.journal.push(journalEntryFromDecision(entry, { priceAtDecision, regimeLabel }));
+    record.journal.push(
+      journalEntryFromDecision(entry, {
+        priceAtDecision,
+        regimeLabel,
+        evaluatedSymbols: pairAssessment?.evaluatedSymbols,
+        pairAssessmentSummary: pairAssessment?.pairAssessmentSummary,
+      })
+    );
   }
 }
 
 type AutopilotMarketScan =
   | {
       scan: AutopilotScanSummary & { price?: number; marketClosed?: boolean };
+      /** Semua ringkasan pair tercentang (Manual: satu pair preset). */
+      summaries: Array<AutopilotScanSummary & { price?: number; marketClosed?: boolean }>;
       validUntilMs: number;
       radar: AutopilotRadarState | null;
       fingerprint: ReturnType<typeof autopilotScanFingerprint>;
@@ -9232,7 +9244,7 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
     const result = await runMarketScanForUid(record.uid, preset.symbol, prefer);
     const scan = toSummary(preset.symbol, result);
     if (!scan) return { error: 'error' in result ? result.error : 'data scan tidak lengkap', radar: null };
-    return { scan, validUntilMs: scan.validUntilMs, radar: null, fingerprint: autopilotScanFingerprint(scan) };
+    return { scan, summaries: [scan], validUntilMs: scan.validUntilMs, radar: null, fingerprint: autopilotScanFingerprint(scan) };
   }
   // Otomatis: scan HANYA pair centang pengguna. Pair baru yang spek
   // brokernya belum lolos ditandai jujur dan dilewati dari pilihan.
@@ -9279,10 +9291,16 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
       regimeLabel: scan.regimeLabel,
       direction: scan.direction,
       suitableCategories: scan.suitableCategories.map((c) => c.category),
+      avoidCategories: scan.avoidCategories.map((c) => c.category),
       confidenceScore: scan.confidenceScore,
       marketClosed: Boolean(scan.marketClosed),
       best: symbol === bestSymbol,
       error: specCheck && !specCheck.ok ? specCheck.reason : null,
+      specOk: specCheck ? specCheck.ok : null,
+      specReason: specCheck ? specCheck.reason : null,
+      effectiveLot: specCheck?.effectiveLot ?? null,
+      riskAmount: specCheck?.riskAmount ?? null,
+      currency: specCheck?.currency ?? null,
     };
   });
   const radar: AutopilotRadarState = {
@@ -9303,6 +9321,7 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
   }
   return {
     scan: best,
+    summaries,
     validUntilMs: best.validUntilMs,
     radar,
     fingerprint: radarFingerprint(pairs, best),
@@ -9810,7 +9829,7 @@ async function requireAutopilotProCaller(
     res.status(403).json({
       ok: false,
       code: 'AUTOPILOT_PRO_ONLY',
-      error: 'Mira Autopilot hanya untuk paket Pro. Upgrade ke Pro untuk membuka Co-pilot dan Autopilot Demo.',
+      error: 'Mira Autopilot hanya untuk paket Pro. Upgrade ke Pro untuk membuka Co-pilot, Autopilot Demo, dan Autopilot Real preset kecil.',
       planId: sub.planId,
     });
     return null;
@@ -10024,7 +10043,8 @@ function notifyAutopilotWa(record: AutopilotUserRecord, line: string, dedupeKey:
 async function callAutopilotAstra(
   record: AutopilotUserRecord,
   scan: AutopilotScanSummary,
-  demoSummary: string
+  demoSummary: string,
+  summaries: AutopilotScanSummary[] = [scan]
 ): Promise<{
   decision: AutopilotDecisionInput | null;
   promptTokens: number;
@@ -10041,17 +10061,26 @@ async function callAutopilotAstra(
   // keputusan Real dan sebaliknya (konteks lintas mode dibuang).
   const lessons = lessonsAstraContext(record.journal, record.mode);
   const radar = preset.pairMode === 'auto' ? apScanState(record).radar : null;
+  const allPairsContext =
+    preset.pairMode === 'auto' && radar
+      ? buildAutopilotAllPairsContext(radar.pairs)
+      : '';
   const userText = [
     preset.pairMode === 'auto'
-      ? `Mode Otomatis AKTIF (dipilih pengguna): kamu HANYA boleh memilih pair dari centang pengguna: ${preset.symbols.join(', ')}. Pair terbaik menurut scan engine: ${scan.symbol}. Lot maksimal ${preset.maxLot}. Posisi maksimal ${preset.maxPositions}. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (crypto 24 jam). Kategori diizinkan: ${preset.categories.join(', ')}. Deadline maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${Date.now()}).`
+      ? `Mode Otomatis AKTIF (dipilih pengguna): nilai SEMUA pair dari centang pengguna: ${preset.symbols.join(', ')}. Kamu boleh memilih EA di pair centang mana pun yang speknya lolos, bukan hanya pair terbaik menurut engine (${scan.symbol}); hold hanya sesudah menilai semuanya. Alasan wajib menyebut pair terpilih dan kenapa pair lain dilewati secara ringkas. Lot maksimal ${preset.maxLot}. Posisi maksimal ${preset.maxPositions}. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (crypto 24 jam). Kategori diizinkan: ${preset.categories.join(', ')}. Deadline maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${Date.now()}).`
       : `Mode Manual, pair preset: ${preset.symbol}. Lot maksimal ${preset.maxLot}. Posisi maksimal ${preset.maxPositions}. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB. Kategori diizinkan: ${preset.categories.join(', ')}. Deadline maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${Date.now()}).`,
-    ...(radar
-      ? [`Radar pair centangmu: ${radar.pairs.map((x) => `${x.symbol} ${x.error ? 'gagal dibaca' : x.marketClosed ? 'pasar tutup' : `${x.regimeLabel || x.regime} kategori cocok ${x.suitableCategories.join('/') || 'tidak ada'}`}`).join('; ')}.`]
-      : []),
+    ...(allPairsContext ? [allPairsContext] : []),
     ...(lessons ? [lessons] : []),
-    `Scan Pasar: rezim ${scan.regimeLabel} (${scan.regime}), arah ${scan.direction}, skor kesepakatan indikator ${scan.confidenceScore}/100. ${scan.summary}`,
-    `Kategori cocok: ${scan.suitableCategories.map((c) => `${c.category} (${c.reason})`).join('; ') || 'tidak ada'}.`,
-    `Kategori dihindari: ${scan.avoidCategories.map((c) => `${c.category} (${c.reason})`).join('; ') || 'tidak ada'}.`,
+    ...(preset.pairMode === 'auto'
+      ? summaries.map(
+          (x) =>
+            `Detail ${x.symbol}: ${x.summary.replace(/\s*dan tetap uji demo dulu\.?/i, '').replace(/, demo dulu\.?/i, '.')} Cocok: ${x.suitableCategories.map((c) => `${c.category} (${c.reason})`).join('; ') || 'tidak ada'}. Hindari: ${x.avoidCategories.map((c) => c.category).join('/') || 'tidak ada'}.`
+        )
+      : [
+          `Scan Pasar: rezim ${scan.regimeLabel} (${scan.regime}), arah ${scan.direction}, skor kesepakatan indikator ${scan.confidenceScore}/100. ${scan.summary}`,
+          `Kategori cocok: ${scan.suitableCategories.map((c) => `${c.category} (${c.reason})`).join('; ') || 'tidak ada'}.`,
+          `Kategori dihindari: ${scan.avoidCategories.map((c) => `${c.category} (${c.reason})`).join('; ') || 'tidak ada'}.`,
+        ]),
     `Sumber data: ${scan.sourceLabel}`,
     `Status ${record.mode === 'real' ? 'AKUN REAL' : 'demo'}: ${demoSummary}`,
     'Panggil tool autopilot_decision satu kali dengan keputusanmu.',
@@ -10071,7 +10100,7 @@ async function callAutopilotAstra(
       body: JSON.stringify(
         buildAstraResponsesPayload({
           model,
-          systemPrompt: buildAutopilotSystemPrompt(record.mode),
+          systemPrompt: buildAutopilotSystemPrompt(record.mode, preset.pairMode),
           userText,
           minimal,
         })
@@ -10207,7 +10236,7 @@ async function runAutopilotAutoScan(
     await runAutopilotDecision(
       record,
       trigger === 'ea_removed' ? 'ea_removed' : 'auto_scan',
-      { scan, validUntilMs, fingerprint }
+      { scan, summaries: scanResult.summaries, validUntilMs, fingerprint }
     );
     return;
   }
@@ -10245,6 +10274,7 @@ async function runAutopilotDecision(
   trigger: AutopilotTrigger,
   preScan?: {
     scan: AutopilotScanSummary & { price?: number };
+    summaries?: Array<AutopilotScanSummary & { price?: number }>;
     validUntilMs: number;
     fingerprint?: ReturnType<typeof autopilotScanFingerprint>;
   }
@@ -10257,6 +10287,7 @@ async function runAutopilotDecision(
     : preScan
       ? {
           scan: preScan.scan,
+          summaries: preScan.summaries?.length ? preScan.summaries : [preScan.scan],
           validUntilMs: preScan.validUntilMs,
           radar: apScanState(record).radar,
           fingerprint: preScan.fingerprint || autopilotScanFingerprint(preScan.scan),
@@ -10294,16 +10325,24 @@ async function runAutopilotDecision(
   let decision: AutopilotDecisionInput | null = null;
   let source: AutopilotSource = 'engine';
   let quotaCharged = false;
-  const sharedKey = `${record.mode}|${scan.symbol}|${autopilotSessionKey(now)}|${scan.regime}`;
+  const presetNow = apPreset(record);
+  const sharedKey =
+    presetNow.pairMode === 'auto'
+      ? `${record.mode}|auto|${presetNow.symbols.join(',')}|${autopilotSessionKey(now)}|${scanResult.fingerprint.key}`
+      : `${record.mode}|${scan.symbol}|${autopilotSessionKey(now)}|${scan.regime}`;
   const shared = trigger === 'manual' ? null : autopilotStore.getSharedView(sharedKey, 60 * 60_000, now);
-  if (shared && validateAutopilotDecision(shared.decision, now)) {
+  if (
+    shared &&
+    validateAutopilotDecision(shared.decision, now) &&
+    autopilotPresetSymbols(presetNow).includes(shared.decision.symbol as never)
+  ) {
     // Pandangan pasar Astra yang sama untuk pair+jendela+rezim yang sama:
     // hemat panggilan, label jujur, kuota pengguna ini tidak dipotong
     // karena tidak ada panggilan Astra baru untuknya.
     decision = shared.decision;
     source = 'astra_shared';
   } else if (autopilotQuotaRemaining(record, now) > 0) {
-    const astra = await callAutopilotAstra(record, scan, demoSummary);
+    const astra = await callAutopilotAstra(record, scan, demoSummary, scanResult.summaries);
     if (astra.promptTokens > 0 || astra.completionTokens > 0 || astra.decision) {
       // Satu panggilan Astra yang menghasilkan rekomendasi/tindakan =
       // satu keputusan kuota. Panggilan gagal total tanpa token tidak
@@ -10342,7 +10381,10 @@ async function runAutopilotDecision(
     source = 'engine';
     autopilotAudit(record, 'kuota_habis', '[AKUN REAL] Kuota Astra habis; tahan, engine tidak eksekusi real.');
   } else {
-    decision = engineFallbackDecision(scan, apPreset(record), runningStrategyIds);
+    decision =
+      apPreset(record).pairMode === 'auto'
+        ? engineFallbackDecisionAllPairs(scanResult.summaries, apPreset(record), runningStrategyIds)
+        : engineFallbackDecision(scan, apPreset(record), runningStrategyIds);
     source = 'engine';
     autopilotAudit(record, 'kuota_habis', 'Kuota 120 keputusan Astra bulan ini habis; keputusan engine berlabel dipakai.');
   }
@@ -10353,11 +10395,15 @@ async function runAutopilotDecision(
   decision = { ...decision, reason: sanitizeAutopilotReason(decision.reason, record.mode) };
 
   const gate = await autopilotGateFor(record, decision, now);
+  // Pair keputusan bisa bukan pair terbaik (mode Otomatis menilai
+  // semuanya): rezim/harga jurnal mengikuti pair yang dipilih Astra.
+  const chosenScan =
+    scanResult.summaries.find((x) => x.symbol === decision.symbol) || scan;
   const entry: AutopilotDecisionRecord = {
     id: newAutopilotDecisionId(), atMs: now, trigger, source,
     mode: record.mode, decision, gatePass: gate.pass, gateReasons: gate.reasons,
     status: 'held', quotaCharged,
-    scanRegime: scan.regime, scanSourceLabel: scan.sourceLabel,
+    scanRegime: chosenScan.regime, scanSourceLabel: chosenScan.sourceLabel,
   };
   if (!gate.pass) {
     entry.status = 'rejected';
@@ -10381,8 +10427,19 @@ async function runAutopilotDecision(
     );
   }
   record.decisions.push(entry);
-  recordAutopilotJournal(record, entry, scan.price, scan.regimeLabel);
-  record.lastRegime = scan.regime;
+  recordAutopilotJournal(
+    record,
+    entry,
+    chosenScan.price,
+    chosenScan.regimeLabel,
+    apPreset(record).pairMode === 'auto' && scanResult.radar
+      ? {
+          evaluatedSymbols: scanResult.radar.pairs.map((x) => x.symbol),
+          pairAssessmentSummary: buildAutopilotAllPairsContext(scanResult.radar.pairs),
+        }
+      : undefined
+  );
+  record.lastRegime = chosenScan.regime;
   record.lastSessionKey = autopilotSessionKey(now);
   record.lastDecisionAtMs = now;
   // Sidik jari auto scan mengikuti scan keputusan ini supaya scan

@@ -91,3 +91,11 @@ test('sudah aktif, error, dan timeout 30 detik pesannya jujur', () => {
   assert.equal(COMMAND_DECK_TIMEOUT_MS, 30_000);
   assert.match(commandDeckTimeoutOutcome().detail, /tetap|muncul di chat/);
 });
+
+test('label Command Deck mengikuti mode asli (Real bukan demo)', async () => {
+  const { commandDeckModeDetail } = await import('./commandDeck.ts');
+  assert.match(commandDeckModeDetail('real'), /Autopilot AKUN REAL · uang asli/);
+  assert.doesNotMatch(commandDeckModeDetail('real'), /demo/i);
+  assert.match(commandDeckModeDetail('demo'), /Autopilot Demo · akun demo saja/);
+  assert.match(commandDeckModeDetail('copilot'), /menunggu persetujuanmu/);
+});
