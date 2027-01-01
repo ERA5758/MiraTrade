@@ -11,6 +11,8 @@ import {
   formatWaActiveBotLine,
   selectWaRosterAccount,
   waControlDedupeKey,
+  waControlHelpText,
+  waControlOwnerMenuInteractive,
   WA_CONTROL_OTP_TTL_MS,
 } from './waControl.ts';
 
@@ -118,5 +120,20 @@ assert.equal(selectWaRosterAccount(roster, ''), null);
 assert.equal(waControlDedupeKey('uid1', 'wa-62812-123'), 'uid1|wa-62812-123');
 assert.equal(waControlDedupeKey('uid1', ''), '');
 assert.notEqual(waControlDedupeKey('uid1', 'x'), waControlDedupeKey('uid2', 'x'));
+
+// Menu pemilik interaktif + cadangan angka 1-6.
+assert.deepEqual(parseWaControlCommand('1'), { kind: 'status' });
+assert.deepEqual(parseWaControlCommand('2'), { kind: 'balance' });
+assert.deepEqual(parseWaControlCommand('3'), { kind: 'positions' });
+assert.deepEqual(parseWaControlCommand('4'), { kind: 'scan', symbol: 'XAUUSD' });
+assert.deepEqual(parseWaControlCommand('5'), { kind: 'stop_menu' });
+assert.equal(parseWaControlCommand('6'), null); // Menu Bisnis -> AI CS
+assert.deepEqual(parseWaControlCommand('EA matikan'), { kind: 'stop_menu' });
+const menu = waControlOwnerMenuInteractive();
+assert.equal(menu.kind, 'list');
+assert.deepEqual(menu.rows.map((r) => r.title),
+  ['Status EA', 'Saldo', 'Posisi', 'Scan Pasar', 'Matikan EA', 'Menu Bisnis']);
+assert.match(waControlHelpText(), /1\. Status EA/);
+assert.match(waControlHelpText(), /6\. Menu Bisnis/);
 
 console.log('waControl.test.mjs: semua lulus');

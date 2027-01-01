@@ -212,6 +212,7 @@ import {
 import {
   parseWaControlCommand,
   waControlHelpText,
+  waControlOwnerMenuInteractive,
   waControlConfirmState,
   waControlOtpCanSend,
   waControlOtpCheckState,
@@ -8036,7 +8037,8 @@ async function sendWaToNumber(
   record: WaUserRecord,
   to: string,
   message: string,
-  idempotencyKey: string
+  idempotencyKey: string,
+  interactive?: ReturnType<typeof waControlOwnerMenuInteractive>
 ): Promise<{ ok: boolean; status: string; message: string }> {
   const creds = miraHubCredentialsOf(record);
   if (!creds) {
@@ -8049,7 +8051,7 @@ async function sendWaToNumber(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${creds.apiKey}`,
       },
-      body: { to, message: message.slice(0, 3900), idempotencyKey, kind: 'miratrade_wa_control' },
+      body: { to, message: message.slice(0, 3900), idempotencyKey, kind: 'miratrade_wa_control', ...(interactive ? { interactive } : {}) },
     });
     const rawStatus = data?.status || (data?.ok ? 'sent' : '');
     const outcome = mapMiraHubSendStatus(rawStatus, httpStatus, data?.message);
@@ -8440,16 +8442,25 @@ async function waControlExecute(
   record: WaUserRecord,
   sender: string,
   text: string
-): Promise<{ reply: string; command: string; outcome: string }> {
+): Promise<{ reply: string; command: string; outcome: string; interactive?: ReturnType<typeof waControlOwnerMenuInteractive> }> {
   const cmd = parseWaControlCommand(text);
   if (!cmd) return { reply: '', command: 'none', outcome: 'bukan_perintah' };
   const bots = waControlBots(uid);
   const alive = bots.filter((b) => !b.tombstoned);
   switch (cmd.kind) {
     case 'owner_menu':
-      return { reply: waControlHelpText(), command: 'owner_menu', outcome: 'ok' };
+      return { reply: waControlHelpText(), command: 'owner_menu', outcome: 'ok', interactive: waControlOwnerMenuInteractive() };
     case 'help':
-      return { reply: waControlHelpText(), command: 'help', outcome: 'ok' };
+      return { reply: waControlHelpText(), command: 'help', outcome: 'ok', interactive: waControlOwnerMenuInteractive() };
+    case 'stop_menu': {
+      if (alive.length === 0) {
+        return { reply: '⏹ Matikan EA\nTidak ada EA aktif. Sama seperti di aplikasi: 0 EA berjalan.', command: 'stop_menu', outcome: 'kosong' };
+      }
+      return {
+        reply: `⏹ Matikan EA\nEA aktif:\n${alive.map((b) => formatWaActiveBotLine(b)).join('\n')}\n\nBalas:\n• EA matikan <BOT-xxx> — matikan satu EA + hapus pending-nya\n• EA matikan semua — matikan semua (minta konfirmasi YA)\nPosisi terbuka tidak ditutup.`,
+        command: 'stop_menu', outcome: 'ok',
+      };
+    }
     case 'unknown':
       return { reply: `Perintah tidak dikenal.\n\n${waControlHelpText()}`, command: 'unknown', outcome: 'ok' };
     case 'activate_refused':
@@ -8635,16 +8646,25 @@ async function handleWaControlWebhook(
     }
     waControlSeenMessages.set(dedupeKey, nowMs);
   }
-  const { reply, command, outcome } = await waControlExecute(foundUid, foundRecord, from, text);
+  const { reply, command, outcome, interactive } = await waControlExecute(foundUid, foundRecord, from, text);
   foundRecord.controlLastCommandAtMs = Date.now();
   waStore.set(foundUid, foundRecord);
   let sent = false;
   if (reply) {
     const messageId = String(payload.messageId || Date.now()).replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 60);
-    const outcomeSend = await sendWaToNumber(
+    let outcomeSend = await sendWaToNumber(
       foundUid, foundRecord, from, reply,
-      waIdempotencyKey(foundUid, 'wa_control', `reply-${messageId}-${command}`)
+      waIdempotencyKey(foundUid, 'wa_control', `reply-${messageId}-${command}`),
+      interactive
     );
+    if (!outcomeSend.ok && interactive) {
+      // Jalur tidak mendukung list interaktif: kirim ulang teks
+      // bernomor saja sebagai cadangan, pemilik tetap bisa balas 1-6.
+      outcomeSend = await sendWaToNumber(
+        foundUid, foundRecord, from, reply,
+        waIdempotencyKey(foundUid, 'wa_control', `reply-${messageId}-${command}-teks`)
+      );
+    }
     sent = outcomeSend.ok;
     if (!sent) {
       if (dedupeKey) waControlSeenMessages.delete(dedupeKey);

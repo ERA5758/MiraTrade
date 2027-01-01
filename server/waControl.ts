@@ -19,6 +19,7 @@ export type WaControlCommand =
   | { kind: 'balance' }
   | { kind: 'positions' }
   | { kind: 'scan'; symbol: string }
+  | { kind: 'stop_menu' }
   | { kind: 'stop_one'; target: string }
   | { kind: 'stop_all_request' }
   | { kind: 'cancel_pending'; target: string }
@@ -54,6 +55,20 @@ export function parseWaControlCommand(raw: unknown): WaControlCommand | null {
     || /^(?:tolong |minta |lihat |tampilkan |buka |pilihan )?menu(?:\s+(?:kak|admin|pak|bu|mas|mbak|dong|ya|tolong)){0,2}[!.]*$/.test(lower)
     || /^(?:bantuan|help|menu pemilik|pemilik|owner)[!.]*$/.test(lower)
   ) return { kind: 'owner_menu' };
+  // Cadangan angka menu pemilik (list interaktif tidak tampil di
+  // semua WA): 1 Status, 2 Saldo, 3 Posisi, 4 Scan, 5 Matikan EA,
+  // 6 Menu Bisnis. Webhook hanya menangani nomor pemilik; angka
+  // pelanggan biasa handled=false dan menu bisnis yang menjawab.
+  const numeric = /^([1-6])[.)]?$/.exec(lower);
+  if (numeric) {
+    // Angka 6 = Menu Bisnis: bukan perintah kendali, AI CS bisnis
+    // yang menjawab (sama seperti ketik MENU BISNIS).
+    if (numeric[1] === '6') return null;
+    return [
+      { kind: 'status' }, { kind: 'balance' }, { kind: 'positions' },
+      { kind: 'scan', symbol: 'XAUUSD' }, { kind: 'stop_menu' },
+    ][Number(numeric[1]) - 1] as WaControlCommand;
+  }
   const m = /^ea(?:\s+(.*))?$/i.exec(text);
   if (!m) return null;
   const rest = String(m[1] || '').trim();
@@ -67,6 +82,7 @@ export function parseWaControlCommand(raw: unknown): WaControlCommand | null {
     const symbol = (scan[1] || 'xauusd').toUpperCase();
     return { kind: 'scan', symbol: SCAN_SYMBOLS.includes(symbol) ? symbol : 'XAUUSD' };
   }
+  if (r === 'matikan' || r === 'stop' || r === 'hentikan') return { kind: 'stop_menu' };
   if (r === 'matikan semua' || r === 'stop semua' || r === 'hentikan semua') {
     return { kind: 'stop_all_request' };
   }
@@ -84,17 +100,39 @@ export function waControlHelpText(): string {
   return [
     '🤖 Menu Pemilik — Kendali EA MiraTrade',
     'Nomor Anda dikenali sebagai pemilik akun ini.',
-    'Ketik salah satu:',
-    '• EA status — EA aktif & posisi ringkas',
-    '• EA saldo — saldo & ekuitas akun terhubung',
-    '• EA posisi — posisi terbuka',
-    '• EA scan XAUUSD — scan pasar (juga BTCUSD/EURUSD/GBPUSD/USDJPY/AUDUSD)',
-    '• EA matikan <nama EA / BOT-xxx> — matikan satu EA + hapus pending-nya',
-    '• EA matikan semua — matikan semua EA (minta konfirmasi YA)',
-    '• EA hapus pending — hapus pending semua bot (posisi terbuka tidak ditutup)',
-    '• MENU BISNIS — menu pelanggan / AI CS bisnis',
+    'Ketuk tombol "Lihat Menu" di bawah, atau balas angka:',
+    '1. Status EA',
+    '2. Saldo',
+    '3. Posisi',
+    '4. Scan Pasar',
+    '5. Matikan EA',
+    '6. Menu Bisnis',
+    '',
+    'Perintah teks juga bisa: EA status, EA saldo, EA posisi,',
+    'EA scan XAUUSD, EA matikan <nama/BOT-xxx>, EA hapus pending.',
     'Mengaktifkan EA lewat WA belum dibuka; aktifkan dari aplikasi.',
   ].join('\n');
+}
+
+/**
+ * Menu pemilik interaktif seperti WA bisnis: list 6 pilihan.
+ * Bila jalur/worker tidak mendukung, teks bernomor di atas tetap
+ * terkirim sebagai cadangan (balas 1-6).
+ */
+export function waControlOwnerMenuInteractive() {
+  return {
+    kind: 'list' as const,
+    buttonText: 'Lihat Menu',
+    title: 'Menu Pemilik EA',
+    rows: [
+      { id: 'ea:status', title: 'Status EA', description: 'EA aktif & posisi ringkas' },
+      { id: 'ea:saldo', title: 'Saldo', description: 'Saldo & ekuitas akun terhubung' },
+      { id: 'ea:posisi', title: 'Posisi', description: 'Posisi terbuka saat ini' },
+      { id: 'ea:scan', title: 'Scan Pasar', description: 'Scan XAUUSD (pair lain: EA scan BTCUSD)' },
+      { id: 'ea:matikan', title: 'Matikan EA', description: 'Pilih EA yang dimatikan' },
+      { id: 'ea:bisnis', title: 'Menu Bisnis', description: 'Menu pelanggan / AI CS bisnis' },
+    ],
+  };
 }
 
 export interface WaControlPendingConfirm {
