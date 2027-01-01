@@ -30,6 +30,8 @@ import {
   decideAutoScanAction,
   isMajorRegimeChange,
   diagnoseAutopilotRealSession,
+  buildAutopilotSystemPrompt,
+  sanitizeAutopilotReason,
 } from './autopilot.ts';
 
 // Kuota terkunci 120 keputusan Astra/bulan.
@@ -397,5 +399,34 @@ assert.equal(diagnoseAutopilotRealSession([{ ...idrReal, currency: 'USC' }], 'u1
 assert.equal(diagnoseAutopilotRealSession([idrReal], 'u1', '87654321').code, 'login_mismatch');
 // Sesi pengguna lain tidak pernah dipakai.
 assert.equal(diagnoseAutopilotRealSession([{ ...idrReal, uid: 'orang-lain' }], 'u1', '12345678').ok, false);
+
+// Alasan Astra bersih dari konteks lintas mode (bug 1 Jan 2027 23.44:
+// keputusan Real beralasan "Uji demo juga belum dikonfirmasi").
+const dirtyReal = sanitizeAutopilotReason(
+  'Pasar bergerak dalam rentang, tetapi posisi harga terhadap tepi rentang dan waktu pembaruan data belum jelas. Uji demo juga belum dikonfirmasi; untuk akun real, lebih aman menunggu.',
+  'real'
+);
+assert.doesNotMatch(dirtyReal, /demo|waktu pembaruan data belum jelas/i);
+assert.match(dirtyReal, /rentang/);
+assert.match(dirtyReal, /lebih aman menunggu/);
+// Demo tidak menyinggung real; feed umum lama dan janji hasil dibuang.
+const dirtyDemo = sanitizeAutopilotReason(
+  'Rezim sideways, kategori Sideways cocok. Di akun real ini pasti untung. Data feed umum mendukung.',
+  'demo'
+);
+assert.doesNotMatch(dirtyDemo, /akun real|pasti untung|feed umum/i);
+assert.match(dirtyDemo, /sideways/i);
+// Data basi sungguhan berumur candle apa adanya dipertahankan.
+assert.match(
+  sanitizeAutopilotReason('Candle terakhir 35 menit lalu, data basi. Tahan dulu.', 'real'),
+  /35 menit/
+);
+// Semua segmen kotor -> alasan cadangan jujur per mode, aksi tak berubah.
+assert.match(sanitizeAutopilotReason('Uji demo belum dikonfirmasi.', 'real'), /pagar preset AKUN REAL/);
+// Prompt per mode melarang singgungan mode lain + frasa basi kabur.
+assert.match(buildAutopilotSystemPrompt('real'), /JANGAN menyebut demo/);
+assert.match(buildAutopilotSystemPrompt('demo'), /JANGAN menyebut akun real/);
+assert.match(buildAutopilotSystemPrompt('real'), /waktu pembaruan data belum jelas/);
+assert.match(buildAutopilotSystemPrompt('real'), /candle broker Exness via TickerAll/);
 
 console.log('autopilot.test.mjs OK');

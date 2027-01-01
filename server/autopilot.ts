@@ -485,6 +485,43 @@ export function validateAutopilotDecision(raw: unknown, nowMs = Date.now()): Aut
   return { action, ...(strategyId ? { strategyId } : {}), symbol, ...(deadlineMs ? { deadlineMs } : {}), reason };
 }
 
+/**
+ * Guard pasca-proses alasan Astra (bug 1 Jan 2027 23.44 WIB: keputusan
+ * AKUN REAL beralasan "Uji demo juga belum dikonfirmasi" — konteks
+ * lintas mode membingungkan customer). Alasan harus murni pasar +
+ * pagar preset mode aktif: segmen kalimat yang menyinggung mode lain,
+ * feed umum lama, janji hasil, atau frasa basi kabur dibuang tanpa
+ * mengubah aksi keputusan. Data basi sungguhan yang menyebut umur
+ * candle (angka menit/jam) tetap dipertahankan apa adanya.
+ */
+export function sanitizeAutopilotReason(
+  reason: string,
+  mode: AutopilotMode
+): string {
+  const crossMode =
+    mode === 'real'
+      ? /\bdemo\b|\btrial\b|akun uji|uji coba/i
+      : /akun real|uang asli|\breal\b/i;
+  const alwaysBad =
+    /yah\w{2}|feed umum|pasti (untung|profit)|dijamin|jaminan (profit|untung)|winrate\s*\d/i;
+  const vagueStale =
+    /waktu pembaruan data belum jelas|pembaruan data[^.;]*belum jelas|kesegaran data belum jelas/i;
+  const cleaned = String(reason || '')
+    .replace(/\s*(dan|serta)?\s*waktu pembaruan data belum jelas/gi, '')
+    .replace(/\s*(dan|serta)?\s*pembaruan data belum jelas/gi, '');
+  const segments = cleaned
+    .split(/(?<=[.;])\s+/)
+    .flatMap((s) => s.split(/;\s*/))
+    .map((s) => s.trim().replace(/[.;]+$/, '').trim())
+    .filter(Boolean)
+    .filter((s) => !crossMode.test(s) && !alwaysBad.test(s))
+    .filter((s) => !vagueStale.test(s) || /\d+\s*(menit|jam)/i.test(s));
+  if (segments.length) return segments.join('. ').slice(0, 600) + '.';
+  return mode === 'real'
+    ? 'Keputusan mengikuti rezim pasar dan pagar preset AKUN REAL. Risiko tetap ada, tidak ada janji hasil.'
+    : 'Keputusan mengikuti rezim pasar dan pagar preset akun demo. Risiko tetap ada, tidak ada janji hasil.';
+}
+
 /** Parse respons chat completions: tool call autopilot_decision atau JSON teks. */
 export function parseAutopilotModelResponse(json: unknown, nowMs = Date.now()): {
   decision: AutopilotDecisionInput | null;
@@ -1420,7 +1457,8 @@ export const AUTOPILOT_DECISION_TOOL = {
         },
         reason: {
           type: 'string',
-          description: 'Alasan bahasa Indonesia awam, singkat, tanpa janji profit.',
+          description:
+            'Alasan bahasa Indonesia awam 1-2 kalimat: rezim, posisi harga/indikator, kategori EA, risiko/pagar preset mode aktif saja. Tanpa janji profit, tanpa menyinggung mode akun lain, tanpa feed umum lama, tanpa frasa basi kabur.',
         },
       },
     },
@@ -1444,6 +1482,12 @@ export function buildAutopilotSystemPrompt(mode: AutopilotMode = 'demo'): string
     'Range Rejection Sideways backtest awalnya negatif; jangan jadikan pilihan utama.',
     'Bila rezim tidak jelas, kategori cocok kosong, atau data scan basi, pilih hold.',
     'Alasan bahasa Indonesia awam, jujur, tanpa janji profit/winrate, tanpa menyebut skor scan sebagai peluang menang.',
+    'Alasan 1-2 kalimat ringkas dan HANYA soal pasar + pagar preset mode ini: sebut rezim, posisi harga/indikator, kategori EA yang cocok atau tidak cocok, dan risikonya.',
+    mode === 'real'
+      ? 'Mode ini AKUN REAL: JANGAN menyebut demo, uji demo, akun demo, trial, atau konfirmasi uji apa pun di alasan — itu bukan bagian keputusan ini.'
+      : 'Mode ini akun DEMO: JANGAN menyebut akun real atau uang asli di alasan — itu bukan bagian keputusan ini.',
+    'Jangan menyebut feed umum di luar broker; data keputusan adalah candle broker Exness via TickerAll.',
+    'Jangan menulis frasa kabur seperti "waktu pembaruan data belum jelas". Candle broker segar tidak perlu disinggung; bila data memang basi, sebut umur candle apa adanya (mis. candle terakhir 35 menit lalu).',
   ].join('\n');
 }
 

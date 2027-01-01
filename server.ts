@@ -203,6 +203,7 @@ import {
   buildAutopilotLiveView,
   buildAutopilotSystemPrompt,
   engineFallbackDecision,
+  sanitizeAutopilotReason,
   estimateAstraCostUsd,
   evaluateAutopilotRiskGate,
   isAutopilotSymbol,
@@ -10036,7 +10037,9 @@ async function callAutopilotAstra(
   const model = (process.env.OPENAI_AUTOPILOT_MODEL || 'gpt-6-astra').trim() || 'gpt-6-astra';
   const preset = apPreset(record);
   ensureAutopilotJournal(record);
-  const lessons = lessonsAstraContext(record.journal);
+  // Pelajaran disaring per mode aktif: jurnal demo tidak masuk
+  // keputusan Real dan sebaliknya (konteks lintas mode dibuang).
+  const lessons = lessonsAstraContext(record.journal, record.mode);
   const radar = preset.pairMode === 'auto' ? apScanState(record).radar : null;
   const userText = [
     preset.pairMode === 'auto'
@@ -10343,6 +10346,11 @@ async function runAutopilotDecision(
     source = 'engine';
     autopilotAudit(record, 'kuota_habis', 'Kuota 120 keputusan Astra bulan ini habis; keputusan engine berlabel dipakai.');
   }
+
+  // Guard alasan: konteks lintas mode (mis. "uji demo" di keputusan
+  // Real), feed umum lama, janji hasil, dan frasa basi kabur dibuang
+  // sebelum disimpan/ditampilkan; aksi keputusan tidak berubah.
+  decision = { ...decision, reason: sanitizeAutopilotReason(decision.reason, record.mode) };
 
   const gate = await autopilotGateFor(record, decision, now);
   const entry: AutopilotDecisionRecord = {

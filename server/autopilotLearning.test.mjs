@@ -153,4 +153,12 @@ assert.match(report, /AKUN REAL/);
 assert.match(report, /2 dari 3 tepat/);
 assert.match(report, /bukan janji profit/);
 
+// Pelajaran Astra disaring per mode: jurnal demo tidak masuk konteks
+// keputusan Real dan sebaliknya (konteks lintas mode dibuang).
+assert.equal(lessonsAstraContext(lessonJournal, 'real'), '');
+assert.match(lessonsAstraContext(lessonJournal, 'demo'), /Range Stochastic/);
+const realLessonJournal = lessonJournal.map((j) => ({ ...j, mode: 'real' }));
+assert.match(lessonsAstraContext(realLessonJournal, 'real'), /Range Stochastic/);
+assert.equal(lessonsAstraContext(realLessonJournal, 'demo'), '');
+
 console.log('autopilotLearning.test.mjs OK');

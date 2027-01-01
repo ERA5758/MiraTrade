@@ -276,9 +276,23 @@ export function lessonsFromJournal(journal: AutopilotJournalEntry[]): AutopilotL
     }));
 }
 
-/** Konteks pelajaran ringkas untuk Astra (hemat token, maks ~400 char). */
-export function lessonsAstraContext(journal: AutopilotJournalEntry[]): string {
-  const lessons = lessonsFromJournal(journal);
+/**
+ * Konteks pelajaran ringkas untuk Astra (hemat token, maks ~400 char).
+ * Disaring per mode aktif: jurnal demo tidak masuk keputusan Real dan
+ * sebaliknya, supaya alasan Astra tidak membawa konteks lintas mode
+ * (bug 1 Jan 2027: alasan Real menyinggung "uji demo belum
+ * dikonfirmasi"). Co-pilot dan Demo satu keluarga akun demo.
+ */
+export function lessonsAstraContext(
+  journal: AutopilotJournalEntry[],
+  mode?: AutopilotMode
+): string {
+  const scoped = mode
+    ? journal.filter((j) =>
+        mode === 'real' ? j.mode === 'real' : j.mode !== 'real'
+      )
+    : journal;
+  const lessons = lessonsFromJournal(scoped);
   if (!lessons.length) return '';
   return (
     'Pelajaran dari jurnal keputusanmu sendiri (hasil nyata 24 jam, bukan janji): ' +
