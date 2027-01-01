@@ -206,6 +206,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [waBusy, setWaBusy] = useState(false);
   const [waReconnecting, setWaReconnecting] = useState(false);
   const [waMessage, setWaMessage] = useState<string | null>(null);
+  const [waControlNumber, setWaControlNumber] = useState('');
+  const [waControlCode, setWaControlCode] = useState('');
   const [waMessageOk, setWaMessageOk] = useState(false);
 
   const waApi = async (path: string, body?: any) => {
@@ -838,6 +840,125 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </>
         )}
       </div>
+      {/* Kendali EA lewat WA tahap 1-2: nomor pemilik terverifikasi OTP */}
+      {user?.getIdToken && waSettings && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                {isId ? 'Kendali EA lewat WhatsApp' : 'EA control via WhatsApp'}
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isId
+                  ? 'Chat perintah EA dari nomor pribadi Anda ke nomor MiraHub Anda. Mengaktifkan EA lewat WA belum dibuka.'
+                  : 'Send EA commands from your personal number to your MiraHub number. Activating an EA via WhatsApp is not open yet.'}
+              </p>
+            </div>
+            {waSettings.control?.numberMasked && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(waSettings.control.enabled)}
+                aria-label={isId ? 'Kendali EA lewat WhatsApp' : 'EA control via WhatsApp'}
+                disabled={waBusy}
+                onClick={() => waAction(() => waApi('/api/wa-control/settings', { enabled: !waSettings.control.enabled }))}
+                className="inline-flex items-center gap-2 cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                <span className={`text-xs font-medium ${waSettings.control.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                  {waSettings.control.enabled ? (isId ? 'Aktif' : 'On') : isId ? 'Mati' : 'Off'}
+                </span>
+                <span aria-hidden="true" className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${waSettings.control.enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'}`}>
+                  <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${waSettings.control.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
+                </span>
+              </button>
+            )}
+          </div>
+          {waSettings.control?.numberMasked ? (
+            <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+              {isId
+                ? `Nomor pemilik terverifikasi: ${waSettings.control.numberMasked}. Perintah hanya dikenali dari nomor ini, chat grup ditolak.`
+                : `Verified owner number: ${waSettings.control.numberMasked}. Commands are only accepted from this number; group chats are rejected.`}
+            </p>
+          ) : (
+            <p className="text-[11px] text-amber-600 dark:text-amber-400">
+              {isId
+                ? 'Belum ada nomor pemilik. Tambahkan nomor WhatsApp pribadi Anda, kode OTP dikirim dari nomor MiraHub Anda ke nomor itu.'
+                : 'No owner number yet. Add your personal WhatsApp number; an OTP is sent from your MiraHub number to it.'}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="tel"
+              inputMode="tel"
+              value={waControlNumber}
+              onChange={(e) => setWaControlNumber(e.target.value)}
+              placeholder={isId ? 'Nomor WA pemilik, mis. 08xxxxxxxxxx' : 'Owner WhatsApp number, e.g. 08xxxxxxxxxx'}
+              className="min-w-[200px] flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+            />
+            <button
+              type="button"
+              disabled={waBusy || !waPaired || !waControlNumber.trim()}
+              onClick={() => waAction(() => waApi('/api/wa-control/otp/request', { number: waControlNumber, purpose: 'register' }))}
+              className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+            >
+              {waSettings.control?.numberMasked
+                ? isId ? 'Ganti nomor, kirim OTP' : 'Change number, send OTP'
+                : isId ? 'Kirim OTP' : 'Send OTP'}
+            </button>
+            {waSettings.control?.numberMasked && (
+              <button
+                type="button"
+                disabled={waBusy || !waPaired}
+                onClick={() => waAction(() => waApi('/api/wa-control/otp/request', { purpose: 'remove' }))}
+                className="px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                {isId ? 'Hapus nomor (OTP)' : 'Remove number (OTP)'}
+              </button>
+            )}
+          </div>
+          {waSettings.control?.otpPending && (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                value={waControlCode}
+                onChange={(e) => setWaControlCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder={isId ? 'Kode OTP 6 digit' : '6-digit OTP code'}
+                className="w-36 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs tracking-widest text-slate-900 dark:text-white"
+              />
+              <button
+                type="button"
+                disabled={waBusy || waControlCode.length !== 6}
+                onClick={() => waAction(async () => {
+                  const data = await waApi('/api/wa-control/otp/verify', { code: waControlCode });
+                  if (data?.ok) { setWaControlCode(''); setWaControlNumber(''); }
+                  return data;
+                })}
+                className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                {isId ? 'Verifikasi' : 'Verify'}
+              </button>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isId
+                  ? `OTP ${waSettings.control.otpPurpose === 'remove' ? 'hapus nomor' : 'daftar nomor'} ke ${waSettings.control.otpNumberMasked}, berlaku 10 menit.`
+                  : `OTP to ${waSettings.control.otpNumberMasked}, valid 10 minutes.`}
+              </span>
+            </div>
+          )}
+          {!waPaired && (
+            <p className="text-[11px] text-amber-600 dark:text-amber-400">
+              {isId ? 'Pairing WhatsApp MiraHub dulu supaya OTP dan balasan perintah bisa terkirim.' : 'Pair your MiraHub WhatsApp first so OTP and command replies can be sent.'}
+            </p>
+          )}
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {isId
+              ? 'Perintah: EA status · EA saldo · EA posisi · EA scan XAUUSD · EA matikan <nama/BOT-xxx> · EA matikan semua (konfirmasi YA) · EA hapus pending. Posisi terbuka tidak ditutup lewat WA.'
+              : 'Commands: EA status · EA saldo · EA posisi · EA scan XAUUSD · EA matikan <name/BOT-xxx> · EA matikan semua (YA confirmation) · EA hapus pending. Open positions are never closed via WhatsApp.'}
+          </p>
+        </div>
+      )}
+
         </div>
       </details>
 

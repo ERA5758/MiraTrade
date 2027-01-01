@@ -151,6 +151,22 @@ export interface WaUserRecord {
   lastSendStatus?: string;
   lastSendError?: string;
   lastSendAtMs?: number;
+  /** Kendali EA lewat WA: nomor pemilik terverifikasi OTP (terenkripsi). */
+  controlEnabled?: boolean;
+  controlNumberEnc?: string;
+  controlNumberMasked?: string;
+  controlVerifiedAtMs?: number;
+  /** OTP pendaftaran/ganti/hapus nomor pemilik yang sedang menunggu. */
+  controlOtpHash?: string;
+  controlOtpNumberEnc?: string;
+  controlOtpNumberMasked?: string;
+  controlOtpPurpose?: 'register' | 'remove';
+  controlOtpExpiresAtMs?: number;
+  controlOtpAttempts?: number;
+  controlOtpSentAtMs?: number[];
+  /** Konfirmasi YA matikan-semua yang menunggu (kedaluwarsa 5 menit). */
+  controlPendingConfirm?: { action: 'stop_all'; expiresAtMs: number } | null;
+  controlLastCommandAtMs?: number;
 }
 
 export interface WaQueuedMessage {
@@ -243,6 +259,17 @@ export function publicWaSettings(
     needsGroup: !hasGroup,
     subscriptionActive: extra.subscriptionActive,
     subscriptionStatus: extra.subscriptionStatus || '',
+    control: {
+      enabled: Boolean(rec.controlEnabled && rec.controlNumberEnc),
+      numberMasked: rec.controlNumberMasked || '',
+      verifiedAtMs: rec.controlVerifiedAtMs || 0,
+      otpPending: Boolean(
+        rec.controlOtpHash && rec.controlOtpExpiresAtMs && rec.controlOtpExpiresAtMs > now
+      ),
+      otpPurpose: rec.controlOtpPurpose || '',
+      otpNumberMasked: rec.controlOtpNumberMasked || '',
+      otpExpiresAtMs: rec.controlOtpExpiresAtMs || 0,
+    },
     mirahub: {
       status: mirahubStatus,
       connected: hasCredentials && !mh.unauthorized,
@@ -296,6 +323,22 @@ export function parseWaRecord(raw: unknown): WaUserRecord | null {
       lastSendStatus: rec.lastSendStatus ? String(rec.lastSendStatus) : undefined,
       lastSendError: rec.lastSendError ? String(rec.lastSendError).slice(0, 300) : undefined,
       lastSendAtMs: Number.isFinite(rec.lastSendAtMs) ? rec.lastSendAtMs : undefined,
+      controlEnabled: Boolean(rec.controlEnabled),
+      controlNumberEnc: rec.controlNumberEnc ? String(rec.controlNumberEnc) : undefined,
+      controlNumberMasked: rec.controlNumberMasked ? String(rec.controlNumberMasked).slice(0, 32) : undefined,
+      controlVerifiedAtMs: Number.isFinite(rec.controlVerifiedAtMs) ? rec.controlVerifiedAtMs : undefined,
+      controlOtpHash: rec.controlOtpHash ? String(rec.controlOtpHash) : undefined,
+      controlOtpNumberEnc: rec.controlOtpNumberEnc ? String(rec.controlOtpNumberEnc) : undefined,
+      controlOtpNumberMasked: rec.controlOtpNumberMasked ? String(rec.controlOtpNumberMasked).slice(0, 32) : undefined,
+      controlOtpPurpose: rec.controlOtpPurpose === 'remove' ? 'remove' : rec.controlOtpPurpose === 'register' ? 'register' : undefined,
+      controlOtpExpiresAtMs: Number.isFinite(rec.controlOtpExpiresAtMs) ? rec.controlOtpExpiresAtMs : undefined,
+      controlOtpAttempts: Number.isFinite(rec.controlOtpAttempts) ? Math.max(0, Math.floor(rec.controlOtpAttempts as number)) : undefined,
+      controlOtpSentAtMs: Array.isArray(rec.controlOtpSentAtMs) ? rec.controlOtpSentAtMs.filter((t) => Number.isFinite(t)) : undefined,
+      controlPendingConfirm:
+        rec.controlPendingConfirm && rec.controlPendingConfirm.action === 'stop_all' && Number.isFinite(rec.controlPendingConfirm.expiresAtMs)
+          ? { action: 'stop_all' as const, expiresAtMs: rec.controlPendingConfirm.expiresAtMs }
+          : null,
+      controlLastCommandAtMs: Number.isFinite(rec.controlLastCommandAtMs) ? rec.controlLastCommandAtMs : undefined,
     };
   } catch {
     return null;

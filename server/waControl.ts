@@ -1,0 +1,156 @@
+// Kendali EA MiraTrade lewat WhatsApp tahap 1-2 (1 Jan 2027).
+// Tahap 1 baca: status EA, saldo, posisi, scan pasar.
+// Tahap 2 kendali aman: matikan EA, matikan semua (konfirmasi YA),
+// hapus pending bot. TIDAK ada perintah mengaktifkan EA (tahap 3
+// belum dibuka): menyalakan mesin uang asli tidak lewat WA dulu.
+// Modul ini murni (tanpa jaringan/Firestore) agar bisa dites mock;
+// eksekusi ada di server.ts. Nomor pengirim wajib nomor pemilik yang
+// terverifikasi OTP di Pengaturan; chat grup selalu ditolak.
+
+export const WA_CONTROL_OTP_TTL_MS = 10 * 60_000;
+export const WA_CONTROL_OTP_MAX_ATTEMPTS = 5;
+export const WA_CONTROL_OTP_MAX_PER_HOUR = 3;
+export const WA_CONTROL_CONFIRM_TTL_MS = 5 * 60_000;
+
+export type WaControlCommand =
+  | { kind: 'help' }
+  | { kind: 'status' }
+  | { kind: 'balance' }
+  | { kind: 'positions' }
+  | { kind: 'scan'; symbol: string }
+  | { kind: 'stop_one'; target: string }
+  | { kind: 'stop_all_request' }
+  | { kind: 'cancel_pending'; target: string }
+  | { kind: 'confirm_yes' }
+  | { kind: 'confirm_no' }
+  | { kind: 'activate_refused' }
+  | { kind: 'unknown' };
+
+const SCAN_SYMBOLS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD'];
+
+/**
+ * Kenali perintah EA dari teks chat pribadi. Awalan "ea" wajib supaya
+ * chat pelanggan biasa ke nomor MiraHub tenant tidak tertangkap
+ * kendali (mis. "status pesanan saya" bukan perintah). Konfirmasi
+ * YA/BATAL hanya bermakna bila ada permintaan matikan-semua yang
+ * menunggu; di luar itu pemanggil memperlakukannya sebagai bukan
+ * perintah.
+ */
+export function parseWaControlCommand(raw: unknown): WaControlCommand | null {
+  const text = String(raw || '').trim().replace(/\s+/g, ' ');
+  if (!text) return null;
+  const lower = text.toLowerCase();
+  if (lower === 'ya' || lower === 'ya matikan semua') return { kind: 'confirm_yes' };
+  if (lower === 'batal') return { kind: 'confirm_no' };
+  const m = /^ea(?:\s+(.*))?$/i.exec(text);
+  if (!m) return null;
+  const rest = String(m[1] || '').trim();
+  const r = rest.toLowerCase();
+  if (!rest || r === 'bantuan' || r === 'help' || r === 'menu') return { kind: 'help' };
+  if (r === 'status') return { kind: 'status' };
+  if (r === 'saldo') return { kind: 'balance' };
+  if (r === 'posisi') return { kind: 'positions' };
+  const scan = /^scan(?:\s+([a-z]{6}))?$/.exec(r);
+  if (scan) {
+    const symbol = (scan[1] || 'xauusd').toUpperCase();
+    return { kind: 'scan', symbol: SCAN_SYMBOLS.includes(symbol) ? symbol : 'XAUUSD' };
+  }
+  if (r === 'matikan semua' || r === 'stop semua' || r === 'hentikan semua') {
+    return { kind: 'stop_all_request' };
+  }
+  const stop = /^(?:matikan|stop|hentikan)\s+(.+)$/.exec(rest);
+  if (stop) return { kind: 'stop_one', target: stop[1].trim().slice(0, 80) };
+  const pending = /^(?:hapus pending|batalkan pending|cancel pending)(?:\s+(.+))?$/.exec(rest);
+  if (pending) return { kind: 'cancel_pending', target: String(pending[1] || '').trim().slice(0, 80) };
+  if (/^(?:aktifkan|nyalakan|hidupkan|start|jalankan)\b/.test(r)) {
+    return { kind: 'activate_refused' };
+  }
+  return { kind: 'unknown' };
+}
+
+export function waControlHelpText(): string {
+  return [
+    '🤖 Kendali EA MiraTrade',
+    'Ketik salah satu:',
+    '• EA status — EA aktif & posisi ringkas',
+    '• EA saldo — saldo & ekuitas akun terhubung',
+    '• EA posisi — posisi terbuka',
+    '• EA scan XAUUSD — scan pasar (juga BTCUSD/EURUSD/GBPUSD/USDJPY/AUDUSD)',
+    '• EA matikan <nama EA / BOT-xxx> — matikan satu EA + hapus pending-nya',
+    '• EA matikan semua — matikan semua EA (minta konfirmasi YA)',
+    '• EA hapus pending — hapus pending semua bot (posisi terbuka tidak ditutup)',
+    'Mengaktifkan EA lewat WA belum dibuka; aktifkan dari aplikasi.',
+  ].join('\n');
+}
+
+export interface WaControlPendingConfirm {
+  action: 'stop_all';
+  expiresAtMs: number;
+}
+
+export function waControlConfirmState(
+  pending: WaControlPendingConfirm | null | undefined,
+  now = Date.now()
+): 'none' | 'waiting' | 'expired' {
+  if (!pending || pending.action !== 'stop_all') return 'none';
+  return pending.expiresAtMs > now ? 'waiting' : 'expired';
+}
+
+/** Batas kirim OTP: maks 3 kode per jam per pengguna. */
+export function waControlOtpCanSend(sentAtMs: number[] | undefined, now = Date.now()): boolean {
+  const recent = (sentAtMs || []).filter((t) => now - t < 60 * 60_000);
+  return recent.length < WA_CONTROL_OTP_MAX_PER_HOUR;
+}
+
+export type WaControlOtpCheck =
+  | { ok: true }
+  | { ok: false; reason: 'none' | 'expired' | 'too_many' | 'mismatch'; attemptsLeft: number };
+
+export function waControlOtpCheckState(args: {
+  hasPending: boolean;
+  expiresAtMs?: number;
+  attempts?: number;
+  matches: boolean;
+  now?: number;
+}): WaControlOtpCheck {
+  const now = args.now ?? Date.now();
+  const attempts = Math.max(0, Math.floor(args.attempts || 0));
+  if (!args.hasPending) return { ok: false, reason: 'none', attemptsLeft: 0 };
+  if (!args.expiresAtMs || args.expiresAtMs <= now) {
+    return { ok: false, reason: 'expired', attemptsLeft: 0 };
+  }
+  if (attempts >= WA_CONTROL_OTP_MAX_ATTEMPTS) {
+    return { ok: false, reason: 'too_many', attemptsLeft: 0 };
+  }
+  if (!args.matches) {
+    return {
+      ok: false,
+      reason: 'mismatch',
+      attemptsLeft: Math.max(0, WA_CONTROL_OTP_MAX_ATTEMPTS - attempts - 1),
+    };
+  }
+  return { ok: true };
+}
+
+export interface WaControlAuditEntry {
+  atMs: number;
+  uid: string;
+  senderMasked: string;
+  command: string;
+  outcome: string;
+  detail?: string;
+}
+
+/** Baris log audit tanpa nomor penuh / isi rahasia. */
+export function formatWaControlAuditLine(entry: WaControlAuditEntry): string {
+  const detail = entry.detail ? ` ${entry.detail.replace(/\s+/g, ' ').slice(0, 160)}` : '';
+  return `[wa-control] uid=${entry.uid.slice(0, 6)}… dari=${entry.senderMasked} perintah=${entry.command} hasil=${entry.outcome}${detail}`;
+}
+
+export function formatWaMoney(amount: number, currency: string): string {
+  const cur = String(currency || 'USD').toUpperCase();
+  const sign = amount < 0 ? '-' : '';
+  const abs = Math.abs(amount);
+  if (cur === 'IDR') return `${sign}Rp${Math.round(abs).toLocaleString('id-ID')}`;
+  return `${sign}$${abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}

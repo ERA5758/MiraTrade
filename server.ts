@@ -200,11 +200,26 @@ import {
   miraHubReconnectCooldownRemainingMs,
   mapMiraHubReconnectOutcome,
   waIdempotencyKey,
+  normalizeWaNumber,
+  maskWaNumber,
+  hashWaCode,
+  waCodeMatches,
   type MiraHubDesired,
   type WaGroupOption,
   type WaUserRecord,
   type WaEventType,
 } from './server/waNotifications.ts';
+import {
+  parseWaControlCommand,
+  waControlHelpText,
+  waControlConfirmState,
+  waControlOtpCanSend,
+  waControlOtpCheckState,
+  formatWaControlAuditLine,
+  formatWaMoney,
+  WA_CONTROL_OTP_TTL_MS,
+  WA_CONTROL_CONFIRM_TTL_MS,
+} from './server/waControl.ts';
 
 dotenv.config();
 
@@ -959,6 +974,24 @@ app.post(
     });
     return res.json({ ok: true, status: qrisInvoiceStore.get(inv.transactionId)?.status || inv.status });
   },
+);
+
+// Webhook kendali EA lewat WA (tahap 1-2): MiraHub meneruskan chat
+// pribadi ke nomor MiraHub pelanggan yang cocok pola perintah EA,
+// bertanda tangan HMAC webhookSecret koneksi aplikasi tenant.
+// Raw-body sebelum express.json agar HMAC atas byte persis.
+app.post(
+  '/api/wa-control/webhook',
+  express.raw({ type: 'application/json', limit: '64kb' }),
+  async (req, res) => {
+    const rawBody = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
+    const signature = String(req.headers['x-mirahub-signature'] || '');
+    const result = await handleWaControlWebhook(rawBody, signature).catch((err) => {
+      console.warn('[wa-control] webhook gagal', err instanceof Error ? err.message : err);
+      return { status: 500, body: { ok: false, error: 'Kendali EA gagal diproses.' } };
+    });
+    return res.status(result.status).json(result.body);
+  }
 );
 
 app.use(express.json({ limit: '1mb' }));
@@ -7956,6 +7989,566 @@ app.post('/api/bot-pending/cancel', async (req, res) => {
     console.log(`[bot-pending] stop ${rec.serial} pendingDibatalkan=${cancelResult.attempted} sisa=${cancelResult.remainingIds.length} verified=${cancelResult.verified}`);
   }
   return res.json({ ok: true, results });
+});
+
+
+// ---------------------------------------------------------------------------
+// Kendali EA lewat WhatsApp tahap 1-2 (1 Jan 2027, diskusi pengguna:
+// tahap 1 baca status/saldo/posisi/scan, tahap 2 matikan EA/matikan
+// semua konfirmasi YA/hapus pending; mengaktifkan EA lewat WA BELUM
+// dibuka). Pengguna chat dari nomor pribadi terdaftar (terverifikasi
+// OTP di Pengaturan) ke nomor MiraHub-nya sendiri; MiraHub meneruskan
+// perintah bertanda tangan HMAC ke webhook di bawah; balasan dikirim
+// dari nomor MiraHub pelanggan ke nomor pribadi itu (kuota WA
+// pelanggan terpotong per balasan sukses, seperti notifikasi).
+// Chat grup ditolak, nomor tak terdaftar ditolak, semua tercatat log
+// audit tanpa nomor penuh. Posisi terbuka tidak pernah ditutup jalur
+// ini; matikan EA = tombstone (entry baru ditolak server + klien
+// berhenti di heartbeat lease berikut) + pending bot dibatalkan
+// terverifikasi.
+// ---------------------------------------------------------------------------
+
+/** Kirim balasan kendali ke nomor pribadi pemilik lewat MiraHub-nya. */
+async function sendWaToNumber(
+  uid: string,
+  record: WaUserRecord,
+  to: string,
+  message: string,
+  idempotencyKey: string
+): Promise<{ ok: boolean; status: string; message: string }> {
+  const creds = miraHubCredentialsOf(record);
+  if (!creds) {
+    return { ok: false, status: 'unavailable', message: 'Koneksi MiraHub belum tersedia.' };
+  }
+  try {
+    const { httpStatus, data } = await miraHubFetch('/api/integrations/send-whatsapp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${creds.apiKey}`,
+      },
+      body: { to, message: message.slice(0, 3900), idempotencyKey, kind: 'miratrade_wa_control' },
+    });
+    const rawStatus = data?.status || (data?.ok ? 'sent' : '');
+    const outcome = mapMiraHubSendStatus(rawStatus, httpStatus, data?.message);
+    return { ok: outcome.ok, status: outcome.status, message: outcome.message };
+  } catch {
+    return { ok: false, status: 'error', message: 'MiraHub tidak terjangkau.' };
+  }
+}
+
+function waControlAudit(uid: string, sender: string, command: string, outcome: string, detail = ''): void {
+  console.log(formatWaControlAuditLine({
+    atMs: Date.now(), uid, senderMasked: maskWaNumber(sender), command, outcome, detail,
+  }));
+  try {
+    fs.mkdirSync(waDataDir, { recursive: true });
+    fs.appendFileSync(
+      path.join(waDataDir, 'wa-control-audit.log'),
+      `${new Date().toISOString()} uid=${uid} dari=${maskWaNumber(sender)} perintah=${command} hasil=${outcome}${detail ? ` ${detail.replace(/\s+/g, ' ').slice(0, 200)}` : ''}\n`,
+      { mode: 0o600 }
+    );
+  } catch {
+    // Log audit file gagal tidak menggagalkan perintah; console tetap ada.
+  }
+}
+
+interface WaControlBot {
+  botId: string;
+  serial: string;
+  name: string;
+  symbol: string;
+  accountLogin: string;
+  tombstoned: boolean;
+  deadlineMs: number | null;
+}
+
+/** Daftar bot real dikenal server: registri deadline + konteks WA. */
+function waControlBots(uid: string): WaControlBot[] {
+  const byKey = new Map<string, WaControlBot>();
+  for (const [key, rec] of Object.entries(botDeadlineStore)) {
+    if (!key.startsWith(`${uid}|`)) continue;
+    byKey.set(rec.botId, {
+      botId: rec.botId,
+      serial: rec.serial || '',
+      name: rec.name || rec.serial || rec.botId,
+      symbol: rec.symbol || '',
+      accountLogin: rec.accountLogin || '',
+      tombstoned: Boolean(botExecGuard.tombstones[uid]?.[rec.botId]),
+      deadlineMs: rec.activeUntilMs || null,
+    });
+  }
+  for (const [key, ctx] of Object.entries(waBotContexts[uid] || {})) {
+    if (!/^BOT-\d{3,4}$/.test(key)) continue;
+    const existing = [...byKey.values()].find((b) => b.serial === key);
+    if (existing) continue;
+    // botId pasangan serial dari kunci non-serial berlabel sama.
+    const pair = Object.entries(waBotContexts[uid] || {}).find(
+      ([k, v]) => !/^BOT-\d{3,4}$/.test(k) && v.label === ctx.label
+    );
+    const botId = pair ? pair[0] : '';
+    byKey.set(botId || key, {
+      botId,
+      serial: key,
+      name: ctx.strategyName || ctx.label.split('\n')[0] || key,
+      symbol: '',
+      accountLogin: '',
+      tombstoned: Boolean(botId && botExecGuard.tombstones[uid]?.[botId]),
+      deadlineMs: null,
+    });
+  }
+  return [...byKey.values()].sort((a, b) => a.serial.localeCompare(b.serial));
+}
+
+function waControlTombstone(uid: string, bots: WaControlBot[]): void {
+  if (!botExecGuard.tombstones[uid]) botExecGuard.tombstones[uid] = {};
+  for (const bot of bots) {
+    if (bot.botId) botExecGuard.tombstones[uid][bot.botId] = Date.now();
+  }
+  for (const lease of Object.values(botExecGuard.leases)) {
+    if (lease.uid === uid) {
+      lease.botIds = lease.botIds.filter((id) => !bots.some((b) => b.botId === id));
+    }
+  }
+  persistBotExecGuard();
+}
+
+/** Batalkan pending broker satu seri bot, terverifikasi hilang. */
+async function waControlCancelPending(
+  uid: string,
+  bot: WaControlBot
+): Promise<{ verified: boolean; attempted: number; status: string }> {
+  if (!bot.serial) return { verified: false, attempted: 0, status: 'seri bot tidak dikenal' };
+  const session = [...exnessSessions.values()].find(
+    (x) => x.method === 'tickerall' && x.uid === uid &&
+      (!bot.accountLogin || x.accountLogin === bot.accountLogin)
+  ) as Extract<ExnessSession, { method: 'tickerall' }> | undefined;
+  if (!session) {
+    return { verified: false, attempted: 0, status: 'sesi broker belum terhubung, pending belum dibatalkan' };
+  }
+  const fetchPending = async () => {
+    const ordRes = await tickerAllFetchJson(
+      `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders`,
+      session.apiToken, { method: 'GET' }, 12000
+    ).catch(() => null);
+    const rows = ordRes?.ok && ordRes.data && !Array.isArray(ordRes.data)
+      ? ((ordRes.data as Record<string, unknown>).orders as unknown[])
+      : Array.isArray(ordRes?.data) ? ordRes.data : null;
+    return Array.isArray(rows) ? normalizeTickerAllOrders(rows) : null;
+  };
+  const before = await fetchPending();
+  if (!before) return { verified: false, attempted: 0, status: 'daftar pending broker belum terbaca' };
+  const result = await cancelSerialPendingVerified(
+    before, bot.serial,
+    async (orderId) => {
+      const r = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders/${encodeURIComponent(orderId)}`,
+        session.apiToken, { method: 'DELETE' }, 15000
+      ).catch(() => null);
+      return Boolean(r && (r.ok || r.status === 404));
+    },
+    fetchPending
+  );
+  return {
+    verified: result.verified,
+    attempted: result.attempted,
+    status: result.verified
+      ? (result.attempted > 0 ? `${result.attempted} pending dibatalkan terverifikasi` : 'tidak ada pending (terverifikasi)')
+      : `${result.remainingIds.length} pending masih ada di broker`,
+  };
+}
+
+async function waControlAccountLines(uid: string, mode: 'balance' | 'positions'): Promise<string> {
+  const sessions = [...exnessSessions.values()].filter(
+    (x): x is Extract<ExnessSession, { method: 'tickerall' }> => x.method === 'tickerall' && x.uid === uid
+  );
+  if (sessions.length === 0) {
+    return 'Akun broker belum terhubung di server. Buka aplikasi MiraTrade dan Reconnect Broker dulu.';
+  }
+  const lines: string[] = [];
+  for (const session of sessions.slice(0, 4)) {
+    const detail = await fetchTickerAllAccountDetail(session.tickerAllAccountId, session.apiToken, 12000).catch(() => null);
+    const label = `${session.accountType === 'REAL' ? 'AKUN REAL' : 'Akun demo'} •••${String(session.accountLogin || '').slice(-4)}`;
+    if (!detail?.info?.online) {
+      lines.push(`${label}: belum terbaca (koneksi dingin). Reconnect Broker di aplikasi.`);
+      continue;
+    }
+    const cur = detail.info.currency || session.currency || 'USD';
+    if (mode === 'balance') {
+      lines.push(
+        `${label}\nSaldo ${formatWaMoney(detail.info.balance, cur)} · Ekuitas ${formatWaMoney(detail.info.equity, cur)} · Margin ${formatWaMoney(detail.info.margin, cur)} · Posisi terbuka ${detail.positions.length}`
+      );
+    } else if (detail.positions.length === 0) {
+      lines.push(`${label}: tidak ada posisi terbuka.`);
+    } else {
+      lines.push(`${label}: ${detail.positions.length} posisi terbuka`);
+      for (const pos of detail.positions.slice(0, 10)) {
+        const serial = String(pos.comment || '').match(/MiraTrade-(BOT-\d{3,4})/)?.[1] || '';
+        const ea = serial ? liveFeedEaNameForSerial(uid, serial) : null;
+        lines.push(
+          `• ${canonicalizeBrokerSymbol(pos.symbol) || pos.symbol} ${pos.type.includes('SELL') ? 'SELL' : 'BUY'} ${pos.volume} lot @ ${pos.openPrice} · floating ${formatWaMoney(pos.unrealizedProfit, cur)}${ea ? ` · ${ea}` : serial ? ` · ${serial}` : ''}`
+        );
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
+async function waControlScanText(uid: string, symbolRaw: string): Promise<string> {
+  const brokerSession = [...exnessSessions.values()]
+    .filter((x): x is Extract<ExnessSession, { method: 'tickerall' }> => x.method === 'tickerall' && x.uid === uid)
+    .sort((a, b) => (b.accountType === 'REAL' ? 1 : 0) - (a.accountType === 'REAL' ? 1 : 0))[0];
+  let broker: { H1: ServerCandle[]; M15: ServerCandle[]; M5: ServerCandle[] } | null = null;
+  let brokerQuoteFresh = false;
+  if (brokerSession) {
+    try {
+      const brokerSymbol = await resolveTickerAllBrokerSymbol(brokerSession, symbolRaw);
+      const [bh1, bm15, bm5, bquote] = await Promise.all([
+        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'H1', 300).catch(() => []),
+        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M15', 400).catch(() => []),
+        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M5', 500).catch(() => []),
+        fetchTickerAllBrokerQuote(brokerSession, symbolRaw, brokerSymbol, null).catch(() => null),
+      ]);
+      if (bm5.length >= 220 && bm15.length >= 220 && bh1.length >= 220) broker = { H1: bh1, M15: bm15, M5: bm5 };
+      const last = bm5[bm5.length - 1];
+      brokerQuoteFresh = Boolean(bquote && last && Date.now() - (last.time + 300) * 1000 <= 20 * 60_000);
+    } catch { broker = null; }
+  }
+  const [h1, m15, m5] = broker
+    ? [broker.H1, broker.M15, broker.M5]
+    : await Promise.all([
+        fetchYahooCandles(symbolRaw, 'H1', 300).catch(() => null),
+        fetchYahooCandles(symbolRaw, 'M15', 400).catch(() => null),
+        fetchYahooCandles(symbolRaw, 'M5', 500).catch(() => null),
+      ]);
+  const m5Candles = m5?.length ? m5 : null;
+  const m15Candles = m15?.length ? m15 : m5Candles ? aggregateCandlesByBucket(m5Candles, 900) : null;
+  const h1Candles = h1?.length ? h1 : m5Candles ? aggregateCandlesByBucket(m5Candles, 3600) : m15Candles ? aggregateCandlesByBucket(m15Candles, 3600) : null;
+  if (!h1Candles?.length || !m15Candles?.length || !m5Candles?.length) {
+    return `Scan ${symbolRaw}: candle H1/M15/M5 belum bisa dibaca lengkap. Coba lagi sebentar.`;
+  }
+  const scan = scanMarketMultiTimeframe(symbolRaw, { H1: h1Candles, M15: m15Candles, M5: m5Candles }, Date.now(), {
+    dataSource: broker ? 'broker Exness via TickerAll' : 'Yahoo', brokerQuoteFresh,
+  });
+  if (!scan.ok) return `Scan ${symbolRaw}: ${scan.error}`;
+  const suitable = scan.suitableCategories.map((c) => c.category).join(', ') || '-';
+  const avoid = scan.avoidCategories.map((c) => c.category).join(', ') || '-';
+  return [
+    `🔎 Scan Pasar ${symbolRaw} (${broker ? 'candle broker Exness' : 'candle Yahoo, bukan broker'})`,
+    `Rezim: ${scan.regimeLabel} · arah ${scan.direction} · keyakinan ${scan.confidenceLabel} ${scan.confidenceScore}/100 (kesepakatan indikator, bukan peluang menang)`,
+    scan.summary,
+    `Kategori cocok: ${suitable}`,
+    `Dihindari: ${avoid}`,
+    'Bukan sinyal buy/sell, bukan janji profit. Uji demo dulu.',
+  ].join('\n');
+}
+
+async function waControlExecute(
+  uid: string,
+  record: WaUserRecord,
+  sender: string,
+  text: string
+): Promise<{ reply: string; command: string; outcome: string }> {
+  const cmd = parseWaControlCommand(text);
+  if (!cmd) return { reply: '', command: 'none', outcome: 'bukan_perintah' };
+  const bots = waControlBots(uid);
+  const alive = bots.filter((b) => !b.tombstoned);
+  switch (cmd.kind) {
+    case 'help':
+      return { reply: waControlHelpText(), command: 'help', outcome: 'ok' };
+    case 'unknown':
+      return { reply: `Perintah tidak dikenal.\n\n${waControlHelpText()}`, command: 'unknown', outcome: 'ok' };
+    case 'activate_refused':
+      return {
+        reply: 'Mengaktifkan EA lewat WA belum dibuka demi keamanan uang asli. Aktifkan dari aplikasi MiraTrade. Lewat WA bisa: EA status, EA saldo, EA posisi, EA scan, EA matikan, EA hapus pending.',
+        command: 'activate', outcome: 'ditolak_tahap3',
+      };
+    case 'status': {
+      const posText = await waControlAccountLines(uid, 'positions');
+      const botLines = alive.length
+        ? alive.map((b) => `• ${b.serial || b.botId} ${b.name}${b.symbol ? ` · ${b.symbol}` : ''}${b.deadlineMs ? ` · aktif s.d. ${formatWibDateTime(b.deadlineMs)}` : ''}`)
+        : ['Tidak ada EA aktif yang dikenal server.'];
+      return {
+        reply: `🤖 Status EA (${alive.length} aktif)\n${botLines.join('\n')}\n\n${posText}`,
+        command: 'status', outcome: 'ok',
+      };
+    }
+    case 'balance':
+      return { reply: `💰 Saldo\n${await waControlAccountLines(uid, 'balance')}`, command: 'balance', outcome: 'ok' };
+    case 'positions':
+      return { reply: `📊 Posisi\n${await waControlAccountLines(uid, 'positions')}`, command: 'positions', outcome: 'ok' };
+    case 'scan':
+      return { reply: await waControlScanText(uid, cmd.symbol), command: `scan_${cmd.symbol}`, outcome: 'ok' };
+    case 'stop_one': {
+      const target = cmd.target.toLowerCase();
+      const matches = alive.filter((b) =>
+        b.serial.toLowerCase() === target || b.name.toLowerCase().includes(target));
+      if (matches.length === 0) {
+        return { reply: `EA "${cmd.target}" tidak ditemukan di EA aktif. Ketik EA status untuk daftarnya.`, command: 'stop_one', outcome: 'tidak_ditemukan' };
+      }
+      if (matches.length > 1) {
+        return {
+          reply: `Ada ${matches.length} EA cocok "${cmd.target}":\n${matches.map((b) => `• ${b.serial} ${b.name}`).join('\n')}\nSebut seri persisnya, mis. EA matikan ${matches[0].serial}.`,
+          command: 'stop_one', outcome: 'ambigu',
+        };
+      }
+      const bot = matches[0];
+      waControlTombstone(uid, [bot]);
+      const pending = await waControlCancelPending(uid, bot);
+      return {
+        reply: `⏹ EA dimatikan: ${bot.serial} ${bot.name}. Entry baru ditolak server; aplikasi berhenti di heartbeat berikut.\nPending: ${pending.status}.\nPosisi terbuka tidak ditutup.`,
+        command: 'stop_one', outcome: pending.verified ? 'ok' : 'pending_belum_terverifikasi',
+      };
+    }
+    case 'stop_all_request': {
+      if (alive.length === 0) {
+        return { reply: 'Tidak ada EA aktif yang dikenal server.', command: 'stop_all', outcome: 'kosong' };
+      }
+      record.controlPendingConfirm = { action: 'stop_all', expiresAtMs: Date.now() + WA_CONTROL_CONFIRM_TTL_MS };
+      waStore.set(uid, record);
+      return {
+        reply: `⚠️ Matikan SEMUA ${alive.length} EA aktif?\n${alive.map((b) => `• ${b.serial} ${b.name}`).join('\n')}\nPending bot dibatalkan, posisi terbuka TIDAK ditutup.\nBalas YA dalam 5 menit untuk lanjut, atau BATAL.`,
+        command: 'stop_all_request', outcome: 'menunggu_konfirmasi',
+      };
+    }
+    case 'confirm_yes': {
+      const state = waControlConfirmState(record.controlPendingConfirm);
+      record.controlPendingConfirm = null;
+      waStore.set(uid, record);
+      if (state !== 'waiting') {
+        return { reply: 'Tidak ada permintaan matikan semua yang menunggu (atau sudah kedaluwarsa). Ketik EA matikan semua dulu.', command: 'confirm_yes', outcome: state };
+      }
+      waControlTombstone(uid, alive);
+      const results: string[] = [];
+      for (const bot of alive) {
+        const pending = await waControlCancelPending(uid, bot);
+        results.push(`• ${bot.serial} ${bot.name}: ${pending.status}`);
+      }
+      return {
+        reply: `⏹ Semua EA dimatikan (${alive.length}). Entry baru ditolak server.\n${results.join('\n')}\nPosisi terbuka tidak ditutup.`,
+        command: 'stop_all', outcome: 'ok',
+      };
+    }
+    case 'confirm_no': {
+      const had = waControlConfirmState(record.controlPendingConfirm) === 'waiting';
+      record.controlPendingConfirm = null;
+      waStore.set(uid, record);
+      return {
+        reply: had ? 'Dibatalkan. EA tetap jalan seperti sebelumnya.' : 'Tidak ada permintaan yang menunggu.',
+        command: 'confirm_no', outcome: had ? 'dibatalkan' : 'none',
+      };
+    }
+    case 'cancel_pending': {
+      const target = cmd.target.toLowerCase();
+      const targets = target
+        ? bots.filter((b) => b.serial.toLowerCase() === target || b.name.toLowerCase().includes(target))
+        : bots;
+      if (targets.length === 0) {
+        return { reply: 'Tidak ada bot yang dikenal server untuk pending-nya.', command: 'cancel_pending', outcome: 'kosong' };
+      }
+      const results: string[] = [];
+      for (const bot of targets) {
+        const pending = await waControlCancelPending(uid, bot);
+        results.push(`• ${bot.serial} ${bot.name}: ${pending.status}`);
+      }
+      return {
+        reply: `🧹 Hapus pending bot\n${results.join('\n')}\nPending manual dan posisi terbuka tidak disentuh.`,
+        command: 'cancel_pending', outcome: 'ok',
+      };
+    }
+    default:
+      return { reply: waControlHelpText(), command: 'help', outcome: 'ok' };
+  }
+}
+
+/**
+ * Webhook dari MiraHub: body {from, text, isGroup, messageId}.
+ * Identitas tenant dari apiKey koneksi aplikasi yang cocok dengan
+ * kredensial tersimpan; tanda tangan HMAC webhookSecret atas raw body
+ * wajib cocok. Grup ditolak; pengirim wajib nomor pemilik terverifikasi
+ * OTP dan kendali aktif. Balasan dikirim dari nomor MiraHub pelanggan.
+ */
+async function handleWaControlWebhook(
+  rawBody: string,
+  signature: string
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  let payload: Record<string, unknown>;
+  try { payload = JSON.parse(rawBody); } catch {
+    return { status: 400, body: { ok: false, error: 'Body tidak valid.' } };
+  }
+  const from = normalizeWaNumber(payload.from) || '';
+  const text = String(payload.text || '').slice(0, 500);
+  const isGroup = payload.isGroup === true || String(payload.from || '').includes('@g.us');
+  // Identitas tenant dibuktikan tanda tangan HMAC webhookSecret
+  // koneksi aplikasi MiraTrade tenant itu: cari record yang secret-nya
+  // memverifikasi raw body. MiraHub hanya menyimpan hash apiKey,
+  // jadi apiKey plaintext tidak pernah dikirim ke sini.
+  let foundUid = '';
+  let foundRecord: WaUserRecord | null = null;
+  const given = Buffer.from(signature || '');
+  for (const [uid, record] of waStore.entries()) {
+    const creds = miraHubCredentialsOf(record);
+    if (!creds?.webhookSecret) continue;
+    const expected = Buffer.from(
+      `sha256=${createHmac('sha256', creds.webhookSecret).update(rawBody).digest('hex')}`
+    );
+    if (expected.length === given.length && timingSafeEqual(expected, given)) {
+      foundUid = uid; foundRecord = record; break;
+    }
+  }
+  if (!foundUid || !foundRecord) {
+    return { status: 401, body: { ok: false, error: 'Tanda tangan tidak valid.' } };
+  }
+  if (isGroup) {
+    waControlAudit(foundUid, from || '0', 'webhook', 'grup_ditolak');
+    return { status: 200, body: { ok: true, handled: false, reason: 'grup_ditolak' } };
+  }
+  const cmd = parseWaControlCommand(text);
+  if (!cmd) return { status: 200, body: { ok: true, handled: false, reason: 'bukan_perintah' } };
+  const ownerNumber = foundRecord.controlNumberEnc
+    ? decryptWaValueAny(foundRecord.controlNumberEnc)
+    : null;
+  if (!foundRecord.controlEnabled || !ownerNumber || !from || ownerNumber !== from) {
+    waControlAudit(foundUid, from || '0', cmd.kind, 'nomor_tidak_terdaftar');
+    return { status: 200, body: { ok: true, handled: false, reason: 'nomor_tidak_terdaftar' } };
+  }
+  const { reply, command, outcome } = await waControlExecute(foundUid, foundRecord, from, text);
+  foundRecord.controlLastCommandAtMs = Date.now();
+  waStore.set(foundUid, foundRecord);
+  let sent = false;
+  if (reply) {
+    const messageId = String(payload.messageId || Date.now()).replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 60);
+    const outcomeSend = await sendWaToNumber(
+      foundUid, foundRecord, from, reply,
+      waIdempotencyKey(foundUid, 'wa_control', `reply-${messageId}-${command}`)
+    );
+    sent = outcomeSend.ok;
+    if (!sent) waControlAudit(foundUid, from, command, 'balasan_gagal', outcomeSend.status);
+  }
+  waControlAudit(foundUid, from, command, outcome);
+  return { status: 200, body: { ok: true, handled: true, command, outcome, replied: sent } };
+}
+
+// --- Pengaturan nomor pemilik: OTP pertama kali, ganti, hapus. ---
+app.post('/api/wa-control/otp/request', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const purpose = req.body?.purpose === 'remove' ? 'remove' : 'register';
+  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
+  await ensureMiraHubCredentials(caller, record);
+  const existing = record.controlNumberEnc ? decryptWaValueAny(record.controlNumberEnc) : null;
+  const number = purpose === 'remove' ? existing : normalizeWaNumber(req.body?.number);
+  if (!number) {
+    return res.status(400).json({
+      ok: false,
+      error: purpose === 'remove'
+        ? 'Belum ada nomor pemilik terdaftar.'
+        : 'Nomor WhatsApp tidak valid. Gunakan format 08xx.',
+    });
+  }
+  if (!miraHubCredentialsOf(record)) {
+    return res.status(503).json({ ok: false, error: 'Koneksi MiraHub belum tersedia. Pairing WhatsApp MiraHub dulu di hub.era5758.biz.id.' });
+  }
+  if (!waControlOtpCanSend(record.controlOtpSentAtMs)) {
+    return res.status(429).json({ ok: false, error: 'Kode OTP terlalu sering diminta. Tunggu sampai 1 jam dari kode pertama.' });
+  }
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  record.controlOtpHash = hashWaCode(caller.uid, number, code);
+  record.controlOtpNumberEnc = encryptWaSecret(number, waEncryptionSecret());
+  record.controlOtpNumberMasked = maskWaNumber(number);
+  record.controlOtpPurpose = purpose;
+  record.controlOtpExpiresAtMs = Date.now() + WA_CONTROL_OTP_TTL_MS;
+  record.controlOtpAttempts = 0;
+  record.controlOtpSentAtMs = [...(record.controlOtpSentAtMs || []), Date.now()];
+  await saveWaRecord(caller, record);
+  const sent = await sendWaToNumber(
+    caller.uid, record, number,
+    `Kode verifikasi kendali EA MiraTrade: ${code}\nBerlaku 10 menit. Jangan berikan kode ini ke siapa pun. Bila bukan Anda yang meminta, abaikan.`,
+    waIdempotencyKey(caller.uid, 'wa_control_otp', `otp-${Date.now()}`)
+  );
+  if (!sent.ok) {
+    return res.status(502).json({ ok: false, error: `Kode OTP gagal terkirim (${sent.message}). Pastikan WhatsApp MiraHub sudah pairing.` });
+  }
+  waControlAudit(caller.uid, number, `otp_${purpose}`, 'terkirim');
+  const { payload } = await waSettingsPayload(caller);
+  return res.json({ ok: true, ...payload, message: `Kode OTP terkirim ke WhatsApp ${maskWaNumber(number)} dari nomor MiraHub Anda.` });
+});
+
+app.post('/api/wa-control/otp/verify', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const code = String(req.body?.code || '').replace(/\D/g, '').slice(0, 6);
+  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
+  const pendingNumber = record.controlOtpNumberEnc ? decryptWaValueAny(record.controlOtpNumberEnc) : null;
+  const matches = Boolean(
+    pendingNumber && code.length === 6 && record.controlOtpHash &&
+    waCodeMatches(caller.uid, pendingNumber, code, record.controlOtpHash)
+  );
+  const check = waControlOtpCheckState({
+    hasPending: Boolean(record.controlOtpHash && pendingNumber),
+    expiresAtMs: record.controlOtpExpiresAtMs,
+    attempts: record.controlOtpAttempts,
+    matches,
+  });
+  if (!check.ok) {
+    if (check.reason === 'mismatch') {
+      record.controlOtpAttempts = (record.controlOtpAttempts || 0) + 1;
+      await saveWaRecord(caller, record);
+    }
+    const message = check.reason === 'none'
+      ? 'Belum ada kode OTP yang menunggu. Minta kode dulu.'
+      : check.reason === 'expired'
+        ? 'Kode OTP kedaluwarsa. Minta kode baru.'
+        : check.reason === 'too_many'
+          ? 'Percobaan OTP habis. Minta kode baru.'
+          : `Kode OTP salah. Sisa percobaan ${check.attemptsLeft}.`;
+    return res.status(400).json({ ok: false, error: message });
+  }
+  const purpose = record.controlOtpPurpose || 'register';
+  record.controlOtpHash = undefined;
+  record.controlOtpNumberEnc = undefined;
+  record.controlOtpNumberMasked = undefined;
+  record.controlOtpPurpose = undefined;
+  record.controlOtpExpiresAtMs = undefined;
+  record.controlOtpAttempts = undefined;
+  if (purpose === 'remove') {
+    record.controlEnabled = false;
+    record.controlNumberEnc = undefined;
+    record.controlNumberMasked = undefined;
+    record.controlVerifiedAtMs = undefined;
+    record.controlPendingConfirm = null;
+  } else {
+    record.controlNumberEnc = encryptWaSecret(pendingNumber as string, waEncryptionSecret());
+    record.controlNumberMasked = maskWaNumber(pendingNumber as string);
+    record.controlVerifiedAtMs = Date.now();
+    record.controlEnabled = true;
+    record.controlPendingConfirm = null;
+  }
+  await saveWaRecord(caller, record);
+  waControlAudit(caller.uid, pendingNumber as string, `otp_${purpose}`, 'terverifikasi');
+  const { payload } = await waSettingsPayload(caller);
+  return res.json({
+    ok: true, ...payload,
+    message: purpose === 'remove'
+      ? 'Nomor pemilik dihapus. Perintah WA tidak lagi dikenali.'
+      : `Nomor ${maskWaNumber(pendingNumber as string)} terverifikasi. Chat perintah EA ke nomor MiraHub Anda dari nomor itu.`,
+  });
+});
+
+app.post('/api/wa-control/settings', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const record = (await loadWaRecord(caller)) ?? emptyWaRecord();
+  if (typeof req.body?.enabled === 'boolean') {
+    if (req.body.enabled && !record.controlNumberEnc) {
+      return res.status(400).json({ ok: false, error: 'Daftarkan dan verifikasi OTP nomor pemilik dulu.' });
+    }
+    record.controlEnabled = req.body.enabled;
+    if (!req.body.enabled) record.controlPendingConfirm = null;
+    await saveWaRecord(caller, record);
+  }
+  const { payload } = await waSettingsPayload(caller);
+  return res.json({ ok: true, ...payload });
 });
 
 let botDeadlineRunning = false;
