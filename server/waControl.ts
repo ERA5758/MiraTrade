@@ -214,3 +214,46 @@ export function formatWaActiveBotLine(bot: WaActiveBotCandidate, deadlineText = 
   const parts = [head, bot.symbol, bot.accountLabel, deadlineText].filter(Boolean);
   return `• ${parts.join(' · ')}`;
 }
+
+export interface WaRosterAccount {
+  id: string;
+  server: string;
+  isDemo: boolean | null;
+  hot: boolean;
+  accountNumber: string;
+}
+
+/**
+ * Cocokkan akun tersimpan pemilik (login + server bila dikenal) ke
+ * roster broker sesudah sesi in-memory hilang (restart server).
+ * Nomor akun roster tersamar, jadi cocok 4 digit terakhir + server;
+ * hanya cocok TUNGGAL yang dipakai — ambigu = null, akun orang lain
+ * tidak pernah dibuka.
+ */
+export function selectWaRosterAccount(
+  roster: WaRosterAccount[],
+  login: string,
+  serverName = ''
+): WaRosterAccount | null {
+  const digits = String(login || '').replace(/[^0-9]/g, '');
+  if (digits.length < 4) return null;
+  const last4 = digits.slice(-4);
+  const matches = (roster || []).filter((a) =>
+    a.id
+    && a.accountNumber.replace(/[^0-9]/g, '').endsWith(last4)
+    && (!serverName || a.server.toLowerCase() === serverName.toLowerCase()));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/**
+ * Kunci anti-dobel webhook kendali: pesan WA yang sama bisa sampai
+ * lewat dua jalur (device tenant + nomor sistem) dengan timestamp
+ * pesan yang sama. Kunci dari messageId deterministik pengirim;
+ * tanpa messageId tidak ada dedupe (perintah sah tidak ditahan).
+ */
+export function waControlDedupeKey(uid: string, messageId: unknown): string {
+  const id = String(messageId || '').trim().slice(0, 120);
+  return id ? `${uid}|${id}` : '';
+}
+
+export const WA_CONTROL_DEDUPE_TTL_MS = 10 * 60_000;

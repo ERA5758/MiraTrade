@@ -9,6 +9,8 @@ import {
   formatWaMoney,
   selectWaActiveBots,
   formatWaActiveBotLine,
+  selectWaRosterAccount,
+  waControlDedupeKey,
   WA_CONTROL_OTP_TTL_MS,
 } from './waControl.ts';
 
@@ -99,5 +101,22 @@ assert.equal(
   '• BOT-015 Range Rejection · BTCUSD · AKUN REAL •••7940'
 );
 assert.equal(selectWaActiveBots([], now).length, 0);
+
+// Roster sesudah restart: cocok tunggal login+server saja;
+// ambigu / tidak cocok = null (akun orang lain tidak dibuka).
+const roster = [
+  { id: 'a1', server: 'Exness-MT5Real', isDemo: false, hot: false, accountNumber: '****7940' },
+  { id: 'a2', server: 'Exness-MT5Trial', isDemo: true, hot: true, accountNumber: '****7940' },
+  { id: 'a3', server: 'Exness-MT5Real', isDemo: false, hot: true, accountNumber: '****1234' },
+];
+assert.equal(selectWaRosterAccount(roster, '1234567940', 'Exness-MT5Real')?.id, 'a1');
+assert.equal(selectWaRosterAccount(roster, '1234567940'), null);
+assert.equal(selectWaRosterAccount(roster, '9999999999', 'Exness-MT5Real'), null);
+assert.equal(selectWaRosterAccount(roster, ''), null);
+
+// Anti-dobel dua jalur: kunci sama untuk pesan yang sama.
+assert.equal(waControlDedupeKey('uid1', 'wa-62812-123'), 'uid1|wa-62812-123');
+assert.equal(waControlDedupeKey('uid1', ''), '');
+assert.notEqual(waControlDedupeKey('uid1', 'x'), waControlDedupeKey('uid2', 'x'));
 
 console.log('waControl.test.mjs: semua lulus');

@@ -218,6 +218,9 @@ import {
   formatWaControlAuditLine,
   formatWaMoney,
   selectWaActiveBots,
+  selectWaRosterAccount,
+  waControlDedupeKey,
+  WA_CONTROL_DEDUPE_TTL_MS,
   formatWaActiveBotLine,
   type WaActiveBotCandidate,
   WA_CONTROL_OTP_TTL_MS,
@@ -8203,13 +8206,26 @@ async function waControlCancelPending(
     (x) => x.method === 'tickerall' && x.uid === uid &&
       (!bot.accountLogin || x.accountLogin === bot.accountLogin)
   ) as Extract<ExnessSession, { method: 'tickerall' }> | undefined;
-  if (!session) {
+  // Sesi hilang sesudah restart: akun tersimpan pemilik dicocokkan
+  // tunggal ke roster (sama seperti EA saldo), bukan langsung gagal.
+  let brokerAccountId = session?.tickerAllAccountId || '';
+  let brokerToken = session?.apiToken || '';
+  if (!brokerAccountId && bot.accountLogin) {
+    const apiKey = getTickerAllApiKey();
+    const roster = apiKey ? await listTickerAllAccounts(apiKey).catch(() => null) : null;
+    const matched = roster ? selectWaRosterAccount(roster, bot.accountLogin) : null;
+    if (matched && apiKey) {
+      brokerAccountId = matched.id;
+      brokerToken = apiKey;
+    }
+  }
+  if (!brokerAccountId || !brokerToken) {
     return { verified: false, attempted: 0, status: 'sesi broker belum terhubung, pending belum dibatalkan' };
   }
   const fetchPending = async () => {
     const ordRes = await tickerAllFetchJson(
-      `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders`,
-      session.apiToken, { method: 'GET' }, 12000
+      `/v1/accounts/${encodeURIComponent(brokerAccountId)}/orders`,
+      brokerToken, { method: 'GET' }, 12000
     ).catch(() => null);
     const rows = ordRes?.ok && ordRes.data && !Array.isArray(ordRes.data)
       ? ((ordRes.data as Record<string, unknown>).orders as unknown[])
@@ -8222,8 +8238,8 @@ async function waControlCancelPending(
     before, bot.serial,
     async (orderId) => {
       const r = await tickerAllFetchJson(
-        `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders/${encodeURIComponent(orderId)}`,
-        session.apiToken, { method: 'DELETE' }, 15000
+        `/v1/accounts/${encodeURIComponent(brokerAccountId)}/orders/${encodeURIComponent(orderId)}`,
+        brokerToken, { method: 'DELETE' }, 15000
       ).catch(() => null);
       return Boolean(r && (r.ok || r.status === 404));
     },
@@ -8238,31 +8254,127 @@ async function waControlCancelPending(
   };
 }
 
+interface WaBrokerAccountRef {
+  tickerAllAccountId: string;
+  apiToken: string;
+  accountLogin: string;
+  accountType: 'REAL' | 'TRIAL';
+  currency: string;
+}
+
+/**
+ * Akun broker pemilik untuk EA saldo/posisi/status. Sesi in-memory
+ * hilang sesudah restart server padahal aplikasi masih menampilkan
+ * akun terhubung (bug 1 Jan 2027: EA saldo bilang belum terhubung
+ * padahal saldo aplikasi Rp476.883). Pemulihan sama seperti feed
+ * LIVE: identitas akun tersimpan server milik uid ini (registri
+ * deadline bot + pengaturan Maksimal Loss; superadmin juga sesi
+ * akun real LIVE) dicocokkan TUNGGAL ke roster TickerAll, lalu
+ * reconnect bila dingin. Akun pengguna lain tidak pernah dibuka:
+ * tanpa identitas tersimpan milik uid, tidak ada akun yang dibaca.
+ */
+async function waControlBrokerAccounts(uid: string): Promise<WaBrokerAccountRef[]> {
+  const refs = new Map<string, WaBrokerAccountRef>();
+  for (const session of exnessSessions.values()) {
+    if (session.method !== 'tickerall' || session.uid !== uid) continue;
+    refs.set(session.tickerAllAccountId, {
+      tickerAllAccountId: session.tickerAllAccountId,
+      apiToken: session.apiToken,
+      accountLogin: session.accountLogin,
+      accountType: session.accountType,
+      currency: session.currency || '',
+    });
+  }
+  if (refs.size > 0) return [...refs.values()].slice(0, 4);
+
+  // Superadmin: sesi akun real LIVE (roster) adalah akunnya sendiri.
+  if (scannerChannelStore.state.adminUid && uid === scannerChannelStore.state.adminUid) {
+    const live = await resolveMiraLiveRealSession().catch(() => null);
+    if (live) {
+      refs.set(live.tickerAllAccountId, {
+        tickerAllAccountId: live.tickerAllAccountId,
+        apiToken: live.apiToken,
+        accountLogin: live.accountLogin,
+        accountType: 'REAL',
+        currency: live.currency || 'IDR',
+      });
+    }
+  }
+
+  const known = new Map<string, { login: string; serverName: string }>();
+  for (const [key, rec] of Object.entries(botDeadlineStore)) {
+    if (!key.startsWith(`${uid}|`) || !rec.accountLogin) continue;
+    known.set(rec.accountLogin, { login: rec.accountLogin, serverName: rec.serverName || '' });
+  }
+  const guardPrefix = `${uid}|`;
+  for (const key of Object.keys(dailyGuardStore.settings)) {
+    if (!key.startsWith(guardPrefix)) continue;
+    const login = key.slice(guardPrefix.length);
+    if (login && !known.has(login)) known.set(login, { login, serverName: '' });
+  }
+  if (known.size === 0) return [...refs.values()].slice(0, 4);
+
+  const apiKey = getTickerAllApiKey();
+  const roster = apiKey ? await listTickerAllAccounts(apiKey).catch(() => null) : null;
+  if (!apiKey || !roster) return [...refs.values()].slice(0, 4);
+  for (const { login, serverName } of known.values()) {
+    const matched = selectWaRosterAccount(roster, login, serverName);
+    if (!matched || refs.has(matched.id)) continue;
+    refs.set(matched.id, {
+      tickerAllAccountId: matched.id,
+      apiToken: apiKey,
+      accountLogin: login,
+      accountType: matched.isDemo === false ? 'REAL' : 'TRIAL',
+      currency: '',
+    });
+  }
+  return [...refs.values()].slice(0, 4);
+}
+
 async function waControlAccountLines(uid: string, mode: 'balance' | 'positions'): Promise<string> {
-  const sessions = [...exnessSessions.values()].filter(
-    (x): x is Extract<ExnessSession, { method: 'tickerall' }> => x.method === 'tickerall' && x.uid === uid
-  );
-  if (sessions.length === 0) {
+  const accounts = await waControlBrokerAccounts(uid);
+  if (accounts.length === 0) {
     return 'Akun broker belum terhubung di server. Buka aplikasi MiraTrade dan Reconnect Broker dulu.';
   }
   const lines: string[] = [];
-  for (const session of sessions.slice(0, 4)) {
-    const detail = await fetchTickerAllAccountDetail(session.tickerAllAccountId, session.apiToken, 12000).catch(() => null);
-    const label = `${session.accountType === 'REAL' ? 'AKUN REAL' : 'Akun demo'} •••${String(session.accountLogin || '').slice(-4)}`;
+  for (const account of accounts) {
+    let detail = await fetchTickerAllAccountDetail(account.tickerAllAccountId, account.apiToken, 12000).catch(() => null);
+    if (!detail?.info?.online) {
+      const reconnectRes = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(account.tickerAllAccountId)}/reconnect`,
+        account.apiToken, { method: 'POST', body: JSON.stringify({}) }, 30000
+      ).catch(() => null);
+      if (reconnectRes?.ok) {
+        detail = await fetchTickerAllAccountDetail(account.tickerAllAccountId, account.apiToken, 12000).catch(() => null);
+      }
+    }
+    const isReal = detail?.isDemo === false || account.accountType === 'REAL';
+    const label = `${isReal ? 'AKUN REAL' : 'Akun demo'} •••${String(account.accountLogin || '').slice(-4)}`;
     if (!detail?.info?.online) {
       lines.push(`${label}: belum terbaca (koneksi dingin). Reconnect Broker di aplikasi.`);
       continue;
     }
-    const cur = detail.info.currency || session.currency || 'USD';
+    const cur = detail.info.currency || account.currency || 'USD';
+    // Posisi otoritatif endpoint /positions (detail akun kadang tidak
+    // membawa daftar posisi, sama seperti feed LIVE).
+    let positions = detail.positions;
+    const posRes = await tickerAllFetchJson(
+      `/v1/accounts/${encodeURIComponent(account.tickerAllAccountId)}/positions`,
+      account.apiToken, { method: 'GET' }, 12000
+    ).catch(() => null);
+    const posRows = posRes?.ok && posRes.data && !Array.isArray(posRes.data)
+      ? ((posRes.data as Record<string, unknown>).positions as unknown[])
+      : Array.isArray(posRes?.data) ? posRes.data : null;
+    if (Array.isArray(posRows)) positions = normalizeTickerAllPositions(posRows);
     if (mode === 'balance') {
       lines.push(
-        `${label}\nSaldo ${formatWaMoney(detail.info.balance, cur)} · Ekuitas ${formatWaMoney(detail.info.equity, cur)} · Margin ${formatWaMoney(detail.info.margin, cur)} · Posisi terbuka ${detail.positions.length}`
+        `${label}\nSaldo ${formatWaMoney(detail.info.balance, cur)} · Ekuitas ${formatWaMoney(detail.info.equity, cur)} · Margin ${formatWaMoney(detail.info.margin, cur)} · Posisi terbuka ${positions.length}`
       );
-    } else if (detail.positions.length === 0) {
+    } else if (positions.length === 0) {
       lines.push(`${label}: tidak ada posisi terbuka.`);
     } else {
-      lines.push(`${label}: ${detail.positions.length} posisi terbuka`);
-      for (const pos of detail.positions.slice(0, 10)) {
+      lines.push(`${label}: ${positions.length} posisi terbuka`);
+      for (const pos of positions.slice(0, 10)) {
         const serial = String(pos.comment || '').match(/MiraTrade-(BOT-\d{3,4})/)?.[1] || '';
         const ea = serial ? liveFeedEaNameForSerial(uid, serial) : null;
         lines.push(
@@ -8451,6 +8563,13 @@ async function waControlExecute(
  * wajib cocok. Grup ditolak; pengirim wajib nomor pemilik terverifikasi
  * OTP dan kendali aktif. Balasan dikirim dari nomor MiraHub pelanggan.
  */
+// Anti-dobel: pesan WA yang sama bisa sampai lewat dua jalur
+// (device tenant MiraHub + nomor sistem AI CS) dengan messageId
+// deterministik yang sama. Jalur pertama yang mengeksekusi; jalur
+// kedua dijawab handled=true tanpa balasan kedua. Entri dihapus
+// bila balasan pertama gagal terkirim agar jalur lain bisa mencoba.
+const waControlSeenMessages = new Map<string, number>();
+
 async function handleWaControlWebhook(
   rawBody: string,
   signature: string
@@ -8495,6 +8614,27 @@ async function handleWaControlWebhook(
     waControlAudit(foundUid, from || '0', cmd.kind, 'nomor_tidak_terdaftar');
     return { status: 200, body: { ok: true, handled: false, reason: 'nomor_tidak_terdaftar' } };
   }
+  // YA/BATAL hanya kendali EA bila ada matikan-semua menunggu;
+  // selain itu bukan perintah (mis. konfirmasi invoice pemilik di
+  // nomor sistem) dan AI CS yang menangani.
+  if (
+    (cmd.kind === 'confirm_yes' || cmd.kind === 'confirm_no')
+    && waControlConfirmState(foundRecord.controlPendingConfirm) !== 'waiting'
+  ) {
+    return { status: 200, body: { ok: true, handled: false, reason: 'bukan_konfirmasi_ea' } };
+  }
+  const dedupeKey = waControlDedupeKey(foundUid, payload.messageId);
+  if (dedupeKey) {
+    const nowMs = Date.now();
+    for (const [k, at] of waControlSeenMessages) {
+      if (nowMs - at > WA_CONTROL_DEDUPE_TTL_MS) waControlSeenMessages.delete(k);
+    }
+    if (waControlSeenMessages.has(dedupeKey)) {
+      waControlAudit(foundUid, from, cmd.kind, 'duplikat_ditahan');
+      return { status: 200, body: { ok: true, handled: true, command: cmd.kind, outcome: 'duplikat', replied: false } };
+    }
+    waControlSeenMessages.set(dedupeKey, nowMs);
+  }
   const { reply, command, outcome } = await waControlExecute(foundUid, foundRecord, from, text);
   foundRecord.controlLastCommandAtMs = Date.now();
   waStore.set(foundUid, foundRecord);
@@ -8506,7 +8646,10 @@ async function handleWaControlWebhook(
       waIdempotencyKey(foundUid, 'wa_control', `reply-${messageId}-${command}`)
     );
     sent = outcomeSend.ok;
-    if (!sent) waControlAudit(foundUid, from, command, 'balasan_gagal', outcomeSend.status);
+    if (!sent) {
+      if (dedupeKey) waControlSeenMessages.delete(dedupeKey);
+      waControlAudit(foundUid, from, command, 'balasan_gagal', outcomeSend.status);
+    }
   }
   waControlAudit(foundUid, from, command, outcome);
   return { status: 200, body: { ok: true, handled: true, command, outcome, replied: sent } };
