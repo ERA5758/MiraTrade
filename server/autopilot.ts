@@ -149,6 +149,114 @@ export function sanitizeAutopilotRealPreset(raw: unknown): AutopilotPreset {
   };
 }
 
+export interface AutopilotRealSessionLike {
+  uid?: string;
+  accountLogin: string;
+  accountType: string;
+  serverName?: string;
+  currency?: string;
+}
+
+export type AutopilotRealSessionDiagnosisCode =
+  | 'ok'
+  | 'no_session'
+  | 'login_mismatch'
+  | 'trial'
+  | 'cent';
+
+export interface AutopilotRealSessionDiagnosis<T extends AutopilotRealSessionLike> {
+  ok: boolean;
+  code: AutopilotRealSessionDiagnosisCode;
+  /** Pesan spesifik untuk pengguna, bukan generik "belum terhubung". */
+  message: string;
+  session?: T;
+  /** Sesi lama belum ber-uid: caller terverifikasi + login cocok boleh mengklaimnya (pola restore/snapshot existing). */
+  claimUid?: boolean;
+}
+
+function isCentCurrencyLike(currency: unknown): boolean {
+  const c = String(currency || '').trim().toUpperCase();
+  return c === 'USC' || c === 'USCENT' || c === 'CENT' || c.endsWith('CENT');
+}
+
+function realSessionRejection(s: AutopilotRealSessionLike): 'trial' | 'cent' | null {
+  if (s.accountType !== 'REAL' || /trial/i.test(s.serverName || '')) return 'trial';
+  if (isCentCurrencyLike(s.currency)) return 'cent';
+  return null;
+}
+
+/**
+ * Diagnosis sesi akun real untuk Autopilot Real (bug 1 Jan 2027 21.42:
+ * header aplikasi REAL saldo IDR terhubung, tetapi server menolak
+ * generik "akun real Standard belum terhubung"). Sesi broker hidup di
+ * memori server: restart/deploy menghapusnya sementara UI masih
+ * menampilkan profil terhubung dari cache, dan restore hanya jalan
+ * saat aplikasi dimuat. Diagnosis ini membedakan sebab persisnya
+ * supaya pesan jujur dan jalur reattach tahu harus berbuat apa.
+ * Pagar tidak dilonggarkan: Trial/Cent tetap ditolak.
+ */
+export function diagnoseAutopilotRealSession<T extends AutopilotRealSessionLike>(
+  sessions: T[],
+  uid: string,
+  wantedLogin?: string
+): AutopilotRealSessionDiagnosis<T> {
+  const wanted = String(wantedLogin || '').replace(/[^0-9]/g, '');
+  const mine = sessions.filter((s) => s.uid === uid);
+  const unclaimed = sessions.filter((s) => !s.uid);
+  const pick = (pool: T[]): T | undefined =>
+    wanted ? pool.find((s) => s.accountLogin === wanted) : pool[0];
+
+  const exact = pick(mine);
+  if (exact) {
+    const rej = realSessionRejection(exact);
+    if (!rej) return { ok: true, code: 'ok', message: 'Akun real Standard terhubung.', session: exact };
+    return {
+      ok: false,
+      code: rej,
+      message: rej === 'trial'
+        ? 'Akun yang terhubung masih Trial/demo. Autopilot Real hanya untuk akun real Standard Exness; hubungkan akun real dulu.'
+        : 'Akun yang terhubung terdeteksi Cent. Autopilot Real hanya untuk akun Standard biasa (bukan Cent).',
+    };
+  }
+
+  // Sesi lama tanpa uid dengan login persis yang dikirim aplikasi
+  // pengguna terverifikasi: boleh diklaim, sama seperti restore.
+  if (wanted) {
+    const legacy = unclaimed.find((s) => s.accountLogin === wanted);
+    if (legacy && !realSessionRejection(legacy)) {
+      return { ok: true, code: 'ok', message: 'Akun real Standard terhubung.', session: legacy, claimUid: true };
+    }
+  }
+
+  const eligibleMine = mine.filter((s) => !realSessionRejection(s));
+  if (wanted && eligibleMine.length > 0) {
+    return {
+      ok: false,
+      code: 'login_mismatch',
+      message: `Akun real yang terhubung di server berbeda dari akun aktif di aplikasi (#${wanted.slice(-4)}). Pindah ke akun real itu di aplikasi, atau Reconnect Broker akun aktifnya, lalu nyalakan lagi.`,
+    };
+  }
+  if (mine.length > 0 && mine.every((s) => realSessionRejection(s) === 'trial')) {
+    return {
+      ok: false,
+      code: 'trial',
+      message: 'Akun yang terhubung masih Trial/demo. Autopilot Real hanya untuk akun real Standard Exness; hubungkan akun real dulu.',
+    };
+  }
+  if (mine.length > 0 && mine.every((s) => realSessionRejection(s) === 'cent')) {
+    return {
+      ok: false,
+      code: 'cent',
+      message: 'Akun yang terhubung terdeteksi Cent. Autopilot Real hanya untuk akun Standard biasa (bukan Cent).',
+    };
+  }
+  return {
+    ok: false,
+    code: 'no_session',
+    message: 'Sesi broker akun real di server sedang putus (misalnya sesudah server restart/deploy), walau aplikasi masih menampilkan akun terhubung. Refresh aplikasi atau tap Reconnect Broker, lalu nyalakan Autopilot Real lagi.',
+  };
+}
+
 /** Preset dianggap sudah diatur pengguna bila pernah disimpan lewat
  *  formulir, atau catatan lama sudah pernah aktif/berkeputusan
  *  (pengguna existing tidak dipaksa mengisi ulang). */
@@ -816,6 +924,11 @@ export interface AutopilotUserRecord {
   realConsentAtMs?: number;
   /** Login akun real yang disetujui pengguna untuk autopilot. */
   realAccountLogin?: string;
+  /** Identitas sesi real terverifikasi terakhir (server + ID TickerAll)
+   *  supaya sesi bisa di-reattach dari roster sesudah restart server
+   *  tanpa password, pola yang sama dengan restore/MiraLive. */
+  realServerName?: string;
+  realTickerAllAccountId?: string;
   /** Bot Real yang diinginkan server (desired state): aplikasi
    *  pengguna menjalankan EA-nya di akun real terhubung. */
   realBots: AutopilotRealBot[];

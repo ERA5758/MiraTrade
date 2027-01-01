@@ -29,6 +29,7 @@ import {
   autopilotScanFingerprint,
   decideAutoScanAction,
   isMajorRegimeChange,
+  diagnoseAutopilotRealSession,
 } from './autopilot.ts';
 
 // Kuota terkunci 120 keputusan Astra/bulan.
@@ -375,5 +376,26 @@ assert.equal(
   }).pass,
   false // gate menandai belum verified; keputusan tahan tetap tidak mengeksekusi apa pun
 );
+
+// Diagnosis sesi Real (bug 1 Jan 2027 21.42): akun real IDR Standard
+// pengguna harus dikenali; Trial/Cent tetap ditolak; sesi hilang
+// sesudah restart server disebut spesifik, bukan generik.
+const idrReal = { uid: 'u1', accountLogin: '12345678', accountType: 'REAL', serverName: 'Exness-MT5Real10', currency: 'IDR' };
+assert.equal(diagnoseAutopilotRealSession([idrReal], 'u1', '12345678').ok, true);
+assert.equal(diagnoseAutopilotRealSession([idrReal], 'u1', '').ok, true);
+// Sesi lama tanpa uid, login persis: boleh diklaim caller terverifikasi.
+const legacy = diagnoseAutopilotRealSession([{ ...idrReal, uid: undefined }], 'u1', '12345678');
+assert.equal(legacy.ok, true); assert.equal(legacy.claimUid, true);
+// Tidak ada sesi (restart/deploy): pesan spesifik + langkah Reconnect.
+const gone = diagnoseAutopilotRealSession([], 'u1', '12345678');
+assert.equal(gone.ok, false); assert.equal(gone.code, 'no_session');
+assert.match(gone.message, /Reconnect Broker/);
+// Trial dan Cent tetap ditolak dengan sebabnya.
+assert.equal(diagnoseAutopilotRealSession([{ ...idrReal, accountType: 'TRIAL', serverName: 'Exness-MT5Trial17' }], 'u1', '12345678').code, 'trial');
+assert.equal(diagnoseAutopilotRealSession([{ ...idrReal, currency: 'USC' }], 'u1', '12345678').code, 'cent');
+// Akun aktif aplikasi beda dari sesi server: disebut login_mismatch.
+assert.equal(diagnoseAutopilotRealSession([idrReal], 'u1', '87654321').code, 'login_mismatch');
+// Sesi pengguna lain tidak pernah dipakai.
+assert.equal(diagnoseAutopilotRealSession([{ ...idrReal, uid: 'orang-lain' }], 'u1', '12345678').ok, false);
 
 console.log('autopilot.test.mjs OK');

@@ -7618,6 +7618,8 @@ export default function App() {
               planId={planId}
               accountCurrency={activeAccountCurrency}
               accountLogin={isRealMode ? brokerProfile.accountLogin || '' : ''}
+              accountServerName={isRealMode ? brokerProfile.serverName || '' : ''}
+              accountTickerAllId={isRealMode ? brokerProfile.tickerAllAccountId || '' : ''}
               usdIdrRate={usdIdrRate}
               getIdToken={() =>
                 auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('')

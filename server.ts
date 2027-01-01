@@ -185,6 +185,7 @@ import {
   autopilotScanFingerprint,
   autopilotSessionKey,
   decideAutoScanAction,
+  diagnoseAutopilotRealSession,
   astraProviderErrorDetail,
   buildAstraResponsesPayload,
   buildAutopilotLiveView,
@@ -8989,17 +8990,162 @@ function apLabel(record: AutopilotUserRecord): string {
 
 /** Sesi broker akun real Standard pengguna (bukan Trial/Cent).
  *  Login harus cocok dengan akun yang disetujui pengguna bila tercatat. */
-function autopilotRealSession(record: AutopilotUserRecord) {
-  const mine = Array.from(exnessSessions.values()).filter(
-    (x): x is Extract<ExnessSession, { method: 'tickerall' }> =>
-      x.method === 'tickerall' && x.uid === record.uid && x.accountType === 'REAL' &&
-      !/trial/i.test(x.serverName || '') && !isCentCurrency(x.currency)
+type AutopilotRealBrokerSession = Extract<ExnessSession, { method: 'tickerall' }>;
+
+function autopilotRealSessionCandidates(): AutopilotRealBrokerSession[] {
+  return Array.from(exnessSessions.values()).filter(
+    (x): x is AutopilotRealBrokerSession => x.method === 'tickerall'
   );
-  if (!mine.length) return null;
-  if (record.realAccountLogin) {
-    return mine.find((x) => x.accountLogin === record.realAccountLogin) || null;
+}
+
+function autopilotRealSession(record: AutopilotUserRecord, wantedLogin?: string) {
+  const diag = diagnoseAutopilotRealSession(
+    autopilotRealSessionCandidates(),
+    record.uid,
+    wantedLogin || record.realAccountLogin || ''
+  );
+  if (!diag.ok || !diag.session) return null;
+  if (diag.claimUid && !diag.session.uid) diag.session.uid = record.uid;
+  return diag.session;
+}
+
+function autopilotRealSessionDiagnosis(record: AutopilotUserRecord, wantedLogin?: string) {
+  return diagnoseAutopilotRealSession(
+    autopilotRealSessionCandidates(),
+    record.uid,
+    wantedLogin || record.realAccountLogin || ''
+  );
+}
+
+/**
+ * Pasang lagi sesi akun real dari roster TickerAll sesudah restart/
+ * deploy server menghapus sesi in-memory (bug 1 Jan 2027 21.42: UI
+ * masih REAL terhubung dari cache, server menolak generik). Pola
+ * otorisasi sama dengan /api/exness/restore: admin, akun disetujui
+ * manual, atau kemitraan Exness cocok. Jalur scheduler tanpa caller
+ * hanya untuk akun yang pernah terverifikasi + persetujuan tercatat
+ * + ID TickerAll tersimpan persis. Trial/Cent tetap ditolak, koneksi
+ * dingin gagal jujur meminta Reconnect Broker (password sekali).
+ */
+async function ensureAutopilotRealSession(
+  record: AutopilotUserRecord,
+  opts: {
+    caller?: VerifiedFirebaseUser;
+    login?: string;
+    serverName?: string;
+    tickerAllAccountId?: string;
+  } = {}
+): Promise<{ session: AutopilotRealBrokerSession | null; message: string }> {
+  const login = String(opts.login || record.realAccountLogin || '').replace(/[^0-9]/g, '').slice(0, 20);
+  const existing = autopilotRealSession(record, login);
+  if (existing) return { session: existing, message: 'Akun real Standard terhubung.' };
+  const diag = autopilotRealSessionDiagnosis(record, login);
+  if (diag.code === 'trial' || diag.code === 'cent' || diag.code === 'login_mismatch') {
+    return { session: null, message: diag.message };
   }
-  return mine[0];
+  const serverName = String(opts.serverName || record.realServerName || '').trim();
+  const knownId = String(opts.tickerAllAccountId || record.realTickerAllAccountId || '').trim();
+  const tickerAllKey = getTickerAllApiKey();
+  if (!login || !tickerAllKey || (!knownId && !/exness/i.test(serverName))) {
+    return { session: null, message: diag.message };
+  }
+  try {
+    let authorized = false;
+    if (opts.caller) {
+      const policy = await resolveAccountVerificationPolicy(opts.caller, login, false);
+      authorized = Boolean(opts.caller.isAdmin || policy.isManualApprovedAccount);
+      if (!authorized && !policy.isAdditionalAccount) {
+        const partnerCheck = await verifyExnessPartnerReferral({
+          exnessEmail: opts.caller.email,
+          accountLogin: login,
+        });
+        authorized =
+          partnerCheck.partnershipMatched && partnerCheck.matchedAccounts.includes(login);
+      }
+    } else {
+      authorized = Boolean(
+        record.realConsentAtMs && record.realAccountLogin === login && knownId
+      );
+    }
+    if (!authorized) {
+      return {
+        session: null,
+        message:
+          'Sesi broker akun real di server sedang putus dan belum bisa dipasang lagi otomatis untuk akun ini. Refresh aplikasi atau tap Reconnect Broker, lalu nyalakan Autopilot Real lagi.',
+      };
+    }
+    const roster = await listTickerAllAccounts(tickerAllKey);
+    const matched = roster
+      ? findTickerAllRosterAccount(roster, login, serverName, knownId)
+      : undefined;
+    if (!matched) {
+      return {
+        session: null,
+        message:
+          'Akun real aktif tidak ditemukan di daftar koneksi broker server. Tap Reconnect Broker untuk menghubungkan akun real Standard itu, lalu nyalakan Autopilot Real lagi.',
+      };
+    }
+    if (matched.isDemo === true || /trial/i.test(matched.server || serverName)) {
+      return {
+        session: null,
+        message:
+          'Akun yang terhubung masih Trial/demo. Autopilot Real hanya untuk akun real Standard Exness; hubungkan akun real dulu.',
+      };
+    }
+    let hot = matched.hot;
+    if (!hot) {
+      const reconnectRes = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(matched.id)}/reconnect`,
+        tickerAllKey,
+        { method: 'POST', body: JSON.stringify({}) },
+        30000
+      ).catch(() => null);
+      hot = Boolean(reconnectRes?.ok);
+    }
+    if (!hot) {
+      return {
+        session: null,
+        message:
+          'Koneksi akun real di broker sedang dingin/terputus. Tap Reconnect Broker (mungkin diminta password trading sekali), lalu nyalakan Autopilot Real lagi.',
+      };
+    }
+    const detail = await fetchTickerAllAccountDetail(matched.id, tickerAllKey, 12000).catch(() => null);
+    const info = detail?.info?.online ? detail.info : null;
+    if (!info || detail?.isDemo === true) {
+      return {
+        session: null,
+        message:
+          'Akun real belum terbaca online di broker, jadi Autopilot Real ditahan. Tap Reconnect Broker, pastikan saldo akun real tampil, lalu nyalakan lagi.',
+      };
+    }
+    const cent = await assessTickerAllCent(matched.id, tickerAllKey, detail);
+    if (cent.isCent) return { session: null, message: CENT_REJECTED_MESSAGE };
+    if (!cent.verified) return { session: null, message: CENT_UNVERIFIED_MESSAGE };
+    const session: AutopilotRealBrokerSession = {
+      method: 'tickerall',
+      uid: record.uid,
+      isAdmin: Boolean(opts.caller?.isAdmin),
+      exnessEmail: opts.caller?.email || '',
+      bridgeEndpoint: TICKERALL_BASE,
+      tickerAllAccountId: matched.id,
+      accountLogin: login,
+      serverName: matched.server || serverName,
+      accountType: 'REAL',
+      currency: info.currency || '',
+      apiToken: tickerAllKey,
+      connectedAt: Date.now(),
+      lastBalance: info.balance,
+      lastEquity: info.equity,
+    };
+    registerExnessSession(`sess-${record.uid}-${login}`, session, record.uid);
+    record.realAccountLogin = login;
+    record.realServerName = session.serverName;
+    record.realTickerAllAccountId = matched.id;
+    autopilotAudit(record, 'real_session_reattach', '[AKUN REAL] Sesi broker akun real dipasang lagi dari roster TickerAll sesudah putus/restart.');
+    return { session, message: 'Akun real Standard terhubung.' };
+  } catch {
+    return { session: null, message: diag.message };
+  }
 }
 
 const autopilotRealVerifyCache = new Map<string, { atMs: number; verified: boolean; openPositions: number | null; login: string }>();
@@ -9010,9 +9156,13 @@ const autopilotRealVerifyCache = new Map<string, { atMs: number; verified: boole
 async function autopilotRealAccountState(
   record: AutopilotUserRecord,
   force = false
-): Promise<{ verified: boolean; openPositions: number | null; login: string }> {
-  const session = autopilotRealSession(record);
-  if (!session) return { verified: false, openPositions: null, login: '' };
+): Promise<{ verified: boolean; openPositions: number | null; login: string; reason?: string }> {
+  let session = autopilotRealSession(record);
+  if (!session) {
+    const ensured = await ensureAutopilotRealSession(record);
+    session = ensured.session;
+    if (!session) return { verified: false, openPositions: null, login: '', reason: ensured.message };
+  }
   const cached = autopilotRealVerifyCache.get(record.uid);
   if (!force && cached && cached.login === session.accountLogin && Date.now() - cached.atMs < 60_000) {
     return cached;
@@ -9527,7 +9677,7 @@ async function runAutopilotAutoScan(
 
   const realState = record.mode === 'real' ? await autopilotRealAccountState(record) : null;
   const scanResult = record.mode === 'real' && !realState?.verified
-    ? { error: 'Akun real Standard belum terhubung/terverifikasi server; auto scan AKUN REAL ditahan.' }
+    ? { error: `${realState?.reason || 'Akun real Standard belum terhubung/terverifikasi server.'} Auto scan AKUN REAL ditahan.` }
     : await runMarketScanForUid(record.uid, apPreset(record).symbol, record.mode === 'real' ? 'any' : 'demo');
   if ('error' in scanResult || !scanResult.scan.ok) {
     const detail = 'error' in scanResult ? scanResult.error : 'data scan tidak lengkap';
@@ -9620,7 +9770,7 @@ async function runAutopilotDecision(
   rollAutopilotQuota(record, now);
   const realState = record.mode === 'real' ? await autopilotRealAccountState(record) : null;
   const scanResult = record.mode === 'real' && !realState?.verified
-    ? { error: 'Akun real Standard belum terhubung/terverifikasi server; keputusan AKUN REAL ditahan, Astra tidak dipanggil.' }
+    ? { error: `${realState?.reason || 'Akun real Standard belum terhubung/terverifikasi server.'} Keputusan AKUN REAL ditahan, Astra tidak dipanggil.` }
     : preScan
       ? { scan: { ok: true as const, ...preScan.scan }, sourceLabel: preScan.scan.sourceLabel }
       : await runMarketScanForUid(record.uid, apPreset(record).symbol, record.mode === 'real' ? 'any' : 'demo');
@@ -9820,16 +9970,22 @@ app.post('/api/autopilot/settings', async (req, res) => {
       });
     }
     const login = String(req.body?.accountLogin || '').replace(/[^0-9]/g, '').slice(0, 20);
-    const probe: AutopilotUserRecord = { ...record, realAccountLogin: login || record.realAccountLogin };
-    const session = autopilotRealSession(probe);
-    if (!session) {
+    const ensured = await ensureAutopilotRealSession(record, {
+      caller: ctx.caller,
+      login,
+      serverName: String(req.body?.accountServerName || ''),
+      tickerAllAccountId: String(req.body?.tickerAllAccountId || ''),
+    });
+    if (!ensured.session) {
       return res.status(409).json({
         ok: false,
         code: 'AUTOPILOT_REAL_ACCOUNT_REQUIRED',
-        error: 'Akun real Standard belum terhubung. Hubungkan akun real Exness (bukan Trial/Cent) dulu, lalu nyalakan Autopilot Real.',
+        error: ensured.message,
       });
     }
-    record.realAccountLogin = session.accountLogin;
+    record.realAccountLogin = ensured.session.accountLogin;
+    record.realServerName = ensured.session.serverName;
+    record.realTickerAllAccountId = ensured.session.tickerAllAccountId;
   }
   if (req.body?.dailyGuard !== undefined) {
     const checked = validateAutopilotDailyGuard(req.body.dailyGuard);

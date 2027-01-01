@@ -162,6 +162,9 @@ interface MiraAssistantViewProps {
    *  preset mengikuti akun ini (IDR Rp / USD $). */
   accountCurrency?: string;
   accountLogin?: string;
+  /** Identitas sesi broker akun aktif untuk reattach server sesudah restart. */
+  accountServerName?: string;
+  accountTickerAllId?: string;
   usdIdrRate?: number;
   getIdToken: () => Promise<string>;
   onApplyProposal: (proposal: MiraProposal) => void;
@@ -232,6 +235,8 @@ export function MiraAssistantView({
   planId,
   accountCurrency = 'USD',
   accountLogin = '',
+  accountServerName = '',
+  accountTickerAllId = '',
   usdIdrRate = 0,
   getIdToken,
   onApplyProposal,
@@ -309,7 +314,7 @@ export function MiraAssistantView({
           : path;
       const payload =
         body && typeof body === 'object'
-          ? { ...(body as Record<string, unknown>), accountLogin, currency: apCurrency, usdIdrRate }
+          ? { ...(body as Record<string, unknown>), accountLogin, accountServerName, tickerAllAccountId: accountTickerAllId, currency: apCurrency, usdIdrRate }
           : body;
       const res = await authFetch(url, {
         method: body === undefined ? 'GET' : 'POST',
@@ -328,7 +333,7 @@ export function MiraAssistantView({
       setApState(data as AutopilotChatState);
       return data as AutopilotChatState;
     },
-    [authFetch, accountLogin, apCurrency, usdIdrRate]
+    [authFetch, accountLogin, accountServerName, accountTickerAllId, apCurrency, usdIdrRate]
   );
 
   // Draf batas rugi/keuntungan mengikuti penjaga server akun aktif;
