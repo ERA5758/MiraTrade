@@ -88,6 +88,50 @@ export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
   };
 }
 
+/** Preset dianggap sudah diatur pengguna bila pernah disimpan lewat
+ *  formulir, atau catatan lama sudah pernah aktif/berkeputusan
+ *  (pengguna existing tidak dipaksa mengisi ulang). */
+export function autopilotPresetConfigured(
+  record: Pick<AutopilotUserRecord, 'presetConfiguredAtMs' | 'enabled' | 'decisions'>
+): boolean {
+  return Boolean(record.presetConfiguredAtMs) || record.enabled || record.decisions.length > 0;
+}
+
+export interface AutopilotDailyGuardInput {
+  /** Batas rugi harian, nominal mata uang akun aktif, harus > 0. */
+  lossLimit: number;
+  /** Batas keuntungan harian, nominal mata uang akun aktif, harus > 0. */
+  profitLimit: number;
+  currency: string;
+}
+
+/** Validasi batas rugi/keuntungan preset. Angka ini BUKAN salinan
+ *  autopilot: server menuliskannya ke penjaga Maksimal Loss/Profit
+ *  yang sudah ada (target harian demoEngine + daily-guard akun
+ *  real), satu sumber yang sama dengan panel Target Harian. */
+export function validateAutopilotDailyGuard(
+  raw: unknown
+): { ok: true; guard: AutopilotDailyGuardInput } | { ok: false; error: string } {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const lossLimit = Number(r.lossLimit);
+  const profitLimit = Number(r.profitLimit);
+  if (!Number.isFinite(lossLimit) || lossLimit <= 0) {
+    return { ok: false, error: 'Batas rugi harian harus lebih dari 0.' };
+  }
+  if (!Number.isFinite(profitLimit) || profitLimit <= 0) {
+    return { ok: false, error: 'Batas keuntungan harian harus lebih dari 0.' };
+  }
+  const cap = 1_000_000_000;
+  return {
+    ok: true,
+    guard: {
+      lossLimit: Number(Math.min(lossLimit, cap).toFixed(2)),
+      profitLimit: Number(Math.min(profitLimit, cap).toFixed(2)),
+      currency: String(r.currency || 'USD').toUpperCase().slice(0, 8),
+    },
+  };
+}
+
 export function autopilotMonthKey(nowMs = Date.now()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit',
@@ -489,6 +533,11 @@ export interface AutopilotUserRecord {
   enabled: boolean;
   mode: AutopilotMode;
   preset: AutopilotPreset;
+  /** Kapan pengguna menyimpan preset sendiri lewat formulir chat.
+   *  Belum ada = autopilot belum boleh dinyalakan; formulir preset
+   *  (pair, lot, maks posisi, jam, kategori, deadline, batas
+   *  rugi/keuntungan harian) dibuka dulu sebelum aktif. */
+  presetConfiguredAtMs?: number;
   /** Paket terakhir terverifikasi server (untuk scheduler tanpa token). */
   planId: PlanId;
   planExpiresAtMs: number | null;

@@ -180,6 +180,7 @@ import {
   AUTOPILOT_QUOTA_PER_MONTH,
   AutopilotStore,
   autopilotBotId,
+  autopilotPresetConfigured,
   autopilotQuotaRemaining,
   autopilotSessionKey,
   astraProviderErrorDetail,
@@ -193,6 +194,7 @@ import {
   parseAstraResponsesResponse,
   rollAutopilotQuota,
   sanitizeAutopilotPreset,
+  validateAutopilotDailyGuard,
   validateAutopilotDecision,
   withinPresetHours,
   type AutopilotDecisionInput,
@@ -9225,7 +9227,83 @@ function autopilotAudit(record: AutopilotUserRecord, kind: string, detail: strin
   record.audit.push({ atMs: Date.now(), kind, detail: detail.slice(0, 500) });
 }
 
-function autopilotPublicState(record: AutopilotUserRecord) {
+/**
+ * Batas rugi/keuntungan harian yang tampil di preset chat dibaca dari
+ * penjaga Maksimal Loss/Profit yang sudah ada, bukan salinan autopilot:
+ * akun real aktif -> daily-guard server per akun; akun demo -> target
+ * harian demoEngine (penjaga yang menghentikan bot demo autopilot).
+ */
+function autopilotDailyGuardView(
+  record: AutopilotUserRecord,
+  accountLogin?: string,
+  currency?: string
+) {
+  const login = String(accountLogin || '').replace(/[^0-9]/g, '').slice(0, 20);
+  if (login) {
+    const cfg = dailyGuardStore.settings[dailyGuardKey(record.uid, login)];
+    return {
+      currency: cfg?.currency || String(currency || 'USD').toUpperCase().slice(0, 8),
+      lossLimit: cfg?.maxLossEnabled ? cfg.maxLoss : 0,
+      profitLimit: cfg?.profitEnabled && cfg.profitUnit !== 'PCT' ? cfg.profitAmount : 0,
+      source: 'daily-guard' as const,
+    };
+  }
+  const gt = demoEngine.getState(record.uid)?.globalDailyTarget;
+  return {
+    currency: 'USD',
+    lossLimit: gt?.maxLossEnabled ? Number(gt.maxLoss || 0) : 0,
+    profitLimit: gt?.enabled && gt.unit !== 'PCT' ? Number(gt.usd || 0) : 0,
+    source: 'demo-target' as const,
+  };
+}
+
+/**
+ * Tulis batas rugi/keuntungan preset ke penjaga existing (satu sumber):
+ * daily-guard akun real aktif (nominal mata uang akun apa adanya) dan
+ * target harian demoEngine (dikonversi ke USD demo bila akun IDR),
+ * supaya bot demo autopilot dan bot real dijaga angka yang sama.
+ */
+function applyAutopilotDailyGuard(
+  record: AutopilotUserRecord,
+  guard: { lossLimit: number; profitLimit: number; currency: string },
+  accountLogin?: string,
+  usdIdrRate?: number
+): void {
+  const login = String(accountLogin || '').replace(/[^0-9]/g, '').slice(0, 20);
+  if (login) {
+    const key = dailyGuardKey(record.uid, login);
+    dailyGuardStore.settings[key] = normalizeDailyGuardConfig({
+      enabled: true,
+      unit: 'USD',
+      usd: guard.profitLimit,
+      maxLossEnabled: true,
+      maxLoss: guard.lossLimit,
+      currency: guard.currency,
+    });
+    dailyGuardDealsCache.delete(key);
+    dailyGuardLastCheck.delete(key);
+    saveDailyGuardStore();
+    void runDailyGuardCycle();
+  }
+  const rate = guard.currency === 'IDR'
+    ? (Number(usdIdrRate) > 1000 ? Number(usdIdrRate) : 18355)
+    : 1;
+  const prev = demoEngine.getState(record.uid)?.globalDailyTarget;
+  demoEngine.setGlobalDailyTarget(record.uid, {
+    enabled: true,
+    unit: 'USD',
+    usd: Math.max(1, Number((guard.profitLimit / rate).toFixed(2))),
+    pct: prev?.pct ?? 2,
+    maxLossEnabled: true,
+    maxLoss: Math.max(1, Number((guard.lossLimit / rate).toFixed(2))),
+  });
+}
+
+function autopilotPublicState(
+  record: AutopilotUserRecord,
+  accountLogin?: string,
+  currency?: string
+) {
   rollAutopilotQuota(record);
   const demoState = demoEngine.getState(record.uid);
   const runningAutopilotBots = (demoState?.bots || [])
@@ -9243,6 +9321,8 @@ function autopilotPublicState(record: AutopilotUserRecord) {
     mode: record.mode,
     realLocked: true,
     preset: record.preset,
+    presetConfigured: autopilotPresetConfigured(record),
+    dailyGuard: autopilotDailyGuardView(record, accountLogin, currency),
     quota: AUTOPILOT_QUOTA_PER_MONTH,
     quotaUsed: record.quotaUsed,
     quotaRemaining: autopilotQuotaRemaining(record),
@@ -9607,7 +9687,9 @@ app.get('/api/autopilot/status', async (req, res) => {
   const ctx = await requireAutopilotProCaller(req, res);
   if (!ctx) return;
   autopilotStore.save(ctx.record);
-  return res.json(autopilotPublicState(ctx.record));
+  return res.json(
+    autopilotPublicState(ctx.record, String(req.query.accountLogin || ''), String(req.query.currency || ''))
+  );
 });
 
 app.post('/api/autopilot/settings', async (req, res) => {
@@ -9625,9 +9707,34 @@ app.post('/api/autopilot/settings', async (req, res) => {
   if (modeRaw !== 'copilot' && modeRaw !== 'demo') {
     return res.status(400).json({ ok: false, error: 'Mode autopilot tidak dikenal.' });
   }
+  // Preset wajib diatur pengguna dulu sebelum autopilot menyala
+  // pertama kali: nyalakan tanpa preset tersimpan ditolak, formulir
+  // preset di chat yang dibuka. Pengguna lama yang sudah pernah
+  // aktif/berkeputusan tidak dipaksa mengisi ulang.
+  const wantsEnable = req.body?.enabled === true && !record.enabled;
+  if (wantsEnable && !req.body?.preset && !autopilotPresetConfigured(record)) {
+    return res.status(409).json({
+      ok: false,
+      code: 'AUTOPILOT_PRESET_REQUIRED',
+      error: 'Atur preset autopilot dulu (batas rugi, batas keuntungan, maks posisi, lot, jam aktif), lalu Simpan & Nyalakan.',
+    });
+  }
+  if (req.body?.dailyGuard !== undefined) {
+    const checked = validateAutopilotDailyGuard(req.body.dailyGuard);
+    if (!checked.ok) return res.status(400).json({ ok: false, error: checked.error });
+    applyAutopilotDailyGuard(
+      record,
+      checked.guard,
+      String(req.body?.accountLogin || ''),
+      Number(req.body?.usdIdrRate) || undefined
+    );
+  }
   record.mode = modeRaw as AutopilotMode;
   if (typeof req.body?.enabled === 'boolean') record.enabled = req.body.enabled;
-  if (req.body?.preset) record.preset = sanitizeAutopilotPreset(req.body.preset);
+  if (req.body?.preset) {
+    record.preset = sanitizeAutopilotPreset(req.body.preset);
+    record.presetConfiguredAtMs = Date.now();
+  }
   // Pilihan pair langsung dari chip chat/panel: tersimpan di preset
   // server yang sama, tidak membakar kuota, keputusan berikutnya
   // memakai pair baru. Pair di luar daftar ditolak jujur.
@@ -9648,7 +9755,9 @@ app.post('/api/autopilot/settings', async (req, res) => {
     `Mode ${record.mode}, autopilot ${record.enabled ? 'nyala' : 'mati'}, preset ${record.preset.symbol} lot maks ${record.preset.maxLot}.`
   );
   autopilotStore.save(record);
-  return res.json(autopilotPublicState(record));
+  return res.json(
+    autopilotPublicState(record, String(req.body?.accountLogin || ''), String(req.body?.currency || ''))
+  );
 });
 
 app.post('/api/autopilot/decide', async (req, res) => {

@@ -74,6 +74,7 @@ interface AutopilotDecisionView {
   id: string;
   atMs: number;
   source: string;
+  mode?: string;
   decision: { action: string; strategyId?: string; symbol: string; reason: string };
   gatePass: boolean;
   gateReasons: string[];
@@ -81,17 +82,55 @@ interface AutopilotDecisionView {
 }
 
 const AUTOPILOT_PAIRS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD'];
+const AUTOPILOT_CATEGORIES: Array<[string, string]> = [
+  ['BREAKOUT', 'Breakout'],
+  ['SIDEWAYS', 'Sideways'],
+  ['REVERSAL', 'Reversal'],
+  ['PENERUSAN', 'Penerusan Tren'],
+];
+const AUTOPILOT_SOURCE_LABEL: Record<string, string> = {
+  astra: 'GPT Astra 6',
+  astra_shared: 'Pandangan Astra bersama',
+  engine: 'Engine (bukan Astra)',
+};
 
+interface AutopilotPresetView {
+  symbol: string;
+  maxLot: number;
+  maxPositions: number;
+  startHourWib: number;
+  endHourWib: number;
+  categories: string[];
+  deadlineHours: number;
+}
+
+// Status lengkap dari server (autopilotPublicState): panel Autopilot
+// sekarang tinggal di chat Mira (dipindahkan dari Robot Saya,
+// 1 Jan 2027), satu sumber kebenaran yang sama untuk switch header,
+// pill mode, chip pair, dan kartu panel di bawahnya.
 interface AutopilotChatState {
   enabled: boolean;
   mode: 'copilot' | 'demo';
-  preset?: { symbol: string };
+  preset?: AutopilotPresetView;
   lastDecisionAtMs?: number;
   quota: number;
+  quotaUsed?: number;
   quotaRemaining: number;
   configured: boolean;
+  presetConfigured?: boolean;
+  dailyGuard?: { currency: string; lossLimit: number; profitLimit: number; source: string };
+  runningAutopilotBots?: Array<{ id: string; name: string; symbol: string }>;
   lastDecision: AutopilotDecisionView | null;
+  decisions?: AutopilotDecisionView[];
+  audit?: Array<{ atMs: number; kind: string; detail: string }>;
+  disclaimer?: string;
 }
+
+const wibDateTime = (ms: number) =>
+  new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short',
+    hour: '2-digit', minute: '2-digit',
+  }).format(new Date(ms)) + ' WIB';
 
 interface MiraStatus {
   configured: boolean;
@@ -105,6 +144,11 @@ interface MiraStatus {
 interface MiraAssistantViewProps {
   language: Language;
   planId: PlanId;
+  /** Mata uang + login akun aktif: nominal batas rugi/keuntungan
+   *  preset mengikuti akun ini (IDR Rp / USD $). */
+  accountCurrency?: string;
+  accountLogin?: string;
+  usdIdrRate?: number;
   getIdToken: () => Promise<string>;
   onApplyProposal: (proposal: MiraProposal) => void;
   onApplyCustomDraft?: (draft: MiraCustomBotDraft) => void;
@@ -172,6 +216,9 @@ function loadLocalHistory(): ChatMessage[] {
 export function MiraAssistantView({
   language,
   planId,
+  accountCurrency = 'USD',
+  accountLogin = '',
+  usdIdrRate = 0,
   getIdToken,
   onApplyProposal,
   onApplyCustomDraft,
@@ -196,13 +243,21 @@ export function MiraAssistantView({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  // Mira Autopilot di header chat: status yang sama persis dengan panel
-  // Robot Saya (satu sumber kebenaran di server).
+  // Mira Autopilot tinggal di chat: switch header + pill mode +
+  // chip pair + kartu panel, satu sumber kebenaran di server.
   const [apState, setApState] = useState<AutopilotChatState | null>(null);
   const [apLocked, setApLocked] = useState(planId !== 'PRO');
   const [apBusy, setApBusy] = useState(false);
   const [apError, setApError] = useState<string | null>(null);
   const [apDecidedId, setApDecidedId] = useState<string | null>(null);
+  // Kartu panel Autopilot di chat (pindahan dari Robot Saya):
+  // bisa dilipat supaya tidak menenggelamkan percakapan.
+  const [apPanelOpen, setApPanelOpen] = useState(true);
+  const [apPresetDraft, setApPresetDraft] = useState<AutopilotPresetView | null>(null);
+  const [apPresetFormOpen, setApPresetFormOpen] = useState(false);
+  const [apGuardDraft, setApGuardDraft] = useState<{ loss: string; profit: string }>({ loss: '', profit: '' });
+  const apCurrency = (accountCurrency || 'USD').toUpperCase();
+  const apMoney = apCurrency === 'IDR' ? 'Rp' : apCurrency === 'USD' ? '$' : `${apCurrency} `;
   // Overlay Mira Command Deck saat autopilot dimulai (1 Jan 2027).
   const deck = useMiraCommandDeck(id ? 'id' : 'en');
   // Animasi pembuka chat "MIRA AUTOPILOT — POWERED BY GPT ASTRA 6":
@@ -233,9 +288,17 @@ export function MiraAssistantView({
 
   const apCall = useCallback(
     async (path: string, body?: unknown): Promise<AutopilotChatState | null> => {
-      const res = await authFetch(path, {
+      const url =
+        body === undefined && accountLogin
+          ? `${path}?accountLogin=${encodeURIComponent(accountLogin)}&currency=${encodeURIComponent(apCurrency)}`
+          : path;
+      const payload =
+        body && typeof body === 'object'
+          ? { ...(body as Record<string, unknown>), accountLogin, currency: apCurrency, usdIdrRate }
+          : body;
+      const res = await authFetch(url, {
         method: body === undefined ? 'GET' : 'POST',
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(body === undefined ? {} : { body: JSON.stringify(payload) }),
       });
       const data = await res.json().catch(() => null);
       if (res.status === 403 && data?.code === 'AUTOPILOT_PRO_ONLY') {
@@ -250,8 +313,26 @@ export function MiraAssistantView({
       setApState(data as AutopilotChatState);
       return data as AutopilotChatState;
     },
-    [authFetch]
+    [authFetch, accountLogin, apCurrency, usdIdrRate]
   );
+
+  // Draf batas rugi/keuntungan mengikuti penjaga server akun aktif;
+  // belum pernah diatur -> usulan awal mengikuti mata uang akun.
+  const apGuardJson = apState?.dailyGuard ? JSON.stringify(apState.dailyGuard) : '';
+  useEffect(() => {
+    const g = apGuardJson ? (JSON.parse(apGuardJson) as { lossLimit: number; profitLimit: number }) : null;
+    setApGuardDraft({
+      loss: String(g && g.lossLimit > 0 ? g.lossLimit : apCurrency === 'IDR' ? 50000 : 50),
+      profit: String(g && g.profitLimit > 0 ? g.profitLimit : apCurrency === 'IDR' ? 50000 : 100),
+    });
+  }, [apGuardJson, apCurrency]);
+
+  // Draf preset mengikuti preset server (mis. sesudah ganti pair
+  // lewat chip); suntingan lokal baru terkirim saat Simpan Preset.
+  const apPresetJson = apState?.preset ? JSON.stringify(apState.preset) : '';
+  useEffect(() => {
+    if (apPresetJson) setApPresetDraft(JSON.parse(apPresetJson) as AutopilotPresetView);
+  }, [apPresetJson]);
 
   // Refresh status autopilot tiap chat dibuka / paket berubah.
   useEffect(() => {
@@ -287,7 +368,8 @@ export function MiraAssistantView({
   const apStartWithDeck = useCallback(
     async (
       settingsBody: Record<string, unknown>,
-      mode: CommandDeckMode
+      mode: CommandDeckMode,
+      symbolOverride?: string
     ): Promise<AutopilotChatState | null> => {
       if (apBusy) return null;
       setApBusy(true);
@@ -296,7 +378,7 @@ export function MiraAssistantView({
       const lastAtMs = apState?.lastDecision?.atMs;
       try {
         await deck.start({
-          symbol: apState?.preset?.symbol || 'XAUUSD',
+          symbol: symbolOverride || apState?.preset?.symbol || 'XAUUSD',
           mode,
           run: async (): Promise<CommandDeckOutcome> => {
             try {
@@ -358,6 +440,61 @@ export function MiraAssistantView({
     setMessages((prev) => [...prev, { id: newMessageId(), ts: Date.now(), role: 'assistant' as const, text }]);
   }, []);
 
+  // Preset wajib diatur dulu sebelum autopilot menyala pertama kali:
+  // switch/perintah nyala membuka formulir preset di kartu panel,
+  // autopilot belum aktif sampai pengguna tap Simpan & Nyalakan.
+  const apNeedsPresetFirst = Boolean(apState && !apState.presetConfigured && !apState.enabled);
+  const openPresetFormFirst = useCallback(() => {
+    setApPanelOpen(true);
+    setApPresetFormOpen(true);
+    pushMiraMessage(
+      id
+        ? 'Atur preset dulu sebelum autopilot menyala: batas rugi harian, batas keuntungan harian, maksimal open posisi, lot maks, jam aktif, pair, dan kategori EA. Isi di kartu panel di atas, lalu tap Simpan & Nyalakan. Batas rugi/keuntungan tersambung ke penjaga Maksimal Loss/Profit server yang sama dengan panel Target Harian.'
+        : 'Set your preset first (daily loss limit, daily profit limit, max open positions, max lot, active hours, pair, EA categories), then tap Save & Turn On.'
+    );
+  }, [id, pushMiraMessage]);
+
+  const saveAutopilotPreset = useCallback(
+    async (enableAfter: boolean) => {
+      if (!apPresetDraft) return;
+      const lossLimit = Number(apGuardDraft.loss);
+      const profitLimit = Number(apGuardDraft.profit);
+      if (!Number.isFinite(lossLimit) || lossLimit <= 0 || !Number.isFinite(profitLimit) || profitLimit <= 0) {
+        setApError(
+          id
+            ? 'Batas rugi dan batas keuntungan harian harus lebih dari 0.'
+            : 'Daily loss and profit limits must be above 0.'
+        );
+        return;
+      }
+      const saved = await apAct(() =>
+        apCall('/api/autopilot/settings', {
+          preset: apPresetDraft,
+          dailyGuard: { lossLimit, profitLimit, currency: apCurrency },
+        })
+      );
+      if (!saved) return;
+      setApPresetFormOpen(false);
+      if (enableAfter && !saved.enabled) {
+        const started = await apStartWithDeck({ enabled: true }, saved.mode, apPresetDraft.symbol);
+        if (started) {
+          pushMiraMessage(
+            id
+              ? `Preset tersimpan dan autopilot menyala (${started.mode === 'copilot' ? 'Co-pilot' : 'Autopilot Demo'}, ${apPresetDraft.symbol}, batas rugi ${apMoney}${lossLimit.toLocaleString('id-ID')}/hari, batas keuntungan ${apMoney}${profitLimit.toLocaleString('id-ID')}/hari).`
+              : 'Preset saved and autopilot is on.'
+          );
+        }
+      } else {
+        pushMiraMessage(
+          id
+            ? `Preset tersimpan: ${apPresetDraft.symbol}, lot maks ${apPresetDraft.maxLot}, maks ${apPresetDraft.maxPositions} posisi, batas rugi ${apMoney}${lossLimit.toLocaleString('id-ID')}/hari, batas keuntungan ${apMoney}${profitLimit.toLocaleString('id-ID')}/hari. Berlaku untuk keputusan berikutnya.`
+            : 'Preset saved. It applies to the next decision.'
+        );
+      }
+    },
+    [apAct, apCall, apCurrency, apGuardDraft, apMoney, apPresetDraft, apStartWithDeck, id, pushMiraMessage]
+  );
+
   const apStatusText = useCallback(
     (s: AutopilotChatState | null) => {
       if (!s) return id ? 'Status autopilot belum terbaca dari server.' : 'Autopilot status unavailable.';
@@ -389,6 +526,10 @@ export function MiraAssistantView({
         return;
       }
       if (cmd.kind === 'on') {
+        if (apNeedsPresetFirst) {
+          openPresetFormFirst();
+          return;
+        }
         const s = await apStartWithDeck(
           { enabled: true, ...(cmd.mode ? { mode: cmd.mode } : {}) },
           cmd.mode || apState?.mode || 'copilot'
@@ -419,7 +560,7 @@ export function MiraAssistantView({
         );
       }
     },
-    [apAct, apCall, apDecideWithDeck, apLocked, apStartWithDeck, apState, apStatusText, id, pushMiraMessage]
+    [apAct, apCall, apDecideWithDeck, apLocked, apNeedsPresetFirst, apStartWithDeck, apState, apStatusText, id, openPresetFormFirst, pushMiraMessage]
   );
 
   useEffect(() => {
@@ -645,6 +786,8 @@ export function MiraAssistantView({
                 if (!apState) return;
                 if (apState.enabled) {
                   void apAct(() => apCall('/api/autopilot/settings', { enabled: false }));
+                } else if (apNeedsPresetFirst) {
+                  openPresetFormFirst();
                 } else {
                   void apStartWithDeck({ enabled: true }, apState.mode);
                 }
@@ -710,7 +853,7 @@ export function MiraAssistantView({
           </span>
         </div>
         {/* Pilihan pair autopilot: tersimpan di preset server yang
-            sama dengan panel Robot Saya, ganti pair tidak membakar
+            satu status server dengan kartu panel di bawah, ganti pair tidak membakar
             kuota, keputusan berikutnya memakai pair baru. */}
         <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-amber-400/10 px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <span className="flex-none text-[10px] font-bold tracking-widest text-slate-400">
@@ -750,6 +893,310 @@ export function MiraAssistantView({
             {apError}
           </p>
         )}
+        {/* Kartu panel Mira Autopilot: dipindahkan dari Robot Saya
+            ke chat (1 Jan 2027). Header switch + pill mode + chip
+            PAIR di atas tetap; kartu ini berisi status + kuota,
+            preset (diatur sebelum menyala pertama kali), EA yang
+            berjalan, keputusan terakhir, audit log, dan tombol
+            Minta Keputusan / Matikan Semua. Bisa dilipat. */}
+        {!apLocked && (
+          <div className="mx-3 mt-2 shrink-0 rounded-2xl border border-amber-400/35 bg-[#0B0F17]">
+            <button
+              type="button"
+              onClick={() => setApPanelOpen((v) => !v)}
+              aria-expanded={apPanelOpen}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left"
+            >
+              <span className="text-xs font-bold text-amber-200">🤖 Mira Autopilot</span>
+              <span className="min-w-0 flex-1 truncate text-[11px] text-slate-400">
+                {apState
+                  ? apState.enabled
+                    ? `${apState.mode === 'copilot' ? 'Co-pilot' : 'Autopilot Demo'} ${id ? 'aktif' : 'on'} · ${apState.preset?.symbol || ''} · Astra ${apState.quotaRemaining}/${apState.quota}`
+                    : apNeedsPresetFirst
+                      ? id
+                        ? 'Atur preset dulu sebelum menyala'
+                        : 'Set preset before turning on'
+                      : `${id ? 'Mati' : 'Off'} · Astra ${apState.quotaRemaining}/${apState.quota}`
+                  : id
+                    ? 'Memuat status…'
+                    : 'Loading…'}
+              </span>
+              <span className="text-[11px] text-amber-300">{apPanelOpen ? '▾' : '▸'}</span>
+            </button>
+            {apPanelOpen && apState && apPresetDraft && (
+              <div className="max-h-[44dvh] space-y-2.5 overflow-y-auto overscroll-contain border-t border-amber-400/10 px-3 py-2.5">
+                <div className="text-[11px] leading-relaxed text-slate-300">
+                  <span className={apState.enabled ? 'text-emerald-400' : 'text-rose-400'}>● </span>
+                  {apState.enabled
+                    ? apState.mode === 'copilot'
+                      ? id
+                        ? 'Co-pilot aktif — Mira memberi rekomendasi, kamu yang Setujui'
+                        : 'Co-pilot on'
+                      : id
+                        ? 'Autopilot Demo aktif — Mira jalan sendiri di akun demo'
+                        : 'Demo Autopilot on'
+                    : id
+                      ? 'Autopilot mati'
+                      : 'Autopilot off'}
+                  <div className="text-[10px] text-slate-400">
+                    {id ? 'Kuota Astra bulan ini' : 'Astra quota'}: {apState.quotaRemaining}/{apState.quota}{' '}
+                    {id ? 'keputusan tersisa' : 'decisions left'}
+                    {!apState.configured &&
+                      (id
+                        ? ' · Astra belum terkonfigurasi di server, engine berlabel dipakai'
+                        : ' · Astra not configured, labelled engine used')}
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    {id ? 'Batas rugi' : 'Loss limit'} {apMoney}
+                    {(apState.dailyGuard?.lossLimit || 0).toLocaleString('id-ID')}
+                    {id ? '/hari · batas keuntungan ' : '/day · profit limit '}
+                    {apMoney}
+                    {(apState.dailyGuard?.profitLimit || 0).toLocaleString('id-ID')}
+                    {id ? '/hari (penjaga server)' : '/day (server guard)'}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-700 bg-slate-900/60 px-2.5 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-200">
+                      {id ? 'Preset kamu (terkunci, AI tidak bisa mengubah)' : 'Your locked preset'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setApPresetFormOpen((v) => !v)}
+                      className="flex-none rounded-full border border-amber-400/40 px-2.5 py-1 text-[11px] font-semibold text-amber-200"
+                    >
+                      {apPresetFormOpen ? (id ? 'Tutup' : 'Close') : id ? 'Atur Preset' : 'Edit Preset'}
+                    </button>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-400">
+                    {apPresetDraft.symbol} · lot maks {apPresetDraft.maxLot} · maks {apPresetDraft.maxPositions}{' '}
+                    {id ? 'posisi' : 'positions'} · {String(apPresetDraft.startHourWib).padStart(2, '0')}.00–
+                    {String(apPresetDraft.endHourWib).padStart(2, '0')}.00 WIB · deadline {apPresetDraft.deadlineHours} jam
+                  </div>
+                  {apPresetFormOpen && (
+                    <div className="mt-2 space-y-2 text-[11px] text-slate-300">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-bold tracking-widest text-slate-400">PAIR</span>
+                        {AUTOPILOT_PAIRS.map((pair) => (
+                          <button
+                            key={pair}
+                            type="button"
+                            onClick={() => setApPresetDraft({ ...apPresetDraft, symbol: pair })}
+                            className={`rounded-full px-2.5 py-1 font-semibold ${
+                              apPresetDraft.symbol === pair
+                                ? 'bg-amber-500 text-black'
+                                : 'border border-slate-700 text-slate-300'
+                            }`}
+                          >
+                            {pair}
+                          </button>
+                        ))}
+                      </div>
+                      <label className="flex items-center justify-between gap-2">
+                        {id ? `Batas rugi harian (${apMoney})` : `Daily loss limit (${apMoney})`}
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          value={apGuardDraft.loss}
+                          onChange={(e) => setApGuardDraft({ ...apGuardDraft, loss: e.target.value })}
+                          className="w-32 rounded bg-slate-800 px-2 py-1 text-right"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2">
+                        {id ? `Batas keuntungan harian (${apMoney})` : `Daily profit limit (${apMoney})`}
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          value={apGuardDraft.profit}
+                          onChange={(e) => setApGuardDraft({ ...apGuardDraft, profit: e.target.value })}
+                          className="w-32 rounded bg-slate-800 px-2 py-1 text-right"
+                        />
+                      </label>
+                      <p className="text-[10px] leading-relaxed text-slate-500">
+                        {id
+                          ? 'Batas ini tersambung ke penjaga Maksimal Loss/Profit server yang sama dengan panel Target Harian, nominal mengikuti mata uang akun aktif. Tercapai = bot dikunci hari itu, reset 00.00 WIB.'
+                          : 'These limits write to the same server Maksimal Loss/Profit guard as the Daily Target panel, in your active account currency.'}
+                      </p>
+                      <label className="flex items-center justify-between gap-2">
+                        {id ? 'Maksimal open posisi' : 'Max open positions'}
+                        <select
+                          value={apPresetDraft.maxPositions}
+                          onChange={(e) => setApPresetDraft({ ...apPresetDraft, maxPositions: Number(e.target.value) })}
+                          className="rounded bg-slate-800 px-2 py-1"
+                        >
+                          {[1, 2, 3, 5, 10].map((v) => (
+                            <option key={v} value={v}>{v}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex items-center justify-between gap-2">
+                        {id ? 'Lot maksimal' : 'Max lot'}
+                        <select
+                          value={apPresetDraft.maxLot}
+                          onChange={(e) => setApPresetDraft({ ...apPresetDraft, maxLot: Number(e.target.value) })}
+                          className="rounded bg-slate-800 px-2 py-1"
+                        >
+                          {[0.01, 0.02, 0.03, 0.05, 0.1].map((v) => (
+                            <option key={v} value={v}>{v.toFixed(2)}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <div className="flex items-center justify-between gap-2">
+                        <span>{id ? 'Jam aktif WIB' : 'Active hours WIB'}</span>
+                        <span className="flex items-center gap-1">
+                          <select
+                            value={apPresetDraft.startHourWib}
+                            onChange={(e) => setApPresetDraft({ ...apPresetDraft, startHourWib: Number(e.target.value) })}
+                            className="rounded bg-slate-800 px-1 py-1"
+                          >
+                            {Array.from({ length: 24 }, (_, h) => (
+                              <option key={h} value={h}>{String(h).padStart(2, '0')}.00</option>
+                            ))}
+                          </select>
+                          –
+                          <select
+                            value={apPresetDraft.endHourWib}
+                            onChange={(e) => setApPresetDraft({ ...apPresetDraft, endHourWib: Number(e.target.value) })}
+                            className="rounded bg-slate-800 px-1 py-1"
+                          >
+                            {Array.from({ length: 24 }, (_, h) => (
+                              <option key={h} value={h}>{String(h).padStart(2, '0')}.00</option>
+                            ))}
+                          </select>
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {AUTOPILOT_CATEGORIES.map(([catId, label]) => {
+                          const on = apPresetDraft.categories.includes(catId);
+                          return (
+                            <button
+                              key={catId}
+                              type="button"
+                              onClick={() =>
+                                setApPresetDraft({
+                                  ...apPresetDraft,
+                                  categories: on
+                                    ? apPresetDraft.categories.filter((c) => c !== catId)
+                                    : [...apPresetDraft.categories, catId],
+                                })
+                              }
+                              className={`rounded-full px-2 py-1 ${on ? 'border border-amber-400 text-amber-200' : 'bg-slate-800 text-slate-500'}`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <label className="flex items-center justify-between gap-2">
+                        {id ? 'Deadline EA maksimal (jam)' : 'Max EA deadline (hours)'}
+                        <select
+                          value={apPresetDraft.deadlineHours}
+                          onChange={(e) => setApPresetDraft({ ...apPresetDraft, deadlineHours: Number(e.target.value) })}
+                          className="rounded bg-slate-800 px-2 py-1"
+                        >
+                          {[2, 4, 8, 12, 24].map((v) => (
+                            <option key={v} value={v}>{v}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={apBusy}
+                        onClick={() => void saveAutopilotPreset(apNeedsPresetFirst)}
+                        className="w-full rounded-lg bg-amber-500 px-3 py-2 font-bold text-black disabled:opacity-50"
+                      >
+                        {apBusy
+                          ? '…'
+                          : apNeedsPresetFirst
+                            ? id
+                              ? 'Simpan & Nyalakan'
+                              : 'Save & Turn On'
+                            : id
+                              ? 'Simpan Preset'
+                              : 'Save Preset'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {(apState.runningAutopilotBots?.length || 0) > 0 && (
+                  <div className="text-[11px] text-slate-300">
+                    {id ? 'EA autopilot berjalan di demo: ' : 'Autopilot EAs running on demo: '}
+                    {apState.runningAutopilotBots!.map((b) => `${b.name} (${b.symbol})`).join(', ')}
+                  </div>
+                )}
+
+                {apState.lastDecision && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-[11px] leading-relaxed text-slate-200">
+                    <div className="font-semibold text-amber-200">
+                      {id ? 'Keputusan terakhir' : 'Last decision'} · {wibDateTime(apState.lastDecision.atMs)} ·{' '}
+                      {AUTOPILOT_SOURCE_LABEL[apState.lastDecision.source] || apState.lastDecision.source}
+                    </div>
+                    <div>
+                      {AUTOPILOT_ACTION_LABEL[apState.lastDecision.decision.action] ||
+                        apState.lastDecision.decision.action}
+                      {apState.lastDecision.decision.strategyId
+                        ? ` · ${apState.lastDecision.decision.strategyId}`
+                        : ''}{' '}
+                      · {apState.lastDecision.decision.symbol}
+                    </div>
+                    <div className="text-slate-300">{apState.lastDecision.decision.reason}</div>
+                    <div className={apState.lastDecision.gatePass ? 'text-emerald-300' : 'text-rose-300'}>
+                      Risk gate:{' '}
+                      {apState.lastDecision.gatePass
+                        ? 'LOLOS'
+                        : `DITOLAK — ${apState.lastDecision.gateReasons.join(' ')}`}
+                    </div>
+                    <div className="text-slate-400">
+                      {AUTOPILOT_STATUS_LABEL[apState.lastDecision.status] || apState.lastDecision.status}
+                      {apState.lastDecision.status === 'pending_approval' &&
+                        (id ? ' — Setujui/Tolak di kartu rekomendasi chat di bawah.' : ' — approve/reject in the chat card below.')}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={apBusy || !apState.enabled}
+                    onClick={() => void runAutopilotCommand({ kind: 'decide' })}
+                    className="rounded-lg bg-amber-500 px-3 py-2 text-[11px] font-bold text-black disabled:opacity-40"
+                  >
+                    {apBusy ? '…' : id ? 'Minta Keputusan' : 'Request Decision'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={apBusy}
+                    onClick={() => void runAutopilotCommand({ kind: 'kill' })}
+                    className="rounded-lg border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-[11px] font-bold text-rose-200 disabled:opacity-50"
+                  >
+                    {id ? 'Matikan Semua' : 'Kill Switch'}
+                  </button>
+                </div>
+
+                {(apState.audit?.length || 0) > 0 && (
+                  <details className="rounded-xl border border-slate-700 bg-slate-900/60 px-2.5 py-2">
+                    <summary className="cursor-pointer text-[11px] font-semibold text-slate-200">
+                      {id ? 'Audit log autopilot' : 'Autopilot audit log'}
+                    </summary>
+                    <div className="mt-1.5 space-y-1 text-[10px] leading-relaxed text-slate-400">
+                      {apState.audit!.slice(0, 10).map((a, i) => (
+                        <div key={i}>{wibDateTime(a.atMs)} · {a.detail}</div>
+                      ))}
+                    </div>
+                  </details>
+                )}
+                {apState.disclaimer && (
+                  <div className="text-[10px] leading-relaxed text-slate-500">{apState.disclaimer}</div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
 
         {locked ? (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-6 py-8 text-center">
@@ -940,26 +1387,6 @@ export function MiraAssistantView({
                 )}
               <div ref={bottomRef} />
             </div>
-            {!apLocked && (
-              <div className="flex shrink-0 flex-wrap gap-1.5 px-3 pb-1.5">
-                <button
-                  type="button"
-                  disabled={apBusy}
-                  onClick={() => void runAutopilotCommand({ kind: 'decide' })}
-                  className="rounded-full border border-amber-400/40 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/10 disabled:opacity-50"
-                >
-                  {id ? 'Minta Keputusan' : 'Request Decision'}
-                </button>
-                <button
-                  type="button"
-                  disabled={apBusy}
-                  onClick={() => void runAutopilotCommand({ kind: 'kill' })}
-                  className="rounded-full border border-rose-500/40 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/10 disabled:opacity-50"
-                >
-                  {id ? 'Matikan Semua' : 'Kill Switch'}
-                </button>
-              </div>
-            )}
             {status && !status.configured && (
               <p className="mx-3 mb-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                 {id

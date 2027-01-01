@@ -192,7 +192,6 @@ import { GridConfigPanel } from './components/GridConfigPanel';
 import { EaCatalogView } from './components/EaCatalogView';
 import { MiraOrbitDashboard } from './components/MiraOrbitDashboard';
 import { MarketScanPanel, type ScanResult } from './components/MarketScanPanel';
-import { AutopilotPanel } from './components/AutopilotPanel';
 import { botDeadlinePassed, deadlineReminderDue, formatWibDateTime } from './engine/botDeadline';
 import { PositionsLedger } from './components/PositionsLedger';
 import { NewsProtectionBar } from './components/NewsProtectionBar';
@@ -7288,11 +7287,24 @@ export default function App() {
                 orbitExplainHint
               />
 
-              <AutopilotPanel
-                language={language}
-                planId={planId}
-                onOpenPlans={() => setActiveTab('plans')}
-              />
+              {/* Panel Mira Autopilot dipindahkan ke chat Mira
+                  (1 Jan 2027): di Robot Saya hanya satu baris tautan,
+                  tanpa kontrol duplikat. */}
+              <button
+                type="button"
+                onClick={() => setActiveTab('mira')}
+                className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-[#0B0F17] px-3 py-2.5 text-left cursor-pointer"
+              >
+                <span className="text-xs text-slate-200">
+                  <span className="font-display font-semibold text-amber-300">🤖 Mira Autopilot</span>{' '}
+                  {language === 'id'
+                    ? 'ada di chat Mira — preset, keputusan, dan audit log di sana.'
+                    : 'lives in Mira chat — preset, decisions, and audit log are there.'}
+                </span>
+                <span className="flex-none text-xs font-bold text-amber-300">
+                  {language === 'id' ? 'Buka Chat ›' : 'Open Chat ›'}
+                </span>
+              </button>
 
                 <div data-tour="chart">
               <TradingChart
@@ -7490,6 +7502,9 @@ export default function App() {
             <MiraAssistantView
               language={language}
               planId={planId}
+              accountCurrency={activeAccountCurrency}
+              accountLogin={isRealMode ? brokerProfile.accountLogin || '' : ''}
+              usdIdrRate={usdIdrRate}
               getIdToken={() =>
                 auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve('')
               }

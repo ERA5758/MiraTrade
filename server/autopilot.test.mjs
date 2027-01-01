@@ -11,6 +11,7 @@ import {
   isAutopilotSymbol,
   parseAstraResponsesResponse,
   autopilotBotId,
+  autopilotPresetConfigured,
   autopilotQuotaRemaining,
   emptyAutopilotRecord,
   engineFallbackDecision,
@@ -19,6 +20,7 @@ import {
   parseAutopilotModelResponse,
   rollAutopilotQuota,
   sanitizeAutopilotPreset,
+  validateAutopilotDailyGuard,
   validateAutopilotDecision,
   withinPresetHours,
 } from './autopilot.ts';
@@ -232,5 +234,22 @@ const detail = astraProviderErrorDetail({
 assert.match(detail, /invalid_request_error/);
 assert.match(detail, /param=tools/);
 assert.doesNotMatch(detail, /sk-rahasia123/);
+
+// Preset wajib diatur sebelum menyala pertama kali; pengguna lama
+// yang sudah aktif/berkeputusan tidak dipaksa mengisi ulang.
+const fresh = emptyAutopilotRecord('uid-baru', now);
+assert.equal(autopilotPresetConfigured(fresh), false);
+fresh.presetConfiguredAtMs = now;
+assert.equal(autopilotPresetConfigured(fresh), true);
+assert.equal(autopilotPresetConfigured({ enabled: true, decisions: [] }), true);
+assert.equal(autopilotPresetConfigured({ enabled: false, decisions: [{}] }), true);
+
+// Batas rugi/keuntungan preset: harus > 0, mata uang akun dipertahankan.
+assert.equal(validateAutopilotDailyGuard({ lossLimit: 0, profitLimit: 100 }).ok, false);
+assert.equal(validateAutopilotDailyGuard({ lossLimit: 50, profitLimit: -1 }).ok, false);
+assert.equal(validateAutopilotDailyGuard(null).ok, false);
+const guardIdr = validateAutopilotDailyGuard({ lossLimit: 50000, profitLimit: 100000, currency: 'idr' });
+assert.equal(guardIdr.ok, true);
+assert.deepEqual(guardIdr.guard, { lossLimit: 50000, profitLimit: 100000, currency: 'IDR' });
 
 console.log('autopilot.test.mjs OK');
