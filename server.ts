@@ -7857,6 +7857,107 @@ app.post('/api/bot-deadline/sync', async (req, res) => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// Batalkan pending broker saat bot dihentikan manual / kill-switch.
+// Hanya pending berkomentar seri bot itu yang dihapus (pending manual
+// dan bot lain tidak disentuh), lalu daftar pending dibaca ulang:
+// hasil hanya "verified" bila pending seri itu benar hilang di broker.
+// Posisi terbuka TIDAK ditutup di jalur ini (kill-switch menutup posisi
+// lewat jalurnya sendiri; stop manual membiarkan posisi jalan).
+// Sesi broker dicari milik uid pemanggil; bila sesi in-memory hilang,
+// akun yang sama dicari di roster TickerAll (login + server, cocok
+// tunggal) seperti penjaga deadline.
+// ---------------------------------------------------------------------------
+app.post('/api/bot-pending/cancel', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const rawBots = Array.isArray(req.body?.bots) ? req.body.bots.slice(0, 25) : [];
+  const results: Array<Record<string, unknown>> = [];
+  for (const raw of rawBots) {
+    const rec = normalizeBotDeadlineRecord(raw);
+    if (!rec || !rec.serial) {
+      results.push({ botId: String((raw as Record<string, unknown>)?.botId || ''), verified: false, attempted: 0, remaining: null, status: 'seri bot tidak dikenal, pending belum dibatalkan' });
+      continue;
+    }
+    let session = [...exnessSessions.values()].find(
+      (x) => x.method === 'tickerall' && x.uid === caller.uid &&
+        (!rec.accountLogin || x.accountLogin === rec.accountLogin)
+    ) as Extract<ExnessSession, { method: 'tickerall' }> | undefined;
+    let brokerAccountId = session?.tickerAllAccountId || '';
+    let brokerToken = session?.apiToken || '';
+    if (!brokerAccountId && rec.accountLogin) {
+      const apiKey = getTickerAllApiKey();
+      const roster = apiKey ? await listTickerAllAccounts(apiKey).catch(() => null) : null;
+      const last4 = rec.accountLogin.slice(-4);
+      const matches = (roster || []).filter((a) =>
+        a.accountNumber.replace(/[^0-9]/g, '').endsWith(last4) &&
+        (!rec.serverName || a.server.toLowerCase() === rec.serverName.toLowerCase()));
+      if (matches.length === 1 && apiKey) {
+        brokerAccountId = matches[0].id;
+        brokerToken = apiKey;
+      } else if (matches.length > 1) {
+        results.push({ botId: rec.botId, serial: rec.serial, verified: false, attempted: 0, remaining: null, status: 'akun broker ambigu di TickerAll, pending belum dibatalkan' });
+        continue;
+      }
+    }
+    if (!brokerAccountId || !brokerToken) {
+      results.push({ botId: rec.botId, serial: rec.serial, verified: false, attempted: 0, remaining: null, status: 'menunggu sesi broker terhubung, pending belum dibatalkan' });
+      continue;
+    }
+    let detail = await fetchTickerAllAccountDetail(brokerAccountId, brokerToken, 12000).catch(() => null);
+    if (!detail?.info?.online) {
+      const reconnectRes = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(brokerAccountId)}/reconnect`,
+        brokerToken, { method: 'POST', body: JSON.stringify({}) }, 30000
+      ).catch(() => null);
+      if (reconnectRes?.ok) {
+        detail = await fetchTickerAllAccountDetail(brokerAccountId, brokerToken, 12000).catch(() => null);
+      }
+    }
+    if (!detail?.info?.online) {
+      results.push({ botId: rec.botId, serial: rec.serial, verified: false, attempted: 0, remaining: null, status: 'akun broker belum terbaca, pending belum dibatalkan' });
+      continue;
+    }
+    const fetchPending = async () => {
+      const ordRes = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(brokerAccountId)}/orders`,
+        brokerToken, { method: 'GET' }, 12000).catch(() => null);
+      const rows = ordRes?.ok && ordRes.data && !Array.isArray(ordRes.data)
+        ? ((ordRes.data as Record<string, unknown>).orders as unknown[])
+        : Array.isArray(ordRes?.data) ? ordRes.data : null;
+      return Array.isArray(rows) ? normalizeTickerAllOrders(rows) : null;
+    };
+    const pendingBefore = await fetchPending();
+    if (!pendingBefore) {
+      results.push({ botId: rec.botId, serial: rec.serial, verified: false, attempted: 0, remaining: null, status: 'daftar pending broker belum terbaca, pending belum dibatalkan' });
+      continue;
+    }
+    const cancelResult = await cancelSerialPendingVerified(
+      pendingBefore, rec.serial,
+      async (orderId) => {
+        const r = await tickerAllFetchJson(
+          `/v1/accounts/${encodeURIComponent(brokerAccountId)}/orders/${encodeURIComponent(orderId)}`,
+          brokerToken, { method: 'DELETE' }, 15000).catch(() => null);
+        return Boolean(r && (r.ok || r.status === 404));
+      },
+      fetchPending
+    );
+    results.push({
+      botId: rec.botId, serial: rec.serial,
+      verified: cancelResult.verified,
+      attempted: cancelResult.attempted,
+      remaining: cancelResult.remainingIds.length,
+      status: cancelResult.verified
+        ? (cancelResult.attempted > 0
+          ? `${cancelResult.attempted} pending bot dibatalkan dan terverifikasi hilang di broker`
+          : 'tidak ada pending bot di broker (terverifikasi)')
+        : `${cancelResult.remainingIds.length} pending bot masih ada di broker, hapus manual di MT5 atau coba lagi`,
+    });
+    console.log(`[bot-pending] stop ${rec.serial} pendingDibatalkan=${cancelResult.attempted} sisa=${cancelResult.remainingIds.length} verified=${cancelResult.verified}`);
+  }
+  return res.json({ ok: true, results });
+});
+
 let botDeadlineRunning = false;
 async function runBotDeadlineCycle(): Promise<void> {
   if (botDeadlineRunning) return;

@@ -30,22 +30,46 @@ assert.deepEqual(serialPositionIds(positions, 'BOT-007'), ['1']);
 assert.deepEqual(serialPendingIds(positions, 'BOT-008'), ['2']);
 assert.equal(isSerialComment('MiraTrade-BOT-007', ''), false);
 
+
+// Stop manual/kill-switch/deadline: hanya pending seri bot itu
+// dihapus, manual dan bot lain selamat, verifikasi baca ulang.
+assert.equal(isSerialComment('miratrade-bot-015 [tp]', 'BOT-015'), true);
+assert.equal(isSerialComment('MiraTrade-BOT-0150', 'BOT-015'), false);
+assert.equal(isSerialComment('manual BOT-014', 'BOT-015'), false);
+{
+  let pending = [
+    { id: 'p1', comment: 'MiraTrade-BOT-015' },
+    { id: 'p2', comment: 'MiraTrade-BOT-014' },
+    { id: 'p3', comment: '' },
+    { id: 'p4', comment: 'miratrade-bot-015 [tp]' },
+  ];
+  const deleted = [];
+  const r = await cancelSerialPendingVerified(pending, 'BOT-015',
+    async (id) => { deleted.push(id); pending = pending.filter((o) => o.id !== id); return true; },
+    async () => pending);
+  assert.deepEqual(deleted, ['p1', 'p4']);
+  assert.equal(r.attempted, 2);
+  assert.equal(r.verified, true);
+  assert.deepEqual(pending.map((o) => o.id), ['p2', 'p3']);
+}
+{
+  // DELETE mengaku ok tetapi pending masih ada = belum selesai
+  const pending = [{ id: 'p1', comment: 'MiraTrade-BOT-015' }];
+  const r = await cancelSerialPendingVerified(pending, 'BOT-015',
+    async () => true, async () => pending);
+  assert.equal(r.verified, false);
+  assert.deepEqual(r.remainingIds, ['p1']);
+}
+{
+  // Bacaan ulang gagal = tidak diklaim selesai; tanpa pending = verified
+  const r1 = await cancelSerialPendingVerified(
+    [{ id: 'p1', comment: 'MiraTrade-BOT-015' }], 'BOT-015',
+    async () => true, async () => null);
+  assert.equal(r1.verified, false);
+  const r2 = await cancelSerialPendingVerified([], 'BOT-015',
+    async () => true, async () => []);
+  assert.equal(r2.verified, true);
+  assert.equal(r2.attempted, 0);
+}
+
 console.log('botDeadlineGuard.test.mjs OK');
-
-// Komentar broker berubah kapitalisasi/sufiks tetap dikenali, seri lain tidak
-assert.equal(isSerialComment('miratrade-bot-007 [tp]', 'BOT-007'), true);
-assert.equal(isSerialComment('MiraTrade-BOT-0071', 'BOT-007'), false);
-
-// Verifikasi bacaan ulang: DELETE ok tetapi pending masih ada = belum selesai
-let refetchRows = [{ id: '9', comment: 'MiraTrade-BOT-007' }];
-let r = await cancelSerialPendingVerified(refetchRows, 'BOT-007', async () => true, async () => refetchRows);
-assert.equal(r.verified, false); assert.deepEqual(r.remainingIds, ['9']);
-// Siklus berikut pending benar hilang = terverifikasi; idempoten tanpa pending
-r = await cancelSerialPendingVerified(refetchRows, 'BOT-007', async () => true, async () => []);
-assert.equal(r.verified, true);
-r = await cancelSerialPendingVerified([], 'BOT-007', async () => true, async () => [{ id: '2', comment: 'MiraTrade-BOT-008' }]);
-assert.equal(r.verified, true); assert.equal(r.attempted, 0);
-// Bacaan ulang gagal = tidak diklaim selesai
-r = await cancelSerialPendingVerified(refetchRows, 'BOT-007', async () => true, async () => null);
-assert.equal(r.verified, false);
-console.log('pending verified cancel OK');

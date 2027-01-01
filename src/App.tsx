@@ -4957,8 +4957,56 @@ export default function App() {
     })();
   };
 
+  // Batalkan pending broker bot yang dihentikan (manual/kill-switch):
+  // server hanya menghapus pending berkomentar seri bot itu dan
+  // memverifikasi hilang di broker; posisi terbuka tidak ditutup di
+  // jalur ini. Hasil jujur ditampilkan apa adanya.
+  const cancelBrokerPendingForBots = (bots: ActiveBot[]) => {
+    const targets = bots.filter((b) => b.executionMode === 'exness_bridge');
+    if (!user || targets.length === 0) return;
+    void (async () => {
+      try {
+        const token = firebaseTokenRef.current ||
+          (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
+        if (!token) return;
+        const resp = await fetch('/api/bot-pending/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            bots: targets.map((b) => ({
+              botId: b.id,
+              serial: botSerialLabel(b.id, b.serial),
+              name: resolveDisplayBotName(b.config, { executionMode: b.executionMode }),
+              accountLogin: resolveBrokerAccount(b.brokerAccountId)?.accountLogin || '',
+              serverName: resolveBrokerAccount(b.brokerAccountId)?.serverName || '',
+            })),
+          }),
+        });
+        const data = await resp.json().catch(() => null) as
+          { results?: Array<{ serial?: string; verified?: boolean; attempted?: number; status?: string }> } | null;
+        const results = data?.results || [];
+        const cancelled = results.reduce((n, r) => n + (r.verified ? (r.attempted || 0) : 0), 0);
+        const failed = results.filter((r) => !r.verified);
+        if (failed.length > 0) {
+          showToast(language === 'id'
+            ? `Pending belum terverifikasi hilang: ${failed.map((r) => `${r.serial || 'bot'} (${r.status || 'gagal'})`).join('; ')}`
+            : `Pending not verified gone: ${failed.map((r) => `${r.serial || 'bot'} (${r.status || 'failed'})`).join('; ')}`);
+        } else if (cancelled > 0) {
+          showToast(language === 'id'
+            ? `${cancelled} pending broker bot dibatalkan dan terverifikasi hilang.`
+            : `${cancelled} bot broker pending order(s) cancelled and verified gone.`);
+        }
+      } catch {
+        showToast(language === 'id'
+          ? 'Pembatalan pending broker gagal terkirim, cek pending di MT5.'
+          : 'Broker pending cancellation failed to send, check pending orders in MT5.');
+      }
+    })();
+  };
+
   const handleStopBot = (botId: string) => {
     const target = activeBots.find((b) => b.id === botId);
+    if (target) cancelBrokerPendingForBots([target]);
     tombstoneBots([botId], target ? [target] : []);
     const remaining = activeBots.filter((b) => b.id !== botId);
     setActiveBots(remaining);
@@ -5257,6 +5305,7 @@ export default function App() {
 
   const handleKillSwitch = () => {
     const botsToDelete = [...activeBots];
+    cancelBrokerPendingForBots(botsToDelete);
     tombstoneBots(botsToDelete.map((b) => b.id), botsToDelete);
     const demoToClose = [...demoOpenPositions];
     const brokerToClose = [...brokerPositions];
