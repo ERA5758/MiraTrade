@@ -1,0 +1,609 @@
+// ---------------------------------------------------------------------------
+// Mira Autopilot Pro — tahap Co-pilot + Autopilot Demo (1 Jan 2027).
+//
+// Keputusan pengguna: khusus Pro, GPT Astra 6 dipanggil backend tanpa MCP,
+// kuota terkunci 120 keputusan Astra/bulan. Mode Real BELUM dibuka: tidak
+// ada jalur eksekusi real di modul ini sama sekali. Eksekusi hanya bot demo
+// MiraTrade (demoEngine) sesudah risk gate server deterministik lolos.
+//
+// Pembagian kerja:
+// - Astra hanya memilih tindakan terstruktur (aktifkan EA katalog /
+//   matikan EA autopilot / tahan / hapus pending bot demo).
+// - Risk gate di modul ini adalah otoritas akhir; preset pengguna tidak
+//   bisa diubah AI, lot tidak bisa dinaikkan AI, penjaga tidak bisa
+//   dimatikan AI.
+// - Pemantauan rutin engine; Astra hanya awal sesi, rezim berubah, atau
+//   permintaan pengguna. Kuota habis = keputusan engine berlabel jujur,
+//   bukan diam-diam tetap Astra.
+// ---------------------------------------------------------------------------
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  ACTIVE_SCALPING_PRESETS,
+  isScalpingStrategyDisabled,
+  isScalpingStrategyId,
+  scalpingPreset,
+} from '../src/engine/scalping.ts';
+import { EA_CATEGORY_BY_STRATEGY, type EaCategoryId } from '../src/engine/eaCategories.ts';
+import type { PlanId, ScalpingStrategyId } from '../src/types/trading.ts';
+
+export const AUTOPILOT_QUOTA_PER_MONTH = 120;
+export const AUTOPILOT_SYMBOLS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD'] as const;
+export type AutopilotSymbol = (typeof AUTOPILOT_SYMBOLS)[number];
+export type AutopilotMode = 'copilot' | 'demo';
+export type AutopilotAction = 'activate' | 'deactivate' | 'hold' | 'delete_pending';
+export type AutopilotSource = 'astra' | 'astra_shared' | 'engine';
+export type AutopilotTrigger = 'manual' | 'session' | 'regime' | 'approve' | 'kill_switch' | 'settings';
+
+export interface AutopilotPreset {
+  symbol: AutopilotSymbol;
+  /** Lot maksimal per bot autopilot; AI tidak bisa menaikkan. */
+  maxLot: number;
+  /** Posisi demo terbuka maksimal dari bot autopilot + bot demo lain. */
+  maxPositions: number;
+  /** Jam aktif WIB (0-23), endHour eksklusif; boleh melewati tengah malam. */
+  startHourWib: number;
+  endHourWib: number;
+  categories: EaCategoryId[];
+  /** Deadline bot autopilot maksimal sekian jam dari aktivasi. */
+  deadlineHours: number;
+}
+
+export const DEFAULT_AUTOPILOT_PRESET: AutopilotPreset = {
+  symbol: 'XAUUSD',
+  maxLot: 0.01,
+  maxPositions: 3,
+  startHourWib: 14,
+  endHourWib: 22,
+  categories: ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'],
+  deadlineHours: 8,
+};
+
+const CATEGORY_IDS: EaCategoryId[] = ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'];
+
+function clamp(v: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
+  const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const symbol = AUTOPILOT_SYMBOLS.includes(String(p.symbol || '').toUpperCase() as AutopilotSymbol)
+    ? (String(p.symbol).toUpperCase() as AutopilotSymbol)
+    : DEFAULT_AUTOPILOT_PRESET.symbol;
+  const catsRaw = Array.isArray(p.categories) ? p.categories : DEFAULT_AUTOPILOT_PRESET.categories;
+  const categories = CATEGORY_IDS.filter((c) => catsRaw.includes(c));
+  return {
+    symbol,
+    // Lot preset dibatasi keras 0,01-0,10 untuk tahap demo ini.
+    maxLot: Math.round(clamp(p.maxLot, 0.01, 0.1, DEFAULT_AUTOPILOT_PRESET.maxLot) * 100) / 100,
+    maxPositions: Math.round(clamp(p.maxPositions, 1, 10, DEFAULT_AUTOPILOT_PRESET.maxPositions)),
+    startHourWib: Math.round(clamp(p.startHourWib, 0, 23, DEFAULT_AUTOPILOT_PRESET.startHourWib)),
+    endHourWib: Math.round(clamp(p.endHourWib, 0, 23, DEFAULT_AUTOPILOT_PRESET.endHourWib)),
+    categories: categories.length ? categories : [...DEFAULT_AUTOPILOT_PRESET.categories],
+    deadlineHours: Math.round(clamp(p.deadlineHours, 1, 24, DEFAULT_AUTOPILOT_PRESET.deadlineHours)),
+  };
+}
+
+export function autopilotMonthKey(nowMs = Date.now()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit',
+  }).formatToParts(new Date(nowMs));
+  const y = parts.find((p) => p.type === 'year')?.value || '1970';
+  const m = parts.find((p) => p.type === 'month')?.value || '01';
+  return `${y}-${m}`;
+}
+
+export function wibHour(nowMs = Date.now()): number {
+  const h = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Jakarta', hour: '2-digit', hourCycle: 'h23',
+  }).format(new Date(nowMs));
+  return Number(h) % 24;
+}
+
+export function withinPresetHours(preset: AutopilotPreset, nowMs = Date.now()): boolean {
+  const h = wibHour(nowMs);
+  const { startHourWib: s, endHourWib: e } = preset;
+  if (s === e) return true; // 24 jam
+  return s < e ? h >= s && h < e : h >= s || h < e;
+}
+
+/** Kunci jendela sesi untuk pemicu awal sesi + cache pandangan bersama. */
+export function autopilotSessionKey(nowMs = Date.now()): string {
+  const h = wibHour(nowMs);
+  const day = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date(nowMs));
+  // Jendela 4 jam WIB: Asia pagi, pra-London, London, pra-NY, NY, malam.
+  return `${day}-${Math.floor(h / 4)}`;
+}
+
+export interface AutopilotDecisionInput {
+  action: AutopilotAction;
+  strategyId?: ScalpingStrategyId;
+  symbol: string;
+  deadlineMs?: number;
+  reason: string;
+}
+
+/**
+ * Validasi schema output Astra. Output tidak valid = null (pemanggil
+ * mengubahnya jadi tahan + audit log), tidak pernah ditebak.
+ */
+export function validateAutopilotDecision(raw: unknown, nowMs = Date.now()): AutopilotDecisionInput | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Record<string, unknown>;
+  const action = d.action;
+  if (action !== 'activate' && action !== 'deactivate' && action !== 'hold' && action !== 'delete_pending') {
+    return null;
+  }
+  const symbol = String(d.symbol || '').toUpperCase();
+  if (!AUTOPILOT_SYMBOLS.includes(symbol as AutopilotSymbol)) return null;
+  const reason = String(d.reason || '').trim().slice(0, 600);
+  if (!reason) return null;
+  let strategyId: ScalpingStrategyId | undefined;
+  if (action === 'activate' || action === 'deactivate') {
+    if (!isScalpingStrategyId(d.strategyId)) return null;
+    strategyId = d.strategyId;
+  } else if (d.strategyId !== undefined && d.strategyId !== null && d.strategyId !== '') {
+    if (!isScalpingStrategyId(d.strategyId)) return null;
+    strategyId = d.strategyId;
+  }
+  let deadlineMs: number | undefined;
+  if (d.deadlineMs !== undefined && d.deadlineMs !== null) {
+    const n = Number(d.deadlineMs);
+    if (!Number.isFinite(n) || n <= nowMs || n > nowMs + 48 * 3_600_000) return null;
+    deadlineMs = Math.round(n);
+  }
+  return { action, ...(strategyId ? { strategyId } : {}), symbol, ...(deadlineMs ? { deadlineMs } : {}), reason };
+}
+
+/** Parse respons chat completions: tool call autopilot_decision atau JSON teks. */
+export function parseAutopilotModelResponse(json: unknown, nowMs = Date.now()): {
+  decision: AutopilotDecisionInput | null;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+} {
+  const root = (json && typeof json === 'object' ? json : {}) as Record<string, any>;
+  const usage = root.usage || {};
+  const promptTokens = Math.max(0, Math.round(Number(usage.prompt_tokens || 0)) || 0);
+  const completionTokens = Math.max(0, Math.round(Number(usage.completion_tokens || 0)) || 0);
+  const cachedTokens = Math.max(
+    0,
+    Math.round(Number(usage.prompt_tokens_details?.cached_tokens || 0)) || 0
+  );
+  const message = root.choices?.[0]?.message || {};
+  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  for (const call of toolCalls) {
+    if (call?.function?.name !== 'autopilot_decision') continue;
+    try {
+      const args = JSON.parse(String(call.function.arguments || '{}'));
+      return { decision: validateAutopilotDecision(args, nowMs), promptTokens, completionTokens, cachedTokens };
+    } catch {
+      return { decision: null, promptTokens, completionTokens, cachedTokens };
+    }
+  }
+  const content = typeof message.content === 'string' ? message.content.trim() : '';
+  if (content) {
+    const jsonText = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+    try {
+      return {
+        decision: validateAutopilotDecision(JSON.parse(jsonText), nowMs),
+        promptTokens, completionTokens, cachedTokens,
+      };
+    } catch {
+      return { decision: null, promptTokens, completionTokens, cachedTokens };
+    }
+  }
+  return { decision: null, promptTokens, completionTokens, cachedTokens };
+}
+
+/** Estimasi biaya Astra internal: $10 input / $1 cached / $50 output per 1jt token. */
+export function estimateAstraCostUsd(promptTokens: number, cachedTokens: number, completionTokens: number): number {
+  const uncached = Math.max(0, promptTokens - cachedTokens);
+  return (uncached * 10 + cachedTokens * 1 + completionTokens * 50) / 1_000_000;
+}
+
+export interface AutopilotGateInput {
+  planId: PlanId;
+  planExpired: boolean;
+  mode: AutopilotMode;
+  enabled: boolean;
+  /** Eksekusi hanya akun demo MiraTrade terverifikasi server. */
+  demoVerified: boolean;
+  preset: AutopilotPreset;
+  decision: AutopilotDecisionInput;
+  nowMs: number;
+  /** Posisi demo terbuka saat ini (semua bot demo pengguna). */
+  openDemoPositions: number;
+  /** Bot demo berjalan saat ini. */
+  runningDemoBots: number;
+  /** Penjaga Maksimal Loss/Profit sedang mengunci hari ini. */
+  guardLocked: boolean;
+  /** Bot autopilot yang sudah berjalan untuk strategi+pair ini. */
+  alreadyRunningSameBot: boolean;
+}
+
+export interface AutopilotGateResult {
+  pass: boolean;
+  reasons: string[];
+}
+
+/**
+ * Risk gate deterministik — otoritas akhir. Astra boleh mengusulkan apa
+ * pun; yang melanggar preset/paket/mode/jam/penjaga ditolak di sini.
+ * Tindakan aman (tahan/matikan/hapus pending) tidak diblokir jam/posisi.
+ */
+export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotGateResult {
+  const reasons: string[] = [];
+  const { decision, preset } = input;
+  if (input.planId !== 'PRO' || input.planExpired) {
+    reasons.push('Mira Autopilot hanya untuk paket Pro aktif.');
+  }
+  if (!input.enabled) reasons.push('Autopilot sedang mati.');
+  if (!input.demoVerified) {
+    reasons.push('Akun demo belum terverifikasi server; eksekusi real tidak dibuka pada tahap ini.');
+  }
+  if (decision.symbol !== preset.symbol) {
+    reasons.push(`Pair ${decision.symbol} di luar preset ${preset.symbol}.`);
+  }
+  if (decision.action === 'activate') {
+    if (!decision.strategyId) {
+      reasons.push('EA tujuan tidak disebut.');
+    } else {
+      if (isScalpingStrategyDisabled(decision.strategyId)) {
+        reasons.push(`${scalpingPreset(decision.strategyId).name} sedang dinonaktifkan di katalog.`);
+      }
+      const category = EA_CATEGORY_BY_STRATEGY[decision.strategyId];
+      if (!preset.categories.includes(category)) {
+        reasons.push(`Kategori EA ${category} tidak diizinkan preset kamu.`);
+      }
+    }
+    if (!withinPresetHours(preset, input.nowMs)) {
+      reasons.push(
+        `Di luar jam aktif preset ${String(preset.startHourWib).padStart(2, '0')}.00–${String(preset.endHourWib).padStart(2, '0')}.00 WIB.`
+      );
+    }
+    if (input.openDemoPositions >= preset.maxPositions) {
+      reasons.push(`Posisi demo terbuka sudah ${input.openDemoPositions}, mencapai batas preset ${preset.maxPositions}.`);
+    }
+    if (input.guardLocked) {
+      reasons.push('Penjaga Maksimal Loss/Profit sedang mengunci hari ini.');
+    }
+    if (decision.deadlineMs && decision.deadlineMs > input.nowMs + preset.deadlineHours * 3_600_000) {
+      reasons.push(`Deadline melebihi batas preset ${preset.deadlineHours} jam.`);
+    }
+    if (input.alreadyRunningSameBot) {
+      reasons.push('EA yang sama sudah berjalan dari autopilot (idempoten, tidak didobel).');
+    }
+  }
+  return { pass: reasons.length === 0, reasons };
+}
+
+export interface AutopilotScanSummary {
+  symbol: string;
+  regime: string;
+  regimeLabel: string;
+  direction: string;
+  confidenceScore: number;
+  summary: string;
+  suitableCategories: { category: string; eaNames: string[]; reason: string }[];
+  avoidCategories: { category: string; reason: string }[];
+  sourceLabel: string;
+}
+
+const CATEGORY_LABEL_TO_ID: Record<string, EaCategoryId> = {
+  Breakout: 'BREAKOUT',
+  Sideways: 'SIDEWAYS',
+  Reversal: 'REVERSAL',
+  'Penerusan Tren': 'PENERUSAN',
+};
+
+/**
+ * Keputusan engine cadangan (kuota Astra habis / Astra tidak terkonfigurasi):
+ * pilih EA aktif pertama dari kategori cocok yang diizinkan preset dan
+ * belum berjalan; selain itu tahan. Selalu berlabel engine, bukan Astra.
+ */
+export function engineFallbackDecision(
+  scan: AutopilotScanSummary,
+  preset: AutopilotPreset,
+  runningStrategyIds: string[]
+): AutopilotDecisionInput {
+  for (const suitable of scan.suitableCategories) {
+    const catId = CATEGORY_LABEL_TO_ID[suitable.category];
+    if (!catId || !preset.categories.includes(catId)) continue;
+    const candidate = ACTIVE_SCALPING_PRESETS.find(
+      (p) =>
+        EA_CATEGORY_BY_STRATEGY[p.id] === catId &&
+        !runningStrategyIds.includes(p.id) &&
+        // Range Rejection backtest awal negatif: engine tidak memilihnya
+        // sendiri; hanya Astra/pengguna yang boleh mengusulkannya.
+        p.id !== 'RANGE_REJECTION_SIDEWAYS'
+    );
+    if (candidate) {
+      return {
+        action: 'activate',
+        strategyId: candidate.id,
+        symbol: preset.symbol,
+        reason: `Engine: rezim ${scan.regimeLabel}, kategori ${suitable.category} cocok. ${candidate.name} dipilih dari katalog aktif. Ini keputusan engine (kuota Astra habis/tidak dipakai), bukan Astra.`,
+      };
+    }
+  }
+  return {
+    action: 'hold',
+    symbol: preset.symbol,
+    reason: `Engine: rezim ${scan.regimeLabel} belum memberi kategori EA yang cocok dengan preset. Tahan dulu. Ini keputusan engine, bukan Astra.`,
+  };
+}
+
+export interface AutopilotDecisionRecord {
+  id: string;
+  atMs: number;
+  trigger: AutopilotTrigger;
+  source: AutopilotSource;
+  mode: AutopilotMode;
+  decision: AutopilotDecisionInput;
+  gatePass: boolean;
+  gateReasons: string[];
+  status: 'pending_approval' | 'executed' | 'rejected' | 'held' | 'approved_executed' | 'expired';
+  executedBotId?: string;
+  scanRegime?: string;
+  scanSourceLabel?: string;
+  quotaCharged: boolean;
+}
+
+export interface AutopilotAuditEntry {
+  atMs: number;
+  kind: string;
+  detail: string;
+}
+
+export interface AutopilotUserRecord {
+  uid: string;
+  enabled: boolean;
+  mode: AutopilotMode;
+  preset: AutopilotPreset;
+  /** Paket terakhir terverifikasi server (untuk scheduler tanpa token). */
+  planId: PlanId;
+  planExpiresAtMs: number | null;
+  quotaMonth: string;
+  quotaUsed: number;
+  promptTokens: number;
+  cachedTokens: number;
+  completionTokens: number;
+  estimatedCostUsd: number;
+  decisions: AutopilotDecisionRecord[];
+  audit: AutopilotAuditEntry[];
+  autopilotBotIds: string[];
+  lastRegime: string;
+  lastSessionKey: string;
+  lastDecisionAtMs: number;
+  updatedAtMs: number;
+}
+
+export function emptyAutopilotRecord(uid: string, nowMs = Date.now()): AutopilotUserRecord {
+  return {
+    uid,
+    enabled: false,
+    mode: 'copilot',
+    preset: { ...DEFAULT_AUTOPILOT_PRESET, categories: [...DEFAULT_AUTOPILOT_PRESET.categories] },
+    planId: 'BASIC',
+    planExpiresAtMs: null,
+    quotaMonth: autopilotMonthKey(nowMs),
+    quotaUsed: 0,
+    promptTokens: 0,
+    cachedTokens: 0,
+    completionTokens: 0,
+    estimatedCostUsd: 0,
+    decisions: [],
+    audit: [],
+    autopilotBotIds: [],
+    lastRegime: '',
+    lastSessionKey: '',
+    lastDecisionAtMs: 0,
+    updatedAtMs: nowMs,
+  };
+}
+
+/** Reset kuota saat bulan WIB berganti. Mengembalikan true bila direset. */
+export function rollAutopilotQuota(record: AutopilotUserRecord, nowMs = Date.now()): boolean {
+  const month = autopilotMonthKey(nowMs);
+  if (record.quotaMonth === month) return false;
+  record.quotaMonth = month;
+  record.quotaUsed = 0;
+  record.promptTokens = 0;
+  record.cachedTokens = 0;
+  record.completionTokens = 0;
+  record.estimatedCostUsd = 0;
+  return true;
+}
+
+export function autopilotQuotaRemaining(record: AutopilotUserRecord, nowMs = Date.now()): number {
+  if (record.quotaMonth !== autopilotMonthKey(nowMs)) return AUTOPILOT_QUOTA_PER_MONTH;
+  return Math.max(0, AUTOPILOT_QUOTA_PER_MONTH - record.quotaUsed);
+}
+
+/** Bot id deterministik: aktivasi ulang EA+pair yang sama tidak mendobel. */
+export function autopilotBotId(strategyId: string, symbol: string): string {
+  return `autopilot-${strategyId.toLowerCase()}-${symbol.toLowerCase()}`;
+}
+
+export interface SharedAstraView {
+  key: string;
+  atMs: number;
+  decision: AutopilotDecisionInput;
+  scanRegime: string;
+  scanSourceLabel: string;
+}
+
+interface AutopilotStoreFile {
+  schema: 1;
+  users: Record<string, AutopilotUserRecord>;
+  sharedViews: Record<string, SharedAstraView>;
+}
+
+/** Penyimpanan persisten di volume server yang sama dengan demoEngine. */
+export class AutopilotStore {
+  private filePath: string;
+  private data: AutopilotStoreFile = { schema: 1, users: {}, sharedViews: {} };
+
+  constructor(dataDir: string) {
+    this.filePath = path.join(dataDir, 'autopilot.json');
+    try {
+      if (fs.existsSync(this.filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as AutopilotStoreFile;
+        if (parsed && typeof parsed === 'object') {
+          this.data = {
+            schema: 1,
+            users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
+            sharedViews:
+              parsed.sharedViews && typeof parsed.sharedViews === 'object' ? parsed.sharedViews : {},
+          };
+        }
+      }
+    } catch {
+      this.data = { schema: 1, users: {}, sharedViews: {} };
+    }
+  }
+
+  private persist(): void {
+    try {
+      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+      const tmp = `${this.filePath}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, JSON.stringify(this.data), { mode: 0o600 });
+      fs.renameSync(tmp, this.filePath);
+    } catch (err) {
+      console.warn('[autopilot] simpan gagal', String(err).slice(0, 120));
+    }
+  }
+
+  get(uid: string): AutopilotUserRecord {
+    let record = this.data.users[uid];
+    if (!record) {
+      record = emptyAutopilotRecord(uid);
+      this.data.users[uid] = record;
+    }
+    // Normalisasi catatan lama/parsial supaya tidak crash sesudah restart.
+    record.preset = sanitizeAutopilotPreset(record.preset);
+    record.decisions = Array.isArray(record.decisions) ? record.decisions : [];
+    record.audit = Array.isArray(record.audit) ? record.audit : [];
+    record.autopilotBotIds = Array.isArray(record.autopilotBotIds) ? record.autopilotBotIds : [];
+    return record;
+  }
+
+  save(record: AutopilotUserRecord): void {
+    record.updatedAtMs = Date.now();
+    record.decisions = record.decisions.slice(-100);
+    record.audit = record.audit.slice(-200);
+    this.data.users[record.uid] = record;
+    this.persist();
+  }
+
+  listEnabled(): AutopilotUserRecord[] {
+    return Object.values(this.data.users).filter((r) => r && r.enabled);
+  }
+
+  getSharedView(key: string, maxAgeMs: number, nowMs = Date.now()): SharedAstraView | null {
+    const view = this.data.sharedViews[key];
+    if (!view || nowMs - view.atMs > maxAgeMs) return null;
+    return view;
+  }
+
+  setSharedView(view: SharedAstraView): void {
+    this.data.sharedViews[view.key] = view;
+    // Jaga file tetap kecil: simpan 50 pandangan terakhir.
+    const entries = Object.values(this.data.sharedViews).sort((a, b) => b.atMs - a.atMs).slice(0, 50);
+    this.data.sharedViews = Object.fromEntries(entries.map((v) => [v.key, v]));
+    this.persist();
+  }
+
+  /** Ringkasan biaya internal, hanya untuk superadmin. */
+  adminUsageSummary(): {
+    users: number;
+    quotaUsedThisMonth: number;
+    promptTokens: number;
+    cachedTokens: number;
+    completionTokens: number;
+    estimatedCostUsd: number;
+  } {
+    const month = autopilotMonthKey();
+    let quotaUsedThisMonth = 0;
+    let promptTokens = 0;
+    let cachedTokens = 0;
+    let completionTokens = 0;
+    let estimatedCostUsd = 0;
+    for (const r of Object.values(this.data.users)) {
+      if (r.quotaMonth !== month) continue;
+      quotaUsedThisMonth += r.quotaUsed || 0;
+      promptTokens += r.promptTokens || 0;
+      cachedTokens += r.cachedTokens || 0;
+      completionTokens += r.completionTokens || 0;
+      estimatedCostUsd += r.estimatedCostUsd || 0;
+    }
+    return {
+      users: Object.keys(this.data.users).length,
+      quotaUsedThisMonth,
+      promptTokens,
+      cachedTokens,
+      completionTokens,
+      estimatedCostUsd: Math.round(estimatedCostUsd * 10000) / 10000,
+    };
+  }
+}
+
+export function newAutopilotDecisionId(): string {
+  return randomUUID();
+}
+
+/** Tool schema Astra: satu-satunya jalan Astra menyampaikan keputusan. */
+export const AUTOPILOT_DECISION_TOOL = {
+  type: 'function',
+  function: {
+    name: 'autopilot_decision',
+    description:
+      'Keputusan Mira Autopilot untuk akun DEMO MiraTrade. Pilih satu tindakan saja. Preset pengguna terkunci dan risk gate server adalah otoritas akhir.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action', 'symbol', 'reason'],
+      properties: {
+        action: { type: 'string', enum: ['activate', 'deactivate', 'hold', 'delete_pending'] },
+        strategyId: {
+          type: 'string',
+          enum: ACTIVE_SCALPING_PRESETS.map((p) => p.id),
+          description: 'Wajib untuk activate/deactivate. Hanya EA katalog aktif.',
+        },
+        symbol: { type: 'string', enum: [...AUTOPILOT_SYMBOLS] },
+        deadlineMs: {
+          type: 'number',
+          description: 'Epoch ms deadline bot, opsional, tidak melebihi batas preset.',
+        },
+        reason: {
+          type: 'string',
+          description: 'Alasan bahasa Indonesia awam, singkat, tanpa janji profit.',
+        },
+      },
+    },
+  },
+} as const;
+
+export function buildAutopilotSystemPrompt(): string {
+  const eaList = ACTIVE_SCALPING_PRESETS.map(
+    (p) => `${p.id} (${p.name}, kategori ${EA_CATEGORY_BY_STRATEGY[p.id]}, risiko ${p.riskLabel})`
+  ).join('; ');
+  return [
+    'Kamu Mira, autopilot MiraTrade khusus paket Pro, tahap Co-pilot + Autopilot Demo.',
+    'Kamu HANYA memilih satu tindakan untuk akun DEMO MiraTrade lewat tool autopilot_decision.',
+    'Preset pengguna terkunci: kamu tidak bisa mengubah pair, lot, jam, kategori, atau deadline melebihi preset, tidak bisa withdraw, dan tidak bisa mematikan penjaga Maksimal Loss/Profit.',
+    'Risk gate server deterministik adalah otoritas akhir; usulan yang melanggar preset akan ditolak.',
+    'Mode Real belum dibuka. Jangan pernah mengusulkan eksekusi real.',
+    'Pilih EA hanya dari katalog aktif ini: ' + eaList + '.',
+    'Range Rejection Sideways backtest awalnya negatif; jangan jadikan pilihan utama.',
+    'Bila rezim tidak jelas, kategori cocok kosong, atau data scan basi, pilih hold.',
+    'Alasan bahasa Indonesia awam, jujur, tanpa janji profit/winrate, tanpa menyebut skor scan sebagai peluang menang.',
+  ].join('\n');
+}

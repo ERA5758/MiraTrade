@@ -20,6 +20,7 @@ export const WA_EVENT_TYPES = [
   'scanner',
   'daily_summary',
   'daytrade',
+  'autopilot',
 ] as const;
 export type WaEventType = (typeof WA_EVENT_TYPES)[number];
 export type WaPrefs = Record<WaEventType, boolean>;
@@ -46,6 +47,9 @@ export function defaultWaPrefs(): WaPrefs {
     // Snapshot eksekusi demo DayTrade: master WA tetap default mati;
     // bila grup aktif, snapshot ikut kecuali dimatikan di Pengaturan.
     daytrade: true,
+    // Laporan Mira Autopilot Demo: master WA tetap default mati; bila
+    // grup aktif, laporan ikut kecuali dimatikan di Pengaturan.
+    autopilot: true,
   };
 }
 
@@ -451,6 +455,7 @@ const WA_TITLES: Record<WaEventType, string> = {
   scanner: 'Mira AI Scanner Pro',
   daily_summary: 'Ringkasan Harian',
   daytrade: 'Mira DayTrade (akun demo)',
+  autopilot: 'Mira Autopilot (akun demo)',
 };
 
 export function formatWaMessage(type: WaEventType, lines: string[]): string {

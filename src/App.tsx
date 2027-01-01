@@ -192,6 +192,7 @@ import { GridConfigPanel } from './components/GridConfigPanel';
 import { EaCatalogView } from './components/EaCatalogView';
 import { MiraOrbitDashboard } from './components/MiraOrbitDashboard';
 import { MarketScanPanel, type ScanResult } from './components/MarketScanPanel';
+import { AutopilotPanel } from './components/AutopilotPanel';
 import { botDeadlinePassed, deadlineReminderDue, formatWibDateTime } from './engine/botDeadline';
 import { PositionsLedger } from './components/PositionsLedger';
 import { NewsProtectionBar } from './components/NewsProtectionBar';
@@ -7285,6 +7286,12 @@ export default function App() {
                 onApplyDeadline={handleApplyScanDeadline}
                 onScanComplete={(scan, symbol) => setLastMarketScan({ scan, symbol })}
                 orbitExplainHint
+              />
+
+              <AutopilotPanel
+                language={language}
+                planId={planId}
+                onOpenPlans={() => setActiveTab('plans')}
               />
 
                 <div data-tour="chart">

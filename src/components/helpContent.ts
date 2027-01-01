@@ -9,6 +9,18 @@ export interface HelpTopic {
 }
 
 export const HELP_TOPICS: Record<string, HelpTopic> = {
+  autopilotPro: {
+    title: 'Mira Autopilot Pro',
+    points: [
+      'Khusus paket Pro. Mira (GPT Astra 6 di server, tanpa MCP) membaca Scan Pasar lalu memilih EA dari katalog aktif, hanya di dalam preset yang kamu kunci: pair, lot maksimal, posisi maksimal, jam aktif WIB, kategori EA, dan deadline.',
+      'Risk gate server adalah keputusan akhir. Usulan di luar preset, di luar jam, posisi penuh, EA nonaktif, atau penjaga Maksimal Loss/Profit terkunci akan ditolak dan alasannya tampil.',
+      'Co-pilot: Mira memberi rekomendasi, kamu tap Setujui baru dijalankan. Autopilot Demo: Mira jalan sendiri hanya di akun demo MiraTrade, tetap jalan walau aplikasi ditutup.',
+      'Mode Real belum dibuka pada tahap ini. Tidak ada eksekusi uang asli dari autopilot.',
+      'Kuota 120 keputusan Astra/bulan termasuk paket Pro. Kuota habis: keputusan engine berlabel dipakai, bukan diam-diam tetap Astra.',
+      'Tombol Matikan Semua menghentikan autopilot dan EA yang diaktifkannya. Posisi terbuka tidak ditutup paksa dan bot manual tidak disentuh.',
+      'Bukan janji profit atau winrate. Uji di demo dulu dan periksa audit log tiap keputusan.',
+    ],
+  },
   eaCatalog: {
     title: 'Katalog EA Scalping',
     points: [

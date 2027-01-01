@@ -80,6 +80,7 @@ assert.deepEqual(defaultWaPrefs(), {
   scanner: true,
   daily_summary: false,
   daytrade: true,
+  autopilot: true,
 });
 assert.equal(sanitizeWaPrefs({ order_open: false, asing: true }).order_open, false);
 assert.equal(sanitizeWaPrefs(null).order_close, true);
