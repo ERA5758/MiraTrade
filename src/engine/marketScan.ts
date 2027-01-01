@@ -609,12 +609,10 @@ export function scanMarketMultiTimeframe(
   const lastCloseMs = (m5.lastCandleTime + 300) * 1000;
   const dataAgeMinutes = Math.max(0, Math.round((nowMs - lastCloseMs) / 60000));
   const dataStale = dataAgeMinutes > 20;
-  // Candle Yahoo tertinggal BUKAN bukti pasar tutup: GC=F berhenti di
-  // libur bursa AS sementara Exness tetap jalan (terbukti 31 Des 2026
-  // 21.02 WIB, candle Yahoo terakhir 20.04, harga broker bergerak).
-  // Bila quote broker segar, pasar tidak dinyatakan tutup.
+  // Candle broker tertinggal BUKAN bukti pasar tutup bila quote broker
+  // masih segar (harga bergerak): pasar tidak dinyatakan tutup.
   const marketClosed = dataStale && !opts?.brokerQuoteFresh;
-  const dataSource = opts?.dataSource || 'Yahoo';
+  const dataSource = opts?.dataSource || 'broker Exness via TickerAll';
   const lastWib = new Intl.DateTimeFormat('id-ID', {
     timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
   }).format(new Date(m5.lastCandleTime * 1000));

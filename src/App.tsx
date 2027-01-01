@@ -2052,8 +2052,8 @@ export default function App() {
             const next: Record<string, MarketQuote> = { ...prev };
             for (const q of qList) {
               const old = prev[q.symbol];
-              const isIncomingLive = q.source === 'binance_live' || q.source === 'yahoo_live';
-              const isOldLive = old && (old.source === 'binance_live' || old.source === 'yahoo_live');
+              const isIncomingLive = q.source === 'binance_live' || q.source === 'broker_tickerall';
+              const isOldLive = old && (old.source === 'binance_live' || old.source === 'broker_tickerall');
               // Never downgrade a known live quote to precision_sim on a transient hiccup
               if (isOldLive && !isIncomingLive && q.source === 'precision_sim') {
                 continue;
@@ -2214,7 +2214,7 @@ export default function App() {
     if (!isRealModeEarly) {
       // Panel dan chart Demo harus satu level harga: bila candle feed
       // umum dan quote panel berasal dari sumber berbeda (mis. candle
-      // Yahoo futures vs quote simulasi), geser candle ke level quote
+      // feed umum vs quote panel), geser candle ke level quote
       // panel supaya candle terakhir sinkron dengan Bid/Ask tampil.
       const q = quotes[config.symbol];
       if (q && candles.length > 0) {

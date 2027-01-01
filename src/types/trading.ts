@@ -341,7 +341,7 @@ export interface MarketQuote {
   spreadPoints: number;
   change24hPct: number;
   timestamp: number;
-  source: 'binance_live' | 'yahoo_live' | 'fx_live' | 'precision_sim' | 'broker_tickerall';
+  source: 'binance_live' | 'fx_live' | 'precision_sim' | 'broker_tickerall';
   /** Simbol persis di broker, mis. XAUUSDm, bila source broker_tickerall. */
   brokerSymbol?: string;
   marketOpen?: boolean;

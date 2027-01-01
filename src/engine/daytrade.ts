@@ -10,7 +10,6 @@ export type DayTradeSymbol = 'XAUUSD' | 'BTCUSD' | 'EURUSD' | 'GBPUSD' | 'USDJPY
 export interface DayTradeSymbolSpec {
   symbol: DayTradeSymbol;
   label: string;
-  yahooSymbol: string;
   decimals: number;
   point: number;
   /** Unit kontrak per 1 lot (katalog aplikasi/broker): XAU 100oz, forex 100.000, BTC 1. */
@@ -31,12 +30,12 @@ export interface DayTradeSymbolSpec {
 }
 
 export const DAYTRADE_SYMBOLS: DayTradeSymbolSpec[] = [
-  { symbol: 'XAUUSD', label: 'XAUUSD · Emas', yahooSymbol: 'GC=F', decimals: 2, point: 0.01, contractSize: 100, usdPerPriceUnit: () => 100, spreadWarnPoints: 35, spreadBlockPoints: 50, priceMovedFloor: 1, minPlausiblePrice: 500, maxPlausiblePrice: 20000, allDay: false, currencies: ['USD'] },
-  { symbol: 'BTCUSD', label: 'BTCUSD · Bitcoin', yahooSymbol: 'BTC-USD', decimals: 2, point: 0.01, contractSize: 1, usdPerPriceUnit: () => 1, spreadWarnPoints: 4000, spreadBlockPoints: 8000, priceMovedFloor: 100, minPlausiblePrice: 1000, maxPlausiblePrice: 1000000, allDay: true, currencies: ['USD'] },
-  { symbol: 'EURUSD', label: 'EURUSD', yahooSymbol: 'EURUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, minPlausiblePrice: 0.5, maxPlausiblePrice: 2, allDay: false, currencies: ['EUR', 'USD'] },
-  { symbol: 'GBPUSD', label: 'GBPUSD', yahooSymbol: 'GBPUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, minPlausiblePrice: 0.5, maxPlausiblePrice: 3, allDay: false, currencies: ['GBP', 'USD'] },
-  { symbol: 'USDJPY', label: 'USDJPY', yahooSymbol: 'JPY=X', decimals: 3, point: 0.001, contractSize: 100000, usdPerPriceUnit: (entry) => (entry > 0 ? 100000 / entry : 0), spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.1, minPlausiblePrice: 50, maxPlausiblePrice: 300, allDay: false, currencies: ['USD', 'JPY'] },
-  { symbol: 'AUDUSD', label: 'AUDUSD', yahooSymbol: 'AUDUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, minPlausiblePrice: 0.3, maxPlausiblePrice: 2, allDay: false, currencies: ['AUD', 'USD'] },
+  { symbol: 'XAUUSD', label: 'XAUUSD · Emas', decimals: 2, point: 0.01, contractSize: 100, usdPerPriceUnit: () => 100, spreadWarnPoints: 35, spreadBlockPoints: 50, priceMovedFloor: 1, minPlausiblePrice: 500, maxPlausiblePrice: 20000, allDay: false, currencies: ['USD'] },
+  { symbol: 'BTCUSD', label: 'BTCUSD · Bitcoin', decimals: 2, point: 0.01, contractSize: 1, usdPerPriceUnit: () => 1, spreadWarnPoints: 4000, spreadBlockPoints: 8000, priceMovedFloor: 100, minPlausiblePrice: 1000, maxPlausiblePrice: 1000000, allDay: true, currencies: ['USD'] },
+  { symbol: 'EURUSD', label: 'EURUSD', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, minPlausiblePrice: 0.5, maxPlausiblePrice: 2, allDay: false, currencies: ['EUR', 'USD'] },
+  { symbol: 'GBPUSD', label: 'GBPUSD', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, minPlausiblePrice: 0.5, maxPlausiblePrice: 3, allDay: false, currencies: ['GBP', 'USD'] },
+  { symbol: 'USDJPY', label: 'USDJPY', decimals: 3, point: 0.001, contractSize: 100000, usdPerPriceUnit: (entry) => (entry > 0 ? 100000 / entry : 0), spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.1, minPlausiblePrice: 50, maxPlausiblePrice: 300, allDay: false, currencies: ['USD', 'JPY'] },
+  { symbol: 'AUDUSD', label: 'AUDUSD', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, minPlausiblePrice: 0.3, maxPlausiblePrice: 2, allDay: false, currencies: ['AUD', 'USD'] },
 ];
 
 export function dayTradeSymbolSpec(symbol: string | null | undefined): DayTradeSymbolSpec {
@@ -1129,7 +1128,7 @@ export function runTimeMachine(args: {
   const { days, stepsPerSession } = groupSessionDays(args.candles, plan.session, args.nowMs);
   if (days.length < 10) {
     return {
-      error: `Data candle sesi ${w.label} baru ${days.length} sesi lengkap (butuh minimal 10). Time Machine belum bisa jujur dengan data sesedikit itu.`,
+      error: `Data candle broker Exness sesi ${w.label} baru ${days.length} sesi lengkap (butuh minimal 10). Time Machine belum bisa jujur dengan data sesedikit itu.`,
     };
   }
 

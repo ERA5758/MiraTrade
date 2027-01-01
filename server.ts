@@ -2755,7 +2755,7 @@ async function resolveTickerAllBrokerSymbol(
 // ---------------------------------------------------------------------------
 // Harga broker (MT5) untuk mode Real: chart, anchor grid, sinyal, dan
 // order akun terhubung memakai harga simbol broker itu sendiri (mis.
-// XAUUSDm) dari TickerAll, bukan feed umum aplikasi (Yahoo/Binance) yang
+// XAUUSDm) dari TickerAll, bukan feed umum aplikasi yang
 // bisa selisih belasan dolar dari harga Exness dan membuat order ditolak
 // TRADE_RETCODE_INVALID_STOPS. Mode Demo simulasi tetap feed aplikasi.
 // ---------------------------------------------------------------------------
@@ -2913,6 +2913,51 @@ async function fetchTickerAllBrokerCandles(
     session.brokerCandleCache.set(cacheKey, { candles: sliced, fetchedAt: Date.now() });
   }
   return sliced;
+}
+
+
+// ---------------------------------------------------------------------------
+// Candle broker wajib untuk analisis/keputusan (perintah pengguna 1 Jan
+// 2027: hapus feed umum sepenuhnya). Scan Pasar, Autopilot, dan DayTrade hanya
+// memakai candle broker Exness via TickerAll dari akun terhubung pengguna.
+// Akun tidak terhubung / candle broker tidak cukup = status jujur dan
+// keputusan ditahan; tidak ada fallback feed umum, tidak ada data karangan,
+// dan Autopilot tidak memanggil Astra (kuota tidak terbakar) tanpa data
+// broker.
+// ---------------------------------------------------------------------------
+const BROKER_CANDLE_UNAVAILABLE =
+  'Candle broker belum tersedia, hubungkan akun Exness Anda dulu (Reconnect Broker), lalu coba lagi.';
+
+type BrokerCandleSession = Extract<ExnessSession, { method: 'tickerall' }>;
+
+function brokerSessionForUid(
+  uid: string,
+  prefer: 'demo' | 'any' = 'any'
+): BrokerCandleSession | null {
+  const mine = Array.from(exnessSessions.values()).filter(
+    (x): x is BrokerCandleSession => x.method === 'tickerall' && x.uid === uid
+  );
+  if (!mine.length) return null;
+  if (prefer === 'demo') {
+    // Autopilot hanya demo: sesi demo/Trial didahulukan; sesi real hanya
+    // dipakai membaca candle pasar, tidak pernah untuk eksekusi autopilot.
+    return mine.find((x) => x.accountType !== 'REAL') || mine[0];
+  }
+  return [...mine].sort(
+    (a, b) => (b.accountType === 'REAL' ? 1 : 0) - (a.accountType === 'REAL' ? 1 : 0)
+  )[0];
+}
+
+async function fetchBrokerCandlesForSession(
+  session: BrokerCandleSession,
+  symbol: string,
+  timeframe: string,
+  limit: number
+): Promise<ServerCandle[]> {
+  const brokerSymbol = await resolveTickerAllBrokerSymbol(session, symbol);
+  return fetchTickerAllBrokerCandles(session, brokerSymbol, timeframe, limit).catch(
+    () => [] as ServerCandle[]
+  );
 }
 
 // Lebarkan TP/SL yang terlalu dekat ke harga broker sampai jarak minimum
@@ -3365,65 +3410,6 @@ type ServerCandle = {
   volume: number;
 };
 
-const YAHOO_SYMBOL_MAP: Record<string, string> = {
-  BTCUSD: 'BTC-USD',
-  ETHUSD: 'ETH-USD',
-  XAUUSD: 'GC=F',
-  XAGUSD: 'SI=F',
-  USOIL: 'CL=F',
-  UKOIL: 'BZ=F',
-  EURUSD: 'EURUSD=X',
-  GBPUSD: 'GBPUSD=X',
-  USDJPY: 'JPY=X',
-  AUDUSD: 'AUDUSD=X',
-  USDCAD: 'CAD=X',
-  USDCHF: 'CHF=X',
-  NZDUSD: 'NZDUSD=X',
-  EURJPY: 'EURJPY=X',
-  GBPJPY: 'GBPJPY=X',
-  EURGBP: 'EURGBP=X',
-  AUDJPY: 'AUDJPY=X',
-  EURAUD: 'EURAUD=X',
-  USDIDR: 'IDR=X',
-  US30: '^DJI',
-  NAS100: '^NDX',
-  SPX500: '^GSPC',
-  GER40: '^GDAXI',
-  UK100: '^FTSE',
-  JP225: '^N225',
-  AAPL: 'AAPL',
-  NVDA: 'NVDA',
-  TSLA: 'TSLA',
-  MSFT: 'MSFT',
-  AMZN: 'AMZN',
-};
-
-function resolveYahooSymbol(rawSymbol: string): string | null {
-  const sym = rawSymbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!sym) return null;
-  // BTCUSD/ETHUSD punya peta Yahoo eksplisit (BTC-USD) sebagai cadangan
-  // bila Binance gagal; kripto USDT lain tetap Binance saja.
-  if (YAHOO_SYMBOL_MAP[sym]) return YAHOO_SYMBOL_MAP[sym];
-  if (getServerSymbolMeta(sym).isCrypto) return null;
-  if (/^[A-Z]{6}$/.test(sym)) {
-    if (sym.startsWith('USD')) return `${sym.slice(3)}=X`;
-    return `${sym}=X`;
-  }
-  if (/^[A-Z]{1,6}$/.test(sym)) return sym;
-  return null;
-}
-
-type YahooQuoteEntry = {
-  price: number;
-  prevClose: number;
-  marketTimeMs: number;
-  fetchedAt: number;
-  change24hPct: number;
-};
-
-const yahooQuoteCache = new Map<string, YahooQuoteEntry>();
-const yahooCandlesCache = new Map<string, { candles: ServerCandle[]; fetchedAt: number }>();
-
 function aggregateCandlesByBucket(bars: ServerCandle[], bucketSec: number): ServerCandle[] {
   const buckets = new Map<number, ServerCandle>();
   for (const bar of bars) {
@@ -3448,249 +3434,32 @@ function aggregateCandlesByBucket(bars: ServerCandle[], bucketSec: number): Serv
   return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
 }
 
-async function fetchYahooChartRaw(yahooSymbol: string, interval: string, range: string) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3800);
-  try {
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
-      yahooSymbol
-    )}?interval=${encodeURIComponent(interval)}&range=${encodeURIComponent(range)}&includePrePost=false`;
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; MiraTradeData/1.0)',
-        Accept: 'application/json',
-      },
-    });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      chart?: {
-        result?: Array<{
-          meta?: {
-            regularMarketPrice?: number;
-            regularMarketTime?: number;
-            chartPreviousClose?: number;
-            previousClose?: number;
-          };
-          timestamp?: number[];
-          indicators?: {
-            quote?: Array<{
-              open?: Array<number | null>;
-              high?: Array<number | null>;
-              low?: Array<number | null>;
-              close?: Array<number | null>;
-              volume?: Array<number | null>;
-            }>;
-          };
-        }>;
-      };
-    };
-    return data?.chart?.result?.[0] || null;
-  } catch {
-    clearTimeout(timer);
-    return null;
-  }
-}
-
-async function fetchYahooCandles(symbol: string, timeframe: string, limit: number): Promise<ServerCandle[] | null> {
-  const yahooSym = resolveYahooSymbol(symbol);
-  if (!yahooSym) return null;
-
-  const marketStatus = getServerMarketSessionStatus(symbol, Date.now());
-  const ttlMs = marketStatus.isOpen ? 15_000 : 5 * 60_000;
-  const cacheKey = `${symbol}|${timeframe}`;
-  const cached = yahooCandlesCache.get(cacheKey);
-  if (cached && Date.now() - cached.fetchedAt < ttlMs && cached.candles.length > 0) {
-    return cached.candles.slice(-limit);
-  }
-
-  const tfCfg: Record<string, { interval: string; range: string; aggregateSec?: number }> = {
-    M1: { interval: '1m', range: '5d' },
-    M5: { interval: '5m', range: '1mo' },
-    M15: { interval: '15m', range: '1mo' },
-    M30: { interval: '30m', range: '15d' },
-    H1: { interval: '1h', range: '30d' },
-    H4: { interval: '1h', range: '60d', aggregateSec: 14400 },
-  };
-  const cfg = tfCfg[timeframe] || tfCfg.M15;
-  const result = await fetchYahooChartRaw(yahooSym, cfg.interval, cfg.range);
-  const timestamps = result?.timestamp;
-  const quote = result?.indicators?.quote?.[0];
-  if (!result || !Array.isArray(timestamps) || !quote) return null;
-
-  const meta = getServerSymbolMeta(symbol);
-  const round = (v: number) => Number(v.toFixed(meta.decimals));
-  const rawBars: ServerCandle[] = [];
-  const seenTimes = new Set<number>();
-
-  for (let i = 0; i < timestamps.length; i++) {
-    const t = timestamps[i];
-    const o = quote.open?.[i];
-    const h = quote.high?.[i];
-    const l = quote.low?.[i];
-    const c = quote.close?.[i];
-    const v = quote.volume?.[i];
-    if (
-      typeof t !== 'number' ||
-      !Number.isFinite(t) ||
-      typeof o !== 'number' ||
-      typeof h !== 'number' ||
-      typeof l !== 'number' ||
-      typeof c !== 'number' ||
-      !Number.isFinite(o) ||
-      !Number.isFinite(h) ||
-      !Number.isFinite(l) ||
-      !Number.isFinite(c) ||
-      o <= 0 ||
-      c <= 0
-    ) {
-      continue;
-    }
-    const barTime = Math.floor(t);
-    if (seenTimes.has(barTime)) continue;
-    seenTimes.add(barTime);
-    rawBars.push({
-      time: barTime,
-      open: round(o),
-      high: round(Math.max(h, o, c)),
-      low: round(Math.min(l, o, c)),
-      close: round(c),
-      volume: typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0,
-    });
-  }
-
-  rawBars.sort((a, b) => a.time - b.time);
-  const finalBars = cfg.aggregateSec
-    ? aggregateCandlesByBucket(rawBars, cfg.aggregateSec)
-    : rawBars;
-  if (finalBars.length === 0) return null;
-
-  // Also seed quote cache from the same response so chart & quote stay 100% locked
-  const qPrice = result.meta?.regularMarketPrice;
-  if (typeof qPrice === 'number' && Number.isFinite(qPrice) && qPrice > 0) {
-    const prev =
-      (typeof result.meta?.previousClose === 'number' && result.meta.previousClose > 0
-        ? result.meta.previousClose
-        : typeof result.meta?.chartPreviousClose === 'number' && result.meta.chartPreviousClose > 0
-          ? result.meta.chartPreviousClose
-          : finalBars[0].open) || qPrice;
-    const marketTimeMs =
-      typeof result.meta?.regularMarketTime === 'number' && result.meta.regularMarketTime > 0
-        ? result.meta.regularMarketTime * 1000
-        : finalBars[finalBars.length - 1].time * 1000;
-    const chg = prev > 0 ? ((qPrice - prev) / prev) * 100 : 0;
-    yahooQuoteCache.set(symbol, {
-      price: qPrice,
-      prevClose: prev,
-      marketTimeMs,
-      fetchedAt: Date.now(),
-      change24hPct: Number(chg.toFixed(2)),
-    });
-  }
-
-  yahooCandlesCache.set(cacheKey, { candles: finalBars, fetchedAt: Date.now() });
-  return finalBars.slice(-limit);
-}
-
-async function fetchYahooQuote(symbol: string): Promise<YahooQuoteEntry | null> {
-  const yahooSym = resolveYahooSymbol(symbol);
-  if (!yahooSym) return null;
-
-  const marketStatus = getServerMarketSessionStatus(symbol, Date.now());
-  const ttlMs = marketStatus.isOpen ? 15_000 : 5 * 60_000;
-  const cached = yahooQuoteCache.get(symbol);
-  if (cached && Date.now() - cached.fetchedAt < ttlMs) {
-    return cached;
-  }
-
-  const result = await fetchYahooChartRaw(yahooSym, '15m', '2d');
-  const qPrice = result?.meta?.regularMarketPrice;
-  if (!result || typeof qPrice !== 'number' || !Number.isFinite(qPrice) || qPrice <= 0) {
-    return cached ?? null;
-  }
-  const prev =
-    (typeof result.meta?.previousClose === 'number' && result.meta.previousClose > 0
-      ? result.meta.previousClose
-      : typeof result.meta?.chartPreviousClose === 'number' && result.meta.chartPreviousClose > 0
-        ? result.meta.chartPreviousClose
-        : qPrice) || qPrice;
-  const marketTimeMs =
-    typeof result.meta?.regularMarketTime === 'number' && result.meta.regularMarketTime > 0
-      ? result.meta.regularMarketTime * 1000
-      : Date.now();
-  const chg = prev > 0 ? ((qPrice - prev) / prev) * 100 : 0;
-  const entry: YahooQuoteEntry = {
-    price: qPrice,
-    prevClose: prev,
-    marketTimeMs,
-    fetchedAt: Date.now(),
-    change24hPct: Number(chg.toFixed(2)),
-  };
-  yahooQuoteCache.set(symbol, entry);
-  return entry;
-}
-
-async function fetchYahooQuotesBatch(symbols: string[]): Promise<Record<string, YahooQuoteEntry>> {
-  const out: Record<string, YahooQuoteEntry> = {};
-  const unique = Array.from(new Set(symbols));
-  const concurrency = 6;
-  for (let i = 0; i < unique.length; i += concurrency) {
-    const chunk = unique.slice(i, i + concurrency);
-    const results = await Promise.all(
-      chunk.map(async (sym) => {
-        const q = await fetchYahooQuote(sym);
-        return [sym, q] as const;
-      })
-    );
-    for (const [sym, q] of results) {
-      if (q) out[sym] = q;
-    }
-  }
-  return out;
-}
-
 // Shared candle builder: used by the HTTP endpoint and the server demo engine.
+// Candle analisis/keputusan TIDAK lewat jalur ini: Scan Pasar, Autopilot,
+// dan DayTrade wajib candle broker Exness via TickerAll dari akun pengguna
+// (lihat runMarketScanForUid + backfillDayTradeCandles). Jalur umum ini
+// hanya feed demo/chart umum: kripto Binance, forex jangkar FX, sisanya
+// simulasi berlabel precision_sim — bukan sumber keputusan.
 async function buildServerCandles(
   symbol: string,
   timeframe: string,
   limit: number
 ): Promise<{ source: string; candles: ServerCandle[] }> {
   const meta = getServerSymbolMeta(symbol);
-
   if (meta.isCrypto) {
     const live = await fetchBinanceKlines(symbol, timeframe, limit);
-    if (live) {
+    if (live && live.length > 0) {
       return { source: 'binance_live', candles: live };
     }
-    // Cadangan harga asli Yahoo (BTC-USD/ETH-USD) sebelum simulasi.
-    const yahoo = await fetchYahooCandles(symbol, timeframe, limit).catch(() => null);
-    if (yahoo && yahoo.length > 0) {
-      return { source: 'yahoo_live', candles: yahoo };
-    }
-  } else {
-    const live = await fetchYahooCandles(symbol, timeframe, limit);
-    if (live && live.length > 0) {
-      return { source: 'yahoo_live', candles: live };
-    }
   }
-
   let anchor: number | undefined;
   if (!meta.isCrypto) {
-    // Anchor simulated candles to the same live quote the form/engine use,
-    // never to the stale catalog base price (that split XAUUSD form 4338
-    // vs chart 3675 when Yahoo candles failed but the quote succeeded).
-    const yq = await fetchYahooQuote(symbol).catch(() => null);
-    anchor = yq?.price || lastKnownYahooQuotes[symbol]?.price;
-    if (!anchor) {
-      const fx = await getFxAnchorRates();
-      anchor = deriveFxRate(symbol, fx);
-    }
+    const fx = await getFxAnchorRates();
+    anchor = deriveFxRate(symbol, fx);
   } else {
     const last = lastKnownBinanceQuotes[symbol];
     if (last) anchor = (last.bid + last.ask) / 2;
   }
-
   const candles = generateDeterministicCandles(symbol, timeframe, limit, anchor);
   return { source: anchor ? 'fx_live' : 'precision_sim', candles };
 }
@@ -3707,7 +3476,6 @@ app.get('/api/market/candles', async (req, res) => {
 
 // Persistent in-memory last-known real live quotes so transient API timeouts never snap back to stale base prices
 const lastKnownBinanceQuotes: Record<string, { bid: number; ask: number; ts: number }> = {};
-const lastKnownYahooQuotes: Record<string, YahooQuoteEntry & { ts: number }> = {};
 
 type ServerQuote = {
   symbol: string;
@@ -3717,7 +3485,7 @@ type ServerQuote = {
   spreadPoints: number;
   change24hPct: number;
   timestamp: number;
-  source: 'binance_live' | 'yahoo_live' | 'fx_live' | 'precision_sim';
+  source: 'binance_live' | 'fx_live' | 'precision_sim' | 'broker_tickerall';
   marketOpen: boolean;
   marketStatus: ServerMarketReason;
   nextOpenAtMs: number | null;
@@ -3725,7 +3493,7 @@ type ServerQuote = {
 
 // Shared quote builder: used by the HTTP endpoint (full catalog + extras) and
 // the server demo engine (only the symbols its bots/positions need, so the
-// 3s engine tick does not fan out to every Yahoo symbol).
+// 3s engine tick does not fan out to every catalog symbol).
 async function buildServerQuotes(
   requestedSymbols?: string[]
 ): Promise<{ quotes: ServerQuote[]; serverTime: number }> {
@@ -3751,14 +3519,12 @@ async function buildServerQuotes(
   const knownCryptoSymbols = Object.entries(SYMBOL_BASE)
     .filter(([sym, m]) => m.isCrypto && allSymbols.includes(sym))
     .map(([sym]) => sym);
-  const nonCryptoSymbols = allSymbols.filter(
-    (s) => !getServerSymbolMeta(s).isCrypto || Boolean(BINANCE_SYMBOL_ALIAS[s])
-  );
 
-  // Fetch Binance crypto tickers & Yahoo non-crypto live quotes in parallel
+  // Fetch Binance crypto tickers in parallel with FX anchor rates.
+  // Harga non-kripto untuk keputusan/analisis wajib dari broker Exness
+  // via TickerAll (jalur broker-market/scan), bukan feed umum ini.
   const cryptoMap: Record<string, { bid: number; ask: number }> = {};
-  const [yahooMap, fx] = await Promise.all([
-    fetchYahooQuotesBatch(nonCryptoSymbols),
+  const [fx] = await Promise.all([
     getFxAnchorRates(),
     (async () => {
       try {
@@ -3845,32 +3611,6 @@ async function buildServerQuotes(
         marketOpen: true,
         marketStatus: 'OPEN_24_7',
         nextOpenAtMs: null,
-      };
-    }
-
-    // Real live Yahoo Finance price — zero fake sine-wave drift!
-    const freshYq = yahooMap[sym];
-    if (freshYq && Number.isFinite(freshYq.price) && freshYq.price > 0) {
-      lastKnownYahooQuotes[sym] = { ...freshYq, ts: now };
-    }
-    const yq = freshYq || lastKnownYahooQuotes[sym];
-    if (yq && yq.price > 0) {
-      const mid = yq.price;
-      const halfSpread = (meta.spreadPts * meta.point) / 2;
-      const bid = mid - halfSpread;
-      const ask = mid + halfSpread;
-      return {
-        symbol: sym,
-        bid: Number(bid.toFixed(meta.decimals)),
-        ask: Number(ask.toFixed(meta.decimals)),
-        mid: Number(mid.toFixed(meta.decimals)),
-        spreadPoints: meta.spreadPts,
-        change24hPct: yq.change24hPct,
-        timestamp: marketStatus.isOpen ? (freshYq ? now : lastKnownYahooQuotes[sym]?.ts || now) : yq.marketTimeMs || marketStatus.lastCloseAtMs || now,
-        source: 'yahoo_live',
-        marketOpen: marketStatus.isOpen,
-        marketStatus: marketStatus.reason,
-        nextOpenAtMs: marketStatus.nextOpenAtMs,
       };
     }
 
@@ -5064,42 +4804,24 @@ function dayTradeStoreFor(symbol: DayTradeSymbol | undefined): DayTradeCandleSto
 const dayTradeTimeMachineCache = new Map<string, { at: number; payload: unknown }>();
 const dayTradeCandleBackfillAt = new Map<DayTradeSymbol, number>();
 
-async function backfillDayTradeCandles(symbol: DayTradeSymbol = 'XAUUSD'): Promise<void> {
-  // Backfill candle M5 60 hari per pair dari Yahoo (berlabel bukan candle
-  // broker). Digabung ke penyimpanan server per pair.
-  if (Date.now() - (dayTradeCandleBackfillAt.get(symbol) || 0) < 30 * 60_000) return;
-  dayTradeCandleBackfillAt.set(symbol, Date.now());
-  const result = await fetchYahooChartRaw(dayTradeSymbolSpec(symbol).yahooSymbol, '5m', '60d').catch(() => null);
-  const timestamps = result?.timestamp;
-  const quote = result?.indicators?.quote?.[0];
-  if (!Array.isArray(timestamps) || !quote) return;
-  const candles: DayTradeCandle[] = [];
-  for (let i = 0; i < timestamps.length; i++) {
-    const t = timestamps[i];
-    const o = quote.open?.[i];
-    const h = quote.high?.[i];
-    const l = quote.low?.[i];
-    const c = quote.close?.[i];
-    if (
-      typeof t !== 'number' ||
-      typeof o !== 'number' ||
-      typeof h !== 'number' ||
-      typeof l !== 'number' ||
-      typeof c !== 'number' ||
-      !(o > 0 && h > 0 && l > 0 && c > 0)
-    ) {
-      continue;
-    }
-    candles.push({
-      time: Math.floor(t),
-      open: o,
-      high: Math.max(h, o, c),
-      low: Math.min(l, o, c),
-      close: c,
-      volume: typeof quote.volume?.[i] === 'number' ? Math.round(quote.volume[i] as number) : 0,
-    });
+async function backfillDayTradeCandles(
+  symbol: DayTradeSymbol = 'XAUUSD',
+  session?: BrokerCandleSession | null
+): Promise<boolean> {
+  // Backfill candle M5 riwayat panjang dari broker Exness via TickerAll
+  // akun terhubung pengguna, digabung ke penyimpanan broker server per
+  // pair. Tanpa sesi broker tidak ada backfill dan tidak ada sumber lain.
+  if (!session) return false;
+  if (Date.now() - (dayTradeCandleBackfillAt.get(symbol) || 0) < 30 * 60_000) {
+    return dayTradeStoreFor(symbol).all().length > 0;
   }
-  if (candles.length) dayTradeStoreFor(symbol).merge(candles);
+  dayTradeCandleBackfillAt.set(symbol, Date.now());
+  const candles = await fetchBrokerCandlesForSession(session, symbol, 'M5', 12000);
+  if (candles.length) {
+    dayTradeStoreFor(symbol).merge(candles as DayTradeCandle[]);
+    return true;
+  }
+  return false;
 }
 
 function dayTradeJournalResponse(uid: string) {
@@ -5289,7 +5011,16 @@ app.post('/api/daytrade/timemachine', async (req, res) => {
   const seed = Math.floor(clampNumber(req.body?.seed, 1, 999999, 19));
   const spreadUsd = clampNumber(req.body?.spreadUsd, 0, 1000, dayTradeSymbolSpec(plan.symbol).point * 30);
 
-  await backfillDayTradeCandles(plan.symbol || 'XAUUSD');
+  const brokerSession = brokerSessionForUid(caller.uid);
+  if (!brokerSession) {
+    return res.status(503).json({
+      ok: false,
+      code: 'broker_candle_unavailable',
+      error: BROKER_CANDLE_UNAVAILABLE,
+      candleCoverage: dayTradeStoreFor(plan.symbol).coverage(),
+    });
+  }
+  await backfillDayTradeCandles(plan.symbol || 'XAUUSD', brokerSession);
   const coverage = dayTradeStoreFor(plan.symbol).coverage();
   const cacheKey = `${dayTradePlanFingerprint(plan, seed, Date.now())}|${coverage.candles}|${spreadUsd}`;
   const cached = dayTradeTimeMachineCache.get(cacheKey);
@@ -5312,7 +5043,7 @@ app.post('/api/daytrade/timemachine', async (req, res) => {
     result,
     candleCoverage: coverage,
     sourceLabel:
-      `Candle M5 ${plan.symbol || 'XAUUSD'} dari Yahoo (${dayTradeSymbolSpec(plan.symbol).yahooSymbol}), disimpan di server. Bukan candle broker Exness.`,
+      `Candle M5 ${plan.symbol || 'XAUUSD'} dari broker Exness via TickerAll, disimpan di server.`,
     disclaimer:
       'Simulasi dari data historis, bukan prediksi dan bukan saran investasi. Berita besar bisa mengubah segalanya.',
     serverTime: Date.now(),
@@ -5322,8 +5053,9 @@ app.post('/api/daytrade/timemachine', async (req, res) => {
 });
 
 // Mira Analisis Live Sprint 3: rencana otomatis digambar bertahap.
-// Semua paket; engine terukur di server dari candle asli (Yahoo GC=F),
-// TIDAK memakai fallback candle simulasi buildServerCandles. Tanpa order.
+// Semua paket; engine terukur di server dari candle broker Exness via
+// TickerAll akun pengguna, TIDAK memakai fallback feed umum/simulasi.
+// Tanpa order.
 app.post('/api/daytrade/analyze', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
@@ -5343,11 +5075,29 @@ app.post('/api/daytrade/analyze', async (req, res) => {
       ? null
       : Math.floor(clampNumber(req.body.spreadPoints, 0, 100000, 0));
 
-  // Candle segar langsung dari Yahoo (bukan simulasi), digabung ke store pair.
+  // Candle segar langsung dari broker Exness akun pengguna via TickerAll,
+  // digabung ke store broker pair. Tanpa akun terhubung: tahan jujur.
+  const brokerSession = brokerSessionForUid(caller.uid);
+  if (!brokerSession) {
+    return res.status(503).json({
+      ok: false,
+      code: 'broker_candle_unavailable',
+      error: BROKER_CANDLE_UNAVAILABLE,
+      serverTime: Date.now(),
+    });
+  }
   const store = dayTradeStoreFor(symbol);
-  const fresh = await fetchYahooCandles(symbol, 'M5', 500).catch(() => null);
-  if (fresh?.length) store.merge(fresh as DayTradeCandle[]);
-  else await backfillDayTradeCandles(symbol);
+  const fresh = await fetchBrokerCandlesForSession(brokerSession, symbol, 'M5', 500);
+  if (fresh.length) store.merge(fresh as DayTradeCandle[]);
+  else await backfillDayTradeCandles(symbol, brokerSession);
+  if (!store.all().length) {
+    return res.status(503).json({
+      ok: false,
+      code: 'broker_candle_unavailable',
+      error: BROKER_CANDLE_UNAVAILABLE,
+      serverTime: Date.now(),
+    });
+  }
 
   const now = Date.now();
   const analysis = analyzeLiveDayTrade({
@@ -5369,7 +5119,7 @@ app.post('/api/daytrade/analyze', async (req, res) => {
     analysis,
     candles: closed,
     sourceLabel:
-      `Candle M5 ${symbol} dari Yahoo (${dayTradeSymbolSpec(symbol).yahooSymbol}). Bukan candle broker Exness.`,
+      `Candle M5 ${symbol} dari broker Exness via TickerAll.`,
     disclaimer:
       'Analisis dari aturan terukur atas data historis, bukan prediksi dan bukan saran investasi. Skor pola adalah skor kualitas aturan, bukan peluang menang.',
     serverTime: now,
@@ -5559,7 +5309,8 @@ app.post('/api/mira/tts', async (req, res) => {
 // yang sama persis (candle broker Exness akun pengguna didahulukan).
 async function runMarketScanForUid(
   uid: string,
-  symbolRaw: string
+  symbolRaw: string,
+  prefer: 'demo' | 'any' = 'any'
 ): Promise<
   | { scan: ReturnType<typeof scanMarketMultiTimeframe>; sourceLabel: string }
   | { error: string }
@@ -5567,57 +5318,49 @@ async function runMarketScanForUid(
   if (!isDayTradeSymbol(symbolRaw)) {
     return { error: 'Pair tidak didukung Scan Pasar.' };
   }
-  // Candle broker Exness akun pengguna didahulukan: Yahoo GC=F berhenti
-  // di libur bursa AS sementara Exness tetap jalan (31 Des 2026 21.02
-  // WIB candle Yahoo terakhir 20.04, scanner salah menulis pasar tutup
-  // padahal harga broker bergerak). Yahoo hanya cadangan.
-  const brokerSession = Array.from(exnessSessions.values())
-    .filter((x): x is Extract<ExnessSession, { method: 'tickerall' }> => x.method === 'tickerall' && x.uid === uid)
-    .sort((a, b) => (b.accountType === 'REAL' ? 1 : 0) - (a.accountType === 'REAL' ? 1 : 0))[0];
-  let broker: { H1: ServerCandle[]; M15: ServerCandle[]; M5: ServerCandle[] } | null = null;
-  let brokerQuoteFresh = false;
-  if (brokerSession) {
-    try {
-      const brokerSymbol = await resolveTickerAllBrokerSymbol(brokerSession, symbolRaw);
-      const [bh1, bm15, bm5, bquote] = await Promise.all([
-        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'H1', 300).catch(() => []),
-        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M15', 400).catch(() => []),
-        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M5', 500).catch(() => []),
-        fetchTickerAllBrokerQuote(brokerSession, symbolRaw, brokerSymbol, null).catch(() => null),
-      ]);
-      if (bm5.length >= 220 && bm15.length >= 220 && bh1.length >= 220) {
-        broker = { H1: bh1, M15: bm15, M5: bm5 };
-      }
-      const lastBrokerM5 = bm5[bm5.length - 1];
-      brokerQuoteFresh = Boolean(
-        bquote && lastBrokerM5 && Date.now() - (lastBrokerM5.time + 300) * 1000 <= 20 * 60_000
-      );
-    } catch {
-      broker = null;
-    }
+  // Wajib candle broker Exness via TickerAll dari akun terhubung pengguna.
+  // Tidak terhubung / candle tidak cukup = tahan jujur, tanpa fallback
+  // feed umum dan tanpa data karangan. Autopilot memakai prefer 'demo'
+  // dan tidak memanggil Astra bila scan ini gagal (kuota tidak terbakar).
+  const brokerSession = brokerSessionForUid(uid, prefer);
+  if (!brokerSession) {
+    return { error: BROKER_CANDLE_UNAVAILABLE };
   }
-  const [h1, m15, m5] = broker
-    ? [broker.H1, broker.M15, broker.M5]
-    : await Promise.all([
-        fetchYahooCandles(symbolRaw, 'H1', 300).catch(() => null),
-        fetchYahooCandles(symbolRaw, 'M15', 400).catch(() => null),
-        fetchYahooCandles(symbolRaw, 'M5', 500).catch(() => null),
-      ]);
-  // Yahoo range pendek kadang kosong di libur akhir tahun (terbukti 31 Des
-  // 2026: GC=F 5m/5d kosong, 5m/1mo berisi). Bila satu timeframe kosong,
-  // turunkan dari candle M5 asli yang sama, jangan karang data.
-  const m5Candles = m5?.length ? m5 : null;
-  const m15Candles = m15?.length ? m15 : m5Candles ? aggregateCandlesByBucket(m5Candles, 900) : null;
-  const h1Candles = h1?.length ? h1 : m5Candles ? aggregateCandlesByBucket(m5Candles, 3600) : m15Candles ? aggregateCandlesByBucket(m15Candles, 3600) : null;
-  if (!h1Candles?.length || !m15Candles?.length || !m5Candles?.length) {
-    return { error: 'Candle pasar H1/M15/M5 belum bisa dibaca lengkap. Coba lagi sebentar.' };
+  let bh1: ServerCandle[] = [];
+  let bm15: ServerCandle[] = [];
+  let bm5: ServerCandle[] = [];
+  let brokerQuoteFresh = false;
+  try {
+    const brokerSymbol = await resolveTickerAllBrokerSymbol(brokerSession, symbolRaw);
+    const [h1, m15, m5, bquote] = await Promise.all([
+      fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'H1', 300).catch(() => []),
+      fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M15', 400).catch(() => []),
+      fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M5', 500).catch(() => []),
+      fetchTickerAllBrokerQuote(brokerSession, symbolRaw, brokerSymbol, null).catch(() => null),
+    ]);
+    bh1 = h1; bm15 = m15; bm5 = m5;
+    const lastBrokerM5 = bm5[bm5.length - 1];
+    brokerQuoteFresh = Boolean(
+      bquote && lastBrokerM5 && Date.now() - (lastBrokerM5.time + 300) * 1000 <= 20 * 60_000
+    );
+  } catch {
+    return { error: BROKER_CANDLE_UNAVAILABLE };
+  }
+  // Timeframe yang kurang diturunkan dari candle broker M5/M15 asli yang
+  // sama (agregasi), bukan dari sumber lain.
+  const m5Candles = bm5.length ? bm5 : null;
+  const m15Candles = bm15.length >= 220 ? bm15 : m5Candles ? aggregateCandlesByBucket(m5Candles, 900) : null;
+  const h1Candles = bh1.length >= 220 ? bh1 : m5Candles ? aggregateCandlesByBucket(m5Candles, 3600) : m15Candles ? aggregateCandlesByBucket(m15Candles, 3600) : null;
+  if (!h1Candles?.length || !m15Candles?.length || !m5Candles?.length ||
+      h1Candles.length < 60 || m15Candles.length < 60 || m5Candles.length < 220) {
+    return { error: BROKER_CANDLE_UNAVAILABLE };
   }
   const now = Date.now();
-  const scan = scanMarketMultiTimeframe(symbolRaw, { H1: h1Candles, M15: m15Candles, M5: m5Candles }, now, { dataSource: broker ? 'broker Exness via TickerAll' : 'Yahoo', brokerQuoteFresh });
+  const scan = scanMarketMultiTimeframe(symbolRaw, { H1: h1Candles, M15: m15Candles, M5: m5Candles }, now, { dataSource: 'broker Exness via TickerAll', brokerQuoteFresh });
   if (!scan.ok) return { error: scan.error };
   return {
     scan,
-    sourceLabel: broker ? `Candle H1/M15/M5 ${symbolRaw} dari broker Exness akun Anda via TickerAll, candle tertutup terakhir saja.` : `Candle H1/M15/M5 ${symbolRaw} dari Yahoo (${dayTradeSymbolSpec(symbolRaw).yahooSymbol}), candle tertutup terakhir saja. Bukan candle broker Exness.`,
+    sourceLabel: `Candle H1/M15/M5 ${symbolRaw} dari broker Exness via TickerAll, candle tertutup terakhir saja.`,
   };
 }
 
@@ -5855,9 +5598,13 @@ app.post('/api/miralive/daytrade', async (req, res) => {
     DAYTRADE_SYMBOLS.filter((spec) => spec.symbol === preferred).map(async (spec) => {
       try {
         const store = dayTradeStoreFor(spec.symbol);
-        const fresh = await fetchYahooCandles(spec.symbol, 'M5', 500).catch(() => null);
-        if (fresh?.length) store.merge(fresh as DayTradeCandle[]);
-        else await backfillDayTradeCandles(spec.symbol);
+        const liveSession = (await resolveMiraLiveRealSession().catch(() => null)) || brokerSessionForUid(uid);
+        if (!liveSession) {
+          return { symbol: spec.symbol, ok: false as const, error: BROKER_CANDLE_UNAVAILABLE };
+        }
+        const fresh = await fetchBrokerCandlesForSession(liveSession, spec.symbol, 'M5', 500);
+        if (fresh.length) store.merge(fresh as DayTradeCandle[]);
+        else await backfillDayTradeCandles(spec.symbol, liveSession);
         const analysis = analyzeLiveDayTrade({
           candles: store.all(),
           session: (spec.allDay ? 'ALL_DAY' : session) as DayTradeSession,
@@ -5921,7 +5668,10 @@ app.post('/api/miralive/daytrade', async (req, res) => {
     };
     if (analysis.plan && verdict.verdict === 'PASS') {
       try {
-        await backfillDayTradeCandles(chosen.symbol);
+        await backfillDayTradeCandles(
+          chosen.symbol,
+          (await resolveMiraLiveRealSession().catch(() => null)) || brokerSessionForUid(uid)
+        );
         const tm = runTimeMachine({
           candles: dayTradeStoreFor(chosen.symbol).all(),
           plan: analysis.plan,
@@ -5934,7 +5684,7 @@ app.post('/api/miralive/daytrade', async (req, res) => {
         else
           timeMachine = {
             result: tm,
-            sourceLabel: `Candle M5 ${chosen.symbol} dari Yahoo (${dayTradeSymbolSpec(chosen.symbol).yahooSymbol}), disimpan di server. Bukan candle broker Exness.`,
+            sourceLabel: `Candle M5 ${chosen.symbol} dari broker Exness via TickerAll, disimpan di server.`,
           };
       } catch (err) {
         timeMachineError = err instanceof Error ? err.message : 'Time Machine gagal';
@@ -5953,7 +5703,7 @@ app.post('/api/miralive/daytrade', async (req, res) => {
     timeMachineError,
     scan,
     journal: miraliveJournalState(uid, session, Date.now()),
-    sourceLabel: `Candle M5 ${chosen.symbol} dari Yahoo (${dayTradeSymbolSpec(chosen.symbol).yahooSymbol}). Bukan candle broker Exness.`,
+    sourceLabel: `Candle M5 ${chosen.symbol} dari broker Exness via TickerAll.`,
     disclaimer:
       'Analisis dari aturan terukur atas data historis, bukan prediksi dan bukan saran investasi. Skor pola adalah skor kualitas aturan, bukan peluang menang.',
   };
@@ -8443,46 +8193,14 @@ async function waControlAccountLines(uid: string, mode: 'balance' | 'positions')
 }
 
 async function waControlScanText(uid: string, symbolRaw: string): Promise<string> {
-  const brokerSession = [...exnessSessions.values()]
-    .filter((x): x is Extract<ExnessSession, { method: 'tickerall' }> => x.method === 'tickerall' && x.uid === uid)
-    .sort((a, b) => (b.accountType === 'REAL' ? 1 : 0) - (a.accountType === 'REAL' ? 1 : 0))[0];
-  let broker: { H1: ServerCandle[]; M15: ServerCandle[]; M5: ServerCandle[] } | null = null;
-  let brokerQuoteFresh = false;
-  if (brokerSession) {
-    try {
-      const brokerSymbol = await resolveTickerAllBrokerSymbol(brokerSession, symbolRaw);
-      const [bh1, bm15, bm5, bquote] = await Promise.all([
-        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'H1', 300).catch(() => []),
-        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M15', 400).catch(() => []),
-        fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M5', 500).catch(() => []),
-        fetchTickerAllBrokerQuote(brokerSession, symbolRaw, brokerSymbol, null).catch(() => null),
-      ]);
-      if (bm5.length >= 220 && bm15.length >= 220 && bh1.length >= 220) broker = { H1: bh1, M15: bm15, M5: bm5 };
-      const last = bm5[bm5.length - 1];
-      brokerQuoteFresh = Boolean(bquote && last && Date.now() - (last.time + 300) * 1000 <= 20 * 60_000);
-    } catch { broker = null; }
-  }
-  const [h1, m15, m5] = broker
-    ? [broker.H1, broker.M15, broker.M5]
-    : await Promise.all([
-        fetchYahooCandles(symbolRaw, 'H1', 300).catch(() => null),
-        fetchYahooCandles(symbolRaw, 'M15', 400).catch(() => null),
-        fetchYahooCandles(symbolRaw, 'M5', 500).catch(() => null),
-      ]);
-  const m5Candles = m5?.length ? m5 : null;
-  const m15Candles = m15?.length ? m15 : m5Candles ? aggregateCandlesByBucket(m5Candles, 900) : null;
-  const h1Candles = h1?.length ? h1 : m5Candles ? aggregateCandlesByBucket(m5Candles, 3600) : m15Candles ? aggregateCandlesByBucket(m15Candles, 3600) : null;
-  if (!h1Candles?.length || !m15Candles?.length || !m5Candles?.length) {
-    return `Scan ${symbolRaw}: candle H1/M15/M5 belum bisa dibaca lengkap. Coba lagi sebentar.`;
-  }
-  const scan = scanMarketMultiTimeframe(symbolRaw, { H1: h1Candles, M15: m15Candles, M5: m5Candles }, Date.now(), {
-    dataSource: broker ? 'broker Exness via TickerAll' : 'Yahoo', brokerQuoteFresh,
-  });
+  const result = await runMarketScanForUid(uid, symbolRaw);
+  if ('error' in result) return `Scan ${symbolRaw}: ${result.error}`;
+  const scan = result.scan;
   if (!scan.ok) return `Scan ${symbolRaw}: ${scan.error}`;
   const suitable = scan.suitableCategories.map((c) => c.category).join(', ') || '-';
   const avoid = scan.avoidCategories.map((c) => c.category).join(', ') || '-';
   return [
-    `🔎 Scan Pasar ${symbolRaw} (${broker ? 'candle broker Exness' : 'candle Yahoo, bukan broker'})`,
+    `🔎 Scan Pasar ${symbolRaw} (candle broker Exness via TickerAll)`,
     `Rezim: ${scan.regimeLabel} · arah ${scan.direction} · keyakinan ${scan.confidenceLabel} ${scan.confidenceScore}/100 (kesepakatan indikator, bukan peluang menang)`,
     scan.summary,
     `Kategori cocok: ${suitable}`,
@@ -9564,7 +9282,7 @@ async function runAutopilotDecision(
 ): Promise<AutopilotDecisionRecord> {
   const now = Date.now();
   rollAutopilotQuota(record, now);
-  const scanResult = await runMarketScanForUid(record.uid, record.preset.symbol);
+  const scanResult = await runMarketScanForUid(record.uid, record.preset.symbol, 'demo');
   if ('error' in scanResult || !scanResult.scan.ok) {
     const decision: AutopilotDecisionInput = {
       action: 'hold',
@@ -9901,7 +9619,7 @@ async function runAutopilotCycle(): Promise<void> {
         if (sessionChanged) {
           await runAutopilotDecision(record, 'session');
         } else {
-          const scanResult = await runMarketScanForUid(record.uid, record.preset.symbol);
+          const scanResult = await runMarketScanForUid(record.uid, record.preset.symbol, 'demo');
           if (!('error' in scanResult) && scanResult.scan.ok && scanResult.scan.regime !== record.lastRegime) {
             await runAutopilotDecision(record, 'regime');
           } else {

@@ -132,7 +132,7 @@ assert.equal(parseAutopilotModelResponse({
 const scan = {
   symbol: 'XAUUSD', regime: 'SIDEWAYS', regimeLabel: 'Sideways', direction: 'NETRAL',
   confidenceScore: 60, summary: '', suitableCategories: [{ category: 'Sideways', eaNames: [], reason: '' }],
-  avoidCategories: [], sourceLabel: 'Yahoo',
+  avoidCategories: [], sourceLabel: 'broker Exness via TickerAll',
 };
 const engineDecision = engineFallbackDecision(
   scan, { ...preset, categories: ['SIDEWAYS'] }, ['VWAP_REVERSION', 'RANGE_STOCHASTIC', 'GRID_MICRO']
@@ -154,7 +154,7 @@ r1.quotaUsed = 5;
 store.save(r1);
 store.setSharedView({
   key: 'XAUUSD|2027-01-01-3', atMs: now,
-  decision: activate, scanRegime: 'TRENDING_BULLISH', scanSourceLabel: 'Yahoo',
+  decision: activate, scanRegime: 'TRENDING_BULLISH', scanSourceLabel: 'broker Exness via TickerAll',
 });
 const store2 = new AutopilotStore(dir);
 assert.equal(store2.get('uid-1').quotaUsed, 5);

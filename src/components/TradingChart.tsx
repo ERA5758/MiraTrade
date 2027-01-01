@@ -104,8 +104,6 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     ? dataSource.slice('broker:'.length)
     : dataSource === 'binance_live'
       ? language === 'id' ? 'Feed umum Binance — bukan harga broker' : 'Binance general feed — not broker price'
-      : dataSource === 'yahoo_live'
-        ? language === 'id' ? 'Feed umum — bukan harga broker' : 'General feed — not broker price'
         : dataSource === 'fx_live'
           ? language === 'id' ? 'Feed umum FX — bukan harga broker' : 'FX general feed — not broker price'
           : language === 'id' ? 'Feed umum — bukan harga broker' : 'General feed — not broker price';

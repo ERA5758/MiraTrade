@@ -149,21 +149,21 @@ export class DayTradeJournalStore {
 }
 
 /**
- * Penyimpanan candle M5 XAUUSD untuk Time Machine. Backfill dari sumber
- * candle yang sudah dipakai aplikasi (Yahoo GC=F), digabung per timestamp
- * supaya cakupan tumbuh dan tidak hilang saat sumber sedang gagal.
+ * Penyimpanan candle M5 broker Exness via TickerAll untuk Time Machine,
+ * digabung per timestamp supaya cakupan tumbuh dan tidak hilang saat
+ * broker sedang gagal. File lama sumber feed umum tidak dipakai lagi.
  */
 export class DayTradeCandleStore {
   private candles: DayTradeCandle[] = [];
   private filePath: string;
-  source = 'yahoo_gc_f';
+  source = 'broker_exness_tickerall';
   symbol: DayTradeSymbol = 'XAUUSD';
   updatedAtMs = 0;
 
   constructor(dataDir: string, symbol: DayTradeSymbol = 'XAUUSD') {
     this.symbol = symbol;
-    this.source = `yahoo_${dayTradeSymbolSpec(symbol).yahooSymbol.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
-    this.filePath = path.join(dataDir, `daytrade-candles-${symbol.toLowerCase()}-m5.json`);
+    this.source = 'broker_exness_tickerall';
+    this.filePath = path.join(dataDir, `daytrade-broker-candles-${symbol.toLowerCase()}-m5.json`);
     const parsed = readJsonFile<{ candles?: DayTradeCandle[]; updatedAtMs?: number }>(
       this.filePath,
       {}

@@ -617,10 +617,6 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
       ? language === 'id'
         ? 'Binance Live'
         : 'Binance Live'
-      : dataSource === 'yahoo_live'
-        ? language === 'id'
-          ? 'Market Feed Live'
-          : 'Market Feed Live'
         : dataSource === 'fx_live'
           ? 'FX Feed'
           : language === 'id'
@@ -689,7 +685,7 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
         )}
         <span
           className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono-num rounded border ${
-            dataSource === 'binance_live' || dataSource === 'yahoo_live'
+            dataSource === 'binance_live' || dataSource?.startsWith('broker:')
               ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400'
               : 'bg-slate-100/90 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
           }`}
@@ -698,7 +694,7 @@ export const LightweightGridChart: React.FC<LightweightGridChartProps> = ({
             className={`w-1.5 h-1.5 rounded-full ${
               protection.reasonCode === 'MARKET_CLOSED'
                 ? 'bg-slate-400'
-                : dataSource === 'binance_live' || dataSource === 'yahoo_live'
+                : dataSource === 'binance_live' || dataSource?.startsWith('broker:')
                   ? 'bg-emerald-500'
                   : 'bg-amber-500'
             }`}
