@@ -459,3 +459,18 @@ assert.match(summaryMsg, /Terbaik: Mira EMA Pullback \+\$6\.20 dari 4 order/);
 assert.match(summaryMsg, /Terburuk: Mira GRID Micro Scalping -\$2\.10 dari 3 order/);
 assert.ok(!/saldo|nomor akun/i.test(summaryMsg.replace('Tanpa nomor akun/saldo', '')));
 console.log('waNotifications daily summary: lolos');
+
+// Label mode WA autopilot mengikuti peristiwa itu sendiri: event Real
+// berjudul AKUN REAL (bukan demo), event demo berjudul akun demo.
+const waReal = formatWaMessage('autopilot', [
+  'Mira Autopilot AKUN REAL dimatikan (kill-switch). 0 EA autopilot Real dihentikan, pending dibatalkan (tidak ada). Posisi terbuka tidak ditutup paksa.',
+]);
+assert.match(waReal, /^\*MiraTrade — Mira Autopilot \(AKUN REAL\)\*/);
+assert.ok(!waReal.includes('(akun demo)'), 'event Real tidak boleh berlabel demo');
+const waDemo = formatWaMessage('autopilot', [
+  'Mira Autopilot dimatikan (kill-switch). 0 EA autopilot dihentikan di akun demo. Posisi terbuka tidak ditutup paksa.',
+]);
+assert.match(waDemo, /^\*MiraTrade — Mira Autopilot \(akun demo\)\*/);
+const waNetral = formatWaMessage('autopilot', ['Laporan mingguan Mira Belajar.']);
+assert.match(waNetral, /^\*MiraTrade — Mira Autopilot\*/);
+console.log('waNotifications label autopilot: lolos');

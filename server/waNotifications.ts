@@ -455,12 +455,26 @@ const WA_TITLES: Record<WaEventType, string> = {
   scanner: 'Mira AI Scanner Pro',
   daily_summary: 'Ringkasan Harian',
   daytrade: 'Mira DayTrade (akun demo)',
-  autopilot: 'Mira Autopilot (akun demo)',
+  autopilot: 'Mira Autopilot',
 };
+
+/**
+ * Judul WA autopilot mengikuti mode PERISTIWA itu sendiri, dibaca dari
+ * isi pesan yang diantrekan saat peristiwa terjadi (bukan mode aktif
+ * saat pesan akhirnya terkirim). Event AKUN REAL tidak boleh berjudul
+ * demo, dan sebaliknya. Tanpa penanda mode yang jelas judul netral.
+ */
+export function autopilotWaTitle(lines: string[]): string {
+  const body = lines.join('\n');
+  if (/AKUN REAL/.test(body)) return 'Mira Autopilot (AKUN REAL)';
+  if (/akun demo|Autopilot Demo/i.test(body)) return 'Mira Autopilot (akun demo)';
+  return 'Mira Autopilot';
+}
 
 export function formatWaMessage(type: WaEventType, lines: string[]): string {
   const body = lines.map((l) => String(l).trim()).filter(Boolean).slice(0, 9).join('\n');
-  return `*MiraTrade — ${WA_TITLES[type]}*\n${body}\n\nBuka aplikasi MiraTrade untuk detailnya. Matikan notifikasi ini di Pengaturan bila tidak diperlukan.`;
+  const title = type === 'autopilot' ? autopilotWaTitle(lines) : WA_TITLES[type];
+  return `*MiraTrade — ${title}*\n${body}\n\nBuka aplikasi MiraTrade untuk detailnya. Matikan notifikasi ini di Pengaturan bila tidak diperlukan.`;
 }
 
 export function formatWaCodeMessage(code: string): string {
