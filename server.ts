@@ -187,6 +187,7 @@ import {
   decideAutoScanAction,
   astraProviderErrorDetail,
   buildAstraResponsesPayload,
+  buildAutopilotLiveView,
   buildAutopilotSystemPrompt,
   engineFallbackDecision,
   estimateAstraCostUsd,
@@ -4563,6 +4564,26 @@ app.options('/api/live-feed', (req, res) => {
   return res.status(204).end();
 });
 
+/**
+ * Segmen Mira Autopilot di LIVE (disetujui pengguna 1 Jan 2027):
+ * data autopilot akun superadmin saja, digabung ke payload live-feed
+ * existing supaya show tidak menambah polling/request Cloudflare.
+ * Tersanitasi buildAutopilotLiveView; gagal baca = null jujur.
+ */
+function autopilotLiveViewForFeed() {
+  try {
+    const uid =
+      scannerChannelStore.state.adminUid ||
+      (process.env.MIRALIVE_DEMO_UID || '').trim();
+    if (!uid) return null;
+    const record = autopilotStore.get(uid);
+    const pub = autopilotPublicState(record);
+    return buildAutopilotLiveView(record, pub.runningAutopilotBots);
+  } catch {
+    return null;
+  }
+}
+
 app.get('/api/live-feed', async (req, res) => {
   setLiveFeedCors(req, res);
   res.setHeader('Cache-Control', 'no-store');
@@ -4602,12 +4623,13 @@ app.get('/api/live-feed', async (req, res) => {
       sourceConfig.source === 'exness_real' ||
       sourceConfig.source === 'exness_demo'
     ) {
-      const payload = await buildExnessRealLiveFeed(symbol);
-      if (!payload) {
+      const basePayload = await buildExnessRealLiveFeed(symbol);
+      if (!basePayload) {
         return res
           .status(503)
           .json({ ok: false, error: 'akun real LIVE belum terhubung' });
       }
+      const payload = { ...basePayload, autopilot: autopilotLiveViewForFeed() };
       liveFeedCache.set(cacheKey, { fetchedAt: Date.now(), payload });
       return res.json(payload);
     }
@@ -4616,14 +4638,17 @@ app.get('/api/live-feed', async (req, res) => {
       buildServerQuotes([symbol]),
       buildServerCandles(symbol, 'M5', 120),
     ]);
-    const payload = buildLiveFeedPayload({
-      symbol,
-      quote: quotes.find((quote) => quote.symbol === symbol) || quotes[0] || null,
-      candles,
-      state: demoEngine.getState(demoUid),
-      feedSource: 'demo_engine',
-      serverTime,
-    });
+    const payload = {
+      ...buildLiveFeedPayload({
+        symbol,
+        quote: quotes.find((quote) => quote.symbol === symbol) || quotes[0] || null,
+        candles,
+        state: demoEngine.getState(demoUid),
+        feedSource: 'demo_engine',
+        serverTime,
+      }),
+      autopilot: autopilotLiveViewForFeed(),
+    };
     liveFeedCache.set(cacheKey, { fetchedAt: Date.now(), payload });
     return res.json(payload);
   } catch {

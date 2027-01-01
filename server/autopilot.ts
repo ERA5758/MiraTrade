@@ -1099,3 +1099,85 @@ export function buildAutopilotSystemPrompt(mode: AutopilotMode = 'demo'): string
     'Alasan bahasa Indonesia awam, jujur, tanpa janji profit/winrate, tanpa menyebut skor scan sebagai peluang menang.',
   ].join('\n');
 }
+
+/**
+ * View Mira Autopilot untuk segmen LIVE @miratrading.id (disetujui
+ * pengguna 1 Jan 2027 21.35 WIB). Hanya data akun superadmin yang
+ * dipanggil pemanggil (live-feed token), tersanitasi: tanpa uid, login
+ * akun, preset rinci, token/biaya, atau data keuangan baru. Label
+ * Demo/Real jujur mengikuti mode aktif.
+ */
+export interface AutopilotLiveRunningBot {
+  name: string;
+  symbol: string;
+  strategyId: string | null;
+  activeUntilMs: number | null;
+}
+
+export function buildAutopilotLiveView(
+  record: AutopilotUserRecord,
+  runningBots: AutopilotLiveRunningBot[],
+  nowMs = Date.now()
+) {
+  const preset = record.mode === 'real' ? record.realPreset : record.preset;
+  const scan = record.mode === 'real' ? record.realAutoScan : record.autoScan;
+  const note = String(scan.note || '');
+  const fingerprintVerdict = scan.astraCalled
+    ? 'beda'
+    : /hasil sama/i.test(note)
+      ? 'sama'
+      : /hasil berubah/i.test(note)
+        ? 'beda_jeda'
+        : /awal dicatat/i.test(note)
+          ? 'baseline'
+          : /gagal/i.test(note)
+            ? 'gagal'
+            : null;
+  const last = record.decisions.length
+    ? record.decisions[record.decisions.length - 1]
+    : null;
+  return {
+    enabled: Boolean(record.enabled),
+    mode: record.mode,
+    accountLabel: record.mode === 'real' ? 'AKUN REAL' : 'AKUN DEMO',
+    symbol: preset.symbol,
+    quotaRemaining: autopilotQuotaRemaining(record, nowMs),
+    quotaTotal: AUTOPILOT_QUOTA_PER_MONTH,
+    autoScan: {
+      lastScanAtMs: scan.lastScanAtMs || null,
+      nextScanAtMs: scan.nextScanAtMs || null,
+      lastTrigger: scan.lastTrigger || null,
+      astraCalled: Boolean(scan.astraCalled),
+      fingerprintVerdict,
+      note: note ? note.slice(0, 400) : null,
+      regime: scan.fingerprint?.regime || null,
+      regimeLabel: scan.fingerprint?.regimeLabel || null,
+      direction: scan.fingerprint?.direction || null,
+      suitableCategories: scan.fingerprint?.suitableCategories || [],
+      symbol: scan.fingerprint?.symbol || null,
+      sourceLabel: scan.sourceLabel || null,
+    },
+    runningBots: runningBots.slice(0, 4).map((b) => ({
+      name: String(b.name || '').slice(0, 80),
+      symbol: String(b.symbol || '').toUpperCase().slice(0, 12),
+      strategyId: b.strategyId || null,
+      activeUntilMs: b.activeUntilMs || null,
+    })),
+    lastDecision: last
+      ? {
+          atMs: last.atMs,
+          mode: last.mode,
+          source: last.source,
+          action: last.decision.action,
+          strategyId: last.decision.strategyId || null,
+          symbol: last.decision.symbol,
+          reason: String(last.decision.reason || '').slice(0, 400),
+          gatePass: Boolean(last.gatePass),
+          gateReasons: (last.gateReasons || []).slice(0, 4).map((r) => String(r).slice(0, 200)),
+          status: last.status,
+          scanRegime: last.scanRegime || null,
+        }
+      : null,
+    serverTime: nowMs,
+  };
+}
