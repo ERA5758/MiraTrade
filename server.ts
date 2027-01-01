@@ -1569,6 +1569,22 @@ async function loadWaRecord(caller: VerifiedFirebaseUser) {
         const raw = (await r.json()) as { fields?: { recordJson?: { stringValue?: string } } };
         const parsed = parseWaRecord(raw.fields?.recordJson?.stringValue || '');
         if (parsed) {
+          // Bacaan Firestore bisa basi sesudah OTP baru disimpan lokal:
+          // jangan timpa OTP pending lokal yang lebih baru, kalau tidak
+          // UI kehilangan state otpPending dan kolom kode tidak muncul.
+          const local = waStore.get(caller.uid);
+          if (
+            local?.controlOtpHash &&
+            Number(local.controlOtpExpiresAtMs || 0) > Number(parsed.controlOtpExpiresAtMs || 0)
+          ) {
+            parsed.controlOtpHash = local.controlOtpHash;
+            parsed.controlOtpNumberEnc = local.controlOtpNumberEnc;
+            parsed.controlOtpNumberMasked = local.controlOtpNumberMasked;
+            parsed.controlOtpPurpose = local.controlOtpPurpose;
+            parsed.controlOtpExpiresAtMs = local.controlOtpExpiresAtMs;
+            parsed.controlOtpAttempts = local.controlOtpAttempts;
+            parsed.controlOtpSentAtMs = local.controlOtpSentAtMs;
+          }
           waStore.set(caller.uid, parsed);
           return parsed;
         }
@@ -8448,6 +8464,23 @@ app.post('/api/wa-control/otp/request', async (req, res) => {
   }
   if (!miraHubCredentialsOf(record)) {
     return res.status(503).json({ ok: false, error: 'Koneksi MiraHub belum tersedia. Pairing WhatsApp MiraHub dulu di hub.era5758.biz.id.' });
+  }
+  // Cegah kirim ganda (dobel-klik / dua perangkat): OTP pending yang
+  // sama dan baru terkirim <60 detik tidak dibuatkan kode baru, kode
+  // lama tetap sah dan UI menampilkan kolom verifikasi.
+  const pendingNumber = record.controlOtpNumberEnc ? decryptWaValueAny(record.controlOtpNumberEnc) : null;
+  const lastOtpSentAtMs = Math.max(0, ...(record.controlOtpSentAtMs || []));
+  if (
+    record.controlOtpHash && pendingNumber === number &&
+    (record.controlOtpPurpose || 'register') === purpose &&
+    Number(record.controlOtpExpiresAtMs || 0) > Date.now() &&
+    Date.now() - lastOtpSentAtMs < 60_000
+  ) {
+    const { payload } = await waSettingsPayload(caller);
+    return res.json({
+      ok: true, ...payload, alreadySent: true,
+      message: `Kode OTP sudah terkirim ke WhatsApp ${maskWaNumber(number)}. Masukkan kode itu di kolom verifikasi.`,
+    });
   }
   if (!waControlOtpCanSend(record.controlOtpSentAtMs)) {
     return res.status(429).json({ ok: false, error: 'Kode OTP terlalu sering diminta. Tunggu sampai 1 jam dari kode pertama.' });

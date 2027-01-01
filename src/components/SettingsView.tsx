@@ -209,6 +209,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [waControlNumber, setWaControlNumber] = useState('');
   const [waControlCode, setWaControlCode] = useState('');
   const [waMessageOk, setWaMessageOk] = useState(false);
+  // State OTP pending lokal: kolom kode harus langsung muncul sesudah
+  // Kirim OTP berhasil dan bertahan refresh, tidak menunggu server
+  // melaporkan otpPending (bacaan pengaturan bisa basi). Hanya waktu
+  // kedaluwarsa + tujuan + nomor tersamar yang disimpan, bukan kode.
+  const WA_CONTROL_OTP_KEY = 'miratrade_wa_control_otp_pending';
+  const [waControlOtpPending, setWaControlOtpPending] = useState<{
+    expiresAtMs: number;
+    purpose: string;
+    numberMasked: string;
+  } | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(WA_CONTROL_OTP_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && Number(parsed.expiresAtMs) > Date.now()) return parsed;
+      window.localStorage.removeItem(WA_CONTROL_OTP_KEY);
+    } catch { /* abaikan */ }
+    return null;
+  });
+  const [waControlNow, setWaControlNow] = useState(Date.now());
+  const waActionRef = useRef(false);
+
+  const persistWaControlOtpPending = (pending: typeof waControlOtpPending) => {
+    setWaControlOtpPending(pending);
+    try {
+      if (pending) window.localStorage.setItem(WA_CONTROL_OTP_KEY, JSON.stringify(pending));
+      else window.localStorage.removeItem(WA_CONTROL_OTP_KEY);
+    } catch { /* abaikan */ }
+  };
+
+  useEffect(() => {
+    if (!waControlOtpPending) return;
+    const timer = window.setInterval(() => {
+      setWaControlNow(Date.now());
+      if (waControlOtpPending.expiresAtMs <= Date.now()) persistWaControlOtpPending(null);
+    }, 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waControlOtpPending?.expiresAtMs]);
+
+  // Server melaporkan OTP pending (mis. diminta dari perangkat lain):
+  // adopsi ke state lokal supaya kolom kode tetap muncul sesudah refresh.
+  useEffect(() => {
+    const control = waSettings?.control;
+    if (control?.otpPending && Number(control.otpExpiresAtMs) > Date.now()) {
+      if (!waControlOtpPending || waControlOtpPending.expiresAtMs !== Number(control.otpExpiresAtMs)) {
+        persistWaControlOtpPending({
+          expiresAtMs: Number(control.otpExpiresAtMs),
+          purpose: control.otpPurpose || 'register',
+          numberMasked: control.otpNumberMasked || '',
+        });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waSettings?.control?.otpPending, waSettings?.control?.otpExpiresAtMs]);
 
   const waApi = async (path: string, body?: any) => {
     const idToken = await user.getIdToken();
@@ -230,8 +285,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
 
-  const waAction = async (fn: () => Promise<any>) => {
-    if (waBusy) return;
+  const waAction = async (fn: () => Promise<any>): Promise<any> => {
+    // Guard ref (bukan hanya state) supaya dobel-klik cepat tidak
+    // mengirim OTP dua kali sebelum render ulang.
+    if (waBusy || waActionRef.current) return null;
+    waActionRef.current = true;
     setWaBusy(true);
     setWaMessage(null);
     try {
@@ -243,11 +301,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setWaMessage(data?.message || data?.error || (data?.ok ? 'Tersimpan.' : 'Gagal. Coba lagi.'));
       const fresh = await waApi('/api/wa-notifications/settings').catch(() => null);
       if (fresh?.ok) setWaSettings(fresh);
+      return data;
     } catch {
       setWaMessageOk(false);
       setWaMessage('Gagal menghubungi server. Periksa koneksi lalu coba lagi.');
+      return null;
     } finally {
+      waActionRef.current = false;
       setWaBusy(false);
+    }
+  };
+
+  const maskWaControlNumber = (value: string) => {
+    const digits = value.replace(/\D/g, '');
+    if (digits.length < 6) return digits;
+    return `${digits.slice(0, 4)}••••${digits.slice(-4)}`;
+  };
+
+  const requestWaControlOtp = async (purpose: 'register' | 'remove') => {
+    // OTP yang masih berlaku tidak dikirim ulang: kode lama tetap sah,
+    // kolom verifikasi sudah tampil.
+    if (waControlOtpPending && waControlOtpPending.expiresAtMs > Date.now()) return;
+    const data = await waAction(() =>
+      waApi('/api/wa-control/otp/request', purpose === 'remove'
+        ? { purpose: 'remove' }
+        : { number: waControlNumber, purpose: 'register' })
+    );
+    if (data?.ok) {
+      persistWaControlOtpPending({
+        expiresAtMs: Number(data.control?.otpExpiresAtMs) > Date.now()
+          ? Number(data.control.otpExpiresAtMs)
+          : Date.now() + 10 * 60 * 1000,
+        purpose,
+        numberMasked: data.control?.otpNumberMasked || maskWaControlNumber(waControlNumber),
+      });
+      setWaControlCode('');
     }
   };
 
@@ -897,31 +985,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
             <button
               type="button"
-              disabled={waBusy || !waPaired || !waControlNumber.trim()}
-              onClick={() => waAction(() => waApi('/api/wa-control/otp/request', { number: waControlNumber, purpose: 'register' }))}
+              disabled={waBusy || !waPaired || !waControlNumber.trim() || Boolean(waControlOtpPending && waControlOtpPending.expiresAtMs > waControlNow)}
+              onClick={() => requestWaControlOtp('register')}
               className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
             >
-              {waSettings.control?.numberMasked
-                ? isId ? 'Ganti nomor, kirim OTP' : 'Change number, send OTP'
-                : isId ? 'Kirim OTP' : 'Send OTP'}
+              {waControlOtpPending && waControlOtpPending.expiresAtMs > waControlNow
+                ? isId ? 'OTP terkirim' : 'OTP sent'
+                : waSettings.control?.numberMasked
+                  ? isId ? 'Ganti nomor, kirim OTP' : 'Change number, send OTP'
+                  : isId ? 'Kirim OTP' : 'Send OTP'}
             </button>
             {waSettings.control?.numberMasked && (
               <button
                 type="button"
-                disabled={waBusy || !waPaired}
-                onClick={() => waAction(() => waApi('/api/wa-control/otp/request', { purpose: 'remove' }))}
+                disabled={waBusy || !waPaired || Boolean(waControlOtpPending && waControlOtpPending.expiresAtMs > waControlNow)}
+                onClick={() => requestWaControlOtp('remove')}
                 className="px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-medium cursor-pointer disabled:opacity-50"
               >
                 {isId ? 'Hapus nomor (OTP)' : 'Remove number (OTP)'}
               </button>
             )}
           </div>
-          {waSettings.control?.otpPending && (
+          {waMessage && (
+            <p className={`text-[11px] ${waMessageOk ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+              {waMessage}
+            </p>
+          )}
+          {(waSettings.control?.otpPending || (waControlOtpPending && waControlOtpPending.expiresAtMs > waControlNow)) && (
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 inputMode="numeric"
                 autoComplete="one-time-code"
+                autoFocus
                 value={waControlCode}
                 onChange={(e) => setWaControlCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                 placeholder={isId ? 'Kode OTP 6 digit' : '6-digit OTP code'}
@@ -932,7 +1028,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 disabled={waBusy || waControlCode.length !== 6}
                 onClick={() => waAction(async () => {
                   const data = await waApi('/api/wa-control/otp/verify', { code: waControlCode });
-                  if (data?.ok) { setWaControlCode(''); setWaControlNumber(''); }
+                  if (data?.ok) { setWaControlCode(''); setWaControlNumber(''); persistWaControlOtpPending(null); }
                   return data;
                 })}
                 className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
@@ -941,8 +1037,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isId
-                  ? `OTP ${waSettings.control.otpPurpose === 'remove' ? 'hapus nomor' : 'daftar nomor'} ke ${waSettings.control.otpNumberMasked}, berlaku 10 menit.`
-                  : `OTP to ${waSettings.control.otpNumberMasked}, valid 10 minutes.`}
+                  ? `Masukkan kode OTP ${(waSettings.control?.otpPurpose || waControlOtpPending?.purpose) === 'remove' ? 'hapus nomor' : 'daftar nomor'} ke ${waSettings.control?.otpNumberMasked || waControlOtpPending?.numberMasked || 'nomor Anda'}, berlaku 10 menit.`
+                  : `Enter the OTP sent to ${waSettings.control?.otpNumberMasked || waControlOtpPending?.numberMasked || 'your number'}, valid 10 minutes.`}
               </span>
             </div>
           )}
