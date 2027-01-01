@@ -3,6 +3,14 @@ import { auth } from '../firebase';
 import type { Language } from '../types/trading';
 import { HelpTip } from './HelpTip';
 import { HELP_TOPICS } from './helpContent';
+import { useMiraCommandDeck } from './MiraCommandDeck';
+import {
+  commandDeckAlreadyActiveOutcome,
+  commandDeckOutcome,
+  shouldStartDecision,
+  type CommandDeckMode,
+  type CommandDeckOutcome,
+} from './commandDeck';
 
 // Mira Autopilot Pro — Co-pilot + Autopilot Demo (1 Jan 2027).
 // Panel di Robot Saya: preset terkunci pengguna, Mira (GPT Astra 6 di
@@ -93,6 +101,8 @@ export const AutopilotPanel: React.FC<{
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [presetDraft, setPresetDraft] = React.useState<AutopilotPreset | null>(null);
+  // Overlay Mira Command Deck saat autopilot dimulai (1 Jan 2027).
+  const deck = useMiraCommandDeck(id ? 'id' : 'en');
 
   const call = React.useCallback(async (path: string, body?: unknown) => {
     const token = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
@@ -134,6 +144,64 @@ export const AutopilotPanel: React.FC<{
     } finally {
       setLoading(false);
     }
+  };
+
+  // Jalankan proses asli di balik overlay Command Deck. Keputusan baru
+  // (1 kuota Astra) hanya diminta bila keputusan terakhir sudah lama,
+  // supaya toggle berulang tidak membakar kuota.
+  const startWithDeck = (
+    symbol: string,
+    mode: CommandDeckMode,
+    settingsBody: Record<string, unknown>,
+    forceDecision: boolean
+  ) => {
+    if (!state) return;
+    const lastAtMs = state.lastDecision?.atMs;
+    setLoading(true);
+    setError(null);
+    void deck
+      .start({
+        symbol,
+        mode,
+        run: async (): Promise<CommandDeckOutcome> => {
+          try {
+            let next = await call('/api/autopilot/settings', settingsBody);
+            if (!next) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
+            if (forceDecision || shouldStartDecision(lastAtMs)) {
+              next = await call('/api/autopilot/decide', {});
+              if (!next) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
+              return commandDeckOutcome(next.lastDecision, next.mode, id ? 'id' : 'en');
+            }
+            return commandDeckAlreadyActiveOutcome(next.mode, next.lastDecision, id ? 'id' : 'en');
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Gagal. Coba lagi.');
+            throw err;
+          }
+        },
+      })
+      .finally(() => setLoading(false));
+  };
+
+  const decideWithDeck = () => {
+    if (!state) return;
+    setLoading(true);
+    setError(null);
+    void deck
+      .start({
+        symbol: state.preset.symbol,
+        mode: state.mode,
+        run: async (): Promise<CommandDeckOutcome> => {
+          try {
+            const next = await call('/api/autopilot/decide', {});
+            if (!next) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
+            return commandDeckOutcome(next.lastDecision, next.mode, id ? 'id' : 'en');
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Gagal. Coba lagi.');
+            throw err;
+          }
+        },
+      })
+      .finally(() => setLoading(false));
   };
 
   if (locked) {
@@ -209,7 +277,11 @@ export const AutopilotPanel: React.FC<{
             <button
               type="button"
               disabled={loading}
-              onClick={() => act(() => call('/api/autopilot/settings', { enabled: !state.enabled }))}
+              onClick={() =>
+                state.enabled
+                  ? act(() => call('/api/autopilot/settings', { enabled: false }))
+                  : startWithDeck(state.preset.symbol, state.mode, { enabled: true }, false)
+              }
               className={`relative h-7 w-12 shrink-0 rounded-full cursor-pointer ${state.enabled ? 'bg-amber-500' : 'bg-slate-600'}`}
               aria-label="Autopilot on/off"
             >
@@ -226,7 +298,11 @@ export const AutopilotPanel: React.FC<{
                 key={mode}
                 type="button"
                 disabled={loading}
-                onClick={() => act(() => call('/api/autopilot/settings', { mode }))}
+                onClick={() =>
+                  mode === 'demo' && state.enabled && state.mode !== 'demo'
+                    ? startWithDeck(state.preset.symbol, 'demo', { mode: 'demo' }, false)
+                    : act(() => call('/api/autopilot/settings', { mode }))
+                }
                 className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold cursor-pointer ${
                   state.mode === mode ? 'bg-amber-500 text-black' : 'bg-slate-800 text-slate-300'
                 }`}
@@ -392,7 +468,7 @@ export const AutopilotPanel: React.FC<{
             <button
               type="button"
               disabled={loading || !state.enabled}
-              onClick={() => act(() => call('/api/autopilot/decide', {}))}
+              onClick={decideWithDeck}
               className="rounded-lg bg-amber-500 px-3 py-2 text-[11px] font-bold text-black cursor-pointer disabled:opacity-40"
             >
               {loading ? '…' : id ? 'Minta Keputusan' : 'Request Decision'}
@@ -423,6 +499,7 @@ export const AutopilotPanel: React.FC<{
           <div className="text-[10px] leading-relaxed text-slate-500">{state.disclaimer}</div>
         </>
       )}
+      {deck.overlay}
     </div>
   );
 };

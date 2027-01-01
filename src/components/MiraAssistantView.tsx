@@ -4,6 +4,14 @@ import { MIRA_VIDEOS } from './miraVideos';
 import type { Language, PlanId } from '../types/trading';
 import { HelpTip } from './HelpTip';
 import { HELP_TOPICS } from './helpContent';
+import { useMiraCommandDeck } from './MiraCommandDeck';
+import {
+  commandDeckAlreadyActiveOutcome,
+  commandDeckOutcome,
+  shouldStartDecision,
+  type CommandDeckMode,
+  type CommandDeckOutcome,
+} from './commandDeck';
 import {
   AUTOPILOT_ACTION_LABEL,
   AUTOPILOT_STATUS_LABEL,
@@ -74,6 +82,8 @@ interface AutopilotDecisionView {
 interface AutopilotChatState {
   enabled: boolean;
   mode: 'copilot' | 'demo';
+  preset?: { symbol: string };
+  lastDecisionAtMs?: number;
   quota: number;
   quotaRemaining: number;
   configured: boolean;
@@ -190,6 +200,8 @@ export function MiraAssistantView({
   const [apBusy, setApBusy] = useState(false);
   const [apError, setApError] = useState<string | null>(null);
   const [apDecidedId, setApDecidedId] = useState<string | null>(null);
+  // Overlay Mira Command Deck saat autopilot dimulai (1 Jan 2027).
+  const deck = useMiraCommandDeck(id ? 'id' : 'en');
 
   const authFetch = useCallback(
     async (path: string, init?: RequestInit) => {
@@ -256,6 +268,79 @@ export function MiraAssistantView({
     [apBusy]
   );
 
+  // Proses asli di balik overlay Command Deck: settings lalu keputusan
+  // baru hanya bila keputusan terakhir sudah lama (toggle berulang
+  // tidak membakar kuota Astra). Kembalikan state terakhir server.
+  const apStartWithDeck = useCallback(
+    async (
+      settingsBody: Record<string, unknown>,
+      mode: CommandDeckMode
+    ): Promise<AutopilotChatState | null> => {
+      if (apBusy) return null;
+      setApBusy(true);
+      setApError(null);
+      let latest: AutopilotChatState | null = null;
+      const lastAtMs = apState?.lastDecision?.atMs;
+      try {
+        await deck.start({
+          symbol: apState?.preset?.symbol || 'XAUUSD',
+          mode,
+          run: async (): Promise<CommandDeckOutcome> => {
+            try {
+              latest = await apCall('/api/autopilot/settings', settingsBody);
+              if (!latest) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
+              if (shouldStartDecision(lastAtMs)) {
+                latest = await apCall('/api/autopilot/decide', {});
+                if (!latest) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
+                return commandDeckOutcome(latest.lastDecision, latest.mode, id ? 'id' : 'en');
+              }
+              return commandDeckAlreadyActiveOutcome(latest.mode, latest.lastDecision, id ? 'id' : 'en');
+            } catch (err) {
+              setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
+              throw err;
+            }
+          },
+        });
+        return latest;
+      } catch (err) {
+        setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
+        return latest;
+      } finally {
+        setApBusy(false);
+      }
+    },
+    [apBusy, apCall, apState, deck, id]
+  );
+
+  const apDecideWithDeck = useCallback(async (): Promise<AutopilotChatState | null> => {
+    if (apBusy || !apState) return null;
+    setApBusy(true);
+    setApError(null);
+    let latest: AutopilotChatState | null = null;
+    try {
+      await deck.start({
+        symbol: apState.preset?.symbol || 'XAUUSD',
+        mode: apState.mode,
+        run: async (): Promise<CommandDeckOutcome> => {
+          try {
+            latest = await apCall('/api/autopilot/decide', {});
+            if (!latest) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
+            return commandDeckOutcome(latest.lastDecision, latest.mode, id ? 'id' : 'en');
+          } catch (err) {
+            setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
+            throw err;
+          }
+        },
+      });
+      return latest;
+    } catch (err) {
+      setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
+      return latest;
+    } finally {
+      setApBusy(false);
+    }
+  }, [apBusy, apCall, apState, deck, id]);
+
   const pushMiraMessage = useCallback((text: string) => {
     setMessages((prev) => [...prev, { id: newMessageId(), ts: Date.now(), role: 'assistant' as const, text }]);
   }, []);
@@ -291,8 +376,9 @@ export function MiraAssistantView({
         return;
       }
       if (cmd.kind === 'on') {
-        const s = await apAct(() =>
-          apCall('/api/autopilot/settings', { enabled: true, ...(cmd.mode ? { mode: cmd.mode } : {}) })
+        const s = await apStartWithDeck(
+          { enabled: true, ...(cmd.mode ? { mode: cmd.mode } : {}) },
+          cmd.mode || apState?.mode || 'copilot'
         );
         if (s) pushMiraMessage(apStatusText(s));
         return;
@@ -312,7 +398,7 @@ export function MiraAssistantView({
         pushMiraMessage(id ? 'Autopilot masih mati. Nyalakan switch di header dulu, lalu minta keputusan lagi.' : 'Autopilot is off. Turn on the header switch first.');
         return;
       }
-      const s = await apAct(() => apCall('/api/autopilot/decide', {}));
+      const s = await apDecideWithDeck();
       if (s?.lastDecision) {
         const d = s.lastDecision;
         pushMiraMessage(
@@ -320,7 +406,7 @@ export function MiraAssistantView({
         );
       }
     },
-    [apAct, apCall, apLocked, apState, apStatusText, id, pushMiraMessage]
+    [apAct, apCall, apDecideWithDeck, apLocked, apStartWithDeck, apState, apStatusText, id, pushMiraMessage]
   );
 
   useEffect(() => {
@@ -544,7 +630,11 @@ export function MiraAssistantView({
                   return;
                 }
                 if (!apState) return;
-                void apAct(() => apCall('/api/autopilot/settings', { enabled: !apState.enabled }));
+                if (apState.enabled) {
+                  void apAct(() => apCall('/api/autopilot/settings', { enabled: false }));
+                } else {
+                  void apStartWithDeck({ enabled: true }, apState.mode);
+                }
               }}
               aria-label={id ? 'Switch Mira Autopilot' : 'Mira Autopilot switch'}
               title={apLocked ? (id ? 'Khusus Pro — lihat paket' : 'Pro only') : 'Mira Autopilot'}
@@ -574,7 +664,11 @@ export function MiraAssistantView({
               key={mode}
               type="button"
               disabled={apBusy || apLocked || !apState}
-              onClick={() => void apAct(() => apCall('/api/autopilot/settings', { mode }))}
+              onClick={() =>
+                mode === 'demo' && apState?.enabled && apState.mode !== 'demo'
+                  ? void apStartWithDeck({ mode: 'demo' }, 'demo')
+                  : void apAct(() => apCall('/api/autopilot/settings', { mode }))
+              }
               className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
                 apState?.mode === mode && !apLocked
                   ? 'bg-amber-500 text-black'
@@ -866,6 +960,7 @@ export function MiraAssistantView({
           </>
         )}
       </div>
+      {deck.overlay}
     </div>
   );
 }
