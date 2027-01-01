@@ -95,6 +95,7 @@ const AUTOPILOT_SOURCE_LABEL: Record<string, string> = {
 };
 
 interface AutopilotPresetView {
+  radarMode?: boolean;
   symbol: string;
   maxLot: number;
   maxPositions: number;
@@ -133,6 +134,27 @@ interface AutopilotChatState {
     direction: string | null;
     suitableCategories: string[];
     symbol: string | null;
+  } | null;
+  learning?: {
+    score: {
+      evaluated: number; correct: number; wrong: number; holdCorrect: number;
+      waiting: number; unreadable: number; netByCurrency: Record<string, number>;
+      quotaUsed: number; quotaTotal: number; note: string;
+    };
+    journal: Array<{
+      id: string; atMs: number; mode: string; action: string; strategyId?: string;
+      symbol: string; verdict: string; netResult?: number; netCurrency?: string; note: string;
+    }>;
+    lessons: Array<{ key: string; text: string; wins: number; losses: number }>;
+    weeklyReportEnabled: boolean;
+    radarMode: boolean;
+    radar: {
+      atMs: number; bestSymbol: string | null; note: string;
+      pairs: Array<{
+        symbol: string; regime: string | null; regimeLabel: string | null;
+        suitableCategories: string[]; marketClosed: boolean; best: boolean; error: string | null;
+      }>;
+    } | null;
   } | null;
   lastDecision: AutopilotDecisionView | null;
   decisions?: AutopilotDecisionView[];
@@ -1182,6 +1204,19 @@ export function MiraAssistantView({
                           ))}
                         </select>
                       </label>
+                      <label className="flex items-start gap-2 rounded-lg border border-cyan-400/30 bg-cyan-400/5 px-2.5 py-2">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(apPresetDraft.radarMode)}
+                          onChange={(e) => setApPresetDraft({ ...apPresetDraft, radarMode: e.target.checked })}
+                          className="mt-0.5 accent-amber-500"
+                        />
+                        <span>
+                          {id
+                            ? 'Radar multi-pair (Tahap 4): Mira memantau XAUUSD, BTCUSD, EURUSD, GBPUSD, USDJPY, AUDUSD dan memilih pair terbaik. Mati = satu pair preset seperti sekarang. Pagar lot, maks posisi, dan batas rugi/keuntungan tetap sama.'
+                            : 'Multi-pair radar (Stage 4): Mira watches 6 pairs and picks the best. Off = single preset pair. Guards stay the same.'}
+                        </span>
+                      </label>
                       {apIsReal && (
                         <label className="flex items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-500/10 px-2.5 py-2 text-rose-100">
                           <input
@@ -1216,6 +1251,147 @@ export function MiraAssistantView({
                     </div>
                   )}
                 </div>
+
+
+                {/* Tahap 4 Mira Belajar: skor + jurnal + pelajaran + radar */}
+                {apState.learning && (
+                  <div className="rounded-xl border border-amber-400/25 bg-black/40 px-2.5 py-2 text-[11px] leading-relaxed text-slate-200">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold tracking-wide text-amber-200">
+                        {id ? 'MIRA BELAJAR' : 'MIRA LEARNS'}
+                        <span className="ml-1.5 text-[9px] font-semibold tracking-widest text-cyan-300">
+                          {id ? 'TAHAP 4 · POWERED BY GPT ASTRA 6' : 'STAGE 4 · POWERED BY GPT ASTRA 6'}
+                        </span>
+                      </span>
+                      <span
+                        className="flex-none cursor-help rounded-full border border-slate-600 px-1.5 text-[10px] text-slate-400"
+                        title={id
+                          ? 'Tiap keputusan Mira dinilai sesudah 24 jam apa adanya: aktivasi EA dari hasil bersih riwayat bot/deals broker, keputusan Tahan dari pergerakan harga candle broker. Belum 24 jam = menunggu penilaian, hasil tidak terbaca ditulis jujur. Pelajaran dari jurnal dibaca Astra sebelum keputusan berikutnya; preset dan pagar kamu tidak berubah.'
+                          : 'Every Mira decision is graded after 24 hours as-is: EA activations from bot/broker deal results, Hold decisions from broker candle price moves.'}
+                      >?</span>
+                    </div>
+                    <div className="mt-1 text-slate-300">
+                      {id ? 'Skor keputusan 7 hari: ' : '7-day decision score: '}
+                      {apState.learning.score.evaluated > 0 ? (
+                        <b className="text-amber-200">
+                          {apState.learning.score.correct} {id ? 'dari' : 'of'} {apState.learning.score.evaluated} {id ? 'tepat' : 'correct'}
+                        </b>
+                      ) : (
+                        <span>{apState.learning.score.note}</span>
+                      )}
+                      {apState.learning.score.evaluated > 0 && (
+                        <span className="text-slate-400">
+                          {' '}· {id ? 'Tahan benar' : 'correct holds'} {apState.learning.score.holdCorrect}x
+                          {' '}· {id ? 'menunggu penilaian' : 'awaiting grading'} {apState.learning.score.waiting}
+                          {' '}· {id ? 'kuota Astra terpakai' : 'Astra quota used'} {apState.learning.score.quotaUsed}/{apState.learning.score.quotaTotal}
+                        </span>
+                      )}
+                    </div>
+                    {Object.entries(apState.learning.score.netByCurrency).map(([cur, net]) => (
+                      <div key={cur} className={net >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                        {id ? 'Hasil bersih EA pilihan Mira (7 hari): ' : 'Net result of Mira-chosen EAs (7 days): '}
+                        {net >= 0 ? '+' : '-'}{cur === 'IDR' ? 'Rp' : cur === 'USD' ? '$' : `${cur} `}
+                        {Math.abs(net).toLocaleString('id-ID')}
+                      </div>
+                    ))}
+                    {apState.learning.journal.length > 0 && (
+                      <div className="mt-1.5 space-y-1 border-t border-slate-700/60 pt-1.5">
+                        <div className="text-[10px] font-bold tracking-widest text-slate-400">
+                          {id ? 'JURNAL KEPUTUSAN' : 'DECISION JOURNAL'}
+                        </div>
+                        {apState.learning.journal.slice(0, 5).map((j) => (
+                          <div key={j.id} className="flex items-start justify-between gap-2">
+                            <span className="text-slate-300">
+                              {wibDateTime(j.atMs)} ·{' '}
+                              {AUTOPILOT_ACTION_LABEL[j.action] || j.action}
+                              {j.strategyId ? ` ${j.strategyId}` : ''} {j.symbol}
+                              {j.mode === 'real' ? ' · AKUN REAL' : ''}
+                              <span className="block text-[10px] text-slate-500">{j.note}</span>
+                            </span>
+                            <span className={`flex-none font-semibold ${
+                              j.verdict === 'correct' ? 'text-emerald-300'
+                                : j.verdict === 'wrong' ? 'text-rose-300'
+                                  : 'text-slate-400'
+                            }`}>
+                              {j.verdict === 'correct' ? (id ? '✓ tepat' : '✓ correct')
+                                : j.verdict === 'wrong' ? (id ? '✗ salah' : '✗ wrong')
+                                  : j.verdict === 'unreadable' ? (id ? 'tidak terbaca' : 'unreadable')
+                                    : (id ? 'menunggu 24 jam' : 'waiting 24h')}
+                              {typeof j.netResult === 'number' && (
+                                <span className="block text-right">
+                                  {j.netResult >= 0 ? '+' : '-'}{j.netCurrency === 'IDR' ? 'Rp' : j.netCurrency === 'USD' ? '$' : `${j.netCurrency || ''} `}
+                                  {Math.abs(j.netResult).toLocaleString('id-ID')}
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {apState.learning.lessons.length > 0 && (
+                      <div className="mt-1.5 border-t border-slate-700/60 pt-1.5">
+                        <div className="text-[10px] font-bold tracking-widest text-slate-400">
+                          {id ? 'PELAJARAN MIRA' : "MIRA'S LESSONS"}
+                        </div>
+                        {apState.learning.lessons.map((l) => (
+                          <div key={l.key} className="text-slate-300">“{l.text}”</div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="mt-1.5 border-t border-slate-700/60 pt-1.5">
+                      <div className="text-[10px] font-bold tracking-widest text-slate-400">
+                        {id ? 'RADAR MULTI-PAIR' : 'MULTI-PAIR RADAR'}
+                        {apState.learning.radarMode
+                          ? (id ? ' · AKTIF, Mira memilih pair terbaik' : ' · ON, Mira picks the best pair')
+                          : (id ? ' · mati, satu pair preset' : ' · off, single preset pair')}
+                      </div>
+                      {apState.learning.radarMode && apState.learning.radar ? (
+                        <>
+                          <div className="mt-1 flex flex-wrap gap-1.5">
+                            {apState.learning.radar.pairs.map((p) => (
+                              <span
+                                key={p.symbol}
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  p.best
+                                    ? 'bg-amber-500 text-black'
+                                    : 'border border-slate-700 text-slate-300'
+                                }`}
+                              >
+                                {p.symbol}{' '}
+                                {p.error ? (id ? 'gagal dibaca' : 'unreadable')
+                                  : p.marketClosed ? (id ? 'pasar tutup' : 'market closed')
+                                    : p.regimeLabel || p.regime || ''}
+                                {p.best ? ' ★' : ''}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="mt-0.5 text-slate-400">{apState.learning.radar.note}</div>
+                        </>
+                      ) : (
+                        <div className="text-slate-400">
+                          {id
+                            ? 'Nyalakan di Atur Preset bila mau Mira memantau 6 pair dan memilih yang terbaik. Pagar lot/posisi/batas tetap sama.'
+                            : 'Turn it on in Edit Preset to let Mira watch 6 pairs and pick the best. Lot/position/limit guards stay the same.'}
+                        </div>
+                      )}
+                    </div>
+                    <label className="mt-1.5 flex items-center justify-between gap-2 border-t border-slate-700/60 pt-1.5">
+                      <span>
+                        {id ? 'Laporan WA mingguan (Senin 08.00 WIB ke grupmu)' : 'Weekly WhatsApp report (Mon 08.00 WIB to your group)'}
+                        <span className="block text-[10px] text-slate-500">
+                          {id ? 'Ikut saklar master WA di Pengaturan; mati = tidak dikirim.' : 'Follows the master WhatsApp switch in Settings.'}
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={apState.learning.weeklyReportEnabled}
+                        disabled={apBusy}
+                        onChange={(e) => void apAct(() => apCall('/api/autopilot/settings', { weeklyReportEnabled: e.target.checked }))}
+                        className="h-4 w-4 flex-none accent-amber-500"
+                      />
+                    </label>
+                  </div>
+                )}
 
                 {(apState.runningAutopilotBots?.length || 0) > 0 && (
                   <div className="text-[11px] text-slate-300">

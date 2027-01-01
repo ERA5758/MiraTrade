@@ -30,6 +30,10 @@ import {
 } from '../src/engine/scalping.ts';
 import { EA_CATEGORY_BY_STRATEGY, type EaCategoryId } from '../src/engine/eaCategories.ts';
 import type { PlanId, ScalpingStrategyId } from '../src/types/trading.ts';
+import type {
+  AutopilotJournalEntry,
+  AutopilotRadarState,
+} from './autopilotLearning.ts';
 
 export const AUTOPILOT_QUOTA_PER_MONTH = 120;
 export const AUTOPILOT_SYMBOLS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD'] as const;
@@ -53,6 +57,10 @@ export interface AutopilotPreset {
   categories: EaCategoryId[];
   /** Deadline bot autopilot maksimal sekian jam dari aktivasi. */
   deadlineHours: number;
+  /** Tahap 4 radar multi-pair: Mira memantau 6 pair dan memilih pair
+   *  terbaik. Default mati = satu pair preset seperti sebelumnya;
+   *  perilaku pengguna yang sedang jalan tidak berubah. */
+  radarMode: boolean;
 }
 
 export const DEFAULT_AUTOPILOT_PRESET: AutopilotPreset = {
@@ -63,6 +71,7 @@ export const DEFAULT_AUTOPILOT_PRESET: AutopilotPreset = {
   endHourWib: 22,
   categories: ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'],
   deadlineHours: 8,
+  radarMode: false,
 };
 
 const CATEGORY_IDS: EaCategoryId[] = ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'];
@@ -89,6 +98,7 @@ export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
     endHourWib: Math.round(clamp(p.endHourWib, 0, 23, DEFAULT_AUTOPILOT_PRESET.endHourWib)),
     categories: categories.length ? categories : [...DEFAULT_AUTOPILOT_PRESET.categories],
     deadlineHours: Math.round(clamp(p.deadlineHours, 1, 24, DEFAULT_AUTOPILOT_PRESET.deadlineHours)),
+    radarMode: p.radarMode === true,
   };
 }
 
@@ -105,6 +115,7 @@ export const DEFAULT_AUTOPILOT_REAL_PRESET: AutopilotPreset = {
   endHourWib: 23,
   categories: ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'],
   deadlineHours: 24,
+  radarMode: false,
 };
 
 /** Validasi preset Real: melanggar pagar keras = DITOLAK (bukan
@@ -334,9 +345,13 @@ export function autopilotEaSupportsSymbol(strategyId: string, symbol: string): b
   return true;
 }
 
-export function withinPresetHours(preset: AutopilotPreset, nowMs = Date.now()): boolean {
+export function withinPresetHours(
+  preset: AutopilotPreset,
+  nowMs = Date.now(),
+  symbolOverride?: string
+): boolean {
   // BTCUSD buka 24 jam: jam preset tidak menahan pair ini.
-  if (preset.symbol === 'BTCUSD') return true;
+  if ((symbolOverride || preset.symbol).toUpperCase() === 'BTCUSD') return true;
   const h = wibHour(nowMs);
   const { startHourWib: s, endHourWib: e } = preset;
   if (s === e) return true; // 24 jam
@@ -603,7 +618,13 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
   } else if (!input.demoVerified) {
     reasons.push('Akun demo belum terverifikasi server.');
   }
-  if (decision.symbol !== preset.symbol) {
+  if (preset.radarMode) {
+    // Radar multi-pair (Tahap 4, dipilih pengguna): keenam pair preset
+    // boleh, pagar lot/posisi/batas/jam tetap berlaku per pair tujuan.
+    if (!AUTOPILOT_SYMBOLS.includes(decision.symbol as AutopilotSymbol)) {
+      reasons.push(`Pair ${decision.symbol} di luar radar multi-pair.`);
+    }
+  } else if (decision.symbol !== preset.symbol) {
     reasons.push(`Pair ${decision.symbol} di luar preset ${preset.symbol}.`);
   }
   if (decision.action === 'activate') {
@@ -613,9 +634,9 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
       if (isScalpingStrategyDisabled(decision.strategyId)) {
         reasons.push(`${scalpingPreset(decision.strategyId).name} sedang dinonaktifkan di katalog.`);
       }
-      if (!autopilotEaSupportsSymbol(decision.strategyId, preset.symbol)) {
+      if (!autopilotEaSupportsSymbol(decision.strategyId, decision.symbol)) {
         reasons.push(
-          `${scalpingPreset(decision.strategyId).name} adalah EA range sesi forex/emas dan tidak mendukung ${preset.symbol} yang jalan 24 jam.`
+          `${scalpingPreset(decision.strategyId).name} adalah EA range sesi forex/emas dan tidak mendukung ${decision.symbol} yang jalan 24 jam.`
         );
       }
       const category = EA_CATEGORY_BY_STRATEGY[decision.strategyId];
@@ -623,7 +644,7 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
         reasons.push(`Kategori EA ${category} tidak diizinkan preset kamu.`);
       }
     }
-    if (!withinPresetHours(preset, input.nowMs)) {
+    if (!withinPresetHours(preset, input.nowMs, decision.symbol)) {
       reasons.push(
         `Di luar jam aktif preset ${String(preset.startHourWib).padStart(2, '0')}.00–${String(preset.endHourWib).padStart(2, '0')}.00 WIB.`
       );
@@ -687,7 +708,7 @@ export function engineFallbackDecision(
     const candidate = ACTIVE_SCALPING_PRESETS.find(
       (p) =>
         EA_CATEGORY_BY_STRATEGY[p.id] === catId &&
-        autopilotEaSupportsSymbol(p.id, preset.symbol) &&
+        autopilotEaSupportsSymbol(p.id, scan.symbol) &&
         !runningStrategyIds.includes(p.id) &&
         // Range Rejection backtest awal negatif: engine tidak memilihnya
         // sendiri; hanya Astra/pengguna yang boleh mengusulkannya.
@@ -697,14 +718,14 @@ export function engineFallbackDecision(
       return {
         action: 'activate',
         strategyId: candidate.id,
-        symbol: preset.symbol,
+        symbol: scan.symbol.toUpperCase(),
         reason: `Engine: rezim ${scan.regimeLabel}, kategori ${suitable.category} cocok. ${candidate.name} dipilih dari katalog aktif. Ini keputusan engine (kuota Astra habis/tidak dipakai), bukan Astra.`,
       };
     }
   }
   return {
     action: 'hold',
-    symbol: preset.symbol,
+    symbol: scan.symbol.toUpperCase(),
     reason: `Engine: rezim ${scan.regimeLabel} belum memberi kategori EA yang cocok dengan preset. Tahan dulu. Ini keputusan engine, bukan Astra.`,
   };
 }
@@ -857,6 +878,8 @@ export interface AutopilotAutoScanState {
   sourceLabel: string;
   /** Bot autopilot aktif yang diketahui scan terakhir (deteksi EA hilang). */
   knownBotIds: string[];
+  /** Radar multi-pair terakhir (Tahap 4), null bila mode satu pair. */
+  radar: AutopilotRadarState | null;
 }
 
 export function emptyAutoScanState(): AutopilotAutoScanState {
@@ -869,6 +892,7 @@ export function emptyAutoScanState(): AutopilotAutoScanState {
     note: '',
     sourceLabel: '',
     knownBotIds: [],
+    radar: null,
   };
 }
 
@@ -952,6 +976,12 @@ export interface AutopilotUserRecord {
   /** Panggilan Astra terakhir yang memotong kuota (jeda auto scan). */
   lastAstraAtMs: number;
   autoScan: AutopilotAutoScanState;
+  /** Jurnal keputusan Mira Belajar (Tahap 4), dinilai sesudah 24 jam. */
+  journal: AutopilotJournalEntry[];
+  /** Laporan WA mingguan Senin 08.00 WIB; master WA tetap gerbangnya. */
+  weeklyReportEnabled: boolean;
+  /** Kunci Senin terakhir laporan mingguan diproses (idempoten). */
+  lastWeeklyReportKey?: string;
   updatedAtMs: number;
 }
 
@@ -980,6 +1010,8 @@ export function emptyAutopilotRecord(uid: string, nowMs = Date.now()): Autopilot
     lastDecisionAtMs: 0,
     lastAstraAtMs: 0,
     autoScan: emptyAutoScanState(),
+    journal: [],
+    weeklyReportEnabled: true,
     updatedAtMs: nowMs,
   };
 }
@@ -1077,6 +1109,7 @@ export class AutopilotStore {
           ? ras.fingerprint
           : null,
       knownBotIds: Array.isArray(ras.knownBotIds) ? ras.knownBotIds : [],
+      radar: ras.radar && typeof ras.radar === 'object' ? ras.radar : null,
     };
     record.decisions = Array.isArray(record.decisions) ? record.decisions : [];
     record.audit = Array.isArray(record.audit) ? record.audit : [];
@@ -1093,7 +1126,10 @@ export class AutopilotStore {
           ? as.fingerprint
           : null,
       knownBotIds: Array.isArray(as.knownBotIds) ? as.knownBotIds : [],
+      radar: as.radar && typeof as.radar === 'object' ? as.radar : null,
     };
+    record.journal = Array.isArray(record.journal) ? record.journal : [];
+    record.weeklyReportEnabled = record.weeklyReportEnabled !== false;
     return record;
   }
 
@@ -1101,12 +1137,19 @@ export class AutopilotStore {
     record.updatedAtMs = Date.now();
     record.decisions = record.decisions.slice(-100);
     record.audit = record.audit.slice(-200);
+    record.journal = (record.journal || []).slice(-200);
     this.data.users[record.uid] = record;
     this.persist();
   }
 
   listEnabled(): AutopilotUserRecord[] {
     return Object.values(this.data.users).filter((r) => r && r.enabled);
+  }
+
+  /** Semua record (penilaian jurnal + laporan mingguan jalan walau
+   *  autopilot sedang mati; keputusan lama tetap dinilai). */
+  listAll(): AutopilotUserRecord[] {
+    return Object.keys(this.data.users).map((uid) => this.get(uid));
   }
 
   getSharedView(key: string, maxAgeMs: number, nowMs = Date.now()): SharedAstraView | null {
