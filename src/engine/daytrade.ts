@@ -57,10 +57,14 @@ export function isPlausibleDayTradePrice(
 export function isDayTradeSymbol(symbol: string | null | undefined): symbol is DayTradeSymbol {
   return DAYTRADE_SYMBOLS.some((s) => s.symbol === symbol);
 }
-/** Simbol broker (XAUUSDm/BTCUSDc) -> pair DayTrade, null bila bukan pair populer. */
+/** Simbol broker -> pair DayTrade, null bila bukan pair populer.
+ *  Crypto memakai simbol USDT broker (BTCUSDTm -> BTCUSD, keputusan
+ *  pengguna 2 Jan 2027); varian USD lama tetap dikenali. */
 export function dayTradeSymbolFromBroker(symbol: string | null | undefined): DayTradeSymbol | null {
-  const clean = String(symbol || '').toUpperCase().replace(/[^A-Z]/g, '');
-  for (const spec of DAYTRADE_SYMBOLS) if (clean === spec.symbol || clean === `${spec.symbol}M` || clean === `${spec.symbol}C`) return spec.symbol;
+  let clean = String(symbol || '').toUpperCase().replace(/[^A-Z]/g, '');
+  clean = clean.replace(/(M|C|Z)$/, '');
+  if (clean.endsWith('USDT')) clean = `${clean.slice(0, -4)}USD`;
+  for (const spec of DAYTRADE_SYMBOLS) if (clean === spec.symbol) return spec.symbol;
   return null;
 }
 

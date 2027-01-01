@@ -211,7 +211,9 @@ const open = openRiskFromPositions([
   { symbol: 'XAUUSDm', lot: 0.02, entryPrice: 4330, stopLoss: 0 },
   { symbol: 'BTCUSDT', lot: 0.1, entryPrice: 90000, stopLoss: 89000 },
 ]);
-assert.equal(open.openRiskUsd, 5);
+// BTCUSDT (simbol USDT broker) kini terpetakan ke BTCUSD: risiko
+// 0,1 lot x $1.000 = $100 ikut terhitung, total $105.
+assert.equal(open.openRiskUsd, 105);
 assert.equal(open.withoutSl, 1);
 
 // --- Ringkasan jurnal ---------------------------------------------------------

@@ -5,6 +5,15 @@
 // SOLUSDTm sehingga permintaan DOGEUSD tidak ketemu di daftar broker
 // dan candle kosong; jendela hours candle juga hanya sekali coba
 // sehingga respons TickerAll yang terpotong tidak pernah dilebarkan.
+//
+// Keputusan pengguna 2 Jan 2027 00.20 WIB: "Semua pakai itu aja
+// khusus crypto. Termasuk BTCUSDT" — semua crypto memakai simbol
+// USDT broker (BTCUSDTm, ETHUSDTm, dst) untuk candle, spek, quote,
+// dan eksekusi/desired bot. Varian USD (BTCUSDm) hanya fallback
+// bila varian USDT benar-benar tidak ada di daftar simbol akun,
+// dan fallback itu dilabeli jujur (lihat autopilot.ts). Label
+// tampilan pengguna tetap BTCUSD dst; nama broker asli tampil di
+// spek/formulir/audit. Emas/forex tidak berubah.
 
 export interface BrokerCandleRow {
   time: number;
@@ -15,6 +24,19 @@ export interface BrokerCandleRow {
   volume: number;
 }
 
+function cleanSymbol(rawSym: string): string {
+  return String(rawSym || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function stripBrokerSuffix(upper: string): string {
+  return upper.replace(/(M|C|Z)$/, '');
+}
+
+/** True bila nama broker adalah varian USDT (BTCUSDTm/BTCUSDT). */
+export function isUsdtBrokerSymbol(rawSym: string): boolean {
+  return stripBrokerSuffix(cleanSymbol(rawSym)).endsWith('USDT');
+}
+
 /**
  * Alias permintaan -> nama broker untuk satu nama simbol broker asli.
  * Contoh: DOGEUSDTm -> [DOGEUSDTM, DOGEUSDT, DOGEUSD],
@@ -22,10 +44,10 @@ export interface BrokerCandleRow {
  * Urutan: nama persis dulu, lalu tanpa suffix, lalu USDT->USD.
  */
 export function brokerSymbolAliases(rawSym: string): string[] {
-  const upper = String(rawSym || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const upper = cleanSymbol(rawSym);
   if (!upper) return [];
   const out: string[] = [upper];
-  const stripped = upper.replace(/(M|C|Z)$/, '');
+  const stripped = stripBrokerSuffix(upper);
   if (stripped && stripped !== upper) out.push(stripped);
   for (const base of [...out]) {
     if (base.endsWith('USDT')) out.push(`${base.slice(0, -4)}USD`);
@@ -34,27 +56,46 @@ export function brokerSymbolAliases(rawSym: string): string[] {
 }
 
 /**
- * Peta alias dari daftar simbol broker. Alias persis/tanpa-suffix
- * menang atas alias USDT->USD, jadi BTCUSDm tetap dipilih bila
- * BTCUSDm dan BTCUSDTm sama-sama ada di akun.
+ * Peta alias dari daftar simbol broker. Khusus crypto: varian USDT
+ * MENANG atas varian USD, jadi permintaan BTCUSD/BTCUSDT/BTCUSDm
+ * semuanya ter-resolve ke BTCUSDTm bila simbol itu ada di akun.
+ * Varian USD hanya fallback bila USDT tidak ada. Simbol non-crypto
+ * (emas/forex, tanpa varian USDT) persis seperti sebelumnya.
+ * Cache candle/spek/quote terpisah per nama broker asli, jadi
+ * candle USD lama tidak pernah dicampur diam-diam dengan USDT.
  */
 export function buildBrokerSymbolAliasMap(names: string[]): Map<string, string> {
   const map = new Map<string, string>();
-  // Pass 1: nama persis + tanpa suffix m/c/z.
+  // Kelompokkan per basis USD: BTCUSDm + BTCUSDTm satu kelompok.
+  const groups = new Map<string, string[]>();
   for (const raw of names) {
-    const aliases = brokerSymbolAliases(raw);
-    for (const alias of aliases.slice(0, 2)) {
-      if (!map.has(alias)) map.set(alias, raw);
+    const stripped = stripBrokerSuffix(cleanSymbol(raw));
+    if (!stripped) continue;
+    const base = stripped.endsWith('USDT') ? `${stripped.slice(0, -4)}USD` : stripped;
+    const group = groups.get(base) || [];
+    group.push(raw);
+    groups.set(base, group);
+  }
+  for (const [base, group] of groups) {
+    // Pemenang: varian USDT dulu (suffix m/c/z broker didahulukan
+    // dari nama polos), selain itu nama pertama apa adanya.
+    const usdt = group.filter((raw) => isUsdtBrokerSymbol(raw));
+    const winner =
+      usdt.find((raw) => /(M|C|Z)$/i.test(cleanSymbol(raw))) ||
+      usdt[0] ||
+      group[0];
+    // Semua alias kelompok menunjuk pemenang: basis USD, bentuk
+    // USDT, dan nama persis tiap varian (termasuk BTCUSDm -> BTCUSDTm,
+    // sesuai keputusan semua crypto pakai USDT).
+    const aliases = new Set<string>([base]);
+    if (base.endsWith('USD')) aliases.add(`${base.slice(0, -3)}USDT`);
+    for (const raw of group) {
+      for (const alias of brokerSymbolAliases(raw)) aliases.add(alias);
+    }
+    for (const alias of aliases) {
+      if (!map.has(alias)) map.set(alias, winner);
     }
   }
-  // Pass 2: alias USDT->USD hanya bila belum ada pemenangnya.
-  for (const raw of names) {
-    for (const alias of brokerSymbolAliases(raw).slice(2)) {
-      if (!map.has(alias)) map.set(alias, raw);
-    }
-  }
-  // Nama persis selalu menunjuk dirinya sendiri.
-  for (const raw of names) map.set(raw.toUpperCase(), raw);
   return map;
 }
 

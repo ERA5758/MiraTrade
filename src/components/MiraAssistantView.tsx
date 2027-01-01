@@ -319,7 +319,7 @@ export function MiraAssistantView({
   const [apPresetFormOpen, setApPresetFormOpen] = useState(false);
   const [apGuardDraft, setApGuardDraft] = useState<{ loss: string; profit: string }>({ loss: '', profit: '' });
   const [apRealConsent, setApRealConsent] = useState(false);
-  const [apPairSpecs, setApPairSpecs] = useState<Record<string, { ok: boolean; reason: string; effectiveLot?: number; riskAmount?: number; currency?: string }>>({});
+  const [apPairSpecs, setApPairSpecs] = useState<Record<string, { ok: boolean; reason: string; brokerSymbol?: string; usdtFallback?: boolean; effectiveLot?: number; riskAmount?: number; currency?: string }>>({});
   const apCurrency = (accountCurrency || 'USD').toUpperCase();
   const apMoney = apCurrency === 'IDR' ? 'Rp' : apCurrency === 'USD' ? '$' : `${apCurrency} `;
   // Overlay Mira Command Deck saat autopilot dimulai (1 Jan 2027).
@@ -408,8 +408,8 @@ export function MiraAssistantView({
       .then((r) => r.json().catch(() => null))
       .then((data) => {
         if (!alive || !data?.ok || !Array.isArray(data.pairSpecs)) return;
-        const map: Record<string, { ok: boolean; reason: string; effectiveLot?: number; riskAmount?: number; currency?: string }> = {};
-        for (const c of data.pairSpecs) map[c.symbol] = { ok: Boolean(c.ok), reason: String(c.reason || ''), effectiveLot: c.effectiveLot, riskAmount: c.riskAmount, currency: c.currency };
+        const map: Record<string, { ok: boolean; reason: string; brokerSymbol?: string; usdtFallback?: boolean; effectiveLot?: number; riskAmount?: number; currency?: string }> = {};
+        for (const c of data.pairSpecs) map[c.symbol] = { ok: Boolean(c.ok), reason: String(c.reason || ''), brokerSymbol: c.brokerSymbol, usdtFallback: Boolean(c.usdtFallback), effectiveLot: c.effectiveLot, riskAmount: c.riskAmount, currency: c.currency };
         setApPairSpecs(map);
       })
       .catch(() => undefined);
@@ -1193,7 +1193,7 @@ export function MiraAssistantView({
                                   (AUTOPILOT_SPEC_CHECK_PAIRS.includes(pair) ||
                                     specInfo.effectiveLot !== undefined);
                                 const specLabel = specInfo?.effectiveLot !== undefined
-                                  ? `${id ? 'lot efektif' : 'effective lot'} ${specInfo.effectiveLot}` +
+                                  ? `${specInfo.brokerSymbol ? `${specInfo.brokerSymbol}${specInfo.usdtFallback ? (id ? ' · fallback USD' : ' · USD fallback') : ''} · ` : ''}${id ? 'lot efektif' : 'effective lot'} ${specInfo.effectiveLot}` +
                                     (specInfo.riskAmount !== undefined
                                       ? ` · ${id ? 'risiko' : 'risk'} ±${specInfo.currency === 'IDR' ? `Rp${Math.round(specInfo.riskAmount).toLocaleString('id-ID')}` : `$${specInfo.riskAmount.toFixed(2)}`}`
                                       : '')
@@ -1239,7 +1239,7 @@ export function MiraAssistantView({
                         ))}
                         <p className="mt-1.5 text-[10px] leading-relaxed text-slate-500">
                           {id
-                            ? 'Lot efektif tiap pair = lot preset atau volume minimum broker (yang lebih besar), ditampilkan beserta estimasi risiko rupiahnya dari spek akun aslimu. Pair yang risiko lot efektifnya melewati batas rugi preset terkunci sebelum dicentang. Mira tidak boleh keluar dari centangmu.'
+                            ? 'Semua crypto memakai simbol USDT broker (mis. BTCUSDTm); label pair tetap BTCUSD dst, nama broker asli tampil di tiap pair. Fallback USD hanya bila varian USDT tidak ada di akunmu. Lot efektif tiap pair = lot preset atau volume minimum broker (yang lebih besar), ditampilkan beserta estimasi risiko rupiahnya dari spek akun aslimu. Pair yang risiko lot efektifnya melewati batas rugi preset terkunci sebelum dicentang. Mira tidak boleh keluar dari centangmu.'
                             : 'New pairs activate only after broker symbol specs are read and minimum-lot risk fits your loss limit. Mira cannot leave your ticks.'}
                         </p>
                       </div>

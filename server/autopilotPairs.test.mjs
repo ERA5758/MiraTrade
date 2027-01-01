@@ -42,6 +42,11 @@ assert.deepEqual(sanitizeAutopilotPreset({ pairMode: 'auto', symbols: [] }).symb
 assert.equal(normalizeAutopilotSymbol('ETHUSDm'), 'ETHUSD');
 assert.equal(normalizeAutopilotSymbol('SOLUSDc'), 'SOLUSD');
 assert.equal(normalizeAutopilotSymbol('BTCUSDT'), 'BTCUSD');
+// Posisi/deals simbol USDT broker terpetakan ke label pengguna.
+assert.equal(normalizeAutopilotSymbol('BTCUSDTm'), 'BTCUSD');
+assert.equal(normalizeAutopilotSymbol('ETHUSDTm'), 'ETHUSD');
+assert.equal(normalizeAutopilotSymbol('DOGEUSDTm'), 'DOGEUSD');
+assert.equal(normalizeAutopilotSymbol('BTCUSDm'), 'BTCUSD', 'posisi USD lama tetap dikenali');
 assert.equal(normalizeAutopilotSymbol('XRPUSDm'), 'XRPUSD');
 assert.equal(normalizeAutopilotSymbol('DOGEUSD'), 'DOGEUSD');
 assert.equal(normalizeAutopilotSymbol('USOIL'), null);
@@ -169,5 +174,23 @@ const ctx = buildAutopilotAllPairsContext([{
 }]);
 assert.match(ctx, /lot efektif 0\.1/);
 assert.match(ctx, /jangan tolak hanya karena lot>0,01/);
+
+// Label fallback USD jujur; simbol USDT tidak berlabel fallback.
+const usdtSpec = evaluateAutopilotSymbolSpec({
+  symbol: 'BTCUSD',
+  spec: { brokerSymbol: 'BTCUSDTm', digits: 2, point: 0.01, contractSize: 1, volumeMin: 0.01, volumeStep: 0.01, tickValue: null, tickSize: null, spreadPrice: 10 },
+  presetLot: 0.01, lossLimit: 100000, currency: 'IDR', mode: 'real',
+});
+assert.equal(usdtSpec.ok, true);
+assert.equal(usdtSpec.usdtFallback, false);
+assert.match(usdtSpec.reason, /BTCUSDTm/);
+assert.doesNotMatch(usdtSpec.reason, /Fallback USD/);
+const usdFallback = evaluateAutopilotSymbolSpec({
+  symbol: 'BTCUSD',
+  spec: { brokerSymbol: 'BTCUSDm', digits: 2, point: 0.01, contractSize: 1, volumeMin: 0.01, volumeStep: 0.01, tickValue: null, tickSize: null, spreadPrice: 10 },
+  presetLot: 0.01, lossLimit: 100000, currency: 'IDR', mode: 'real',
+});
+assert.equal(usdFallback.usdtFallback, true);
+assert.match(usdFallback.reason, /Fallback USD: varian USDT BTCUSDT tidak ada/);
 
 console.log('autopilotPairs.test.mjs OK');

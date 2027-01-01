@@ -11,12 +11,24 @@ import {
 // tidak pernah ter-resolve dari permintaan DOGEUSD.
 assert.deepEqual(brokerSymbolAliases('DOGEUSDTm'), ['DOGEUSDTM', 'DOGEUSDT', 'DOGEUSD']);
 assert.deepEqual(brokerSymbolAliases('BTCUSDm'), ['BTCUSDM', 'BTCUSD']);
-const map = buildBrokerSymbolAliasMap(['BTCUSDm', 'BTCUSDTm', 'DOGEUSDTm', 'SOLUSDTm', 'XAUUSDm']);
+// Keputusan pengguna 2 Jan 2027: semua crypto pakai USDT broker,
+// termasuk BTCUSDT. Varian USDT menang atas USD untuk semua alias.
+const map = buildBrokerSymbolAliasMap(['BTCUSDm', 'BTCUSDTm', 'ETHUSDm', 'ETHUSDTm', 'DOGEUSDTm', 'SOLUSDTm', 'XAUUSDm', 'EURUSDm']);
 assert.equal(map.get('DOGEUSD'), 'DOGEUSDTm');
 assert.equal(map.get('SOLUSD'), 'SOLUSDTm');
-assert.equal(map.get('BTCUSD'), 'BTCUSDm', 'USDm menang atas USDTm');
-assert.equal(map.get('XAUUSD'), 'XAUUSDm');
+assert.equal(map.get('BTCUSD'), 'BTCUSDTm', 'USDT menang atas USDm');
+assert.equal(map.get('BTCUSDT'), 'BTCUSDTm');
+assert.equal(map.get('BTCUSDm'.toUpperCase()), 'BTCUSDTm', 'permintaan USDm pun ke USDT');
+assert.equal(map.get('BTCUSDTM'), 'BTCUSDTm');
+assert.equal(map.get('ETHUSD'), 'ETHUSDTm');
+assert.equal(map.get('XAUUSD'), 'XAUUSDm', 'emas tidak berubah');
+assert.equal(map.get('EURUSD'), 'EURUSDm', 'forex tidak berubah');
 assert.equal(map.get('ADAUSD'), undefined, 'simbol tidak ada di broker = tidak tersedia jujur');
+// Fallback USD hanya bila varian USDT tidak ada di daftar akun.
+const fallback = buildBrokerSymbolAliasMap(['BTCUSDm', 'XRPUSDm']);
+assert.equal(fallback.get('BTCUSD'), 'BTCUSDm', 'fallback USD bila USDT tidak ada');
+assert.equal(fallback.get('BTCUSDT'), 'BTCUSDm');
+assert.equal(fallback.get('XRPUSD'), 'XRPUSDm');
 
 // Backfill: jendela hours dilebarkan sampai candle cukup.
 const attempts = brokerCandleHoursAttempts(5, 500);

@@ -70,14 +70,25 @@ export function isAutopilotCryptoSymbol(raw: unknown): boolean {
   );
 }
 
-/** Simbol broker (ETHUSDm, BTCUSDT, SOLUSDc) -> pair autopilot, null bila bukan. */
+/**
+ * Simbol broker -> pair autopilot (label pengguna tetap BTCUSD dst),
+ * null bila bukan. Semua crypto memakai simbol USDT broker
+ * (keputusan pengguna 2 Jan 2027, termasuk BTCUSDT), jadi posisi/
+ * deals BTCUSDTm, ETHUSDTm, dst wajib terpetakan ke BTCUSD/ETHUSD;
+ * varian USD lama (BTCUSDm) tetap dikenali untuk posisi lama.
+ */
 export function normalizeAutopilotSymbol(raw: unknown): AutopilotSymbol | null {
   let clean = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  clean = clean.replace(/(M|C|Z)$/, '');
   if (clean.endsWith('USDT')) clean = `${clean.slice(0, -4)}USD`;
   if ((AUTOPILOT_SYMBOLS as readonly string[]).includes(clean)) return clean as AutopilotSymbol;
-  const stripped = clean.replace(/(M|C|Z)$/, '');
-  if ((AUTOPILOT_SYMBOLS as readonly string[]).includes(stripped)) return stripped as AutopilotSymbol;
   return null;
+}
+
+/** True bila nama broker varian USDT (BTCUSDTm/BTCUSDT). */
+export function isUsdtBrokerSymbolName(raw: unknown): boolean {
+  const clean = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(M|C|Z)$/, '');
+  return clean.endsWith('USDT');
 }
 export type AutopilotMode = 'copilot' | 'demo' | 'real';
 export type AutopilotAction = 'activate' | 'deactivate' | 'hold' | 'delete_pending';
@@ -683,6 +694,9 @@ export interface AutopilotSymbolSpecCheck {
   ok: boolean;
   symbol: string;
   brokerSymbol?: string;
+  /** Crypto memakai simbol USDT broker; true = varian USDT tidak
+   *  ada di daftar simbol akun sehingga fallback USD dipakai. */
+  usdtFallback?: boolean;
   /** Lot yang benar-benar dipakai: maks(lot preset, volume minimum
    *  broker) dibulatkan naik ke volume step broker. */
   effectiveLot?: number;
@@ -763,18 +777,23 @@ export function evaluateAutopilotSymbolSpec(input: {
     };
   }
   const spec = input.spec;
+  const usdtFallback =
+    isAutopilotCryptoSymbol(symbol) && !isUsdtBrokerSymbolName(spec.brokerSymbol);
+  const fallbackNote = usdtFallback
+    ? ` Fallback USD: varian USDT ${symbol.replace(/USD$/, 'USDT')} tidak ada di daftar simbol akun, jadi ${spec.brokerSymbol} yang dipakai.`
+    : '';
   if (!spec.contractSize || spec.contractSize <= 0 || !spec.volumeMin || spec.volumeMin <= 0) {
     return {
-      ok: false, symbol, brokerSymbol: spec.brokerSymbol, currency,
-      reason: `Spesifikasi ${spec.brokerSymbol} belum lengkap dari broker (contract size/volume minimum tidak terbaca); aktivasi ${symbol} ditahan, tidak ada eksekusi buta.`,
+      ok: false, symbol, brokerSymbol: spec.brokerSymbol, usdtFallback, currency,
+      reason: `Spesifikasi ${spec.brokerSymbol} belum lengkap dari broker (contract size/volume minimum tidak terbaca); aktivasi ${symbol} ditahan, tidak ada eksekusi buta.` + fallbackNote,
     };
   }
   const effectiveLot = autopilotEffectiveLot(input.presetLot, spec.volumeMin, spec.volumeStep);
   const slDistance = AUTOPILOT_SL_DISTANCE_PRICE[symbol as AutopilotSymbol] || 0;
   if (!slDistance) {
     return {
-      ok: false, symbol, brokerSymbol: spec.brokerSymbol, currency,
-      reason: `Jarak SL acuan ${symbol} belum dikenal; aktivasi ditahan.`,
+      ok: false, symbol, brokerSymbol: spec.brokerSymbol, usdtFallback, currency,
+      reason: `Jarak SL acuan ${symbol} belum dikenal; aktivasi ditahan.` + fallbackNote,
     };
   }
   let usdPerPriceUnitPerLot = spec.contractSize;
@@ -787,26 +806,26 @@ export function evaluateAutopilotSymbolSpec(input: {
   const maxEffectiveLot = AUTOPILOT_REAL_MAX_EFFECTIVE_LOT[symbol as AutopilotSymbol];
   if (input.mode === 'real' && maxEffectiveLot && effectiveLot > maxEffectiveLot) {
     return {
-      ok: false, symbol, brokerSymbol: spec.brokerSymbol, effectiveLot, riskAmount, currency,
+      ok: false, symbol, brokerSymbol: spec.brokerSymbol, usdtFallback, effectiveLot, riskAmount, currency,
       volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot,
-      reason: `Lot efektif minimum ${symbol} ${effectiveLot} lot melewati pagar keras Real per pair ${maxEffectiveLot} lot; pair ini terkunci untuk Autopilot Real.`,
+      reason: `Lot efektif minimum ${symbol} ${effectiveLot} lot melewati pagar keras Real per pair ${maxEffectiveLot} lot; pair ini terkunci untuk Autopilot Real.` + fallbackNote,
     };
   }
   if (input.lossLimit > 0 && riskAmount > input.lossLimit) {
     return {
-      ok: false, symbol, brokerSymbol: spec.brokerSymbol, effectiveLot, riskAmount, currency,
+      ok: false, symbol, brokerSymbol: spec.brokerSymbol, usdtFallback, effectiveLot, riskAmount, currency,
       volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot,
-      reason: `Risiko lot minimum ${symbol} (${effectiveLot} lot, SL acuan) sekitar ${fmt(riskAmount)}, melewati batas rugi harian presetmu ${fmt(input.lossLimit)}; pair ini ditolak risk gate. Naikkan batas rugi preset bila memang mau memakai pair ini.`,
+      reason: `Risiko lot minimum ${symbol} (${effectiveLot} lot, SL acuan) sekitar ${fmt(riskAmount)}, melewati batas rugi harian presetmu ${fmt(input.lossLimit)}; pair ini ditolak risk gate. Naikkan batas rugi preset bila memang mau memakai pair ini.` + fallbackNote,
     };
   }
   return {
-    ok: true, symbol, brokerSymbol: spec.brokerSymbol, effectiveLot, riskAmount, currency,
+    ok: true, symbol, brokerSymbol: spec.brokerSymbol, usdtFallback, effectiveLot, riskAmount, currency,
     volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot,
     reason:
       `Spek ${spec.brokerSymbol} terbaca: lot efektif ${effectiveLot}` +
       (effectiveLot > input.presetLot
         ? ` (volume minimum broker, di atas lot preset ${input.presetLot}) LOLOS karena risiko SL acuan sekitar ${fmt(riskAmount)} masuk batas rugi preset${input.lossLimit > 0 ? ` ${fmt(input.lossLimit)}/hari` : ''}; jangan ditolak hanya karena lot efektif di atas ${input.presetLot}.`
-        : `, risiko SL acuan sekitar ${fmt(riskAmount)}${input.lossLimit > 0 ? ` dari batas rugi ${fmt(input.lossLimit)}/hari` : ''}.`),
+        : `, risiko SL acuan sekitar ${fmt(riskAmount)}${input.lossLimit > 0 ? ` dari batas rugi ${fmt(input.lossLimit)}/hari` : ''}.`) + fallbackNote,
   };
 }
 

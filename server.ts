@@ -184,6 +184,7 @@ import {
   mergeBrokerCandles,
 } from './server/brokerCandles.ts';
 import {
+  AUTOPILOT_CRYPTO_SYMBOLS,
   AUTOPILOT_SPEC_CHECK_SYMBOLS,
   AUTOPILOT_SPEC_REQUIRED_SYMBOLS,
   AUTOPILOT_SYMBOLS,
@@ -2775,15 +2776,13 @@ async function resolveTickerAllBrokerSymbol(
         const names = rawList.filter(
           (item): item is string => typeof item === 'string'
         );
-        // Alias lengkap termasuk USDT->USD (DOGEUSDTm -> DOGEUSD);
-        // USDm menang atas USDTm bila keduanya ada (brokerCandles.ts).
+        // Semua crypto pakai simbol USDT broker (keputusan pengguna
+        // 2 Jan 2027, termasuk BTCUSDT): varian USDT menang atas USD
+        // untuk candle/spek/quote/eksekusi, USD hanya fallback bila
+        // USDT tidak ada di daftar akun (brokerCandles.ts). Jangan
+        // timpa dengan nama persis: BTCUSDm pun ter-resolve BTCUSDTm.
         for (const [alias, rawSym] of buildBrokerSymbolAliasMap(names)) {
-          if (!session.resolvedSymbols.has(alias)) {
-            session.resolvedSymbols.set(alias, rawSym);
-          }
-        }
-        for (const rawSym of names) {
-          session.resolvedSymbols.set(rawSym.toUpperCase(), rawSym);
+          session.resolvedSymbols.set(alias, rawSym);
         }
       } else {
         session.symbolsLoaded = false;
@@ -10021,12 +10020,20 @@ async function executeAutopilotDecision(
     const session = autopilotRealSession(record);
     // Lot efektif pair baru = maks(lot preset terkunci, volume minimum
     // broker) yang sudah lolos cek risiko spek di risk gate.
-    const specCheck = AUTOPILOT_SPEC_REQUIRED_SYMBOLS.includes(decision.symbol as never)
+    // Semua crypto memakai simbol USDT broker (termasuk BTCUSDT):
+    // spek dicek juga untuk BTC supaya audit menyebut nama broker
+    // asli / fallback USD jujur; lot efektif BTC tetap terkunci 0,01.
+    const specCheck = AUTOPILOT_CRYPTO_SYMBOLS.includes(decision.symbol as never)
       ? await autopilotSymbolSpecCheck(record, decision.symbol)
       : null;
-    const effectiveLot = specCheck?.ok && specCheck.effectiveLot
-      ? specCheck.effectiveLot
-      : Math.min(preset.maxLot, 0.01);
+    const effectiveLot =
+      AUTOPILOT_SPEC_REQUIRED_SYMBOLS.includes(decision.symbol as never) &&
+      specCheck?.ok && specCheck.effectiveLot
+        ? specCheck.effectiveLot
+        : Math.min(preset.maxLot, 0.01);
+    const brokerLabel = specCheck?.brokerSymbol
+      ? ` Simbol broker ${specCheck.brokerSymbol}${specCheck.usdtFallback ? ' (fallback USD, varian USDT tidak ada di akun)' : ''}.`
+      : '';
     record.realBots = [
       ...record.realBots.filter((b) => b.botId !== botId),
       {
@@ -10041,7 +10048,7 @@ async function executeAutopilotDecision(
     ];
     return {
       executedBotId: botId,
-      detail: `${scalpingPreset(decision.strategyId).name} ${decision.symbol} diaktifkan di AKUN REAL, lot ${effectiveLot}, deadline ${new Date(deadlineMs).toISOString()}. Aplikasi menjalankan EA-nya di akun real terhubung.`,
+      detail: `${scalpingPreset(decision.strategyId).name} ${decision.symbol} diaktifkan di AKUN REAL, lot ${effectiveLot}, deadline ${new Date(deadlineMs).toISOString()}.${brokerLabel} Aplikasi menjalankan EA-nya di akun real terhubung.`,
     };
   }
   const demoState = demoEngine.getState(record.uid);
