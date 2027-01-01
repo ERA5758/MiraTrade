@@ -3,6 +3,18 @@ import { auth } from '../firebase';
 import type { ActiveBot, Language } from '../types/trading';
 import { eaCategoryLabel } from '../engine/eaCategories';
 import { formatWibDateTime } from '../engine/botDeadline';
+import { useMiraCommandDeck } from './MiraCommandDeck';
+import {
+  buildCommandDeckScanPairs,
+  commandDeckMarketScanOutcome,
+  type CommandDeckScanPair,
+} from './commandDeck';
+import {
+  initMarketScanProgress,
+  markMarketScanBest,
+  markMarketScanResult,
+  markMarketScanScanning,
+} from '../engine/marketScanProgress';
 import {
   MARKET_SCAN_GROUPS,
   MARKET_SCAN_SYMBOLS,
@@ -43,6 +55,7 @@ export interface ScanTimeframe {
   confidenceScore: number;
   confidenceLabel: string;
   indicators: ScanIndicator[];
+  mini?: import('./commandDeck').CommandDeckMiniTimeframe;
 }
 export interface ScanResult {
   regimeLabel: string;
@@ -113,6 +126,7 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
   );
   const [disclaimer, setDisclaimer] = React.useState('');
   const [nowMs, setNowMs] = React.useState(Date.now());
+  const deck = useMiraCommandDeck(id ? 'id' : 'en');
 
   React.useEffect(() => {
     const t = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -143,33 +157,99 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
     }
     setLoading(true);
     setError(null);
-    try {
-      const token = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+    setResults([]);
+    // Overlay Command Deck yang sama seperti autopilot (koreksi
+    // pengguna 2 Jan 2027: animasi yang sebelumnya), progres dari
+    // request asli per pair. Lewati menutup overlay, scan lanjut dan
+    // hasil tetap tampil di kartu.
+    let progress = initMarketScanProgress(wanted);
+    const collected = new Map<string, ScanPairResult>();
+    const toDeckPairs = (): CommandDeckScanPair[] =>
+      buildCommandDeckScanPairs({
+        pairMode: 'auto',
+        symbols: wanted,
+        language: id ? 'id' : 'en',
+        radarPairs: progress
+          .filter((e) => e.state === 'done' || e.state === 'skipped')
+          .map((e) => ({
+            symbol: e.symbol,
+            regimeLabel: e.regimeLabel,
+            error: e.state === 'skipped' ? e.error || (id ? 'dilewati' : 'skipped') : null,
+            best: e.best,
+            mini: e.mini,
+          })),
+      });
+    const scanOne = async (sym: string, token: string): Promise<ScanPairResult> => {
       const res = await fetch('/api/market/scan', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ symbols: wanted }),
+        body: JSON.stringify({ symbols: [sym] }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) throw new Error(data?.error || `Server error (${res.status})`);
-      const list: ScanPairResult[] = Array.isArray(data.results) ? data.results : [];
-      setResults(list);
-      const best = list.find((r) => r.best && r.ok) || list.find((r) => r.ok);
-      setDetailSymbol(best?.symbol || '');
-      if (best?.scan) onScanComplete?.(best.scan, best.symbol);
-      setApplied(false);
       setDisclaimer(data.disclaimer || '');
-      setNowMs(Date.now());
-      if (list.length && !list.some((r) => r.ok)) {
-        setError(
-          id
-            ? 'Semua pair yang dipilih dilewati; alasannya ada di kartu tiap pair di bawah.'
-            : 'Every selected pair was skipped; reasons are on each pair card below.'
-        );
-      }
+      const row = (Array.isArray(data.results) ? data.results : [])[0] as ScanPairResult | undefined;
+      return row || { symbol: sym, label: marketScanPairLabel(sym), ok: false, error: id ? 'hasil kosong dari server' : 'empty server result' };
+    };
+    try {
+      await deck.start({
+        symbol: wanted[0],
+        mode: 'scan',
+        progressive: true,
+        scanPairs: toDeckPairs(),
+        run: async (report) => {
+          const token = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+          let cursor = 0;
+          const worker = async () => {
+            while (cursor < wanted.length) {
+              const sym = wanted[cursor++];
+              progress = markMarketScanScanning(progress, sym);
+              report?.(toDeckPairs(), sym);
+              try {
+                const row = await scanOne(sym, token);
+                collected.set(sym, row);
+                progress = markMarketScanResult(progress, row);
+              } catch (err) {
+                const row: ScanPairResult = {
+                  symbol: sym, label: marketScanPairLabel(sym), ok: false,
+                  error: err instanceof Error ? err.message : (id ? 'scan gagal' : 'scan failed'),
+                };
+                collected.set(sym, row);
+                progress = markMarketScanResult(progress, row);
+              }
+              const partial = wanted.filter((s) => collected.has(s)).map((s) => collected.get(s)!);
+              setResults(partial);
+              report?.(toDeckPairs(), null);
+            }
+          };
+          await Promise.all([worker(), worker(), worker()]);
+          const list = wanted.map((s) => collected.get(s)!).filter(Boolean);
+          // Bintang TERBAIK dari skor asli hasil scan.
+          const bestRow = list.filter((r) => r.ok && r.scan).sort(
+            (a, b) => (b.scan!.confidenceScore || 0) - (a.scan!.confidenceScore || 0)
+          )[0];
+          const finalList = list.map((r) => ({ ...r, best: Boolean(bestRow) && r.symbol === bestRow.symbol }));
+          progress = markMarketScanBest(progress, bestRow?.symbol || null);
+          setResults(finalList);
+          const best = finalList.find((r) => r.best && r.ok) || finalList.find((r) => r.ok);
+          setDetailSymbol(best?.symbol || '');
+          if (best?.scan) onScanComplete?.(best.scan, best.symbol);
+          setApplied(false);
+          setNowMs(Date.now());
+          if (finalList.length && !finalList.some((r) => r.ok)) {
+            setError(id
+              ? 'Semua pair yang dipilih dilewati; alasannya ada di kartu tiap pair di bawah.'
+              : 'Every selected pair was skipped; reasons are on each pair card below.');
+          }
+          return {
+            outcome: commandDeckMarketScanOutcome(finalList, id ? 'id' : 'en'),
+            scanPairs: toDeckPairs(),
+          };
+        },
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Scan gagal. Coba lagi.');
     } finally {
@@ -179,6 +259,7 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
 
   return (
     <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-3 space-y-3">
+      {deck.overlay}
       <div className="flex items-center justify-between gap-2">
         <div>
           <div className="font-display font-semibold text-xs text-slate-900 dark:text-slate-100">

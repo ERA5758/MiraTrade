@@ -9,6 +9,12 @@ import {
   commandDeckPairLabel,
   commandDeckScanDurationMs,
   commandDeckScanPhaseLabel,
+  commandDeckTfIndex,
+  commandDeckMiniDurationMs,
+  commandDeckMiniPairIndex,
+  type CommandDeckMiniTimeframe,
+  commandDeckScanWaiting,
+  COMMAND_DECK_TF_LABELS,
   commandDeckTimeoutOutcome,
   type CommandDeckMode,
   type CommandDeckOutcome,
@@ -48,8 +54,14 @@ export interface CommandDeckRunOptions {
   mode: CommandDeckMode;
   /** Panel pair yang dipindai: centang preset asli (Otomatis) / satu pair (Manual). */
   scanPairs?: CommandDeckScanPair[];
-  /** Proses asli (settings/decide). Kembalikan hasil akhir overlay. */
-  run: () => Promise<CommandDeckOutcome | CommandDeckRunResult>;
+  /** Proses asli (settings/decide). Kembalikan hasil akhir overlay.
+   *  Mode progresif (Scan Pasar manual): run menerima report untuk
+   *  memperbarui panel pair dari progres request asli per pair;
+   *  fase tetap scan sampai run selesai, bukan timer palsu. */
+  run: (
+    report?: (pairs: CommandDeckScanPair[], activeSymbol: string | null) => void
+  ) => Promise<CommandDeckOutcome | CommandDeckRunResult>;
+  progressive?: boolean;
 }
 
 export function useMiraCommandDeck(language: 'id' | 'en') {
@@ -73,7 +85,7 @@ export function useMiraCommandDeck(language: 'id' | 'en') {
   }, [clearTimers]);
 
   const start = React.useCallback(
-    async ({ symbol, mode, scanPairs, run }: CommandDeckRunOptions): Promise<void> => {
+    async ({ symbol, mode, scanPairs, run, progressive }: CommandDeckRunOptions): Promise<void> => {
       const runId = ++runIdRef.current;
       clearTimers();
       const alive = () => runIdRef.current === runId;
@@ -96,7 +108,22 @@ export function useMiraCommandDeck(language: 'id' | 'en') {
       // <pair>), lalu fase bergeser ke ASTRA BERPIKIR · n PAIR
       // DINILAI dan bertahan sampai request benar-benar selesai.
       // Reduced-motion: tenang, semua panel langsung tercentang.
-      if (!reducedMotion && pairs.length > 1) {
+      const miniScan = mode === 'scan' && progressive;
+      if (miniScan && !reducedMotion) {
+        const startedAt = Date.now();
+        const tick = () => {
+          if (!alive()) return;
+          const idx = commandDeckMiniPairIndex(Date.now() - startedAt, pairs.length);
+          setDeck((d) =>
+            d && d.phase === 'scan' && d.activeScanIndex !== idx
+              ? { ...d, activeScanIndex: idx }
+              : d
+          );
+          if (idx >= 0) later(tick, 150);
+        };
+        later(tick, 150);
+      }
+      if (!progressive && !reducedMotion && pairs.length > 1) {
         const startedAt = Date.now();
         const tick = () => {
           if (!alive()) return;
@@ -110,12 +137,14 @@ export function useMiraCommandDeck(language: 'id' | 'en') {
         };
         later(tick, 120);
       }
-      later(() => {
-        if (alive())
-          setDeck((d) =>
-            d && d.phase === 'scan' ? { ...d, phase: 'astra', activeScanIndex: -1 } : d
-          );
-      }, reducedMotion ? 1100 : commandDeckScanDurationMs(pairs.length));
+      if (!progressive) {
+        later(() => {
+          if (alive())
+            setDeck((d) =>
+              d && d.phase === 'scan' ? { ...d, phase: 'astra', activeScanIndex: -1 } : d
+            );
+        }, reducedMotion ? 1100 : commandDeckScanDurationMs(pairs.length));
+      }
       // Batas aman: jangan kunci pengguna lebih dari prosesnya.
       later(() => {
         if (!alive()) return;
@@ -127,10 +156,33 @@ export function useMiraCommandDeck(language: 'id' | 'en') {
         later(() => {
           if (alive()) close();
         }, 3200);
-      }, COMMAND_DECK_TIMEOUT_MS);
+      }, mode === 'scan' ? commandDeckMiniDurationMs(pairs.length) + 20000 : COMMAND_DECK_TIMEOUT_MS);
 
       try {
-        const result = await run();
+        const report = (nextPairs: CommandDeckScanPair[], activeSymbol: string | null) => {
+          if (!alive()) return;
+          setDeck((d) =>
+            d
+              ? {
+                  ...d,
+                  scanPairs: nextPairs,
+                  activeScanIndex:
+                    mode === 'scan'
+                      ? d.activeScanIndex
+                      : activeSymbol
+                        ? nextPairs.findIndex((x) => x.symbol === activeSymbol)
+                        : -1,
+                }
+              : d
+          );
+        };
+        const presentation =
+          mode === 'scan' && progressive && !reducedMotion
+            ? new Promise<void>((resolve) =>
+                later(resolve, commandDeckMiniDurationMs(pairs.length))
+              )
+            : Promise.resolve();
+        const [result] = await Promise.all([run(report), presentation]);
         if (!alive()) return; // dilewati pengguna; hasil tetap di chat/panel
         const outcome: CommandDeckOutcome =
           'outcome' in result ? result.outcome : result;
@@ -215,6 +267,79 @@ const CANDLES: Array<[number, number, boolean, number]> = [
   [68, 92, true, 720], [76, 66, false, 810], [84, 104, true, 900], [92, 84, true, 990],
 ];
 
+
+const fmtPrice = (v: number, dec: number) =>
+  v.toLocaleString('id-ID', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+
+/** Mini chart Analisis Live: garis harga broker asli digambar
+ *  progresif, S/R berlabel, trendline, Fibonacci zona disorot.
+ *  stage 0=H1 1=M15 2=M5; progress 0..1 di dalam timeframe itu. */
+const MiniChart: React.FC<{
+  mini?: CommandDeckMiniTimeframe;
+  stage: number;
+  progress: number;
+  done: boolean;
+  id: boolean;
+}> = ({ mini, stage, progress, done, id }) => {
+  if (!mini || mini.closes.length < 2) {
+    return (
+      <div className="flex h-[52px] items-center justify-center text-[9px] font-semibold text-slate-400">
+        {id ? 'menunggu data broker…' : 'waiting for broker data…'}
+      </div>
+    );
+  }
+  const W = 100, H = 44;
+  const levels = [
+    mini.support, mini.resistance,
+    ...(mini.fibonacci?.levels.map((l) => l.price) || []),
+  ].filter((v): v is number => typeof v === 'number');
+  const all = [...mini.closes, ...levels];
+  const min = Math.min(...all), max = Math.max(...all);
+  const span = max - min || Math.abs(max) * 0.001 || 1;
+  const y = (v: number) => 3 + (1 - (v - min) / span) * (H - 6);
+  const x = (i: number) => 2 + (i / (mini.closes.length - 1)) * (W - 24);
+  const pts = mini.closes.map((c, i) => `${x(i)},${y(c)}`).join(' ');
+  const shown = done ? 1 : Math.max(0.02, Math.min(1, progress));
+  const penIdx = Math.min(mini.closes.length - 1, Math.floor(shown * mini.closes.length));
+  const showSr = done || stage >= 0;
+  const showTrend = done || stage >= 1;
+  const showFib = done || stage >= 2;
+  const dec = mini.decimals;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="h-[52px] w-full" aria-hidden="true">
+      {showFib && mini.fibonacci && (
+        <rect x="2" y={y(mini.fibonacci.zone.top)} width={W - 24}
+          height={Math.max(1, y(mini.fibonacci.zone.bottom) - y(mini.fibonacci.zone.top))}
+          fill="#f6d365" opacity="0.20" />
+      )}
+      {showSr && mini.resistance != null && (
+        <g><line x1="2" x2={W - 22} y1={y(mini.resistance)} y2={y(mini.resistance)} stroke="#fb7185" strokeDasharray="3 2" strokeWidth="0.7" />
+        <text x={W - 21} y={y(mini.resistance) + 2} fill="#fda4af" fontSize="5">R {fmtPrice(mini.resistance, dec)}</text></g>
+      )}
+      {showSr && mini.support != null && (
+        <g><line x1="2" x2={W - 22} y1={y(mini.support)} y2={y(mini.support)} stroke="#22d3ee" strokeDasharray="3 2" strokeWidth="0.7" />
+        <text x={W - 21} y={y(mini.support) + 2} fill="#67e8f9" fontSize="5">S {fmtPrice(mini.support, dec)}</text></g>
+      )}
+      {showFib && mini.fibonacci?.levels.map((l) => (
+        <g key={l.ratio}>
+          <line x1="2" x2={W - 22} y1={y(l.price)} y2={y(l.price)} stroke="#f6d365" strokeWidth="0.6" opacity="0.85" />
+          <text x={W - 21} y={y(l.price) + 2} fill="#fde68a" fontSize="5">{String(l.ratio).replace('.', ',')}</text>
+        </g>
+      ))}
+      {showTrend && mini.trendline && (
+        <line
+          x1={2 + (mini.trendline.x1 / Math.max(1, mini.candleCount - 1)) * (W - 24)}
+          x2={2 + (mini.trendline.x2 / Math.max(1, mini.candleCount - 1)) * (W - 24)}
+          y1={y(mini.trendline.y1)} y2={y(mini.trendline.y2)}
+          stroke="#c084fc" strokeDasharray="3 2" strokeWidth="0.9" />
+      )}
+      <polyline points={pts} fill="none" stroke="#35d07f" strokeWidth="1.6" strokeLinecap="round"
+        pathLength={100} strokeDasharray={100} strokeDashoffset={100 * (1 - shown)} />
+      {!done && <circle cx={x(penIdx)} cy={y(mini.closes[penIdx])} r="2.2" fill="#fff7cc" />}
+    </svg>
+  );
+};
+
 const CATEGORY_CHIPS = ['Breakout', 'Sideways', 'Reversal', 'Penerusan Tren'];
 
 export const MiraCommandDeckOverlay: React.FC<{
@@ -228,7 +353,14 @@ export const MiraCommandDeckOverlay: React.FC<{
   onSkip: () => void;
 }> = ({ phase, symbol, mode, outcome, scanPairs, activeScanIndex = -1, language, onSkip }) => {
   const id = language === 'id';
+  const [elapsedMs, setElapsedMs] = React.useState(0);
+  React.useEffect(() => {
+    const started = Date.now();
+    const timer = window.setInterval(() => setElapsedMs(Date.now() - started), 120);
+    return () => window.clearInterval(timer);
+  }, []);
   const finished = phase === 'done' || phase === 'error' || phase === 'timeout';
+  const waiting = commandDeckScanWaiting(elapsedMs, finished);
   const isError = phase === 'error' || outcome?.tone === 'error';
   const pairs =
     scanPairs && scanPairs.length
@@ -253,7 +385,91 @@ export const MiraCommandDeckOverlay: React.FC<{
         ? id
           ? 'Lot, jam aktif, posisi, dan batas harian tidak bisa dilanggar Mira.'
           : 'Lot, hours, positions and daily limits cannot be overridden by Mira.'
-        : commandDeckModeDetail(mode, language);
+        : waiting
+          ? id
+            ? 'Menunggu hasil server… scan tetap berjalan, kamu bisa lewati.'
+            : 'Waiting for the server… scanning continues, you can skip.'
+          : commandDeckModeDetail(mode, language);
+
+  if (mode === 'scan') {
+    const activeIdx = finished ? -1 : activeScanIndex;
+    const withinMs = elapsedMs % 10000;
+    const stage = Math.min(2, Math.floor(withinMs / (10000 / 3)));
+    const stageProgress = (withinMs % (10000 / 3)) / (10000 / 3);
+    const stageNote = [
+      id ? 'H1 · swing + support/resistance' : 'H1 · swing + support/resistance',
+      id ? 'M15 · trendline + struktur' : 'M15 · trendline + structure',
+      id ? 'M5 · Fibonacci + pola + verdict' : 'M5 · Fibonacci + pattern + verdict',
+    ][stage];
+    const current = activeIdx >= 0 ? pairs[activeIdx] : null;
+    return (
+      <div role="dialog" aria-modal="true"
+        aria-label={id ? 'Mira Command Deck — Scan Pasar' : 'Mira Command Deck — Market Scan'}
+        className="fixed inset-0 z-[90] overflow-hidden text-slate-100"
+        style={{ background: 'radial-gradient(circle at 78% 10%, rgba(246,211,101,.20), transparent 46%), rgba(4,7,13,.78)', backdropFilter: 'blur(9px) brightness(.62)', WebkitBackdropFilter: 'blur(9px) brightness(.62)' }}>
+        <style>{MCD_CSS}</style>
+        <div className="mx-auto flex h-full w-full max-w-md flex-col px-3 pb-3 pt-3">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 rounded-full border border-cyan-300/50 bg-black/55 px-2.5 py-1 text-[10px] font-extrabold tracking-[0.16em] text-cyan-200">
+              <span className="mcd-pulse inline-block h-1.5 w-1.5 rounded-full bg-cyan-300" />
+              {id ? 'LAYAR TERKUNCI · MIRA BEKERJA' : 'SCREEN LOCKED · MIRA WORKING'}
+            </span>
+            <button type="button" onClick={onSkip} className="cursor-pointer rounded-full border border-amber-400/50 bg-black/55 px-3.5 py-1.5 text-xs font-bold text-amber-200">
+              {id ? 'Lewati' : 'Skip'}
+            </button>
+          </div>
+          <div className="mt-2 flex items-center gap-3">
+            <img src={MIRA_COMMAND_DECK_IMG} alt="Mira AI" draggable={false}
+              className="mcd-mira pointer-events-none h-[74px] w-[62px] select-none object-cover object-top"
+              style={{ filter: 'drop-shadow(0 0 18px rgba(246,211,101,.35))' }} />
+            <div className="min-w-0">
+              <div className="text-[10px] font-extrabold tracking-[0.28em] text-cyan-300" aria-live="polite">
+                {finished && outcome ? outcome.title : current ? `ANALISIS MINI · ${current.label}` : id ? 'MENUNGGU HASIL SERVER…' : 'WAITING FOR SERVER…'}
+              </div>
+              <div className="truncate text-[15px] font-black text-white">
+                {finished && outcome ? outcome.detail : current ? `${id ? 'Mira menggambar' : 'Mira is drawing'} ${stageNote}…` : detail}
+              </div>
+              <div className="text-[11px] font-semibold text-slate-300">
+                {id ? `pair ${Math.min(pairs.length, Math.max(1, activeIdx + 1))}/${pairs.length} · 10 detik per pair · gratis, tanpa kuota Astra` : `pair ${Math.min(pairs.length, Math.max(1, activeIdx + 1))}/${pairs.length} · 10s per pair · free, no Astra quota`}
+              </div>
+            </div>
+          </div>
+          <div className={`mt-2 grid flex-1 content-start gap-1.5 ${pairs.length > 6 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+            {pairs.map((pair, i) => {
+              const active = i === activeIdx && !finished;
+              const done = finished || (activeIdx >= 0 && i < activeIdx) || activeIdx === -1 && Boolean(pair.mini?.length || pair.skippedReason);
+              const miniTf = pair.mini?.[active ? stage : 2] || pair.mini?.[pair.mini.length - 1];
+              const best = finished && pair.best && !pair.skippedReason;
+              return (
+                <div key={pair.symbol}
+                  className={`rounded-xl border px-2 py-1 backdrop-blur-sm ${best ? 'border-amber-300 bg-amber-400/25 shadow-[0_0_24px_rgba(246,211,101,.55)]' : active ? 'border-amber-300 bg-amber-400/15 shadow-[0_0_20px_rgba(246,211,101,.45)]' : done ? 'border-cyan-300/50 bg-black/45' : 'border-slate-500/40 bg-black/35 opacity-50'}`}>
+                  <div className="flex items-center justify-between text-[11px] font-extrabold text-white">
+                    <span className="truncate">{pair.label}{best ? ' ★' : ''}</span>
+                    <span className={pair.skippedReason ? 'text-amber-300' : 'text-emerald-300'}>{done && !active ? (pair.skippedReason ? '–' : '✓') : active ? COMMAND_DECK_TF_LABELS[stage] : ''}</span>
+                  </div>
+                  {pair.skippedReason && done ? (
+                    <div className="flex h-[52px] items-center text-[9px] font-semibold leading-tight text-amber-200">{pair.skippedReason}</div>
+                  ) : (
+                    <MiniChart mini={miniTf} stage={active ? stage : 2} progress={active ? stageProgress : 1} done={done && !active} id={id} />
+                  )}
+                  <div className="truncate text-[9px] font-semibold text-slate-300">
+                    {done && !active
+                      ? pair.skippedReason || `${pair.regimeLabel || ''}${miniTf?.patternName ? ` · ${miniTf.patternName}` : ''}`
+                      : active ? stageNote : id ? 'menunggu giliran…' : 'waiting…'}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/15">
+            <div className="h-full rounded-full bg-gradient-to-r from-cyan-300 to-amber-300 transition-all duration-300"
+              style={{ width: `${finished ? 100 : Math.min(100, (elapsedMs / (pairs.length * 10000)) * 100)}%` }} />
+          </div>
+          <p className="mt-1.5 text-center text-[11px] font-semibold text-slate-300">{commandDeckModeDetail(mode, language)}</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -288,7 +504,7 @@ export const MiraCommandDeckOverlay: React.FC<{
           src={MIRA_COMMAND_DECK_IMG}
           alt="Mira AI"
           draggable={false}
-          className={`mcd-mira pointer-events-none absolute bottom-[24%] left-0 z-10 select-none ${multi ? 'w-[46%] max-w-[210px]' : 'w-[58%] max-w-[270px]'}`}
+          className={`mcd-mira pointer-events-none absolute bottom-[24%] left-0 z-10 select-none ${pairs.length > 6 ? 'w-[38%] max-w-[170px]' : multi ? 'w-[46%] max-w-[210px]' : 'w-[58%] max-w-[270px]'}`}
           style={{ filter: 'drop-shadow(0 0 26px rgba(246,211,101,.35))' }}
         />
 
@@ -297,7 +513,7 @@ export const MiraCommandDeckOverlay: React.FC<{
             pair seperti lama. Label crypto memakai simbol USDT. */}
         {multi ? (
           <div
-            className={`absolute inset-x-3 top-[8%] z-10 grid gap-1.5 ${pairs.length > 6 ? 'grid-cols-3' : 'grid-cols-2'}`}
+            className={`absolute inset-x-3 top-[7%] z-10 grid ${pairs.length > 6 ? 'grid-cols-3 gap-1' : 'grid-cols-2 gap-1.5'}`}
             aria-label={id ? `Memindai ${pairs.length} pair` : `Scanning ${pairs.length} pairs`}
           >
             {pairs.map((pair, i) => {
@@ -308,7 +524,7 @@ export const MiraCommandDeckOverlay: React.FC<{
               return (
                 <div
                   key={pair.symbol}
-                  className={`mcd-pair rounded-xl border px-2.5 py-1.5 backdrop-blur-sm transition-all duration-300 ${
+                  className={`mcd-pair rounded-xl border backdrop-blur-sm transition-all duration-300 ${pairs.length > 6 ? 'px-2 py-1' : 'px-2.5 py-1.5'} ${
                     selected
                       ? 'border-amber-300 bg-amber-400/25 shadow-[0_0_26px_rgba(246,211,101,.55)]'
                       : active
@@ -330,6 +546,29 @@ export const MiraCommandDeckOverlay: React.FC<{
                       pair.regimeLabel ||
                       (active || !scanned ? 'Scanning…' : id ? 'terpindai' : 'scanned')}
                     {pair.best && !pair.skippedReason ? ' ★' : ''}
+                  </div>
+                  <div className="mt-1 flex gap-1" aria-label="H1 M15 M5">
+                    {COMMAND_DECK_TF_LABELS.map((tf, tfIdx) => {
+                      const tfState = finished || scanned && !active
+                        ? 3
+                        : commandDeckTfIndex(elapsedMs, i, pairs.length);
+                      const on = tfIdx === tfState;
+                      const doneTf = tfIdx < tfState;
+                      return (
+                        <span
+                          key={tf}
+                          className={`rounded px-1 py-px text-[8px] font-extrabold tracking-wider ${
+                            on
+                              ? 'bg-amber-400 text-black shadow-[0_0_10px_rgba(246,211,101,.8)]'
+                              : doneTf
+                                ? 'bg-emerald-400/25 text-emerald-200'
+                                : 'bg-white/10 text-slate-400'
+                          }`}
+                        >
+                          {tf}
+                        </span>
+                      );
+                    })}
                   </div>
                 </div>
               );
@@ -360,7 +599,7 @@ export const MiraCommandDeckOverlay: React.FC<{
 
         {/* Chip kategori EA generik sebelum keputusan; EA terpilih
             hanya tampil sesudah keputusan asli datang. */}
-        <div className={`absolute right-3 z-10 flex w-[44%] flex-col items-stretch gap-1.5 ${multi ? (pairs.length > 6 ? 'top-[38%]' : 'top-[34%]') : 'top-[37%]'}`}>
+        <div className={`absolute right-3 z-10 flex w-[44%] flex-col items-stretch gap-1.5 ${pairs.length > 6 && !(finished && outcome?.eaName) ? 'hidden' : ''} ${multi ? (pairs.length > 6 ? 'top-[40%]' : 'top-[34%]') : 'top-[37%]'}`}>
           {finished && outcome?.eaName ? (
             <div
               className={`mcd-panel rounded-xl border px-3 py-2 text-[12px] font-extrabold ${

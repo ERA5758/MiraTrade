@@ -11,7 +11,7 @@
 
 export type CommandDeckPhase = 'scan' | 'astra' | 'gate' | 'done' | 'error' | 'timeout';
 
-export type CommandDeckMode = 'copilot' | 'demo' | 'real';
+export type CommandDeckMode = 'copilot' | 'demo' | 'real' | 'scan';
 
 export interface CommandDeckDecision {
   status: string;
@@ -58,13 +58,17 @@ export function commandDeckModeDetail(
   language: 'id' | 'en' = 'id'
 ): string {
   if (language === 'en') {
-    return mode === 'real'
+    return mode === 'scan'
+      ? 'Market Scan · free, no Astra quota · skip anytime'
+      : mode === 'real'
       ? 'REAL Autopilot · real money · skip anytime'
       : mode === 'copilot'
         ? 'Co-pilot · waiting for your approval · skip anytime'
         : 'Demo Autopilot · demo account only · skip anytime';
   }
-  return mode === 'real'
+  return mode === 'scan'
+    ? 'Scan Pasar · gratis, tanpa kuota Astra · kamu bisa lewati kapan saja'
+    : mode === 'real'
     ? 'Autopilot AKUN REAL · uang asli · kamu bisa lewati kapan saja'
     : mode === 'copilot'
       ? 'Co-pilot · menunggu persetujuanmu · kamu bisa lewati kapan saja'
@@ -307,9 +311,25 @@ export function commandDeckPairLabel(symbol: string): string {
   return s;
 }
 
+export interface CommandDeckMiniTimeframe {
+  timeframe: 'H1' | 'M15' | 'M5';
+  closes: number[];
+  support: number | null;
+  resistance: number | null;
+  trendline: { x1: number; y1: number; x2: number; y2: number } | null;
+  fibonacci: { levels: Array<{ ratio: number; price: number }>; zone: { top: number; bottom: number } } | null;
+  swings: Array<{ index: number; price: number; kind: 'high' | 'low' }>;
+  patternName: string | null;
+  verdict: string;
+  decimals: number;
+  candleCount: number;
+}
+
 export interface CommandDeckScanPair {
   symbol: string;
   label: string;
+  /** Mini Analisis Live asli per timeframe (mode Scan Pasar). */
+  mini?: CommandDeckMiniTimeframe[];
   /** Rezim asli hasil scan server; kosong = belum ada hasil. */
   regimeLabel?: string;
   /** Alasan ringkas pair dilewati (pasar tutup/candle kurang/dll). */
@@ -319,6 +339,7 @@ export interface CommandDeckScanPair {
 
 export interface CommandDeckRadarPair {
   symbol: string;
+  mini?: CommandDeckMiniTimeframe[];
   regime?: string | null;
   regimeLabel?: string | null;
   marketClosed?: boolean;
@@ -365,6 +386,7 @@ export function buildCommandDeckScanPairs(input: {
         label: commandDeckPairLabel(symbol),
         skippedReason: r.error,
         best: Boolean(r.best),
+        mini: r.mini,
       };
     }
     if (r.marketClosed) {
@@ -380,6 +402,7 @@ export function buildCommandDeckScanPairs(input: {
       label: commandDeckPairLabel(symbol),
       regimeLabel: r.regimeLabel || r.regime || undefined,
       best: Boolean(r.best),
+      mini: r.mini,
     };
   });
 }
@@ -417,4 +440,72 @@ export function commandDeckScanPhaseLabel(
       : `ASTRA THINKING · ${pairs.length} PAIRS ASSESSED`;
   }
   return null;
+}
+
+/** Hasil akhir overlay Scan Pasar manual (bukan autopilot/Astra). */
+export function commandDeckMarketScanOutcome(
+  results: Array<{ symbol: string; ok: boolean; best?: boolean; error?: string; scan?: { regimeLabel?: string } }>,
+  language: 'id' | 'en' = 'id'
+): CommandDeckOutcome {
+  const id = language === 'id';
+  const best = results.find((r) => r.best && r.ok) || results.find((r) => r.ok);
+  if (!best) {
+    return {
+      kind: 'error', tone: 'error',
+      title: id ? 'Semua pair dilewati' : 'All pairs skipped',
+      detail: id
+        ? 'Alasannya ada di kartu tiap pair. Tidak ada hasil karangan.'
+        : 'Reasons are on each pair card. No invented results.',
+    };
+  }
+  const okCount = results.filter((r) => r.ok).length;
+  return {
+    kind: 'held', tone: 'done',
+    title: id ? `SCAN SELESAI · ${commandDeckPairLabel(best.symbol)} TERBAIK` : `SCAN DONE · ${commandDeckPairLabel(best.symbol)} BEST`,
+    detail: id
+      ? `${okCount} dari ${results.length} pair terbaca dari candle broker${best.scan?.regimeLabel ? `, terbaik ${best.scan.regimeLabel}` : ''}. Hasil lengkap di kartu Scan Pasar. Gratis, tanpa kuota Astra.`
+      : `${okCount} of ${results.length} pairs read from broker candles. Full results on the Market Scan cards. Free, no Astra quota.`,
+    symbol: best.symbol,
+  };
+}
+
+/** Animasi scan 3 timeframe tiap pair (detail pengguna 2 Jan 2027):
+ *  H1 -> M15 -> M5 menyala berurutan di panel tiap pair, seluruh
+ *  rangkaian 10 detik per pair (mockup v3).
+ *  Hasil asli yang datang lebih dulu tetap langsung ditampilkan;
+ *  request lebih lama dari 10 detik = status menunggu jujur. */
+export const COMMAND_DECK_TF_LABELS = ['H1', 'M15', 'M5'] as const;
+/** Mockup v3 disetujui pengguna: 10 detik PER pair. */
+export const COMMAND_DECK_SCAN_PER_PAIR_MS = 10000;
+export const COMMAND_DECK_SCAN_TOTAL_MS = COMMAND_DECK_SCAN_PER_PAIR_MS;
+
+export function commandDeckTfStepMs(_pairCount?: number): number {
+  return Math.round(COMMAND_DECK_SCAN_PER_PAIR_MS / COMMAND_DECK_TF_LABELS.length);
+}
+
+export function commandDeckMiniDurationMs(pairCount: number): number {
+  return Math.max(1, pairCount) * COMMAND_DECK_SCAN_PER_PAIR_MS;
+}
+
+/** Pair yang sedang dipresentasikan pada elapsed tertentu. */
+export function commandDeckMiniPairIndex(elapsedMs: number, pairCount: number): number {
+  if (pairCount <= 0) return -1;
+  const idx = Math.floor(Math.max(0, elapsedMs) / COMMAND_DECK_SCAN_PER_PAIR_MS);
+  return idx >= pairCount ? -1 : idx;
+}
+
+/** Indeks TF aktif untuk pair ke-i pada elapsed tertentu; -1 belum
+ *  mulai, 3 = tiga TF selesai. */
+export function commandDeckTfIndex(elapsedMs: number, pairIndex: number, pairCount: number): number {
+  const step = commandDeckTfStepMs(pairCount);
+  const local = Math.floor(Math.max(0, elapsedMs) / step) - pairIndex * COMMAND_DECK_TF_LABELS.length;
+  return Math.max(-1, Math.min(COMMAND_DECK_TF_LABELS.length, local));
+}
+
+export function commandDeckScanWaiting(
+  elapsedMs: number,
+  finished: boolean,
+  pairCount = 1
+): boolean {
+  return !finished && elapsedMs > commandDeckMiniDurationMs(pairCount);
 }

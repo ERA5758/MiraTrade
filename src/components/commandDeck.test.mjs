@@ -166,3 +166,20 @@ test('urutan animasi scan dan label fase per pair', async () => {
   assert.equal(commandDeckScanPhaseLabel('astra', pairs, -1), 'ASTRA BERPIKIR · 6 PAIR DINILAI');
   assert.equal(commandDeckScanPhaseLabel('scan', pairs.slice(0, 1), 0), null);
 });
+
+// Animasi mini Analisis Live 3 TF, 10 detik PER pair (mockup v3).
+{
+  const { commandDeckTfIndex, commandDeckTfStepMs, commandDeckScanWaiting, commandDeckMiniDurationMs, commandDeckMiniPairIndex } = await import('./commandDeck.ts');
+  assert.equal(commandDeckMiniDurationMs(6), 60000, '6 pair x 10 detik');
+  assert.equal(commandDeckMiniPairIndex(0, 6), 0);
+  assert.equal(commandDeckMiniPairIndex(10000, 6), 1, 'pair kedua mulai detik 10');
+  assert.equal(commandDeckMiniPairIndex(60000, 6), -1);
+  assert.equal(commandDeckTfIndex(0, 0, 6), 0, 'pair pertama H1 menyala');
+  assert.equal(commandDeckTfIndex(commandDeckTfStepMs(6), 0, 6), 1, 'lalu M15');
+  assert.equal(commandDeckTfIndex(commandDeckTfStepMs(6) * 2, 0, 6), 2, 'lalu M5');
+  assert.equal(commandDeckTfIndex(0, 1, 6), -1, 'pair kedua belum mulai');
+  assert.equal(commandDeckScanWaiting(61000, false, 6), true, 'lewat presentasi = menunggu jujur');
+  assert.equal(commandDeckScanWaiting(30000, false, 6), false);
+  assert.equal(commandDeckScanWaiting(11000, true), false);
+  console.log('commandDeck TF H1/M15/M5 OK');
+}

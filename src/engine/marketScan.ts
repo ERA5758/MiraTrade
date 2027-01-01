@@ -2,6 +2,8 @@
 // Bukan sinyal buy/sell, bukan janji profit: hasil hanya kondisi pasar saat
 // ini + kategori EA yang cocok/dihindari, dari indikator terukur.
 
+import { analyzeTimeframe } from './daytradeAnalysis.ts';
+
 export interface MarketScanCandle {
   time: number; // epoch detik (awal candle)
   open: number;
@@ -409,6 +411,20 @@ export function scanMarketRegime(
 
 // --- Scan tiga timeframe + sesi + masa berlaku (31 Des 2026) --------------
 
+export interface MarketScanMiniTimeframe {
+  timeframe: 'H1' | 'M15' | 'M5';
+  closes: number[];
+  support: number | null;
+  resistance: number | null;
+  trendline: { x1: number; y1: number; x2: number; y2: number } | null;
+  fibonacci: { levels: Array<{ ratio: number; price: number }>; zone: { top: number; bottom: number } } | null;
+  swings: Array<{ index: number; price: number; kind: 'high' | 'low' }>;
+  patternName: string | null;
+  verdict: string;
+  decimals: number;
+  candleCount: number;
+}
+
 export interface MarketScanTimeframe {
   timeframe: 'H1' | 'M15' | 'M5';
   role: string;
@@ -419,6 +435,7 @@ export interface MarketScanTimeframe {
   confidenceLabel: string;
   indicators: MarketScanIndicator[];
   lastCandleTime: number;
+  mini?: MarketScanMiniTimeframe;
 }
 
 export interface MarketScanDeadlineRecommendation {
@@ -559,6 +576,37 @@ export function marketSessionInfo(nowMs: number): { label: string; isOpen: boole
   };
 }
 
+/** Data mini Analisis Live per timeframe dari candle broker asli:
+ *  swing, S/R, trendline, Fibonacci, pola aturan (analyzeTimeframe
+ *  DayTrade existing). Level tidak dikarang; fib null bila swing
+ *  belum berarti. */
+export function buildMiniTimeframe(
+  timeframe: 'H1' | 'M15' | 'M5',
+  candles: MarketScanCandle[]
+): MarketScanMiniTimeframe {
+  const last = candles[candles.length - 1];
+  const decimals = !last ? 2 : Math.abs(last.close) < 1 ? 4 : Math.abs(last.close) < 10 ? 3 : 2;
+  const window = candles.slice(-60);
+  const a = analyzeTimeframe({ tf: timeframe, candles: window.map((c) => ({ ...c, volume: 0 })), decimals });
+  return {
+    timeframe,
+    closes: window.slice(-40).map((c) => c.close),
+    support: a.support,
+    resistance: a.resistance,
+    trendline: a.trendline
+      ? { x1: a.trendline.x1, y1: a.trendline.y1, x2: a.trendline.x2, y2: a.trendline.y2 }
+      : null,
+    fibonacci: a.fibonacci
+      ? { levels: a.fibonacci.levels, zone: a.fibonacci.zone }
+      : null,
+    swings: a.swings.slice(-8).map((s) => ({ index: s.index, price: s.price, kind: s.kind })),
+    patternName: a.pattern?.name || null,
+    verdict: a.verdict,
+    decimals,
+    candleCount: window.length,
+  };
+}
+
 export function scanMarketMultiTimeframe(
   symbol: string,
   candlesByTf: { H1: MarketScanCandle[]; M15: MarketScanCandle[]; M5: MarketScanCandle[] },
@@ -633,6 +681,7 @@ export function scanMarketMultiTimeframe(
     confidenceScore: adjusted,
     confidenceLabel: adjusted >= 70 ? 'Tinggi' : adjusted >= 45 ? 'Sedang' : 'Rendah',
     timeframes: ok.map(({ spec, result }) => ({
+      mini: buildMiniTimeframe(spec.timeframe, candlesByTf[spec.timeframe]),
       timeframe: spec.timeframe,
       role: spec.role,
       regime: result.regime,

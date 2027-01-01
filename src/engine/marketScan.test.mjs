@@ -53,6 +53,17 @@ assert.equal(multi.validUntilMs - multi.scannedAtMs, 3600000);
 assert.ok(multi.session.label.length > 0);
 assert.ok(typeof multi.confluenceNote === 'string' && multi.confluenceNote.length > 0);
 console.log('multi OK', multi.regime, multi.session.label);
+// Mini Analisis Live per TF: level asli dari candle, fib 0,382/0,5/0,618
+for (const tf of multi.timeframes) {
+  assert.ok(tf.mini, `mini ${tf.timeframe} ada`);
+  assert.ok(tf.mini.closes.length >= 2);
+  assert.ok(tf.mini.support === null || tf.mini.support <= tf.mini.resistance);
+  if (tf.mini.fibonacci) {
+    assert.deepEqual(tf.mini.fibonacci.levels.map((l) => l.ratio), [0.382, 0.5, 0.618]);
+    assert.ok(tf.mini.fibonacci.zone.top >= tf.mini.fibonacci.zone.bottom);
+  }
+}
+console.log('mini S/R Fibonacci OK');
 
 // Pasar tutup: candle terakhir lama tetap scan jujur berlabel tutup
 const stale = scanMarketMultiTimeframe('XAUUSD', { H1: up, M15: up, M5: up }, NOW + 3 * 3600000);
