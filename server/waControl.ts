@@ -13,6 +13,7 @@ export const WA_CONTROL_OTP_MAX_PER_HOUR = 3;
 export const WA_CONTROL_CONFIRM_TTL_MS = 5 * 60_000;
 
 export type WaControlCommand =
+  | { kind: 'owner_menu' }
   | { kind: 'help' }
   | { kind: 'status' }
   | { kind: 'balance' }
@@ -42,6 +43,17 @@ export function parseWaControlCommand(raw: unknown): WaControlCommand | null {
   const lower = text.toLowerCase();
   if (lower === 'ya' || lower === 'ya matikan semua') return { kind: 'confirm_yes' };
   if (lower === 'batal') return { kind: 'confirm_no' };
+  // Sapaan/menu tanpa awalan EA: menu khusus pemilik. Webhook hanya
+  // menangani ini bila pengirim nomor pemilik terverifikasi OTP;
+  // pelanggan biasa handled=false dan AI CS bisnis yang menjawab.
+  // "Menu bisnis" bukan perintah kendali: pilihan pemilik masuk
+  // menu pelanggan/AI CS.
+  if (/^(?:menu bisnis|bisnis|menu pelanggan)[!.]*$/.test(lower)) return null;
+  if (
+    /^(?:halo|hai|hei|hello|assalamualaikum|assalamu alaikum|selamat (?:pagi|siang|sore|malam)|pagi|siang|sore|malam)(?:\s+(?:kak|admin|pak|bu|mas|mbak|selamat (?:pagi|siang|sore|malam))){0,2}[!.]*$/.test(lower)
+    || /^(?:tolong |minta |lihat |tampilkan |buka |pilihan )?menu(?:\s+(?:kak|admin|pak|bu|mas|mbak|dong|ya|tolong)){0,2}[!.]*$/.test(lower)
+    || /^(?:bantuan|help|menu pemilik|pemilik|owner)[!.]*$/.test(lower)
+  ) return { kind: 'owner_menu' };
   const m = /^ea(?:\s+(.*))?$/i.exec(text);
   if (!m) return null;
   const rest = String(m[1] || '').trim();
@@ -70,7 +82,8 @@ export function parseWaControlCommand(raw: unknown): WaControlCommand | null {
 
 export function waControlHelpText(): string {
   return [
-    '🤖 Kendali EA MiraTrade',
+    '🤖 Menu Pemilik — Kendali EA MiraTrade',
+    'Nomor Anda dikenali sebagai pemilik akun ini.',
     'Ketik salah satu:',
     '• EA status — EA aktif & posisi ringkas',
     '• EA saldo — saldo & ekuitas akun terhubung',
@@ -79,6 +92,7 @@ export function waControlHelpText(): string {
     '• EA matikan <nama EA / BOT-xxx> — matikan satu EA + hapus pending-nya',
     '• EA matikan semua — matikan semua EA (minta konfirmasi YA)',
     '• EA hapus pending — hapus pending semua bot (posisi terbuka tidak ditutup)',
+    '• MENU BISNIS — menu pelanggan / AI CS bisnis',
     'Mengaktifkan EA lewat WA belum dibuka; aktifkan dari aplikasi.',
   ].join('\n');
 }

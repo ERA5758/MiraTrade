@@ -10,9 +10,16 @@ import {
   WA_CONTROL_OTP_TTL_MS,
 } from './waControl.ts';
 
-// Chat biasa bukan perintah (awalan EA wajib).
+// Chat biasa bukan perintah kendali EA; sapaan/menu adalah menu
+// pemilik (webhook hanya menangani nomor pemilik terverifikasi,
+// pelanggan biasa handled=false lalu AI CS bisnis menjawab).
 assert.equal(parseWaControlCommand('status pesanan saya'), null);
-assert.equal(parseWaControlCommand('halo kak'), null);
+assert.deepEqual(parseWaControlCommand('halo kak'), { kind: 'owner_menu' });
+assert.deepEqual(parseWaControlCommand('Halo'), { kind: 'owner_menu' });
+assert.deepEqual(parseWaControlCommand('menu'), { kind: 'owner_menu' });
+assert.deepEqual(parseWaControlCommand('menu pemilik'), { kind: 'owner_menu' });
+assert.equal(parseWaControlCommand('menu bisnis'), null);
+assert.equal(parseWaControlCommand('halo, harga paket berapa?'), null);
 assert.equal(parseWaControlCommand(''), null);
 
 // Tahap 1 baca.

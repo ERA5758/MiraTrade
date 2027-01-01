@@ -8270,6 +8270,8 @@ async function waControlExecute(
   const bots = waControlBots(uid);
   const alive = bots.filter((b) => !b.tombstoned);
   switch (cmd.kind) {
+    case 'owner_menu':
+      return { reply: waControlHelpText(), command: 'owner_menu', outcome: 'ok' };
     case 'help':
       return { reply: waControlHelpText(), command: 'help', outcome: 'ok' };
     case 'unknown':
