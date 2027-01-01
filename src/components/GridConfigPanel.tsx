@@ -94,6 +94,7 @@ import {
   scalpingPreset,
 } from '../engine/scalping';
 import { ConfirmationEditor } from './ConfirmationEditor';
+import { eaBotTypeLabel } from '../engine/eaCategories';
 import { StrategyLibrary } from './StrategyLibrary';
 import { HelpTip } from './HelpTip';
 import { HELP_TOPICS } from './helpContent';
@@ -2616,7 +2617,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     {t(language, 'botDetailsBtn')} #{idx + 1}
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {botSerialLabel(bot.id, bot.serial)} · {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
+                    {botSerialLabel(bot.id, bot.serial)} · {eaBotTypeLabel(bot.config, language)} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
                     {(() => {
                       const expMarket = getMarketSessionStatus(bot.config.symbol);
                       const expNonMarketLock =
@@ -2797,7 +2798,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                     {resolveDisplayBotName(bot.config, { executionMode: botMode }) || `${t(language, 'activeBotSummary')} #${idx + 1}`}
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    {botSerialLabel(bot.id, bot.serial)} · {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
+                    {botSerialLabel(bot.id, bot.serial)} · {eaBotTypeLabel(bot.config, language)} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)} ·{' '}
                     <span className={`font-medium ${botStatusClass}`}>{botStatusLabel}</span>
                   </p>
                 </div>

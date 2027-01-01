@@ -4,6 +4,7 @@ import {
   EA_CATEGORY_BY_STRATEGY,
   countEaByCategory,
   eaCategoryLabel,
+  eaBotTypeLabel,
   eaCategoryOf,
   filterEaByCategory,
 } from './eaCategories.ts';
@@ -71,5 +72,18 @@ for (const category of EA_CATEGORIES) {
   assert.ok(category.weakness.length > 10, category.id);
   assert.ok(category.weaknessEn.length > 10, category.id);
 }
+
+// Label kartu bot: EA preset dilabeli kategorinya, bukan botType mentah
+// (kasus 1 Jan 2027 Range Rejection tampil GRID, VWAP tampil SCALPING).
+assert.equal(
+  eaBotTypeLabel({ botType: 'GRID', scalpingStrategyId: 'RANGE_REJECTION_SIDEWAYS' }),
+  'Sideways',
+);
+assert.equal(
+  eaBotTypeLabel({ botType: 'SCALPING', scalpingStrategyId: 'VWAP_REVERSION' }),
+  'Sideways',
+);
+assert.equal(eaBotTypeLabel({ botType: 'GRID' }), 'GRID');
+assert.equal(eaBotTypeLabel({ botType: 'CUSTOM' }), 'CUSTOM');
 
 console.log('eaCategories.test.mjs: semua lulus');

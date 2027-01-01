@@ -4,7 +4,8 @@ import {
   brokerDisplaySymbol,
   buildLiveFeedPayload,
   checkLiveFeedToken,
-  eaNameForBrokerComment,
+  eaNameFromBotContextLabel,
+  serialFromBrokerComment,
   LIVE_FEED_EA_NAMES,
   isDemoServerName,
   liveFeedCorsOrigin,
@@ -277,6 +278,9 @@ for (const key of ['MIRALIVE_EXNESS_LOGIN', 'MIRALIVE_EXNESS_PASSWORD', 'MIRALIV
 
 // --- sanitasi akun demo MT5 ---------------------------------------------------
 assert.equal(brokerDisplaySymbol('BTCUSDm'), 'BTCUSD');
+assert.equal(brokerDisplaySymbol('BTCUSDTm'), 'BTCUSD');
+assert.equal(brokerDisplaySymbol('BTCUSDT'), 'BTCUSD');
+assert.equal(brokerDisplaySymbol('ETHUSDTm'), 'ETHUSD');
 assert.equal(brokerDisplaySymbol('XAUUSDm'), 'XAUUSD');
 const exnessDemo = sanitizeExnessDemo({
   account: { balance: 100, equity: 101.5, online: true },
@@ -387,29 +391,44 @@ assert.equal(authoritativePositionRows({ ok: true, data: { positions: 'x' } }), 
 assert.equal(authoritativePositionRows({ ok: true, data: null }), null);
 assert.equal(authoritativePositionRows(null), null);
 
-// Serial BOT-015..027 memetakan persis urutan strip 13 EA show.
+// Strip 13 EA aktif: Ichimoku nonaktif keluar, Range Rejection masuk.
 assert.deepEqual([...LIVE_FEED_EA_NAMES], [
-  'EMA Pullback', 'Supertrend', 'Ichimoku', 'Bollinger', 'Donchian',
+  'EMA Pullback', 'Supertrend', 'Bollinger', 'Donchian',
   'London Breakout', 'VWAP Reversion', 'Stochastic', 'MACD Zero',
   'Keltner Pullback', 'CCI Extreme', 'NY Range', 'GRID Micro',
+  'Range Rejection',
 ]);
-for (let serial = 15; serial <= 27; serial++) {
-  assert.equal(
-    eaNameForBrokerComment(`MiraTrade-BOT-0${serial}`),
-    LIVE_FEED_EA_NAMES[serial - 15],
-  );
-}
-// Toleran kapitalisasi/sufiks broker, tetap token utuh.
-assert.equal(eaNameForBrokerComment('miratrade-bot-019 [tp]'), 'Donchian');
-assert.equal(eaNameForBrokerComment('MiraTrade-BOT-0271'), null);
-assert.equal(eaNameForBrokerComment('MiraTrade-BOT-014'), null);
-assert.equal(eaNameForBrokerComment('MiraTrade-BOT-028'), null);
-assert.equal(eaNameForBrokerComment('manual'), null);
-assert.equal(eaNameForBrokerComment(''), null);
-assert.equal(eaNameForBrokerComment(undefined), null);
+// Serial adalah nomor instance bot, bukan nomor preset: serial saja
+// tidak memetakan EA apa pun (BOT-015 bukan EMA Pullback).
+assert.equal(serialFromBrokerComment('MiraTrade-BOT-015'), 'BOT-015');
+assert.equal(serialFromBrokerComment('miratrade-bot-014 [tp]'), 'BOT-014');
+assert.equal(serialFromBrokerComment('MiraTrade-BOT-0155'), 'BOT-0155');
+assert.equal(serialFromBrokerComment('manual'), null);
+assert.equal(serialFromBrokerComment(''), null);
+assert.equal(serialFromBrokerComment(undefined), null);
+// Pemetaan dari label konteks bot terdaftar (kasus 1 Jan 2027:
+// BOT-015 Range Rejection label GRID, BOT-014 VWAP).
+assert.equal(
+  eaNameFromBotContextLabel(
+    'Bot: BOT-015 BTCUSDT Mira Range Rejection Sideways\n' +
+      'Strategi: Mira Range Rejection Sideways\n' +
+      'Indikator: GRID Reversal, 4 tingkat\nPasar: BTCUSDT M5',
+  ),
+  'Range Rejection',
+);
+assert.equal(
+  eaNameFromBotContextLabel('Bot: BOT-014 BTCUSDT Mira VWAP Reversion\nStrategi: Mira VWAP Reversion'),
+  'VWAP Reversion',
+);
+// Label GRID generik bukan GRID Micro; Ichimoku nonaktif tidak dipetakan.
+assert.equal(eaNameFromBotContextLabel('Indikator: GRID Reversal, 2 tingkat'), null);
+assert.equal(eaNameFromBotContextLabel('Strategi: Mira Ichimoku Kumo Scalp'), null);
+assert.equal(eaNameFromBotContextLabel(''), null);
+assert.equal(eaNameFromBotContextLabel(undefined), null);
 
 // Posisi semua symbol tampil apa adanya (chart XAUUSD, posisi EURUSD
-// tetap keluar), bot = nama EA serial, tanpa serial label generik jujur,
+// tetap keluar), bot = nama EA dari konteks serial terdaftar, tanpa
+// konteks label generik jujur,
 // komentar mentah/serial/ID tidak bocor.
 const realWithPositions = sanitizeExnessAccount({
   account: { balance: 500000, equity: 501250, margin: 15000, freeMargin: 486250, currency: 'IDR', online: true },
@@ -418,13 +437,13 @@ const realWithPositions = sanitizeExnessAccount({
       id: 'POS-REAL-RAHASIA', symbol: 'XAUUSDm', type: 'POSITION_TYPE_BUY',
       volume: 0.01, openPrice: 4400, currentPrice: 4410, takeProfit: 4450,
       stopLoss: 4380, unrealizedProfit: 1000, time: '2027-01-01T03:00:00.000Z',
-      comment: 'MiraTrade-BOT-019',
+      comment: 'MiraTrade-BOT-015',
     },
     {
       id: 'POS-REAL-RAHASIA-2', symbol: 'EURUSDm', type: 'POSITION_TYPE_SELL',
       volume: 0.01, openPrice: 1.17, currentPrice: 1.169, takeProfit: 0,
       stopLoss: 0, unrealizedProfit: 250, time: '2027-01-01T03:05:00.000Z',
-      comment: 'MiraTrade-BOT-026',
+      comment: 'MiraTrade-BOT-014',
     },
     {
       id: 'POS-REAL-RAHASIA-3', symbol: 'GBPUSDm', type: 'POSITION_TYPE_BUY',
@@ -441,6 +460,13 @@ const realWithPositions = sanitizeExnessAccount({
       time: '2027-01-01T02:00:00.000Z', comment: 'MiraTrade-BOT-015',
     },
   ],
+  botNameForSerial: (serial) =>
+    eaNameFromBotContextLabel(
+      {
+        'BOT-015': 'Strategi: Mira Range Rejection Sideways',
+        'BOT-014': 'Strategi: Mira VWAP Reversion',
+      }[serial] || '',
+    ),
   isDemo: false,
   currency: 'IDR',
   serverTime: Date.UTC(2027, 0, 1, 5, 0),
@@ -449,17 +475,17 @@ assert.equal(realWithPositions.positions.length, 3);
 assert.deepEqual(
   realWithPositions.positions.map((pos) => [pos.symbol, pos.bot]),
   [
-    ['XAUUSD', 'Donchian'],
-    ['EURUSD', 'NY Range'],
+    ['XAUUSD', 'Range Rejection'],
+    ['EURUSD', 'VWAP Reversion'],
     ['GBPUSD', 'EA MiraTrade'],
   ],
 );
 assert.equal(realWithPositions.floatingPnl, 1250);
-assert.equal(realWithPositions.closedTrades[0].bot, 'EMA Pullback');
+assert.equal(realWithPositions.closedTrades[0].bot, 'Range Rejection');
 const realSerialized = JSON.stringify(realWithPositions);
 for (const forbidden of [
   'POS-REAL-RAHASIA', 'DEAL-REAL-RAHASIA', 'KOMENTAR-RAHASIA',
-  'MiraTrade-BOT', 'BOT-015', 'BOT-019', 'BOT-026', 'comment',
+  'MiraTrade-BOT', 'BOT-015', 'BOT-014', 'comment',
 ]) {
   assert.ok(!realSerialized.includes(forbidden), `feed real tidak boleh memuat ${forbidden}`);
 }

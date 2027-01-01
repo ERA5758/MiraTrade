@@ -329,12 +329,18 @@ export function resolveLiveFeedSource(env: {
   return { source: 'exness_demo', configured: true, reason: '' };
 }
 
-/** Simbol broker (BTCUSDm) -> nama tampil LIVE (BTCUSD). */
+/**
+ * Simbol broker -> nama tampil LIVE: sufiks akun Exness (m/c/z) dan
+ * USDT dinormalisasi ke USD, jadi BTCUSDTm/BTCUSDm/BTCUSDT semua tampil
+ * BTCUSD (sama dengan label chart), XAUUSDm tampil XAUUSD.
+ */
 export function brokerDisplaySymbol(symbol: string): string {
   return String(symbol || '')
     .trim()
     .toUpperCase()
-    .replace(/(M|C|Z)$/, '');
+    .replace(/[^A-Z0-9]/g, '')
+    .replace(/(M|C|Z)$/, '')
+    .replace(/USDT$/, 'USD');
 }
 
 export interface ExnessDemoAccountLike {
@@ -373,15 +379,19 @@ export interface ExnessDemoDealLike {
 }
 
 /**
- * Nama EA urutan strip 13 EA show MiraLive untuk serial bot
- * BOT-015..BOT-027 (indeks = serial - 15). Komentar order broker
- * MiraTrade-BOT-xxx hanya dipakai server untuk memetakan nama ini;
- * komentar mentah dan serial tidak pernah ikut keluar di feed.
+ * Nama EA strip 13 EA aktif show MiraLive (katalog aktif 31 Des 2026:
+ * Ichimoku Kumo Scalp dinonaktifkan, Mira Range Rejection Sideways
+ * masuk). Urutan mengikuti preset aktif aplikasi.
+ *
+ * Serial bot (BOT-014, BOT-015, ...) adalah nomor INSTANCE bot dari
+ * counter lokal pengguna, BUKAN nomor preset: BOT-015 bisa EA apa pun
+ * (kasus 1 Jan 2027 BOT-015 = Range Rejection, BOT-014 = VWAP).
+ * Pemetaan serial -> EA hanya dari konteks bot yang didaftarkan klien
+ * ke server (waBotContexts), tidak pernah ditebak dari nomor serial.
  */
 export const LIVE_FEED_EA_NAMES = [
   'EMA Pullback',
   'Supertrend',
-  'Ichimoku',
   'Bollinger',
   'Donchian',
   'London Breakout',
@@ -392,22 +402,50 @@ export const LIVE_FEED_EA_NAMES = [
   'CCI Extreme',
   'NY Range',
   'GRID Micro',
+  'Range Rejection',
 ] as const;
 
-/**
- * Nama EA dari serial BOT-015..027 di komentar broker, atau null bila
- * tidak ada serial dikenal. Toleran kapitalisasi/sufiks broker seperti
- * penjaga deadline: serial harus token utuh (BOT-0155 bukan BOT-015,
- * BOT-028 di luar katalog strip tidak dipetakan).
- */
-export function eaNameForBrokerComment(
+/** Serial bot dari komentar broker "MiraTrade-BOT-015", atau null. */
+export function serialFromBrokerComment(
   comment: string | null | undefined,
 ): string | null {
   const match = String(comment || '').match(
-    /(?:^|[^A-Z0-9])BOT-0?(1[5-9]|2[0-7])(?![0-9])/i,
+    /(?:^|[^A-Z0-9])(BOT-\d{3,4})(?![0-9])/i,
   );
-  if (!match) return null;
-  return LIVE_FEED_EA_NAMES[Number(match[1]) - 15] || null;
+  return match ? match[1].toUpperCase() : null;
+}
+
+/**
+ * Nama EA strip dari label konteks bot terdaftar (mis.
+ * "Bot: BOT-015 BTCUSDT Mira Range Rejection Sideways\nStrategi: Mira
+ * Range Rejection Sideways\nIndikator: GRID ..."). Hanya nama EA aktif
+ * yang dikenal persis yang dipetakan; label "GRID" generik TIDAK
+ * dipetakan ke GRID Micro, dan EA nonaktif (Ichimoku) tidak dipetakan.
+ */
+export function eaNameFromBotContextLabel(
+  label: string | null | undefined,
+): string | null {
+  const text = String(label || '').toLowerCase();
+  if (!text) return null;
+  const patterns: Array<[RegExp, string]> = [
+    [/range\s+rejection/, 'Range Rejection'],
+    [/ema\s+pullback/, 'EMA Pullback'],
+    [/supertrend/, 'Supertrend'],
+    [/bollinger/, 'Bollinger'],
+    [/donchian/, 'Donchian'],
+    [/london\s+breakout/, 'London Breakout'],
+    [/vwap/, 'VWAP Reversion'],
+    [/stochastic/, 'Stochastic'],
+    [/macd/, 'MACD Zero'],
+    [/keltner/, 'Keltner Pullback'],
+    [/cci\s+extreme|cci\s+reversal/, 'CCI Extreme'],
+    [/new\s+york\s+opening\s+range|ny\s+range|ny\s+opening/, 'NY Range'],
+    [/grid\s+micro/, 'GRID Micro'],
+  ];
+  for (const [re, name] of patterns) {
+    if (re.test(text)) return name;
+  }
+  return null;
 }
 
 /**
@@ -439,9 +477,10 @@ function epochMs(value: string): number {
  * Sanitisi data akun demo MT5 (sudah dinormalkan adapter TickerAll)
  * menjadi bagian `demo` kontrak live-feed yang sama dengan demo engine.
  * ID posisi/deal, login, dan komentar order broker tidak ikut keluar;
- * serial BOT-015..027 di komentar hanya dipetakan server menjadi nama
- * EA strip show, tanpa serial posisi dilabeli generik jujur. Posisi
- * semua symbol tampil apa adanya, tidak disaring symbol chart.
+ * serial bot di komentar dipetakan server menjadi nama EA strip show
+ * lewat konteks bot terdaftar (botNameForSerial), tanpa konteks posisi
+ * dilabeli generik jujur — nama EA tidak ditebak dari nomor serial.
+ * Posisi semua symbol tampil apa adanya, tidak disaring symbol chart.
  */
 export function sanitizeExnessAccount(args: {
   account: ExnessDemoAccountLike;
@@ -450,9 +489,18 @@ export function sanitizeExnessAccount(args: {
   isDemo?: boolean;
   currency?: string;
   serverTime?: number;
+  /** Nama EA strip untuk serial bot dari konteks terdaftar server. */
+  botNameForSerial?: (serial: string) => string | null;
 }) {
   const isDemo = args.isDemo !== false;
   const botLabel = isDemo ? 'EA MiraTrade (MT5 demo)' : 'EA MiraTrade';
+  const botNameForComment = (comment: string | undefined): string => {
+    const serial = serialFromBrokerComment(comment);
+    const resolved = serial ? args.botNameForSerial?.(serial) : null;
+    return resolved && (LIVE_FEED_EA_NAMES as readonly string[]).includes(resolved)
+      ? resolved
+      : botLabel;
+  };
   const positions = (args.positions || []).map((pos) => ({
     symbol: brokerDisplaySymbol(pos.symbol),
     side: String(pos.type || '').toUpperCase().includes('SELL') ? 'SELL' : 'BUY',
@@ -463,7 +511,7 @@ export function sanitizeExnessAccount(args: {
     stopLoss: numOrNull(pos.stopLoss),
     unrealizedPnl: num(pos.unrealizedProfit),
     openedAt: epochMs(pos.time),
-    bot: eaNameForBrokerComment(pos.comment) || botLabel,
+    bot: botNameForComment(pos.comment),
   }));
   const floatingPnl = positions.reduce((sum, pos) => sum + pos.unrealizedPnl, 0);
   const outDeals = (args.deals || []).filter(
@@ -484,7 +532,7 @@ export function sanitizeExnessAccount(args: {
       openedAt: 0,
       closedAt: epochMs(deal.time),
       reason: isDemo ? 'MT5_DEMO_CLOSE' : 'MT5_CLOSE',
-      bot: eaNameForBrokerComment(deal.comment) || botLabel,
+      bot: botNameForComment(deal.comment),
     }));
   // Profit hari ini WIB dari deal OUT hari kalender WIB yang sama.
   const nowMs = num(args.serverTime) || Date.now();

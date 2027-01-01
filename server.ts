@@ -92,6 +92,7 @@ import {
   authoritativePositionRows,
   buildLiveFeedPayload,
   checkLiveFeedToken,
+  eaNameFromBotContextLabel,
   isDemoServerName,
   liveFeedCorsOrigin,
   resolveLiveFeedSource,
@@ -1717,7 +1718,13 @@ waQueueTimer.unref?.();
 // aplikasi sedang tertutup. Tanpa registrasi, pesan hanya menyebut seri
 // bot dari komentar broker — indikator tidak dikarang.
 const waBotContextPath = path.join(waDataDir, 'wa-bot-contexts.json');
-type WaBotContextRecord = { label: string; updatedAtMs: number };
+type WaBotContextRecord = {
+  label: string;
+  updatedAtMs: number;
+  /** Nama strategi preset terdaftar klien (untuk pemetaan EA LIVE). */
+  strategyName?: string;
+  scalpingStrategyId?: string;
+};
 const waBotContexts: Record<string, Record<string, WaBotContextRecord>> = (() => {
   try {
     const parsed = JSON.parse(fs.readFileSync(waBotContextPath, 'utf8'));
@@ -1751,7 +1758,15 @@ function registerWaBotContext(
   }).join('\n');
   if (!label) return;
   if (!waBotContexts[uid]) waBotContexts[uid] = {};
-  const record = { label: label.slice(0, 600), updatedAtMs: Date.now() };
+  const raw = rawContext as Record<string, unknown>;
+  const cleanField = (v: unknown, max: number) =>
+    typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined;
+  const record: WaBotContextRecord = {
+    label: label.slice(0, 600),
+    updatedAtMs: Date.now(),
+    strategyName: cleanField(raw.strategyName, 120),
+    scalpingStrategyId: cleanField(raw.scalpingStrategyId, 60),
+  };
   if (serial) waBotContexts[uid][serial] = record;
   if (botId) waBotContexts[uid][botId] = record;
   // Batasi registri per pengguna (bot lama yang sudah tidak dipakai).
@@ -1766,6 +1781,21 @@ function waBotContextForComment(uid: string, comment?: string): string {
   const serial = String(comment || '').match(/MiraTrade-(BOT-\d{3,4})/)?.[1] || '';
   if (serial && waBotContexts[uid]?.[serial]?.label) return waBotContexts[uid][serial].label;
   return serial ? `Bot: ${serial}` : '';
+}
+
+/**
+ * Nama EA strip MiraLive untuk serial bot milik satu pengguna, dari
+ * konteks bot terdaftar (strategyName terstruktur, cadangan label).
+ * Serial adalah nomor instance, bukan preset, jadi tanpa konteks
+ * terdaftar hasilnya null dan feed melabeli generik jujur.
+ */
+function liveFeedEaNameForSerial(uid: string, serial: string): string | null {
+  const record = uid ? waBotContexts[uid]?.[serial] : undefined;
+  if (!record) return null;
+  return (
+    eaNameFromBotContextLabel(record.strategyName) ||
+    eaNameFromBotContextLabel(record.label)
+  );
 }
 
 function waBotContextLabelsForUid(uid: string, max = 3): string[] {
@@ -4614,6 +4644,13 @@ async function buildExnessRealLiveFeed(symbol: string) {
       isDemo: false,
       currency: 'IDR',
       serverTime,
+      // Serial bot -> EA dari konteks terdaftar superadmin (bukan
+      // tebakan nomor serial: BOT-015 = Range Rejection, bukan EMA).
+      botNameForSerial: (serial) =>
+        liveFeedEaNameForSerial(
+          scannerChannelStore.state.adminUid || '',
+          serial
+        ),
     }),
     feedSource: 'exness_real',
     serverTime,

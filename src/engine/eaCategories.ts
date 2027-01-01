@@ -136,3 +136,20 @@ export function filterEaByCategory<T extends { id: ScalpingStrategyId }>(
   if (category === 'ALL') return [...presets];
   return presets.filter((preset) => EA_CATEGORY_BY_STRATEGY[preset.id] === category);
 }
+
+/**
+ * Label jenis bot untuk kartu bot: bot EA preset (scalpingStrategyId
+ * dikenal) dilabeli kategori EA-nya (Sideways/Breakout/Reversal/
+ * Penerusan Tren), bukan botType mentah. Kasus 1 Jan 2027: bot Range
+ * Rejection ber-botType GRID tampil "GRID" padahal kategorinya
+ * Sideways; bot VWAP tampil "SCALPING". Bot GRID/CUSTOM tanpa preset
+ * tetap dilabeli botType apa adanya.
+ */
+export function eaBotTypeLabel(
+  cfg: { botType?: string; scalpingStrategyId?: unknown },
+  language: 'id' | 'en' = 'id',
+): string {
+  const category = eaCategoryOf(cfg?.scalpingStrategyId);
+  if (category) return language === 'id' ? category.label : category.labelEn;
+  return String(cfg?.botType || '');
+}

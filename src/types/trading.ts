@@ -1232,6 +1232,25 @@ export function normalizeSymbolCode(raw: string): string {
   return clean || 'XAUUSD';
 }
 
+/**
+ * Simbol broker Exness -> simbol katalog aplikasi: sufiks akun (m/c/z)
+ * dibuang dan USD kripto dipetakan ke USDT katalog, jadi BTCUSDTm dan
+ * BTCUSDm sama-sama terbaca BTCUSDT (simbol bot/chart aplikasi),
+ * XAUUSDm terbaca XAUUSD. Simbol tak dikenal dikembalikan apa adanya
+ * sesudah sufiks dibuang.
+ */
+export function normalizeBrokerSymbol(raw: string): string {
+  const clean = normalizeSymbolCode(raw || 'XAUUSD');
+  const stripped = clean.replace(/(M|C|Z)$/, '');
+  for (const candidate of [clean, stripped]) {
+    if (SYMBOL_CATALOG[candidate]) return candidate;
+    if (candidate.endsWith('USD') && SYMBOL_CATALOG[`${candidate}T`]) {
+      return `${candidate}T`;
+    }
+  }
+  return stripped || clean;
+}
+
 export function getCustomTvSymbolOverrides(): Record<string, string> {
   if (typeof window === 'undefined') return {};
   try {

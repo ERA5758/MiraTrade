@@ -126,6 +126,7 @@ import {
   resolveBotTimeframe,
   botSerialLabel,
   isBotSerial,
+  normalizeBrokerSymbol,
   isTimeframe,
 } from './types/trading';
 import {
@@ -250,14 +251,17 @@ function waBotContextPayload(bot: ActiveBot) {
   return {
     name: resolveDisplayBotName(cfg, { executionMode: bot.executionMode }),
     serial: botSerialLabel(bot.id, bot.serial),
-    strategyName:
-      cfg.botType === 'SCALPING'
-        ? scalpingPreset(cfg.scalpingStrategyId).name
-        : cfg.strategyName || '',
-    scalpingIndicatorLabel:
-      cfg.botType === 'SCALPING'
-        ? scalpingPreset(cfg.scalpingStrategyId).indicatorLabel
-        : '',
+    // Nama preset selalu dikirim bila bot membawa scalpingStrategyId,
+    // walau botType-nya GRID (kasus Range Rejection 1 Jan 2027):
+    // server memetakan serial bot ke EA LIVE dari nama ini, bukan
+    // dari nomor serial.
+    strategyName: cfg.scalpingStrategyId
+      ? scalpingPreset(cfg.scalpingStrategyId).name
+      : cfg.strategyName || '',
+    scalpingStrategyId: cfg.scalpingStrategyId || '',
+    scalpingIndicatorLabel: cfg.scalpingStrategyId
+      ? scalpingPreset(cfg.scalpingStrategyId).indicatorLabel
+      : '',
     botType: cfg.botType,
     symbol: cfg.symbol,
     timeframe: resolveBotTimeframe(cfg),
@@ -6498,7 +6502,7 @@ export default function App() {
                   const idx = pendingAttributionRef.current.findIndex(
                     (x) =>
                       x.accountId === acc.id &&
-                      x.symbol === (p.symbol || 'XAUUSD') &&
+                      normalizeBrokerSymbol(x.symbol) === normalizeBrokerSymbol(p.symbol || 'XAUUSD') &&
                       x.side === p.side &&
                       Math.abs(x.lot - Number(p.lot || 0)) < 0.0001
                   );
@@ -6517,7 +6521,7 @@ export default function App() {
                   brokerPositionId: p.positionId,
                   brokerAccountId: acc.id,
                   accountLogin: acc.accountLogin,
-                  symbol: p.symbol || 'XAUUSD',
+                  symbol: normalizeBrokerSymbol(p.symbol || 'XAUUSD'),
                   side: p.side === 'SELL' ? 'SELL' : 'BUY',
                   lot: Number(p.lot || 0.01),
                   entryPrice: Number(p.entryPrice || 0),

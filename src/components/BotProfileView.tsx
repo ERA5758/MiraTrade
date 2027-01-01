@@ -30,6 +30,7 @@ import {
   resolveBotTimeframe,
 } from '../types/trading';
 import { computeProjectedGridLevels, resolveDisplayBotName } from '../engine/gridEngine';
+import { eaBotTypeLabel } from '../engine/eaCategories';
 import { computeBotWinRate, formatBotWinRate } from '../utils/botWinRate';
 import { t } from '../i18n/translations';
 import { ConfigFields, ExecutionAccountPicker } from './GridConfigPanel';
@@ -374,7 +375,7 @@ export const BotProfileView: React.FC<BotProfileViewProps> = ({
               {botDisplayName || `My Bot #${botIndex + 1}`}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              Bot {bot.config.botType} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)}
+              Bot {eaBotTypeLabel(bot.config, language)} · {bot.config.symbol} · {resolveBotTimeframe(bot.config)}
             </p>
           </div>
           <span
