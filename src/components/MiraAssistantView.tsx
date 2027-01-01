@@ -5,6 +5,7 @@ import type { Language, PlanId } from '../types/trading';
 import { HelpTip } from './HelpTip';
 import { HELP_TOPICS } from './helpContent';
 import { useMiraCommandDeck } from './MiraCommandDeck';
+import { useMiraAutopilotSplash } from './MiraAutopilotSplash';
 import {
   commandDeckAlreadyActiveOutcome,
   commandDeckOutcome,
@@ -204,6 +205,16 @@ export function MiraAssistantView({
   const [apDecidedId, setApDecidedId] = useState<string | null>(null);
   // Overlay Mira Command Deck saat autopilot dimulai (1 Jan 2027).
   const deck = useMiraCommandDeck(id ? 'id' : 'en');
+  // Animasi pembuka chat "MIRA AUTOPILOT — POWERED BY GPT ASTRA 6":
+  // sekali per sesi aplikasi, khusus Pro, status asli server,
+  // tidak memotong kuota / tidak memicu keputusan (1 Jan 2027).
+  const autopilotSplash = useMiraAutopilotSplash(
+    planId,
+    id ? 'id' : 'en',
+    apState,
+    Boolean(apError) && !apState,
+    apLocked
+  );
 
   const authFetch = useCallback(
     async (path: string, init?: RequestInit) => {
@@ -998,6 +1009,7 @@ export function MiraAssistantView({
           </>
         )}
       </div>
+      {autopilotSplash}
       {deck.overlay}
     </div>
   );
