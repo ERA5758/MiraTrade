@@ -176,6 +176,7 @@ import {
   type MiraAssistantUsage,
   type MiraUserSummary,
 } from './server/miraAssistant.ts';
+import { answerFeatureQuestion } from './server/featureFacts.ts';
 import {
   AUTOPILOT_SPEC_CHECK_SYMBOLS,
   AUTOPILOT_SPEC_REQUIRED_SYMBOLS,
@@ -185,6 +186,10 @@ import {
   normalizeAutopilotSymbol,
   AUTOPILOT_DECISION_TOOL,
   AUTOPILOT_QUOTA_PER_MONTH,
+  AUTOPILOT_ASTRA_COOLDOWN_MS,
+  AUTOPILOT_SCAN_RETRY_MS,
+  AUTOPILOT_SCAN_VALIDITY_MS,
+  AUTOPILOT_SCHEDULER_INTERVAL_MS,
   AutopilotStore,
   autopilotBotId,
   autopilotPresetConfigured,
@@ -6431,6 +6436,37 @@ app.delete('/api/mira-assistant/history', async (req, res) => {
   return res.json({ ok: true, messages: [] });
 });
 
+
+/**
+ * Status Mira Autopilot pengguna ini sendiri (read-only) untuk chat
+ * Asisten Mira: mode, pair, scan terakhir/berikutnya, sisa kuota
+ * Astra. Hanya paket Pro yang punya record autopilot bermakna;
+ * non-Pro null (pertanyaan fitur tetap dijawab pengetahuan).
+ */
+function miraAutopilotStatusText(uid: string, planId: string): string | null {
+  if (planId !== 'PRO') return null;
+  const record = autopilotStore.get(uid);
+  const preset = apPreset(record);
+  const scan = apScanState(record);
+  const wib = (ms?: number | null) =>
+    ms ? `${autopilotWibClock(ms)} WIB` : 'belum ada';
+  const modeLabel =
+    record.mode === 'real' ? 'Autopilot AKUN REAL'
+    : record.mode === 'demo' ? 'Autopilot Demo' : 'Co-pilot';
+  const pairText = preset.pairMode === 'auto'
+    ? `Otomatis dari centang ${preset.symbols.join('/')}`
+    : `Manual ${preset.symbol}`;
+  const last = record.decisions[record.decisions.length - 1];
+  return [
+    `Autopilot kamu ${record.enabled ? 'AKTIF' : 'mati'}, mode ${modeLabel}, pair ${pairText}, lot maks ${preset.maxLot}, maks ${preset.maxPositions} posisi.`,
+    `Auto scan terakhir ${wib(scan.lastScanAtMs)}${scan.fingerprint ? ` (${scan.fingerprint.symbol} rezim ${scan.fingerprint.regimeLabel})` : ''}, scan berikutnya ${wib(scan.nextScanAtMs)}.`,
+    `Kuota Astra tersisa ${autopilotQuotaRemaining(record)}/${AUTOPILOT_QUOTA_PER_MONTH} keputusan bulan ini.`,
+    last
+      ? `Keputusan terakhir: ${last.decision.action} ${last.decision.symbol}${last.decision.strategyId ? ` ${last.decision.strategyId}` : ''} — ${last.decision.reason}`
+      : 'Belum ada keputusan Autopilot tercatat.',
+  ].join(' ');
+}
+
 app.post('/api/mira-assistant/chat', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
@@ -6442,6 +6478,32 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
       .json({ ok: false, error: 'Terlalu banyak pesan. Tunggu sebentar lalu coba lagi.' });
   }
   const sub = await fetchCallerSubscription(caller);
+  // Pertanyaan fitur dijawab deterministik dari sumber kebenaran
+  // tunggal (featureFacts.ts): akurat, tanpa model, tanpa memotong
+  // kuota balasan — calon pelanggan bisa bertanya dulu sebelum Pro.
+  // Perintah teks autopilot deterministik di frontend tidak berubah.
+  if (!req.body?.scannerDepth) {
+    const featureAnswer = answerFeatureQuestion(
+      text,
+      miraAutopilotStatusText(caller.uid, sub.planId)
+    );
+    if (featureAnswer) {
+      const quotaNow = miraAssistantQuotaForPlan(sub.planId);
+      const usageNow = quotaNow > 0 ? await fetchMiraUsage(caller, miraAssistantMonthKey()) : null;
+      return res.json({
+        ok: true,
+        reply: featureAnswer,
+        analysisMode: 'feature-knowledge',
+        proposal: null,
+        customDraft: null,
+        planId: sub.planId,
+        quota: quotaNow,
+        used: usageNow?.repliesUsed ?? 0,
+        remaining: Math.max(0, quotaNow - (usageNow?.repliesUsed ?? 0)),
+        month: miraAssistantMonthKey(),
+      });
+    }
+  }
   const quota = miraAssistantQuotaForPlan(sub.planId);
   if (quota === 0) {
     return res.status(403).json({
@@ -6534,7 +6596,7 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
             role: 'system',
             content: scannerEntry
               ? 'Kamu Mira, asisten MiraTrade. Jelaskan hasil Mira AI Scanner Pro dengan bahasa Indonesia awam. Keputusan lolos/tahan, skor kualitas sinyal, pola, trendline, support/resistance, Entry/SL/TP dari data terstruktur adalah final dari engine aturan: jangan mengubahnya, jangan menyebut skor sebagai peluang menang, jangan mengarang pola/garis di luar data terstruktur, jangan janji profit. Gambar snapshot hanya bahan bantu membaca data yang sama. Sebut risiko utama dan hal yang perlu diperhatikan.'
-              : buildMiraSystemPrompt(miraUserSummary(caller, sub)),
+              : buildMiraSystemPrompt(miraUserSummary(caller, sub), miraAutopilotStatusText(caller.uid, sub.planId)),
           },
           ...(scannerEntry ? [] : history),
           { role: 'user', content: userContent },
@@ -9162,7 +9224,7 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
       sourceLabel: result.sourceLabel,
       price: raw.price,
       marketClosed: raw.marketClosed,
-      validUntilMs: raw.validUntilMs || Date.now() + 60 * 60_000,
+      validUntilMs: raw.validUntilMs || Date.now() + AUTOPILOT_SCAN_VALIDITY_MS,
     };
   };
   if (preset.pairMode !== 'auto') {
@@ -10107,7 +10169,7 @@ async function runAutopilotAutoScan(
   if ('error' in scanResult) {
     const detail = scanResult.error;
     apScanState(record).lastScanAtMs = now;
-    apScanState(record).nextScanAtMs = now + 15 * 60_000;
+    apScanState(record).nextScanAtMs = now + AUTOPILOT_SCAN_RETRY_MS;
     apScanState(record).lastTrigger = trigger;
     apScanState(record).astraCalled = false;
     apScanState(record).note =
@@ -10156,7 +10218,7 @@ async function runAutopilotAutoScan(
   apScanState(record).lastScanAtMs = now;
   apScanState(record).nextScanAtMs =
     verdict.action === 'skip_cooldown'
-      ? Math.min(validUntilMs, (record.lastAstraAtMs || now) + 30 * 60_000)
+      ? Math.min(validUntilMs, (record.lastAstraAtMs || now) + AUTOPILOT_ASTRA_COOLDOWN_MS)
       : validUntilMs;
   apScanState(record).lastTrigger = trigger;
   apScanState(record).astraCalled = false;
@@ -10319,7 +10381,7 @@ async function runAutopilotDecision(
   // berikutnya yang hasilnya sama tidak memanggil Astra lagi.
   apScanState(record).fingerprint = scanResult.fingerprint;
   apScanState(record).lastScanAtMs = now;
-  apScanState(record).nextScanAtMs = preScan?.validUntilMs || now + 60 * 60_000;
+  apScanState(record).nextScanAtMs = preScan?.validUntilMs || now + AUTOPILOT_SCAN_VALIDITY_MS;
   apScanState(record).sourceLabel = scan.sourceLabel;
   apScanState(record).knownBotIds = autopilotActiveBotIds(record, now);
   autopilotStore.save(record);
@@ -10747,7 +10809,7 @@ async function runAutopilotCycle(): Promise<void> {
     autopilotCycleRunning = false;
   }
 }
-const autopilotTimer = setInterval(() => { void runAutopilotCycle(); }, 5 * 60_000);
+const autopilotTimer = setInterval(() => { void runAutopilotCycle(); }, AUTOPILOT_SCHEDULER_INTERVAL_MS);
 autopilotTimer.unref?.();
 
 app.get('/api/challenge/status', async (req, res) => {

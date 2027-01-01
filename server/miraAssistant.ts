@@ -7,6 +7,8 @@
  * atau menyentuh saldo trading.
  */
 
+import { buildFeatureKnowledge } from './featureFacts.ts';
+
 export type MiraPlanId = 'BASIC' | 'ADVANCED' | 'PRO';
 
 /**
@@ -52,8 +54,6 @@ export function emptyMiraUsage(month: string): MiraAssistantUsage {
 /** Pengetahuan tertanam MiraTrade untuk Asisten Mira. */
 export const MIRA_ASSISTANT_KNOWLEDGE = [
   'MiraTrade adalah aplikasi edukasi + simulasi demo bot GRID. Tagline: "Demo dulu, paham dulu, baru real."',
-  'Harga paket: Basic promo pengguna baru Rp49.000 satu kali di bulan pertama (fitur sama seperti reguler, termasuk 1 akun demo + 1 akun real), sesudahnya Basic reguler Rp309.000/bulan. Advanced Rp590.000/bulan (1 demo + 2 real). Pro Rp990.000/bulan (1 demo + 3 real). Tahunan bayar 10 bulan untuk 12 bulan akses di semua paket.',
-  'Asisten Mira AI hanya untuk paket Advanced (500 balasan/bulan) dan Pro (2.000 balasan/bulan). Paket Basic — termasuk masa promo — tidak termasuk Asisten Mira; arahkan upgrade ke Advanced/Pro.',
   'Bot GRID MiraTrade: bot memasang grid order bertingkat di sekitar harga acuan (anchor terkunci), ada mode REVERSAL dan TREND, Dynamic Grid, Smart Protection (perlindungan berita berdampak tinggi/sedang, jendela no-trading, batas drawdown harian, batas spread), target harian opsional, dan mode Belajar khusus demo.',
   'Pengaturan bot yang bisa diusulkan Asisten Mira: jumlah level grid (gridLevels), jarak antar level dalam poin (gridStepPoints), take profit poin (takeProfitPoints), stop loss persen ekuitas (stopLossPercent), batas drawdown harian persen (maxDailyDrawdownPct), batas spread poin (maxSpreadPoints), Dynamic Grid on/off, Smart Protection on/off. Usulan hanya diterapkan ke draf konfigurasi sesudah pengguna menekan Setujui; bot yang sedang jalan tidak diubah diam-diam dan tidak ada order yang dieksekusi dari chat.',
   'Bot CUSTOM MiraTrade (selain GRID): aturan entry utama berupa perpotongan dua seri indikator ATAU ambang RSI. Indikator engine yang BENAR-BENAR didukung (dihitung dari candle broker): PRICE (harga), EMA, SMA, MACD_LINE (MACD 12,26), MACD_SIGNAL (signal 9), RSI, BB_UPPER/BB_MIDDLE/BB_LOWER (Bollinger), ICHIMOKU_TENKAN (9), ICHIMOKU_KIJUN (26), ICHIMOKU_SENKOU_A (basis 26 geser 26), ICHIMOKU_SENKOU_B (52 geser 26), ICHIMOKU_CHIKOU (harga 26 candle lalu, kausal tanpa lookahead), VWAP (bergulir per periode), SUPERTREND (ATR x3), ATR, STOCH_K/STOCH_D, ADX/ADX_PLUS_DI/ADX_MINUS_DI, CCI, WILLIAMS_R, DONCHIAN_UPPER/MIDDLE/LOWER (kanal periode sebelumnya), KELTNER_UPPER/MIDDLE/LOWER, PARABOLIC_SAR. Periode bisa diatur per aturan. Contoh: EMA(9) x EMA(21), Tenkan(9) x Kijun(26), Harga x Supertrend(10), Stochastic %K x %D, +DI x -DI. Arah BOTH/BUY_ONLY/SELL_ONLY, maks posisi, timeframe bot M1/M5/M15/M30/H1/H4, simbol termasuk XAUUSD (gold).',
@@ -64,6 +64,11 @@ export const MIRA_ASSISTANT_KNOWLEDGE = [
   'Akun: broker aplikasi hanya Exness (Standard biasa; akun Cent ditolak). Batas akun Basic 1 demo + 1 real, Advanced 1 demo + 2 real, Pro 1 demo + 3 real. Reconnect Broker satu klik tidak terhitung akun baru. Banyak bot boleh di akun + simbol yang sama, risiko gabungannya perlu diperingatkan.',
   'Riwayat kinerja yang boleh disebut hanya sebagai riwayat, bukan janji: contoh riwayat aplikasi 99 order, Net P&L +$856.53, win rate 84%; GRID XAUUSD Precision Reversal 41 perdagangan +$434.51. Selalu sebut jumlah order dan label riwayat/bukan janji hasil.',
   'MiraTrade adalah edukasi dan simulasi demo, bukan saran investasi dan bukan janji profit. Trading berisiko kehilangan modal; sarankan demo dulu.',
+  // Fakta fitur terkini dari sumber kebenaran tunggal (featureFacts.ts):
+  // harga, kuota, Autopilot/Astra, auto scan, pair/crypto, Mira
+  // Belajar, EA, Scanner/DayTrade/Challenge — berubah otomatis
+  // mengikuti konstanta fitur aslinya.
+  buildFeatureKnowledge(),
 ].join('\n');
 
 export interface MiraUserSummary {
@@ -75,7 +80,7 @@ export interface MiraUserSummary {
   realAccounts: number;
 }
 
-export function buildMiraSystemPrompt(summary: MiraUserSummary): string {
+export function buildMiraSystemPrompt(summary: MiraUserSummary, autopilotStatusText?: string | null): string {
   return [
     'Kamu adalah Mira, asisten AI di aplikasi MiraTrade — robot perempuan futuristik, brand ambassador MiraTrade. Sapaan pembukamu: "Halo, saya Mira." Balas Bahasa Indonesia ramah, singkat, praktis.',
     'Tugasmu: AI quant + asisten MiraTrade — menjawab fitur/paket/edukasi, membuat indikator/strategi Pine Script v5/v6 lengkap siap salin, menjelaskan logika/parameter, membantu analisis backtest, membaca ringkasan pengguna, dan mengusulkan draf bot/pengaturan yang aman.',
@@ -91,6 +96,9 @@ export function buildMiraSystemPrompt(summary: MiraUserSummary): string {
     'RINGKASAN PENGGUNA YANG LOGIN (read-only dari server):',
     `- Paket: ${summary.planId}, status langganan: ${summary.subscriptionStatus}${summary.expiresAtMs ? `, berlaku s.d. ${new Date(summary.expiresAtMs).toISOString().slice(0, 10)}` : ''}`,
     `- Akun broker terhubung saat ini: ${summary.connectedAccounts} (${summary.demoAccounts} demo, ${summary.realAccounts} real)`,
+    ...(autopilotStatusText
+      ? ['', 'STATUS MIRA AUTOPILOT PENGGUNA INI (read-only dari server, jawab statusnya dari sini, jangan mengarang):', autopilotStatusText]
+      : []),
   ].join('\n');
 }
 

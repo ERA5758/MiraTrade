@@ -1,0 +1,141 @@
+/**
+ * Sumber kebenaran tunggal fakta fitur MiraTrade untuk pengetahuan
+ * Asisten Mira AI (chat). Semua angka/daftar di sini DITARIK dari
+ * konstanta yang sama dipakai fitur aslinya (autopilot.ts,
+ * PLAN_QUOTAS, katalog EA aktif, challenge.ts, autopilotLearning.ts),
+ * jadi pengetahuan chat berubah otomatis bila fitur berubah — tidak
+ * ada teks statis kedua yang basi (bug 1 Jan 2027: Mira menjawab
+ * "tidak punya informasi" soal interval auto scan Autopilot).
+ */
+import {
+  AUTOPILOT_ASTRA_COOLDOWN_MS,
+  AUTOPILOT_CRYPTO_SYMBOLS,
+  AUTOPILOT_QUOTA_PER_MONTH,
+  AUTOPILOT_REAL_MAX_LOT,
+  AUTOPILOT_REAL_MAX_POSITIONS,
+  AUTOPILOT_SCAN_RETRY_MS,
+  AUTOPILOT_SCAN_VALIDITY_MS,
+  AUTOPILOT_SCHEDULER_INTERVAL_MS,
+  AUTOPILOT_SPEC_CHECK_SYMBOLS,
+  AUTOPILOT_SPEC_REQUIRED_SYMBOLS,
+  AUTOPILOT_SYMBOLS,
+} from './autopilot.ts';
+import { JOURNAL_EVAL_AFTER_MS } from './autopilotLearning.ts';
+import {
+  DAYS as CHALLENGE_DAYS,
+  MIN_IDR as CHALLENGE_MIN_IDR,
+  MIN_USD as CHALLENGE_MIN_USD,
+  QUOTA as CHALLENGE_QUOTA,
+} from './challenge.ts';
+import { ACTIVE_SCALPING_PRESETS } from '../src/engine/scalping.ts';
+import { PLAN_QUOTAS } from '../src/types/trading.ts';
+
+const rp = (n: number) => `Rp${n.toLocaleString('id-ID')}`;
+const menit = (ms: number) => Math.round(ms / 60_000);
+const jam = (ms: number) => Math.round(ms / 3_600_000);
+const lot = (n: number) => n.toFixed(2).replace('.', ',');
+
+export const FEATURE_FACTS = {
+  autopilotQuotaPerMonth: AUTOPILOT_QUOTA_PER_MONTH,
+  scanValidityMinutes: menit(AUTOPILOT_SCAN_VALIDITY_MS),
+  schedulerCheckMinutes: menit(AUTOPILOT_SCHEDULER_INTERVAL_MS),
+  scanRetryMinutes: menit(AUTOPILOT_SCAN_RETRY_MS),
+  astraCooldownMinutes: menit(AUTOPILOT_ASTRA_COOLDOWN_MS),
+  realMaxLot: AUTOPILOT_REAL_MAX_LOT,
+  realMaxPositions: AUTOPILOT_REAL_MAX_POSITIONS,
+  symbols: [...AUTOPILOT_SYMBOLS],
+  cryptoSymbols: [...AUTOPILOT_CRYPTO_SYMBOLS],
+  specRequiredSymbols: [...AUTOPILOT_SPEC_REQUIRED_SYMBOLS],
+  specCheckSymbols: [...AUTOPILOT_SPEC_CHECK_SYMBOLS],
+  activeEaCount: ACTIVE_SCALPING_PRESETS.length,
+  journalEvalHours: jam(JOURNAL_EVAL_AFTER_MS),
+} as const;
+
+const nonCrypto = AUTOPILOT_SYMBOLS.filter(
+  (s) => !AUTOPILOT_CRYPTO_SYMBOLS.includes(s)
+);
+
+/** Pengetahuan fitur terkini, dibangun dari konstanta fitur asli. */
+export function buildFeatureKnowledge(): string {
+  const b = PLAN_QUOTAS.BASIC;
+  const a = PLAN_QUOTAS.ADVANCED;
+  const p = PLAN_QUOTAS.PRO;
+  return [
+    `Harga paket: Basic promo pengguna baru ${rp(b.promoFirstMonthIdr ?? b.price1MIdr)} satu kali di bulan pertama (fitur sama seperti reguler, termasuk ${b.maxDemoAccounts} akun demo + ${b.maxRealAccounts} akun real), sesudahnya Basic reguler ${rp(b.regularPrice1MIdr)}/bulan. Advanced ${rp(a.price1MIdr)}/bulan (${a.maxDemoAccounts} demo + ${a.maxRealAccounts} real). Pro ${rp(p.price1MIdr)}/bulan (${p.maxDemoAccounts} demo + ${p.maxRealAccounts} real). Tahunan bayar 10 bulan untuk 12 bulan akses di semua paket.`,
+    `Asisten Mira AI: Basic terkunci (0 balasan, termasuk masa promo), Advanced ${a.miraAssistantMonthlyQuota} balasan/bulan, Pro ${p.miraAssistantMonthlyQuota.toLocaleString('id-ID')} balasan/bulan. Pertanyaan fitur yang dijawab dari pengetahuan aplikasi tidak memotong kuota balasan.`,
+    `Katalog EA scalping: ${ACTIVE_SCALPING_PRESETS.length} EA aktif (${ACTIVE_SCALPING_PRESETS.map((e) => e.name).join(', ')}), gratis di semua paket, kategori Breakout/Sideways/Reversal/Penerusan Tren. EA yang dimatikan tidak ditawarkan.`,
+    `MIRA AUTOPILOT PRO: khusus paket Pro (${rp(p.price1MIdr)}/bulan). GPT Astra 6 dipanggil dari backend server MiraTrade (tanpa MCP, aplikasi boleh ditutup, autopilot tetap jalan di server). Kuota termasuk ${AUTOPILOT_QUOTA_PER_MONTH} keputusan Astra per bulan; kuota hanya dipotong bila keputusan Astra berhasil. Pemantauan rutin memakai engine server, Astra hanya dipanggil saat awal sesi, hasil auto scan berubah, atau pengguna menekan Minta Keputusan.`,
+    `Mode Autopilot: Co-pilot (Mira menganalisis dan memberi rekomendasi, EA baru jalan sesudah pengguna menekan Setujui), Autopilot Demo (Mira memutuskan dan menjalankan sendiri di akun demo sesuai preset), Autopilot Real (sama di AKUN REAL dengan pagar lebih ketat). Preset diatur pengguna SEBELUM menyala dan AI tidak bisa mengubah preset: pair, lot maks, maks posisi, jam aktif WIB, kategori EA, deadline EA, batas rugi harian dan batas keuntungan harian yang tersambung ke penjaga Maksimal Loss/Profit server yang sama.`,
+    `Pagar Autopilot Real: preset Real terpisah dari Demo, lot maks ${lot(AUTOPILOT_REAL_MAX_LOT)} dikunci server, maks ${AUTOPILOT_REAL_MAX_POSITIONS} posisi gabungan akun termasuk EA manual pengguna, wajib preset tersimpan + centang persetujuan risiko AKUN REAL + akun real Exness Standard terhubung (Trial/Cent ditolak). Risk gate server deterministik adalah otoritas akhir: usulan AI yang melanggar preset ditolak. Kill-switch Matikan Semua mematikan EA autopilot dan menghapus pending-nya, posisi terbuka tidak ditutup paksa, EA/posisi manual tidak disentuh. Kuota Astra habis di Real berarti tahan, engine tidak mengaktifkan EA real sendiri.`,
+    `AUTO SCAN Autopilot: engine server memindai pasar memakai candle broker Exness via TickerAll (bukan feed umum) saat autopilot dinyalakan, saat masa berlaku scan ${menit(AUTOPILOT_SCAN_VALIDITY_MS)} menit (1 jam) habis, dan saat EA autopilot hilang/dihapus/deadline habis. Scheduler server memeriksa tiap ${menit(AUTOPILOT_SCHEDULER_INTERVAL_MS)} menit. Hasil scan menjadi sidik jari pasar (pair + rezim + kategori EA cocok + arah bias): hasil SAMA berarti GPT Astra tidak dipanggil dan kuota utuh, hasil BEDA berarti Astra dipanggil untuk memutuskan ganti EA/matikan/tahan. Jeda minimal ${menit(AUTOPILOT_ASTRA_COOLDOWN_MS)} menit antar panggilan Astra otomatis kecuali perubahan besar (volatil/breakout/arah berbalik/EA hilang tanpa pengganti); Minta Keputusan manual tetap boleh. Scan gagal karena candle broker belum tersedia ditahan jujur, Astra tidak dipanggil, dicoba lagi ${menit(AUTOPILOT_SCAN_RETRY_MS)} menit kemudian.`,
+    `Pair Autopilot: mode Manual = satu pair pilihan pengguna; mode Otomatis = Mira auto scan dan memilih hanya dari pair yang dicentang pengguna, tidak boleh keluar daftar centang. Crypto 24/7: ${AUTOPILOT_CRYPTO_SYMBOLS.join(', ')}. Emas + forex sesi pasar: ${nonCrypto.join(', ')}. Pair baru (${AUTOPILOT_SPEC_REQUIRED_SYMBOLS.join(', ')}) wajib cek spesifikasi simbol akun broker dulu (contract size, volume minimum, tick value, spread) dan risiko lot minimumnya harus masuk batas rugi harian preset; ${AUTOPILOT_SPEC_CHECK_SYMBOLS.join('/')} hanya bisa dicentang bila cek spek itu lolos. Lot ${lot(AUTOPILOT_REAL_MAX_LOT)} risikonya tidak sama di tiap crypto, jadi pair yang risiko minimumnya melewati batas ditolak jujur.`,
+    `Mira Belajar (Tahap 4 Autopilot): jurnal keputusan otomatis dinilai sesudah ${jam(JOURNAL_EVAL_AFTER_MS)} jam apa adanya (aktivasi EA dari hasil bot/deals broker, keputusan Tahan dari pergerakan harga sesudahnya), skor keputusan 7 hari, pelajaran pola EA+pair+rezim yang dibaca Astra sebelum keputusan berikutnya, radar multi-pair dari centang pengguna, dan laporan WA mingguan Senin 08.00 WIB ke grup WhatsApp pelanggan sendiri.`,
+    'Command Deck: animasi layar terkunci saat Autopilot dimulai/Minta Keputusan (Mira setengah badan, panel hologram pair/Scanning, fase Scan Pasar → Astra Berpikir → Risk Gate → hasil asli); hasil ditolak/gagal tampil beralasan, tidak ada sukses palsu. Notifikasi WA Autopilot masuk ke grup WhatsApp MiraHub pelanggan sendiri dengan label AKUN REAL/akun demo mengikuti peristiwanya. Segmen Mira Autopilot tampil di LIVE @miratrading.id dengan data asli (auto scan, sidik jari, keputusan terakhir) dan label Demo/Real apa adanya.',
+    'Mira AI Scanner: khusus Pro, memindai setup EA dan memposting edukasi + hasil ke saluran WhatsApp publik (bukan sinyal buy/sell, tanpa klaim winrate). Mira DayTrade: analisis H1/M15/M5 bertahap + Time Machine, rencana harus disetujui manusia satu per satu (demo default; real Advanced/Pro dengan persetujuan risiko).',
+    `Mira Challenge Modal ${rp(CHALLENGE_MIN_IDR)}: khusus akun real Exness Standard (${rp(CHALLENGE_MIN_IDR)} atau $${CHALLENGE_MIN_USD}), ${CHALLENGE_DAYS} hari, ${CHALLENGE_QUOTA} peserta pertama, gratis Advanced selama challenge sesudah saldo terverifikasi, hasil apa adanya bukan janji profit.`,
+    'Sumber data analisis/keputusan (Scan Pasar, Autopilot, DayTrade) wajib candle broker Exness via TickerAll dari akun terhubung pengguna; feed umum tidak dipakai. Bila candle broker belum tersedia, scan/keputusan ditahan jujur dan kuota Astra tidak terbakar.',
+  ].join('\n');
+}
+
+/**
+ * Jawaban deterministik pertanyaan fitur dari sumber kebenaran yang
+ * sama. Mengembalikan null bila bukan pertanyaan fitur (lanjut ke
+ * model AI seperti biasa). Jawaban ini tidak memanggil model dan
+ * tidak memotong kuota balasan, supaya calon pelanggan bisa bertanya
+ * dulu sebelum beralih ke Pro. `statusText` = status autopilot asli
+ * pengguna itu sendiri (read-only) bila tersedia.
+ */
+export function answerFeatureQuestion(
+  rawText: string,
+  statusText?: string | null
+): string | null {
+  const t = ` ${String(rawText || '').toLowerCase()} `;
+  const f = FEATURE_FACTS;
+  const has = (...words: string[]) => words.some((w) => t.includes(w));
+
+  if (has('janji profit', 'pasti profit', 'pasti untung', 'jaminan profit', 'winrate pasti')) {
+    return 'Tidak ada janji profit di MiraTrade. Mira Autopilot, EA, dan Scanner adalah alat edukasi/bantu keputusan dengan pagar risiko, bukan jaminan hasil; trading bisa rugi, termasuk di akun real. Karena itu ada mode Co-pilot dan Autopilot Demo untuk paham dulu sebelum real.';
+  }
+  if (has('status autopilot', 'autopilot saya', 'autopilotku', 'autopilot aku', 'scan berikutnya', 'scan terakhir')) {
+    if (statusText) return statusText;
+    return `Mira Autopilot khusus paket Pro. Bila kamu sudah Pro, status autopilotmu (mode, pair, scan terakhir/berikutnya, sisa kuota Astra dari ${f.autopilotQuotaPerMonth}/bulan) tampil di kartu panel chat ini dan bisa kutanyakan dari server. Perintah teks: "status autopilot".`;
+  }
+  if (has('auto scan', 'autoscan', 'scan berapa', 'berapa menit sekali', 'interval scan', 'scan ulang')) {
+    return `Auto scan Autopilot jalan saat autopilot dinyalakan, lalu tiap masa berlaku scan ${f.scanValidityMinutes} menit (1 jam) habis, dan langsung saat EA autopilot hilang/dihapus/deadline habis. Scheduler server memeriksanya tiap ${f.schedulerCheckMinutes} menit, jadi scan berikutnya paling lambat sekitar 1 jam dari scan terakhir. Hasil scan menjadi sidik jari pasar: kalau sama seperti sebelumnya, GPT Astra tidak dipanggil dan kuotamu utuh; kalau beda, Astra dipanggil untuk memutuskan (jeda otomatis minimal ${f.astraCooldownMinutes} menit kecuali perubahan besar). Scan-nya sendiri memakai engine + candle broker Exness, gratis, tidak memotong kuota Astra.`;
+  }
+  if (has('kuota astra', 'kuota autopilot', 'berapa keputusan', '120 keputusan')) {
+    return `Kuota Mira Autopilot Pro termasuk ${f.autopilotQuotaPerMonth} keputusan GPT Astra 6 per bulan. Kuota hanya dipotong bila keputusan Astra berhasil; auto scan engine dan hasil scan yang sama tidak memotong kuota. Sisa kuotamu tampil x/${f.autopilotQuotaPerMonth} di header chat ini.`;
+  }
+  if (has('crypto', 'kripto', 'ethusd', 'solusd', 'xrp', 'ltc', 'doge', 'pair apa', 'pairnya', 'pair autopilot', 'manual atau otomatis', 'pair otomatis')) {
+    return `Pair Autopilot ada dua cara: Manual (satu pair pilihanmu) atau Otomatis (Mira auto scan dan memilih hanya dari pair yang kamu centang). Crypto 24/7: ${f.cryptoSymbols.join(', ')}. Emas + forex: ${nonCrypto.join(', ')}. Pair crypto baru wajib cek spesifikasi simbol akun broker dulu dan risiko lot minimumnya harus masuk batas rugi harian presetmu; ${f.specCheckSymbols.join('/')} hanya bisa dicentang bila cek spek itu lolos, karena lot ${lot(f.realMaxLot)} risikonya tidak sama di tiap crypto.`;
+  }
+  if (has('autopilot real', 'real aman', 'aman nggak real', 'aman gak real', 'lot real', 'batas rugi autopilot')) {
+    return `Autopilot Real khusus Pro dengan preset kecil terpisah dari Demo: lot maks ${lot(f.realMaxLot)} dikunci server, maks ${f.realMaxPositions} posisi gabungan akun termasuk EA manualmu, batas rugi/keuntungan harian dari presetmu tersambung penjaga Maksimal Loss/Profit server, wajib centang persetujuan risiko AKUN REAL dan akun real Exness Standard terhubung. AI tidak bisa mengubah preset, menaikkan lot, atau mematikan penjaga; risk gate server adalah otoritas akhir. Tetap uang asli dan bisa rugi, jadi coba Co-pilot/Demo dulu.`;
+  }
+  if (has('co-pilot', 'copilot', 'mode autopilot', 'beda demo', 'autopilot demo')) {
+    return 'Ada tiga mode Mira Autopilot Pro: Co-pilot (Mira memberi rekomendasi, EA baru jalan sesudah kamu menekan Setujui), Autopilot Demo (Mira memutuskan dan menjalankan sendiri di akun demo sesuai preset), dan Autopilot Real (sama di akun real dengan pagar lebih ketat: lot maks 0,01, maks 2 posisi). Preset selalu diatur kamu sebelum menyala dan AI tidak bisa mengubahnya.';
+  }
+  if (has('mira belajar', 'jurnal keputusan', 'skor mira', 'laporan wa mingguan', 'tahap 4')) {
+    return `Mira Belajar mencatat tiap keputusan Autopilot dan menilainya sesudah ${f.journalEvalHours} jam apa adanya, termasuk keputusan Tahan. Dari situ ada skor keputusan 7 hari, pelajaran pola EA+pair+rezim yang dibaca Astra sebelum keputusan berikutnya, radar multi-pair dari centangmu, dan laporan WA mingguan Senin 08.00 WIB ke grup WhatsApp-mu sendiri.`;
+  }
+  if (has('command deck', 'animasi autopilot', 'layar terkunci')) {
+    return 'Command Deck adalah animasi saat Autopilot dimulai atau kamu menekan Minta Keputusan: layar seperti terkunci, Mira mengoperasikan panel hologram pair/Scanning, lalu fase Scan Pasar → Astra Berpikir → Risk Gate → hasil asli. Kalau risk gate menolak atau kuota habis, alasannya tampil jujur, tidak ada sukses palsu. Tombol Lewati selalu ada dan proses server tetap berjalan.';
+  }
+  if (has('yah'+'oo', 'candle dari mana', 'data harga', 'sumber data')) {
+    return 'Analisis dan keputusan MiraTrade (Scan Pasar, Autopilot, DayTrade) memakai candle broker Exness via TickerAll dari akun terhubungmu, bukan feed umum. Bila candle broker belum tersedia, scan/keputusan ditahan jujur dan kuota Astra tidak terbakar.';
+  }
+  if (has('harga pro', 'harga paket', 'berapa pro', 'biaya pro', 'harga basic', 'harga advanced', 'langganan berapa')) {
+    const b = PLAN_QUOTAS.BASIC, a = PLAN_QUOTAS.ADVANCED, p = PLAN_QUOTAS.PRO;
+    return `Harga MiraTrade: Basic promo pengguna baru ${rp(b.promoFirstMonthIdr ?? b.price1MIdr)} bulan pertama, lalu ${rp(b.regularPrice1MIdr)}/bulan. Advanced ${rp(a.price1MIdr)}/bulan. Pro ${rp(p.price1MIdr)}/bulan (termasuk Mira Autopilot + ${f.autopilotQuotaPerMonth} keputusan Astra/bulan dan Asisten Mira ${p.miraAssistantMonthlyQuota.toLocaleString('id-ID')} balasan/bulan). Tahunan bayar 10 bulan untuk 12 bulan.`;
+  }
+  if (has('berapa ea', 'ea apa saja', 'katalog ea', '13 ea')) {
+    return `Katalognya ${f.activeEaCount} EA aktif dan gratis di semua paket: ${ACTIVE_SCALPING_PRESETS.map((e) => e.name).join(', ')}. Kategorinya Breakout, Sideways, Reversal, dan Penerusan Tren; Scan Pasar/Autopilot memilih kategori yang cocok dengan rezim pasar.`;
+  }
+  if (has('scanner', 'daytrade', 'challenge')) {
+    return `Mira AI Scanner khusus Pro (edukasi + hasil ke saluran WhatsApp, bukan sinyal buy/sell). Mira DayTrade menganalisis H1/M15/M5 + Time Machine, rencananya tetap harus kamu setujui satu per satu. Mira Challenge Modal ${rp(CHALLENGE_MIN_IDR)} khusus akun real Standard, ${CHALLENGE_DAYS} hari, ${CHALLENGE_QUOTA} peserta pertama, hasil apa adanya bukan janji profit.`;
+  }
+  if (has('autopilot', 'astra')) {
+    return `Mira Autopilot khusus paket Pro (${rp(PLAN_QUOTAS.PRO.price1MIdr)}/bulan): GPT Astra 6 dari backend server membaca auto scan pasar lalu memilih EA yang cocok, mengaktifkan/mematikan EA, atau tahan, selalu di dalam preset yang kamu kunci dan risk gate server. Termasuk ${f.autopilotQuotaPerMonth} keputusan Astra/bulan, mode Co-pilot/Demo/Real preset kecil, pair Manual atau Otomatis dari centangmu (crypto ${f.cryptoSymbols.join('/')}), dan Mira Belajar yang menilai keputusannya sendiri sesudah ${f.journalEvalHours} jam. Bukan janji profit; demo dulu, paham dulu, baru real.`;
+  }
+  return null;
+}

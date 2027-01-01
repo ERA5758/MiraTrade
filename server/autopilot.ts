@@ -36,6 +36,12 @@ import type {
 } from './autopilotLearning.ts';
 
 export const AUTOPILOT_QUOTA_PER_MONTH = 120;
+/** Masa berlaku hasil auto scan: scan berikutnya saat ini habis. */
+export const AUTOPILOT_SCAN_VALIDITY_MS = 60 * 60_000;
+/** Scheduler server memeriksa auto scan jatuh tempo tiap interval ini. */
+export const AUTOPILOT_SCHEDULER_INTERVAL_MS = 5 * 60_000;
+/** Scan gagal (candle broker belum tersedia) dicoba lagi sesudah ini. */
+export const AUTOPILOT_SCAN_RETRY_MS = 15 * 60_000;
 export const AUTOPILOT_SYMBOLS = [
   'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
   'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',

@@ -300,6 +300,10 @@ export function MiraAssistantView({
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Tanya fitur sebelum upgrade (Basic): jawaban pengetahuan
+  // deterministik server, tanpa membuka Asisten Mira Basic.
+  const [faqAnswer, setFaqAnswer] = useState<string | null>(null);
+  const [faqBusy, setFaqBusy] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   // Mira Autopilot tinggal di chat: switch header + pill mode +
   // chip pair + kartu panel, satu sumber kebenaran di server.
@@ -746,6 +750,23 @@ export function MiraAssistantView({
   }, [messages, sending]);
 
   const locked = status ? status.locked : planId === 'BASIC';
+
+  const askFeatureFaq = async (question: string) => {
+    if (faqBusy) return;
+    setFaqBusy(true);
+    try {
+      const res = await authFetch('/api/mira-assistant/chat', {
+        method: 'POST',
+        body: JSON.stringify({ text: question, history: [] }),
+      });
+      const data = await res.json().catch(() => ({}));
+      setFaqAnswer(data?.ok ? String(data.reply || '') : (data?.error || 'Mira belum bisa menjawab.'));
+    } catch {
+      setFaqAnswer(id ? 'Koneksi gagal, coba lagi.' : 'Connection failed, try again.');
+    } finally {
+      setFaqBusy(false);
+    }
+  };
 
   const send = async () => {
     const text = input.trim();
@@ -1610,6 +1631,28 @@ export function MiraAssistantView({
             <div className="max-w-sm space-y-1 text-sm leading-relaxed text-slate-400">
               <p>{id ? 'Advanced: 500 balasan/bulan. Pro: 2.000/bulan.' : 'Advanced: 500 replies/month. Pro: 2,000/month.'}</p>
               <p>{id ? 'Basic (termasuk promo) belum termasuk.' : 'Basic (including promo) is not included.'}</p>
+            </div>
+            <div className="w-full max-w-sm">
+              <p className="mb-2 text-xs font-semibold text-slate-300">
+                {id ? 'Tanya fitur dulu sebelum upgrade (gratis, tanpa kuota):' : 'Ask about features first (free):'}
+              </p>
+              <div className="flex flex-wrap justify-center gap-1.5">
+                {[
+                  id ? 'Auto scan Autopilot berapa menit sekali?' : 'How often does Autopilot auto-scan?',
+                  id ? 'Kuota Astra berapa?' : 'Astra quota?',
+                  id ? 'Pair crypto apa saja?' : 'Which crypto pairs?',
+                  id ? 'Autopilot Real aman?' : 'Is Autopilot Real safe?',
+                  id ? 'Harga paket Pro berapa?' : 'Pro price?',
+                ].map((q) => (
+                  <button key={q} type="button" disabled={faqBusy} onClick={() => void askFeatureFaq(q)}
+                    className="rounded-full border border-amber-400/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 disabled:opacity-50">
+                    {q}
+                  </button>
+                ))}
+              </div>
+              {faqAnswer && (
+                <p className="mt-3 rounded-2xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-left text-sm leading-relaxed text-slate-100">{faqAnswer}</p>
+              )}
             </div>
             <button
               type="button"
