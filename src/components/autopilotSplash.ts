@@ -12,7 +12,7 @@ export const AUTOPILOT_SPLASH_REDUCED_MS = 900;
 
 export interface AutopilotSplashState {
   enabled: boolean;
-  mode: 'copilot' | 'demo';
+  mode: 'copilot' | 'demo' | 'real';
   preset?: { symbol: string };
   quota: number;
   quotaRemaining: number;
@@ -52,7 +52,7 @@ export function autopilotSplashStatusText(
       ? `Autopilot mati · ${pair} · ${quota}`
       : `Autopilot off · ${pair} · ${quota}`;
   }
-  const mode = state.mode === 'copilot' ? 'Co-pilot' : 'Autopilot Demo';
+  const mode = state.mode === 'copilot' ? 'Co-pilot' : state.mode === 'real' ? 'Autopilot AKUN REAL' : 'Autopilot Demo';
   return id
     ? `${mode} aktif · ${pair} · ${quota}`
     : `${mode} on · ${pair} · ${quota}`;

@@ -52,7 +52,7 @@ assert.ok(
   )
 );
 // Autopilot: scan gagal -> tahan sebelum Astra dipanggil, kuota aman.
-assert.ok(server.includes("runMarketScanForUid(record.uid, record.preset.symbol, 'demo')"));
+assert.ok(server.includes("runMarketScanForUid(record.uid, apPreset(record).symbol, record.mode === 'real' ? 'any' : 'demo')"));
 const decisionFn = server.slice(server.indexOf('async function runAutopilotDecision'));
 assert.ok(
   decisionFn.indexOf("if ('error' in scanResult") <

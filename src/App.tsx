@@ -181,6 +181,7 @@ import {
   normalizeScannerMode,
   scannerAllowedForPlan,
   scalpingPreset,
+  applyScalpingPreset,
 } from './engine/scalping';
 import { ScannerJournal, ScannerPopup } from './components/ScalpingScanner';
 import { DayTradeView } from './components/DayTradeView';
@@ -2710,6 +2711,119 @@ export default function App() {
     () => activeBots.filter((b) => b.running && !botTombstonesRef.current.has(b.id)),
     [activeBots]
   );
+
+  // Autopilot AKUN REAL: server menyimpan desired bot (keputusan Astra
+  // + risk gate), aplikasi menjalankan EA-nya di akun real terhubung
+  // lewat jalur bot existing. Poll status Pro tiap 20 detik; bot yang
+  // dihapus manual pengguna dilaporkan ke server (tidak dibuat ulang),
+  // desired yang dicabut server (kill-switch/deactivate/deadline)
+  // menghapus bot lokal. Posisi terbuka tidak ditutup paksa.
+  const autopilotRealKnownRef = useRef<Set<string>>(new Set());
+  const activeBotsRef = useRef(activeBots);
+  activeBotsRef.current = activeBots;
+  const brokerAccountsRef = useRef(brokerAccounts);
+  brokerAccountsRef.current = brokerAccounts;
+  useEffect(() => {
+    if (!user || planId !== 'PRO') return;
+    let alive = true;
+    const sync = async () => {
+      try {
+        const token = await auth.currentUser?.getIdToken().catch(() => '');
+        if (!token || !alive) return;
+        const res = await fetch('/api/autopilot/status', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json().catch(() => null);
+        if (!alive || !res.ok || !data?.ok) return;
+        const desired: Array<{
+          botId: string; strategyId: string; symbol: string; lot: number;
+          deadlineMs: number; accountLogin: string;
+        }> = Array.isArray(data.realDesiredBots) ? data.realDesiredBots : [];
+        const desiredIds = new Set(desired.map((b) => b.botId));
+        const local = activeBotsRef.current;
+        const localIds = new Set(local.map((b) => b.id));
+        // Dihapus manual: sebelumnya dikenal + ada lokal, sekarang
+        // hilang lokal tetapi server masih menginginkan.
+        const removedBotIds = [...autopilotRealKnownRef.current].filter(
+          (id) => desiredIds.has(id) && !localIds.has(id)
+        );
+        const serials: Record<string, string> = {};
+        for (const b of local) {
+          if (desiredIds.has(b.id) && b.serial) serials[b.id] = b.serial;
+        }
+        if (removedBotIds.length || Object.keys(serials).length) {
+          await fetch('/api/autopilot/real-sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ removedBotIds, serials }),
+          }).catch(() => null);
+          for (const id of removedBotIds) autopilotRealKnownRef.current.delete(id);
+          if (removedBotIds.length) return; // server menilai ulang (auto scan)
+        }
+        setActiveBots((prev) => {
+          let next = prev.filter(
+            (b) => !b.id.startsWith('autopilot-') || b.executionMode !== 'exness_bridge' || desiredIds.has(b.id)
+          );
+          for (const want of desired) {
+            if (want.deadlineMs <= Date.now()) continue;
+            if (next.some((b) => b.id === want.botId)) {
+              autopilotRealKnownRef.current.add(want.botId);
+              continue;
+            }
+            const acc = brokerAccountsRef.current.find(
+              (a) => a.connected && a.accountType === 'REAL' &&
+                (!want.accountLogin || a.accountLogin === want.accountLogin)
+            );
+            if (!acc) continue; // akun real belum terhubung: jangan buat bot buta
+            let serial: string | undefined;
+            try {
+              const used = new Set(next.map((b) => b.serial).filter(Boolean));
+              let n = Number(localStorage.getItem('miratrade_bot_serial_counter') || 0);
+              do { n += 1; } while (used.has(`BOT-${String(n).padStart(3, '0')}`));
+              localStorage.setItem('miratrade_bot_serial_counter', String(n));
+              serial = `BOT-${String(n).padStart(3, '0')}`;
+            } catch { serial = undefined; }
+            const base = applyScalpingPreset(
+              { ...DEFAULT_BOT_CONFIG, id: `cfg-${want.botId}` },
+              want.strategyId as never
+            );
+            const bot: ActiveBot = {
+              id: want.botId,
+              serial,
+              config: {
+                ...base,
+                id: `cfg-${want.botId}`,
+                name: `Autopilot · ${scalpingPreset(want.strategyId as never).name}`,
+                symbol: want.symbol as BotConfig['symbol'],
+                baseVolumeLot: 0.01,
+                orderPerLevelLot: 0.01,
+                scannerEnabled: true,
+                activeUntilMs: want.deadlineMs,
+                closeOnDeadline: false,
+              },
+              running: true,
+              startedAt: Date.now(),
+              executionMode: 'exness_bridge',
+              brokerAccountId: acc.id,
+            };
+            next = [...next, bot];
+            autopilotRealKnownRef.current.add(want.botId);
+            void saveActiveBotToCloud(bot);
+            showToast(language === 'id'
+              ? `Autopilot AKUN REAL: ${bot.config.name} ${want.symbol} aktif lot 0,01.`
+              : `REAL Autopilot: ${bot.config.name} ${want.symbol} active, lot 0.01.`);
+          }
+          return next;
+        });
+      } catch {
+        // status belum terbaca: coba lagi siklus berikut
+      }
+    };
+    void sync();
+    const t = setInterval(() => { void sync(); }, 20_000);
+    return () => { alive = false; clearInterval(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, planId]);
   const anyBotRunning = runningBots.length > 0;
 
   // Projected Dynamic Grid Levels (anchored to active cycle entry if positions are open in active view)

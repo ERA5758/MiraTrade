@@ -1,10 +1,12 @@
 // ---------------------------------------------------------------------------
-// Mira Autopilot Pro — tahap Co-pilot + Autopilot Demo (1 Jan 2027).
+// Mira Autopilot Pro — Co-pilot + Autopilot Demo + Autopilot Real
+// preset kecil (dibuka atas persetujuan pengguna 1 Jan 2027 21.30 WIB).
 //
 // Keputusan pengguna: khusus Pro, GPT Astra 6 dipanggil backend tanpa MCP,
-// kuota terkunci 120 keputusan Astra/bulan. Mode Real BELUM dibuka: tidak
-// ada jalur eksekusi real di modul ini sama sekali. Eksekusi hanya bot demo
-// MiraTrade (demoEngine) sesudah risk gate server deterministik lolos.
+// kuota terkunci 120 keputusan Astra/bulan. Real hanya preset kecil dengan
+// pagar keras server (lot maks 0,01, maks 2 posisi, preset terpisah dari
+// Demo, persetujuan risiko AKUN REAL tercatat) dan hanya sesudah risk gate
+// server deterministik lolos. Pengguna sendiri yang menyalakan dari HP.
 //
 // Pembagian kerja:
 // - Astra hanya memilih tindakan terstruktur (aktifkan EA katalog /
@@ -32,7 +34,7 @@ import type { PlanId, ScalpingStrategyId } from '../src/types/trading.ts';
 export const AUTOPILOT_QUOTA_PER_MONTH = 120;
 export const AUTOPILOT_SYMBOLS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD'] as const;
 export type AutopilotSymbol = (typeof AUTOPILOT_SYMBOLS)[number];
-export type AutopilotMode = 'copilot' | 'demo';
+export type AutopilotMode = 'copilot' | 'demo' | 'real';
 export type AutopilotAction = 'activate' | 'deactivate' | 'hold' | 'delete_pending';
 export type AutopilotSource = 'astra' | 'astra_shared' | 'engine';
 export type AutopilotTrigger =
@@ -87,6 +89,63 @@ export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
     endHourWib: Math.round(clamp(p.endHourWib, 0, 23, DEFAULT_AUTOPILOT_PRESET.endHourWib)),
     categories: categories.length ? categories : [...DEFAULT_AUTOPILOT_PRESET.categories],
     deadlineHours: Math.round(clamp(p.deadlineHours, 1, 24, DEFAULT_AUTOPILOT_PRESET.deadlineHours)),
+  };
+}
+
+/** Pagar keras Autopilot Real preset kecil (persetujuan pengguna
+ *  1 Jan 2027): lot tidak pernah di atas 0,01 dan posisi terbuka
+ *  tidak pernah di atas 2, apa pun isi formulir/AI. */
+export const AUTOPILOT_REAL_MAX_LOT = 0.01;
+export const AUTOPILOT_REAL_MAX_POSITIONS = 2;
+export const DEFAULT_AUTOPILOT_REAL_PRESET: AutopilotPreset = {
+  symbol: 'BTCUSD',
+  maxLot: AUTOPILOT_REAL_MAX_LOT,
+  maxPositions: AUTOPILOT_REAL_MAX_POSITIONS,
+  startHourWib: 0,
+  endHourWib: 23,
+  categories: ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'],
+  deadlineHours: 24,
+};
+
+/** Validasi preset Real: melanggar pagar keras = DITOLAK (bukan
+ *  diam-diam dipotong), supaya pengguna tahu persis yang tersimpan. */
+export function validateAutopilotRealPreset(
+  raw: unknown
+): { ok: true; preset: AutopilotPreset } | { ok: false; error: string } {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const maxLot = Number(r.maxLot);
+  if (!Number.isFinite(maxLot) || maxLot <= 0 || maxLot > AUTOPILOT_REAL_MAX_LOT) {
+    return { ok: false, error: 'Lot maksimal Autopilot Real dikunci server di 0,01 (preset kecil).' };
+  }
+  const maxPositions = Number(r.maxPositions);
+  if (!Number.isFinite(maxPositions) || maxPositions < 1 || maxPositions > AUTOPILOT_REAL_MAX_POSITIONS) {
+    return { ok: false, error: 'Maksimal posisi Autopilot Real dikunci server di 2 (preset kecil).' };
+  }
+  const deadlineHours = Number(r.deadlineHours);
+  if (!Number.isFinite(deadlineHours) || deadlineHours < 1 || deadlineHours > 24) {
+    return { ok: false, error: 'Deadline EA Autopilot Real maksimal 24 jam.' };
+  }
+  const preset = sanitizeAutopilotPreset({
+    ...r,
+    maxLot: AUTOPILOT_REAL_MAX_LOT,
+    maxPositions: Math.round(maxPositions),
+  });
+  // Sanitasi tidak boleh melonggarkan pagar keras.
+  preset.maxLot = AUTOPILOT_REAL_MAX_LOT;
+  preset.maxPositions = Math.min(AUTOPILOT_REAL_MAX_POSITIONS, preset.maxPositions);
+  preset.deadlineHours = Math.min(24, preset.deadlineHours);
+  return { ok: true, preset };
+}
+
+export function sanitizeAutopilotRealPreset(raw: unknown): AutopilotPreset {
+  const checked = validateAutopilotRealPreset(raw);
+  if (checked.ok) return checked.preset;
+  const p = sanitizeAutopilotPreset(raw);
+  return {
+    ...p,
+    maxLot: AUTOPILOT_REAL_MAX_LOT,
+    maxPositions: Math.min(AUTOPILOT_REAL_MAX_POSITIONS, Math.max(1, p.maxPositions)),
+    deadlineHours: Math.min(24, p.deadlineHours),
   };
 }
 
@@ -375,8 +434,18 @@ export interface AutopilotGateInput {
   planExpired: boolean;
   mode: AutopilotMode;
   enabled: boolean;
-  /** Eksekusi hanya akun demo MiraTrade terverifikasi server. */
+  /** Eksekusi demo hanya akun demo MiraTrade terverifikasi server. */
   demoVerified: boolean;
+  /** Mode Real: akun real Standard terhubung + terverifikasi server
+   *  (bukan Trial/Cent, sesi broker hidup). Sesi putus = ditahan. */
+  realVerified?: boolean;
+  /** Mode Real: persetujuan risiko AKUN REAL tercatat pengguna. */
+  realConsent?: boolean;
+  /** Mode Real: preset Real tersimpan pengguna (terpisah dari Demo). */
+  realPresetConfigured?: boolean;
+  /** Mode Real: posisi terbuka gabungan akun real (termasuk EA
+   *  manual pengguna di akun yang sama). Null = belum terbaca. */
+  openRealPositions?: number | null;
   preset: AutopilotPreset;
   decision: AutopilotDecisionInput;
   nowMs: number;
@@ -407,8 +476,24 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
     reasons.push('Mira Autopilot hanya untuk paket Pro aktif.');
   }
   if (!input.enabled) reasons.push('Autopilot sedang mati.');
-  if (!input.demoVerified) {
-    reasons.push('Akun demo belum terverifikasi server; eksekusi real tidak dibuka pada tahap ini.');
+  if (input.mode === 'real') {
+    if (!input.realPresetConfigured) {
+      reasons.push('Preset Autopilot Real belum diatur; atur preset Real dulu lalu Simpan & Nyalakan.');
+    }
+    if (!input.realConsent) {
+      reasons.push('Persetujuan risiko AKUN REAL belum dicentang; Autopilot Real tidak boleh menyala.');
+    }
+    if (!input.realVerified) {
+      reasons.push('Akun real Standard belum terhubung/terverifikasi server (bukan Trial/Cent); keputusan ditahan, tidak ada eksekusi buta.');
+    }
+    if (preset.maxLot > AUTOPILOT_REAL_MAX_LOT) {
+      reasons.push('Lot preset melebihi pagar keras Real 0,01.');
+    }
+    if (preset.maxPositions > AUTOPILOT_REAL_MAX_POSITIONS) {
+      reasons.push('Maksimal posisi preset melebihi pagar keras Real 2.');
+    }
+  } else if (!input.demoVerified) {
+    reasons.push('Akun demo belum terverifikasi server.');
   }
   if (decision.symbol !== preset.symbol) {
     reasons.push(`Pair ${decision.symbol} di luar preset ${preset.symbol}.`);
@@ -435,7 +520,15 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
         `Di luar jam aktif preset ${String(preset.startHourWib).padStart(2, '0')}.00–${String(preset.endHourWib).padStart(2, '0')}.00 WIB.`
       );
     }
-    if (input.openDemoPositions >= preset.maxPositions) {
+    if (input.mode === 'real') {
+      if (input.openRealPositions === null || input.openRealPositions === undefined) {
+        reasons.push('Posisi terbuka akun real belum terbaca; aktivasi ditahan sampai terbaca.');
+      } else if (input.openRealPositions >= preset.maxPositions) {
+        reasons.push(
+          `Posisi terbuka gabungan akun real sudah ${input.openRealPositions} (termasuk EA manual), mencapai batas preset Real ${preset.maxPositions}.`
+        );
+      }
+    } else if (input.openDemoPositions >= preset.maxPositions) {
       reasons.push(`Posisi demo terbuka sudah ${input.openDemoPositions}, mencapai batas preset ${preset.maxPositions}.`);
     }
     if (input.guardLocked) {
@@ -693,6 +786,18 @@ export interface AutopilotAuditEntry {
   detail: string;
 }
 
+export interface AutopilotRealBot {
+  botId: string;
+  strategyId: string;
+  symbol: string;
+  lot: number;
+  deadlineMs: number;
+  accountLogin: string;
+  createdAtMs: number;
+  /** Seri broker yang dilaporkan aplikasi (untuk hapus pending). */
+  serial?: string;
+}
+
 export interface AutopilotUserRecord {
   uid: string;
   enabled: boolean;
@@ -703,6 +808,19 @@ export interface AutopilotUserRecord {
    *  (pair, lot, maks posisi, jam, kategori, deadline, batas
    *  rugi/keuntungan harian) dibuka dulu sebelum aktif. */
   presetConfiguredAtMs?: number;
+  /** Preset Real TERPISAH dari preset Demo: preset demo longgar
+   *  pengguna tidak pernah terbawa ke akun real. */
+  realPreset: AutopilotPreset;
+  realPresetConfiguredAtMs?: number;
+  /** Timestamp persetujuan risiko AKUN REAL dicentang pengguna. */
+  realConsentAtMs?: number;
+  /** Login akun real yang disetujui pengguna untuk autopilot. */
+  realAccountLogin?: string;
+  /** Bot Real yang diinginkan server (desired state): aplikasi
+   *  pengguna menjalankan EA-nya di akun real terhubung. */
+  realBots: AutopilotRealBot[];
+  /** Auto scan Real terpisah dari Demo (sidik jari sendiri). */
+  realAutoScan: AutopilotAutoScanState;
   /** Paket terakhir terverifikasi server (untuk scheduler tanpa token). */
   planId: PlanId;
   planExpiresAtMs: number | null;
@@ -730,6 +848,9 @@ export function emptyAutopilotRecord(uid: string, nowMs = Date.now()): Autopilot
     enabled: false,
     mode: 'copilot',
     preset: { ...DEFAULT_AUTOPILOT_PRESET, categories: [...DEFAULT_AUTOPILOT_PRESET.categories] },
+    realPreset: { ...DEFAULT_AUTOPILOT_REAL_PRESET, categories: [...DEFAULT_AUTOPILOT_REAL_PRESET.categories] },
+    realBots: [],
+    realAutoScan: emptyAutoScanState(),
     planId: 'BASIC',
     planExpiresAtMs: null,
     quotaMonth: autopilotMonthKey(nowMs),
@@ -830,6 +951,20 @@ export class AutopilotStore {
     }
     // Normalisasi catatan lama/parsial supaya tidak crash sesudah restart.
     record.preset = sanitizeAutopilotPreset(record.preset);
+    record.realPreset = sanitizeAutopilotRealPreset(record.realPreset);
+    record.realBots = Array.isArray(record.realBots) ? record.realBots : [];
+    const ras = (record.realAutoScan && typeof record.realAutoScan === 'object'
+      ? record.realAutoScan
+      : {}) as Partial<AutopilotAutoScanState>;
+    record.realAutoScan = {
+      ...emptyAutoScanState(),
+      ...ras,
+      fingerprint:
+        ras.fingerprint && typeof ras.fingerprint === 'object' && typeof ras.fingerprint.key === 'string'
+          ? ras.fingerprint
+          : null,
+      knownBotIds: Array.isArray(ras.knownBotIds) ? ras.knownBotIds : [],
+    };
     record.decisions = Array.isArray(record.decisions) ? record.decisions : [];
     record.audit = Array.isArray(record.audit) ? record.audit : [];
     record.autopilotBotIds = Array.isArray(record.autopilotBotIds) ? record.autopilotBotIds : [];
@@ -919,7 +1054,7 @@ export const AUTOPILOT_DECISION_TOOL = {
   function: {
     name: 'autopilot_decision',
     description:
-      'Keputusan Mira Autopilot untuk akun DEMO MiraTrade. Pilih satu tindakan saja. Preset pengguna terkunci dan risk gate server adalah otoritas akhir.',
+      'Keputusan Mira Autopilot MiraTrade. Pilih satu tindakan saja. Preset pengguna terkunci dan risk gate server adalah otoritas akhir.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -945,16 +1080,19 @@ export const AUTOPILOT_DECISION_TOOL = {
   },
 } as const;
 
-export function buildAutopilotSystemPrompt(): string {
+export function buildAutopilotSystemPrompt(mode: AutopilotMode = 'demo'): string {
   const eaList = ACTIVE_SCALPING_PRESETS.map(
     (p) => `${p.id} (${p.name}, kategori ${EA_CATEGORY_BY_STRATEGY[p.id]}, risiko ${p.riskLabel})`
   ).join('; ');
   return [
-    'Kamu Mira, autopilot MiraTrade khusus paket Pro, tahap Co-pilot + Autopilot Demo.',
-    'Kamu HANYA memilih satu tindakan untuk akun DEMO MiraTrade lewat tool autopilot_decision.',
+    mode === 'real'
+      ? 'Kamu Mira, autopilot MiraTrade khusus paket Pro, mode Autopilot Real preset kecil di AKUN REAL pengguna.'
+      : 'Kamu Mira, autopilot MiraTrade khusus paket Pro, tahap Co-pilot + Autopilot Demo.',
+    mode === 'real'
+      ? 'Kamu HANYA memilih satu tindakan untuk AKUN REAL lewat tool autopilot_decision. Lot dikunci server 0,01 dan maksimal 2 posisi gabungan; uang asli bisa rugi, jadi lebih konservatif: ragu sedikit saja pilih hold.'
+      : 'Kamu HANYA memilih satu tindakan untuk akun DEMO MiraTrade lewat tool autopilot_decision.',
     'Preset pengguna terkunci: kamu tidak bisa mengubah pair, lot, jam, kategori, atau deadline melebihi preset, tidak bisa withdraw, dan tidak bisa mematikan penjaga Maksimal Loss/Profit.',
     'Risk gate server deterministik adalah otoritas akhir; usulan yang melanggar preset akan ditolak.',
-    'Mode Real belum dibuka. Jangan pernah mengusulkan eksekusi real.',
     'Pilih EA hanya dari katalog aktif ini: ' + eaList + '.',
     'Range Rejection Sideways backtest awalnya negatif; jangan jadikan pilihan utama.',
     'Bila rezim tidak jelas, kategori cocok kosong, atau data scan basi, pilih hold.',

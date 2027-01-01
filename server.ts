@@ -197,11 +197,14 @@ import {
   rollAutopilotQuota,
   sanitizeAutopilotPreset,
   validateAutopilotDailyGuard,
+  validateAutopilotRealPreset,
   validateAutopilotDecision,
   withinPresetHours,
   type AutopilotDecisionInput,
   type AutopilotDecisionRecord,
   type AutopilotMode,
+  type AutopilotPreset,
+  type AutopilotAutoScanState,
   type AutopilotScanSummary,
   type AutopilotSource,
   type AutopilotTrigger,
@@ -8947,6 +8950,74 @@ function autopilotAudit(record: AutopilotUserRecord, kind: string, detail: strin
   record.audit.push({ atMs: Date.now(), kind, detail: detail.slice(0, 500) });
 }
 
+/** Preset aktif mengikuti mode: Real memakai preset Real terpisah,
+ *  preset Demo longgar tidak pernah terbawa ke akun real. */
+function apPreset(record: AutopilotUserRecord): AutopilotPreset {
+  return record.mode === 'real' ? record.realPreset : record.preset;
+}
+function apScanState(record: AutopilotUserRecord): AutopilotAutoScanState {
+  return record.mode === 'real' ? record.realAutoScan : record.autoScan;
+}
+function apLabel(record: AutopilotUserRecord): string {
+  return record.mode === 'real' ? 'AKUN REAL' : 'akun demo';
+}
+
+/** Sesi broker akun real Standard pengguna (bukan Trial/Cent).
+ *  Login harus cocok dengan akun yang disetujui pengguna bila tercatat. */
+function autopilotRealSession(record: AutopilotUserRecord) {
+  const mine = Array.from(exnessSessions.values()).filter(
+    (x): x is Extract<ExnessSession, { method: 'tickerall' }> =>
+      x.method === 'tickerall' && x.uid === record.uid && x.accountType === 'REAL' &&
+      !/trial/i.test(x.serverName || '') && !isCentCurrency(x.currency)
+  );
+  if (!mine.length) return null;
+  if (record.realAccountLogin) {
+    return mine.find((x) => x.accountLogin === record.realAccountLogin) || null;
+  }
+  return mine[0];
+}
+
+const autopilotRealVerifyCache = new Map<string, { atMs: number; verified: boolean; openPositions: number | null; login: string }>();
+
+/** Verifikasi akun real ke broker: detail online, bukan demo, bukan
+ *  Cent, dan posisi terbuka gabungan terbaca. Gagal = tidak verified
+ *  / posisi null, risk gate menahan aktivasi (tidak eksekusi buta). */
+async function autopilotRealAccountState(
+  record: AutopilotUserRecord,
+  force = false
+): Promise<{ verified: boolean; openPositions: number | null; login: string }> {
+  const session = autopilotRealSession(record);
+  if (!session) return { verified: false, openPositions: null, login: '' };
+  const cached = autopilotRealVerifyCache.get(record.uid);
+  if (!force && cached && cached.login === session.accountLogin && Date.now() - cached.atMs < 60_000) {
+    return cached;
+  }
+  let verified = false;
+  let openPositions: number | null = null;
+  try {
+    const detail = await fetchTickerAllAccountDetail(session.tickerAllAccountId, session.apiToken, 12000);
+    const cent = assessCentAccount({
+      currency: detail.info?.currency || session.currency,
+      symbols: [...detail.positions.map((x) => x.symbol), ...detail.orders.map((x) => x.symbol)],
+    });
+    verified = Boolean(detail.info?.online) && detail.isDemo !== true && !cent.isCent;
+    if (verified) {
+      const posRes = await tickerAllFetchJson(
+        `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/positions`,
+        session.apiToken, { method: 'GET' }, 12000
+      ).catch(() => null);
+      const rows = posRes ? authoritativePositionRows(posRes) : null;
+      openPositions = rows ? rows.length : detail.positions.length;
+    }
+  } catch {
+    verified = false;
+    openPositions = null;
+  }
+  const out = { atMs: Date.now(), verified, openPositions, login: session.accountLogin };
+  autopilotRealVerifyCache.set(record.uid, out);
+  return out;
+}
+
 /**
  * Batas rugi/keuntungan harian yang tampil di preset chat dibaca dari
  * penjaga Maksimal Loss/Profit yang sudah ada, bukan salinan autopilot:
@@ -9026,7 +9097,7 @@ function autopilotPublicState(
 ) {
   rollAutopilotQuota(record);
   const demoState = demoEngine.getState(record.uid);
-  const runningAutopilotBots = (demoState?.bots || [])
+  const runningDemoBots = (demoState?.bots || [])
     .filter((b) => b.running && record.autopilotBotIds.includes(b.id))
     .map((b) => ({
       id: b.id,
@@ -9035,38 +9106,56 @@ function autopilotPublicState(
       strategyId: b.config.scalpingStrategyId || null,
       activeUntilMs: b.config.activeUntilMs ?? null,
     }));
+  const runningRealBots = record.realBots
+    .filter((b) => b.deadlineMs > Date.now())
+    .map((b) => ({
+      id: b.botId,
+      name: `Autopilot · ${scalpingPreset(b.strategyId as never).name}`,
+      symbol: b.symbol,
+      strategyId: b.strategyId,
+      activeUntilMs: b.deadlineMs,
+      serial: b.serial || null,
+    }));
+  const scanState = apScanState(record);
   return {
     ok: true,
     enabled: record.enabled,
     mode: record.mode,
-    realLocked: true,
-    preset: record.preset,
+    realLocked: false,
+    preset: apPreset(record),
+    demoPreset: apPreset(record),
+    realPreset: record.realPreset,
     presetConfigured: autopilotPresetConfigured(record),
+    realPresetConfigured: Boolean(record.realPresetConfiguredAtMs),
+    realConsentAtMs: record.realConsentAtMs || null,
+    realAccountLogin: record.realAccountLogin || null,
+    realDesiredBots: record.realBots.filter((b) => b.deadlineMs > Date.now()),
     dailyGuard: autopilotDailyGuardView(record, accountLogin, currency),
     quota: AUTOPILOT_QUOTA_PER_MONTH,
     quotaUsed: record.quotaUsed,
     quotaRemaining: autopilotQuotaRemaining(record),
     quotaMonth: record.quotaMonth,
     configured: Boolean((process.env.OPENAI_API_KEY || '').trim()),
-    runningAutopilotBots,
+    runningAutopilotBots: record.mode === 'real' ? runningRealBots : runningDemoBots,
     autoScan: {
-      lastScanAtMs: record.autoScan.lastScanAtMs || null,
-      nextScanAtMs: record.autoScan.nextScanAtMs || null,
-      lastTrigger: record.autoScan.lastTrigger || null,
-      astraCalled: record.autoScan.astraCalled,
-      note: record.autoScan.note || null,
-      regime: record.autoScan.fingerprint?.regime || null,
-      regimeLabel: record.autoScan.fingerprint?.regimeLabel || null,
-      direction: record.autoScan.fingerprint?.direction || null,
-      suitableCategories: record.autoScan.fingerprint?.suitableCategories || [],
-      symbol: record.autoScan.fingerprint?.symbol || null,
-      sourceLabel: record.autoScan.sourceLabel || null,
+      lastScanAtMs: scanState.lastScanAtMs || null,
+      nextScanAtMs: scanState.nextScanAtMs || null,
+      lastTrigger: scanState.lastTrigger || null,
+      astraCalled: scanState.astraCalled,
+      note: scanState.note || null,
+      regime: scanState.fingerprint?.regime || null,
+      regimeLabel: scanState.fingerprint?.regimeLabel || null,
+      direction: scanState.fingerprint?.direction || null,
+      suitableCategories: scanState.fingerprint?.suitableCategories || [],
+      symbol: scanState.fingerprint?.symbol || null,
+      sourceLabel: scanState.sourceLabel || null,
     },
     lastDecision: record.decisions[record.decisions.length - 1] || null,
+    lastDecisionAtMs: record.lastDecisionAtMs || null,
     decisions: [...record.decisions].reverse().slice(0, 20),
     audit: [...record.audit].reverse().slice(0, 30),
     disclaimer:
-      'Mira Autopilot tahap ini hanya Co-pilot dan Autopilot Demo di akun demo MiraTrade. Mode Real belum dibuka. Bukan janji profit.',
+      'Mira Autopilot: Co-pilot dan Autopilot Demo di akun demo; Autopilot Real preset kecil (lot maks 0,01, maks 2 posisi) di AKUN REAL sesudah preset + persetujuan risiko kamu. Bukan janji profit, uang asli bisa rugi.',
     serverTime: Date.now(),
   };
 }
@@ -9105,7 +9194,7 @@ function autopilotGuardLocked(uid: string): boolean {
   return false;
 }
 
-function autopilotGateFor(
+async function autopilotGateFor(
   record: AutopilotUserRecord,
   decision: AutopilotDecisionInput,
   nowMs = Date.now()
@@ -9116,39 +9205,115 @@ function autopilotGateFor(
     record.planExpiresAtMs !== null && record.planExpiresAtMs !== undefined
       ? nowMs > record.planExpiresAtMs
       : false;
+  const realState = record.mode === 'real'
+    ? await autopilotRealAccountState(record)
+    : { verified: false, openPositions: null as number | null, login: '' };
   return evaluateAutopilotRiskGate({
     planId: record.planId,
     planExpired,
     mode: record.mode,
     enabled: record.enabled,
-    // Eksekusi tahap ini selalu demoEngine MiraTrade (akun demo server),
-    // tidak pernah sesi broker real/demo Exness pengguna.
     demoVerified: demoEngine.isLeader(),
-    preset: record.preset,
+    realVerified: realState.verified,
+    realConsent: Boolean(record.realConsentAtMs),
+    realPresetConfigured: Boolean(record.realPresetConfiguredAtMs),
+    openRealPositions: realState.openPositions,
+    preset: apPreset(record),
     decision,
     nowMs,
     openDemoPositions: demoState?.openPositions.length || 0,
     runningDemoBots: (demoState?.bots || []).filter((b) => b.running).length,
     guardLocked: autopilotGuardLocked(record.uid),
     alreadyRunningSameBot: Boolean(
-      botId && (demoState?.bots || []).some((b) => b.id === botId && b.running)
+      botId && (record.mode === 'real'
+        ? record.realBots.some((b) => b.botId === botId && b.deadlineMs > nowMs)
+        : (demoState?.bots || []).some((b) => b.id === botId && b.running))
     ),
   });
 }
 
-/** Jalankan keputusan yang sudah lolos gate ke demoEngine. Idempoten per bot id. */
-function executeAutopilotDecision(
+/** Batalkan pending broker bot Real autopilot + tombstone, terverifikasi. */
+async function cancelAutopilotRealPending(
+  record: AutopilotUserRecord,
+  bots: Array<{ botId: string; serial?: string; symbol: string }>
+): Promise<string> {
+  if (!bots.length) return 'tidak ada EA Real autopilot';
+  const notes: string[] = [];
+  for (const bot of bots) {
+    const serial = bot.serial || record.realBots.find((b) => b.botId === bot.botId)?.serial || '';
+    const result = await waControlCancelPending(record.uid, {
+      botId: bot.botId,
+      serial,
+      name: bot.botId,
+      symbol: bot.symbol,
+      accountLogin: record.realAccountLogin || '',
+      accountLabel: 'AKUN REAL',
+      source: 'lease',
+      tombstoned: false,
+    }).catch(() => ({ verified: false, attempted: 0, status: 'pembatalan pending gagal' }));
+    notes.push(`${bot.botId}: ${result.status}`);
+  }
+  waControlTombstone(record.uid, bots.map((b) => ({
+    botId: b.botId, serial: b.serial || '', name: b.botId, symbol: b.symbol,
+    accountLogin: record.realAccountLogin || '', accountLabel: 'AKUN REAL',
+    source: 'lease' as const, tombstoned: false,
+  })));
+  return notes.join('; ');
+}
+
+/** Jalankan keputusan yang sudah lolos gate. Demo ke demoEngine;
+ *  Real menjadi desired bot yang dijalankan aplikasi pengguna di
+ *  akun real terhubung (jalur bot existing), lot dikunci 0,01. */
+async function executeAutopilotDecision(
   record: AutopilotUserRecord,
   decision: AutopilotDecisionInput,
   nowMs = Date.now()
-): { executedBotId?: string; detail: string } {
-  const demoState = demoEngine.getState(record.uid);
+): Promise<{ executedBotId?: string; detail: string }> {
+  const preset = apPreset(record);
   if (decision.action === 'hold') {
-    return { detail: 'Tahan: tidak ada EA yang diubah.' };
+    return { detail: `Tahan (${apLabel(record)}): tidak ada EA yang diubah.` };
   }
+  if (record.mode === 'real') {
+    if (decision.action === 'delete_pending') {
+      const note = await cancelAutopilotRealPending(record, [...record.realBots]);
+      return { detail: `Pending EA Autopilot AKUN REAL dibatalkan (${note}). Posisi terbuka tidak ditutup paksa.` };
+    }
+    if (!decision.strategyId) return { detail: 'EA tujuan kosong; tidak dijalankan.' };
+    const botId = autopilotBotId(decision.strategyId, decision.symbol);
+    if (decision.action === 'deactivate') {
+      const existing = record.realBots.filter((b) => b.botId === botId);
+      if (!existing.length) return { detail: 'EA Autopilot AKUN REAL itu tidak sedang berjalan.' };
+      record.realBots = record.realBots.filter((b) => b.botId !== botId);
+      const note = await cancelAutopilotRealPending(record, existing);
+      return {
+        executedBotId: botId,
+        detail: `${scalpingPreset(decision.strategyId).name} dimatikan di AKUN REAL (${note}). Posisi terbuka tidak ditutup paksa, EA manual tidak disentuh.`,
+      };
+    }
+    const deadlineMs = Math.min(
+      decision.deadlineMs || nowMs + preset.deadlineHours * 3_600_000,
+      nowMs + preset.deadlineHours * 3_600_000
+    );
+    const session = autopilotRealSession(record);
+    record.realBots = [
+      ...record.realBots.filter((b) => b.botId !== botId),
+      {
+        botId,
+        strategyId: decision.strategyId,
+        symbol: decision.symbol,
+        lot: Math.min(preset.maxLot, 0.01),
+        deadlineMs,
+        accountLogin: session?.accountLogin || record.realAccountLogin || '',
+        createdAtMs: nowMs,
+      },
+    ];
+    return {
+      executedBotId: botId,
+      detail: `${scalpingPreset(decision.strategyId).name} ${decision.symbol} diaktifkan di AKUN REAL, lot 0,01, deadline ${new Date(deadlineMs).toISOString()}. Aplikasi menjalankan EA-nya di akun real terhubung.`,
+    };
+  }
+  const demoState = demoEngine.getState(record.uid);
   if (decision.action === 'delete_pending') {
-    // Bot demo MiraTrade tidak punya pending broker; tidak ada yang dihapus
-    // dan posisi terbuka tidak disentuh. Dicatat jujur di audit.
     return { detail: 'Bot demo tidak punya pending broker; tidak ada pending yang dihapus.' };
   }
   if (!decision.strategyId) return { detail: 'EA tujuan kosong; tidak dijalankan.' };
@@ -9163,8 +9328,6 @@ function executeAutopilotDecision(
       detail: `${scalpingPreset(decision.strategyId).name} dimatikan. Posisi demo terbuka tidak ditutup paksa.`,
     };
   }
-  // activate
-  const preset = record.preset;
   const deadlineMs = Math.min(
     decision.deadlineMs || nowMs + preset.deadlineHours * 3_600_000,
     nowMs + preset.deadlineHours * 3_600_000
@@ -9218,14 +9381,14 @@ async function callAutopilotAstra(
   const apiKey = (process.env.OPENAI_API_KEY || '').trim();
   if (!apiKey) return { decision: null, promptTokens: 0, cachedTokens: 0, completionTokens: 0, error: 'OPENAI_API_KEY belum terkonfigurasi di server.' };
   const model = (process.env.OPENAI_AUTOPILOT_MODEL || 'gpt-6-astra').trim() || 'gpt-6-astra';
-  const preset = record.preset;
+  const preset = apPreset(record);
   const userText = [
     `Pair preset: ${preset.symbol}. Lot maksimal ${preset.maxLot}. Posisi maksimal ${preset.maxPositions}. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB. Kategori diizinkan: ${preset.categories.join(', ')}. Deadline maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${Date.now()}).`,
     `Scan Pasar: rezim ${scan.regimeLabel} (${scan.regime}), arah ${scan.direction}, skor kesepakatan indikator ${scan.confidenceScore}/100. ${scan.summary}`,
     `Kategori cocok: ${scan.suitableCategories.map((c) => `${c.category} (${c.reason})`).join('; ') || 'tidak ada'}.`,
     `Kategori dihindari: ${scan.avoidCategories.map((c) => `${c.category} (${c.reason})`).join('; ') || 'tidak ada'}.`,
     `Sumber data: ${scan.sourceLabel}`,
-    `Status demo: ${demoSummary}`,
+    `Status ${record.mode === 'real' ? 'AKUN REAL' : 'demo'}: ${demoSummary}`,
     'Panggil tool autopilot_decision satu kali dengan keputusanmu.',
   ].join('\n');
   // GPT Astra 6 mewajibkan Responses API untuk tool calling; jalur
@@ -9243,7 +9406,7 @@ async function callAutopilotAstra(
       body: JSON.stringify(
         buildAstraResponsesPayload({
           model,
-          systemPrompt: buildAutopilotSystemPrompt(),
+          systemPrompt: buildAutopilotSystemPrompt(record.mode),
           userText,
           minimal,
         })
@@ -9299,6 +9462,9 @@ function autopilotWibClock(ms: number): string {
  * knownBotIds scan terakhir adalah pemicu auto scan EA hilang.
  */
 function autopilotActiveBotIds(record: AutopilotUserRecord, nowMs = Date.now()): string[] {
+  if (record.mode === 'real') {
+    return record.realBots.filter((b) => b.deadlineMs > nowMs).map((b) => b.botId);
+  }
   const demoState = demoEngine.getState(record.uid);
   return (demoState?.bots || [])
     .filter(
@@ -9326,29 +9492,34 @@ async function runAutopilotAutoScan(
   const now = Date.now();
   rollAutopilotQuota(record, now);
   const activeBefore = autopilotActiveBotIds(record, now);
-  const known = record.autoScan.knownBotIds.length
-    ? record.autoScan.knownBotIds
-    : [...record.autopilotBotIds];
+  const known = apScanState(record).knownBotIds.length
+    ? apScanState(record).knownBotIds
+    : record.mode === 'real'
+      ? record.realBots.map((b) => b.botId)
+      : [...record.autopilotBotIds];
   const removedBotIds = known.filter((id) => !activeBefore.includes(id));
   const eaRemoved = trigger === 'ea_removed' || removedBotIds.length > 0;
 
-  const scanResult = await runMarketScanForUid(record.uid, record.preset.symbol, 'demo');
+  const realState = record.mode === 'real' ? await autopilotRealAccountState(record) : null;
+  const scanResult = record.mode === 'real' && !realState?.verified
+    ? { error: 'Akun real Standard belum terhubung/terverifikasi server; auto scan AKUN REAL ditahan.' }
+    : await runMarketScanForUid(record.uid, apPreset(record).symbol, record.mode === 'real' ? 'any' : 'demo');
   if ('error' in scanResult || !scanResult.scan.ok) {
     const detail = 'error' in scanResult ? scanResult.error : 'data scan tidak lengkap';
-    record.autoScan.lastScanAtMs = now;
-    record.autoScan.nextScanAtMs = now + 15 * 60_000;
-    record.autoScan.lastTrigger = trigger;
-    record.autoScan.astraCalled = false;
-    record.autoScan.note =
+    apScanState(record).lastScanAtMs = now;
+    apScanState(record).nextScanAtMs = now + 15 * 60_000;
+    apScanState(record).lastTrigger = trigger;
+    apScanState(record).astraCalled = false;
+    apScanState(record).note =
       `Scan ${autopilotWibClock(now)} WIB gagal (${detail}) Astra tidak dipanggil, kuota utuh. ` +
-      `Coba lagi ${autopilotWibClock(record.autoScan.nextScanAtMs)} WIB.`;
-    autopilotAudit(record, 'auto_scan_gagal', record.autoScan.note);
+      `Coba lagi ${autopilotWibClock(apScanState(record).nextScanAtMs)} WIB.`;
+    autopilotAudit(record, 'auto_scan_gagal', `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${apScanState(record).note}`);
     autopilotStore.save(record);
     return;
   }
   const scanRaw = scanResult.scan;
   const scan: AutopilotScanSummary = {
-    symbol: record.preset.symbol,
+    symbol: apPreset(record).symbol,
     regime: scanRaw.regime,
     regimeLabel: scanRaw.regimeLabel,
     direction: scanRaw.direction,
@@ -9361,22 +9532,22 @@ async function runAutopilotAutoScan(
   const validUntilMs = scanRaw.validUntilMs || now + 60 * 60_000;
   const fingerprint = autopilotScanFingerprint(scan);
   const verdict = decideAutoScanAction({
-    prev: record.autoScan.fingerprint,
+    prev: apScanState(record).fingerprint,
     next: fingerprint,
     lastAstraAtMs: record.lastAstraAtMs || 0,
     nowMs: now,
-    hasDecisions: record.decisions.length > 0,
+    hasDecisions: record.decisions.some((d) => (record.mode === 'real' ? d.mode === 'real' : d.mode !== 'real')),
     eaRemoved,
     autopilotEaRunning: activeBefore.length > 0,
   });
 
   if (verdict.action === 'call_astra') {
-    record.autoScan.lastTrigger = trigger;
-    record.autoScan.astraCalled = true;
-    record.autoScan.note =
+    apScanState(record).lastTrigger = trigger;
+    apScanState(record).astraCalled = true;
+    apScanState(record).note =
       `Scan ${autopilotWibClock(now)} WIB · ${verdict.reason} ` +
       `Scan berikutnya ${autopilotWibClock(validUntilMs)} WIB.`;
-    autopilotAudit(record, 'auto_scan', record.autoScan.note);
+    autopilotAudit(record, 'auto_scan', `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${apScanState(record).note}`);
     // Keputusan memakai scan yang sama (tidak scan dua kali) dan
     // memperbarui sidik jari + nextScanAtMs + knownBotIds.
     await runAutopilotDecision(
@@ -9391,21 +9562,21 @@ async function runAutopilotAutoScan(
   // diperbarui bila bukan skip_cooldown — hasil beda yang ditahan
   // jeda harus tetap terdeteksi beda pada scan berikutnya.
   if (verdict.action !== 'skip_cooldown') {
-    record.autoScan.fingerprint = fingerprint;
+    apScanState(record).fingerprint = fingerprint;
   }
-  record.autoScan.lastScanAtMs = now;
-  record.autoScan.nextScanAtMs =
+  apScanState(record).lastScanAtMs = now;
+  apScanState(record).nextScanAtMs =
     verdict.action === 'skip_cooldown'
       ? Math.min(validUntilMs, (record.lastAstraAtMs || now) + 30 * 60_000)
       : validUntilMs;
-  record.autoScan.lastTrigger = trigger;
-  record.autoScan.astraCalled = false;
-  record.autoScan.sourceLabel = scan.sourceLabel;
-  record.autoScan.knownBotIds = activeBefore;
-  record.autoScan.note =
+  apScanState(record).lastTrigger = trigger;
+  apScanState(record).astraCalled = false;
+  apScanState(record).sourceLabel = scan.sourceLabel;
+  apScanState(record).knownBotIds = activeBefore;
+  apScanState(record).note =
     `Scan ${autopilotWibClock(now)} WIB · ${verdict.reason} ` +
-    `Scan berikutnya ${autopilotWibClock(record.autoScan.nextScanAtMs)} WIB.`;
-  autopilotAudit(record, 'auto_scan', record.autoScan.note);
+    `Scan berikutnya ${autopilotWibClock(apScanState(record).nextScanAtMs)} WIB.`;
+  autopilotAudit(record, 'auto_scan', `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${apScanState(record).note}`);
   autopilotStore.save(record);
 }
 
@@ -9422,16 +9593,19 @@ async function runAutopilotDecision(
 ): Promise<AutopilotDecisionRecord> {
   const now = Date.now();
   rollAutopilotQuota(record, now);
-  const scanResult = preScan
-    ? { scan: { ok: true as const, ...preScan.scan }, sourceLabel: preScan.scan.sourceLabel }
-    : await runMarketScanForUid(record.uid, record.preset.symbol, 'demo');
+  const realState = record.mode === 'real' ? await autopilotRealAccountState(record) : null;
+  const scanResult = record.mode === 'real' && !realState?.verified
+    ? { error: 'Akun real Standard belum terhubung/terverifikasi server; keputusan AKUN REAL ditahan, Astra tidak dipanggil.' }
+    : preScan
+      ? { scan: { ok: true as const, ...preScan.scan }, sourceLabel: preScan.scan.sourceLabel }
+      : await runMarketScanForUid(record.uid, apPreset(record).symbol, record.mode === 'real' ? 'any' : 'demo');
   if ('error' in scanResult || !scanResult.scan.ok) {
     const decision: AutopilotDecisionInput = {
       action: 'hold',
-      symbol: record.preset.symbol,
+      symbol: apPreset(record).symbol,
       reason: `Scan Pasar belum bisa dibaca (${'error' in scanResult ? scanResult.error : 'data tidak lengkap'}). Tahan dulu, tidak ada EA yang diubah.`,
     };
-    const gate = autopilotGateFor(record, decision, now);
+    const gate = await autopilotGateFor(record, decision, now);
     const entry: AutopilotDecisionRecord = {
       id: newAutopilotDecisionId(), atMs: now, trigger, source: 'engine',
       mode: record.mode, decision, gatePass: gate.pass, gateReasons: gate.reasons,
@@ -9445,7 +9619,7 @@ async function runAutopilotDecision(
   }
   const scanRaw = scanResult.scan;
   const scan: AutopilotScanSummary = {
-    symbol: record.preset.symbol,
+    symbol: apPreset(record).symbol,
     regime: scanRaw.regime,
     regimeLabel: scanRaw.regimeLabel,
     direction: scanRaw.direction,
@@ -9460,12 +9634,14 @@ async function runAutopilotDecision(
   const runningStrategyIds = runningBots
     .map((b) => String(b.config.scalpingStrategyId || ''))
     .filter(Boolean);
-  const demoSummary = `bot demo berjalan ${runningBots.length} (${runningBots.map((b) => b.config.name).join(', ') || 'tidak ada'}), posisi demo terbuka ${demoState?.openPositions.length || 0}, saldo demo ${demoState?.balance ?? 10000}.`;
+  const demoSummary = record.mode === 'real'
+    ? `EA Autopilot AKUN REAL berjalan ${record.realBots.length} (${record.realBots.map((b) => b.strategyId).join(', ') || 'tidak ada'}), posisi terbuka gabungan akun real ${realState?.openPositions ?? 'belum terbaca'} (termasuk EA manual), batas preset maks ${apPreset(record).maxPositions} posisi lot 0,01.`
+    : `bot demo berjalan ${runningBots.length} (${runningBots.map((b) => b.config.name).join(', ') || 'tidak ada'}), posisi demo terbuka ${demoState?.openPositions.length || 0}, saldo demo ${demoState?.balance ?? 10000}.`;
 
   let decision: AutopilotDecisionInput | null = null;
   let source: AutopilotSource = 'engine';
   let quotaCharged = false;
-  const sharedKey = `${record.preset.symbol}|${autopilotSessionKey(now)}|${scan.regime}`;
+  const sharedKey = `${record.mode}|${apPreset(record).symbol}|${autopilotSessionKey(now)}|${scan.regime}`;
   const shared = trigger === 'manual' ? null : autopilotStore.getSharedView(sharedKey, 60 * 60_000, now);
   if (shared && validateAutopilotDecision(shared.decision, now)) {
     // Pandangan pasar Astra yang sama untuk pair+jendela+rezim yang sama:
@@ -9500,18 +9676,25 @@ async function runAutopilotDecision(
       autopilotAudit(record, 'astra_tidak_valid', astra.error || 'Output Astra tidak valid; jadi tahan.');
       decision = {
         action: 'hold',
-        symbol: record.preset.symbol,
+        symbol: apPreset(record).symbol,
         reason: astra.error || 'Output Astra tidak valid. Tahan dulu, tidak ada EA yang diubah.',
       };
       source = 'astra';
     }
+  } else if (record.mode === 'real') {
+    decision = {
+      action: 'hold', symbol: apPreset(record).symbol,
+      reason: 'Kuota 120 keputusan Astra bulan ini habis. Di AKUN REAL engine tidak mengaktifkan EA sendiri; tahan dulu sampai kuota pulih atau top-up.',
+    };
+    source = 'engine';
+    autopilotAudit(record, 'kuota_habis', '[AKUN REAL] Kuota Astra habis; tahan, engine tidak eksekusi real.');
   } else {
-    decision = engineFallbackDecision(scan, record.preset, runningStrategyIds);
+    decision = engineFallbackDecision(scan, apPreset(record), runningStrategyIds);
     source = 'engine';
     autopilotAudit(record, 'kuota_habis', 'Kuota 120 keputusan Astra bulan ini habis; keputusan engine berlabel dipakai.');
   }
 
-  const gate = autopilotGateFor(record, decision, now);
+  const gate = await autopilotGateFor(record, decision, now);
   const entry: AutopilotDecisionRecord = {
     id: newAutopilotDecisionId(), atMs: now, trigger, source,
     mode: record.mode, decision, gatePass: gate.pass, gateReasons: gate.reasons,
@@ -9526,13 +9709,16 @@ async function runAutopilotDecision(
   } else if (record.mode === 'copilot') {
     entry.status = 'pending_approval';
   } else {
-    const outcome = executeAutopilotDecision(record, decision, now);
+    const outcome = await executeAutopilotDecision(record, decision, now);
     entry.status = 'executed';
     entry.executedBotId = outcome.executedBotId;
-    autopilotAudit(record, 'eksekusi_demo', outcome.detail);
+    autopilotAudit(record, record.mode === 'real' ? 'eksekusi_real' : 'eksekusi_demo',
+      `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${outcome.detail}`);
     notifyAutopilotWa(
       record,
-      `Mira Autopilot Demo: ${outcome.detail}\nAlasan: ${decision.reason}\nSumber keputusan: ${source === 'engine' ? 'engine (bukan Astra)' : source === 'astra_shared' ? 'pandangan Astra bersama' : 'GPT Astra 6'}. Akun demo MiraTrade, bukan janji profit.`,
+      record.mode === 'real'
+        ? `Mira Autopilot AKUN REAL: ${outcome.detail}\nAlasan: ${decision.reason}\nSumber keputusan: ${source === 'engine' ? 'engine (bukan Astra)' : source === 'astra_shared' ? 'pandangan Astra bersama' : 'GPT Astra 6'}. Uang asli bisa rugi, bukan janji profit.`
+        : `Mira Autopilot Demo: ${outcome.detail}\nAlasan: ${decision.reason}\nSumber keputusan: ${source === 'engine' ? 'engine (bukan Astra)' : source === 'astra_shared' ? 'pandangan Astra bersama' : 'GPT Astra 6'}. Akun demo MiraTrade, bukan janji profit.`,
       `autopilot-${entry.id}`
     );
   }
@@ -9542,11 +9728,11 @@ async function runAutopilotDecision(
   record.lastDecisionAtMs = now;
   // Sidik jari auto scan mengikuti scan keputusan ini supaya scan
   // berikutnya yang hasilnya sama tidak memanggil Astra lagi.
-  record.autoScan.fingerprint = autopilotScanFingerprint(scan);
-  record.autoScan.lastScanAtMs = now;
-  record.autoScan.nextScanAtMs = preScan?.validUntilMs || now + 60 * 60_000;
-  record.autoScan.sourceLabel = scan.sourceLabel;
-  record.autoScan.knownBotIds = autopilotActiveBotIds(record, now);
+  apScanState(record).fingerprint = autopilotScanFingerprint(scan);
+  apScanState(record).lastScanAtMs = now;
+  apScanState(record).nextScanAtMs = preScan?.validUntilMs || now + 60 * 60_000;
+  apScanState(record).sourceLabel = scan.sourceLabel;
+  apScanState(record).knownBotIds = autopilotActiveBotIds(record, now);
   autopilotStore.save(record);
   return entry;
 }
@@ -9565,27 +9751,60 @@ app.post('/api/autopilot/settings', async (req, res) => {
   if (!ctx) return;
   const { record } = ctx;
   const modeRaw = String(req.body?.mode || record.mode);
-  if (modeRaw === 'real') {
-    return res.status(403).json({
-      ok: false,
-      code: 'AUTOPILOT_REAL_LOCKED',
-      error: 'Autopilot Real belum dibuka. Tahap ini hanya Co-pilot dan Autopilot Demo.',
-    });
-  }
-  if (modeRaw !== 'copilot' && modeRaw !== 'demo') {
+  if (modeRaw !== 'copilot' && modeRaw !== 'demo' && modeRaw !== 'real') {
     return res.status(400).json({ ok: false, error: 'Mode autopilot tidak dikenal.' });
   }
-  // Preset wajib diatur pengguna dulu sebelum autopilot menyala
-  // pertama kali: nyalakan tanpa preset tersimpan ditolak, formulir
-  // preset di chat yang dibuka. Pengguna lama yang sudah pernah
-  // aktif/berkeputusan tidak dipaksa mengisi ulang.
-  const wantsEnable = req.body?.enabled === true && !record.enabled;
-  if (wantsEnable && !req.body?.preset && !autopilotPresetConfigured(record)) {
+  const targetMode = modeRaw as AutopilotMode;
+  const wantsEnable = req.body?.enabled === true && (!record.enabled || record.mode !== targetMode);
+  // Preset Demo wajib diatur dulu sebelum menyala pertama kali.
+  if (targetMode !== 'real' && wantsEnable && !req.body?.preset && !autopilotPresetConfigured(record)) {
     return res.status(409).json({
       ok: false,
       code: 'AUTOPILOT_PRESET_REQUIRED',
       error: 'Atur preset autopilot dulu (batas rugi, batas keuntungan, maks posisi, lot, jam aktif), lalu Simpan & Nyalakan.',
     });
+  }
+  // Real: preset Real terpisah + persetujuan risiko wajib tercatat
+  // sebelum boleh menyala. Tanpa itu server menolak, apa pun UI-nya.
+  let realPresetChecked: AutopilotPreset | null = null;
+  if (req.body?.realPreset !== undefined) {
+    const checked = validateAutopilotRealPreset(req.body.realPreset);
+    if (!checked.ok) return res.status(400).json({ ok: false, code: 'AUTOPILOT_REAL_PRESET_INVALID', error: checked.error });
+    realPresetChecked = checked.preset;
+  }
+  if (targetMode === 'real' && req.body?.preset !== undefined && !realPresetChecked) {
+    // Preset yang dikirim saat mode Real divalidasi pagar keras Real.
+    const checked = validateAutopilotRealPreset(req.body.preset);
+    if (!checked.ok) return res.status(400).json({ ok: false, code: 'AUTOPILOT_REAL_PRESET_INVALID', error: checked.error });
+    realPresetChecked = checked.preset;
+  }
+  const consentGiven = req.body?.realConsent === true || Boolean(record.realConsentAtMs);
+  if (targetMode === 'real' && wantsEnable) {
+    if (!realPresetChecked && !record.realPresetConfiguredAtMs) {
+      return res.status(409).json({
+        ok: false,
+        code: 'AUTOPILOT_REAL_PRESET_REQUIRED',
+        error: 'Atur preset Autopilot Real dulu (pair, batas rugi/keuntungan, maks 2 posisi, lot terkunci 0,01, jam aktif), lalu Simpan & Nyalakan.',
+      });
+    }
+    if (!consentGiven) {
+      return res.status(409).json({
+        ok: false,
+        code: 'AUTOPILOT_REAL_CONSENT_REQUIRED',
+        error: 'Centang persetujuan risiko AKUN REAL dulu sebelum Autopilot Real menyala.',
+      });
+    }
+    const login = String(req.body?.accountLogin || '').replace(/[^0-9]/g, '').slice(0, 20);
+    const probe: AutopilotUserRecord = { ...record, realAccountLogin: login || record.realAccountLogin };
+    const session = autopilotRealSession(probe);
+    if (!session) {
+      return res.status(409).json({
+        ok: false,
+        code: 'AUTOPILOT_REAL_ACCOUNT_REQUIRED',
+        error: 'Akun real Standard belum terhubung. Hubungkan akun real Exness (bukan Trial/Cent) dulu, lalu nyalakan Autopilot Real.',
+      });
+    }
+    record.realAccountLogin = session.accountLogin;
   }
   if (req.body?.dailyGuard !== undefined) {
     const checked = validateAutopilotDailyGuard(req.body.dailyGuard);
@@ -9593,21 +9812,30 @@ app.post('/api/autopilot/settings', async (req, res) => {
     applyAutopilotDailyGuard(
       record,
       checked.guard,
-      String(req.body?.accountLogin || ''),
+      String(req.body?.accountLogin || record.realAccountLogin || ''),
       Number(req.body?.usdIdrRate) || undefined
     );
   }
   const wasEnabled = record.enabled;
   const wasMode = record.mode;
-  record.mode = modeRaw as AutopilotMode;
+  record.mode = targetMode;
   if (typeof req.body?.enabled === 'boolean') record.enabled = req.body.enabled;
-  if (req.body?.preset) {
+  if (realPresetChecked) {
+    record.realPreset = realPresetChecked;
+    record.realPresetConfiguredAtMs = Date.now();
+  } else if (targetMode !== 'real' && req.body?.preset) {
     record.preset = sanitizeAutopilotPreset(req.body.preset);
     record.presetConfiguredAtMs = Date.now();
   }
-  // Pilihan pair langsung dari chip chat/panel: tersimpan di preset
-  // server yang sama, tidak membakar kuota, keputusan berikutnya
-  // memakai pair baru. Pair di luar daftar ditolak jujur.
+  if (req.body?.realConsent === true && !record.realConsentAtMs) {
+    record.realConsentAtMs = Date.now();
+    autopilotAudit(record, 'real_consent', '[AKUN REAL] Persetujuan risiko Autopilot Real dicentang pengguna.');
+  }
+  if (req.body?.realConsent === false) {
+    record.realConsentAtMs = undefined;
+    if (record.mode === 'real') record.enabled = false;
+  }
+  // Chip pair mengubah preset mode aktif saja (Real/Demo terpisah).
   if (req.body?.symbol !== undefined) {
     if (!isAutopilotSymbol(req.body.symbol)) {
       return res.status(400).json({
@@ -9615,22 +9843,17 @@ app.post('/api/autopilot/settings', async (req, res) => {
         error: 'Pair autopilot hanya XAUUSD, BTCUSD, EURUSD, GBPUSD, USDJPY, atau AUDUSD.',
       });
     }
-    record.preset = {
-      ...record.preset,
-      symbol: String(req.body.symbol).toUpperCase() as typeof record.preset.symbol,
-    };
+    const symbol = String(req.body.symbol).toUpperCase() as AutopilotPreset['symbol'];
+    if (record.mode === 'real') record.realPreset = { ...record.realPreset, symbol };
+    else record.preset = { ...record.preset, symbol };
   }
   autopilotAudit(
     record, 'settings',
-    `Mode ${record.mode}, autopilot ${record.enabled ? 'nyala' : 'mati'}, preset ${record.preset.symbol} lot maks ${record.preset.maxLot}.`
+    `${record.mode === 'real' ? '[AKUN REAL] ' : ''}Mode ${record.mode}, autopilot ${record.enabled ? 'nyala' : 'mati'}, preset ${apPreset(record).symbol} lot maks ${apPreset(record).maxLot}, maks ${apPreset(record).maxPositions} posisi.`
   );
   autopilotStore.save(record);
-  // Auto scan langsung saat autopilot dinyalakan atau pindah ke
-  // Autopilot Demo (desain 1 Jan 2027): scan engine candle broker,
-  // Astra hanya bila sidik jari berubah / keputusan pertama.
-  const justEnabled = record.enabled && !wasEnabled;
-  const justDemo = record.enabled && record.mode === 'demo' && wasMode !== 'demo';
-  if ((justEnabled || justDemo) && !autopilotInFlight.has(record.uid)) {
+  const justStarted = record.enabled && (!wasEnabled || wasMode !== record.mode);
+  if (justStarted && !autopilotInFlight.has(record.uid)) {
     autopilotInFlight.add(record.uid);
     try {
       await runAutopilotAutoScan(record, 'enable');
@@ -9643,6 +9866,47 @@ app.post('/api/autopilot/settings', async (req, res) => {
   return res.json(
     autopilotPublicState(record, String(req.body?.accountLogin || ''), String(req.body?.currency || ''))
   );
+});
+
+/**
+ * Sinkronisasi bot Real dari aplikasi pengguna: aplikasi menjalankan
+ * desired bot server di akun real terhubung (jalur bot existing) dan
+ * melaporkan bot yang benar-benar ada + serinya. Bot yang dihapus
+ * manual pengguna dilaporkan removedBotIds -> desired dihapus server
+ * dan auto scan EA hilang jalan (Astra hanya bila perlu pengganti).
+ */
+app.post('/api/autopilot/real-sync', async (req, res) => {
+  const ctx = await requireAutopilotProCaller(req, res);
+  if (!ctx) return;
+  const { record } = ctx;
+  const serials = (req.body?.serials && typeof req.body.serials === 'object')
+    ? req.body.serials as Record<string, unknown>
+    : {};
+  for (const bot of record.realBots) {
+    const serial = String(serials[bot.botId] || '');
+    if (/^BOT-\d{3,4}$/.test(serial)) bot.serial = serial;
+  }
+  const removed = Array.isArray(req.body?.removedBotIds)
+    ? req.body.removedBotIds.map((x: unknown) => String(x)).slice(0, 10)
+    : [];
+  const removedExisting = record.realBots.filter((b) => removed.includes(b.botId));
+  if (removedExisting.length) {
+    record.realBots = record.realBots.filter((b) => !removed.includes(b.botId));
+    autopilotAudit(record, 'real_ea_removed',
+      `[AKUN REAL] EA autopilot dihapus manual pengguna: ${removedExisting.map((b) => b.botId).join(', ')}.`);
+  }
+  autopilotStore.save(record);
+  if (removedExisting.length && record.enabled && record.mode === 'real' && !autopilotInFlight.has(record.uid)) {
+    autopilotInFlight.add(record.uid);
+    try {
+      await runAutopilotAutoScan(record, 'ea_removed');
+    } catch (err) {
+      console.warn('[autopilot] auto scan EA hilang Real gagal', err instanceof Error ? err.message : err);
+    } finally {
+      autopilotInFlight.delete(record.uid);
+    }
+  }
+  return res.json(autopilotPublicState(record));
 });
 
 app.post('/api/autopilot/decide', async (req, res) => {
@@ -9679,7 +9943,7 @@ app.post('/api/autopilot/approve', async (req, res) => {
     return res.status(410).json({ ok: false, error: 'Rekomendasi sudah kedaluwarsa (lebih dari 1 jam). Minta keputusan baru.' });
   }
   // Risk gate diperiksa ulang saat Setujui: preset/jam/posisi bisa berubah.
-  const gate = autopilotGateFor(record, entry.decision);
+  const gate = await autopilotGateFor(record, entry.decision);
   entry.gatePass = gate.pass;
   entry.gateReasons = gate.reasons;
   if (!gate.pass) {
@@ -9688,7 +9952,7 @@ app.post('/api/autopilot/approve', async (req, res) => {
     autopilotStore.save(record);
     return res.json({ ...autopilotPublicState(record), decision: entry });
   }
-  const outcome = executeAutopilotDecision(record, entry.decision);
+  const outcome = await executeAutopilotDecision(record, entry.decision);
   entry.status = 'approved_executed';
   entry.executedBotId = outcome.executedBotId;
   autopilotAudit(record, 'co_pilot_setujui', outcome.detail);
@@ -9720,13 +9984,12 @@ app.post('/api/autopilot/kill-switch', async (req, res) => {
   const ctx = await requireAutopilotProCaller(req, res);
   if (!ctx) return;
   const { record } = ctx;
+  const wasReal = record.mode === 'real';
   record.enabled = false;
   const demoState = demoEngine.getState(record.uid);
   const stopped: string[] = [];
   for (const botId of [...record.autopilotBotIds]) {
     if ((demoState?.bots || []).some((b) => b.id === botId)) {
-      // removeBot: bot berhenti, posisi demo terbuka tetap jalan TP/SL,
-      // tidak ditutup paksa. Bot demo tidak punya pending broker.
       demoEngine.removeBot(record.uid, botId);
       stopped.push(botId);
     }
@@ -9734,17 +9997,30 @@ app.post('/api/autopilot/kill-switch', async (req, res) => {
   record.autopilotBotIds = [];
   record.autoScan.knownBotIds = [];
   record.autoScan.nextScanAtMs = 0;
+  // Real: desired bot dihapus, pending broker dibatalkan terverifikasi,
+  // tombstone supaya aplikasi berhenti entry. Posisi terbuka tidak
+  // ditutup paksa; EA/posisi manual pengguna tidak disentuh.
+  const realBots = [...record.realBots];
+  record.realBots = [];
+  record.realAutoScan.knownBotIds = [];
+  record.realAutoScan.nextScanAtMs = 0;
+  const realNote = realBots.length
+    ? await cancelAutopilotRealPending(record, realBots)
+    : '';
+  for (const bot of realBots) stopped.push(bot.botId);
   for (const entry of record.decisions) {
     if (entry.status === 'pending_approval') entry.status = 'expired';
   }
   autopilotAudit(
     record, 'kill_switch',
-    `Autopilot dimatikan. ${stopped.length} EA autopilot dihentikan; posisi terbuka tidak ditutup paksa, bot manual tidak disentuh.`
+    `${wasReal || realBots.length ? '[AKUN REAL] ' : ''}Autopilot dimatikan. ${stopped.length} EA autopilot dihentikan${realNote ? ` (${realNote})` : ''}; posisi terbuka tidak ditutup paksa, bot manual tidak disentuh.`
   );
   autopilotStore.save(record);
   notifyAutopilotWa(
     record,
-    `Mira Autopilot dimatikan (kill-switch). ${stopped.length} EA autopilot dihentikan di akun demo. Posisi terbuka tidak ditutup paksa.`,
+    wasReal || realBots.length
+      ? `Mira Autopilot AKUN REAL dimatikan (kill-switch). ${realBots.length} EA autopilot Real dihentikan, pending dibatalkan (${realNote || 'tidak ada'}). Posisi terbuka tidak ditutup paksa.`
+      : `Mira Autopilot dimatikan (kill-switch). ${stopped.length} EA autopilot dihentikan di akun demo. Posisi terbuka tidak ditutup paksa.`,
     `autopilot-kill-${Date.now()}`
   );
   return res.json({ ...autopilotPublicState(record), stoppedBotIds: stopped });
@@ -9780,13 +10056,15 @@ async function runAutopilotCycle(): Promise<void> {
       if (autopilotInFlight.has(record.uid)) continue;
       if (record.planId !== 'PRO') continue;
       if (record.planExpiresAtMs && now > record.planExpiresAtMs) continue;
-      if (!withinPresetHours(record.preset, now)) continue;
+      if (!withinPresetHours(apPreset(record), now)) continue;
       const activeBotIds = autopilotActiveBotIds(record, now);
-      const known = record.autoScan.knownBotIds.length
-        ? record.autoScan.knownBotIds
-        : [...record.autopilotBotIds];
+      const known = apScanState(record).knownBotIds.length
+        ? apScanState(record).knownBotIds
+        : record.mode === 'real'
+          ? record.realBots.map((b) => b.botId)
+          : [...record.autopilotBotIds];
       const eaRemoved = known.some((id) => !activeBotIds.includes(id));
-      const scanDue = !record.autoScan.nextScanAtMs || now >= record.autoScan.nextScanAtMs;
+      const scanDue = !apScanState(record).nextScanAtMs || now >= apScanState(record).nextScanAtMs;
       if (!eaRemoved && !scanDue) continue;
       autopilotInFlight.add(record.uid);
       try {

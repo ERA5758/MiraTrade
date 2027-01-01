@@ -110,8 +110,11 @@ interface AutopilotPresetView {
 // pill mode, chip pair, dan kartu panel di bawahnya.
 interface AutopilotChatState {
   enabled: boolean;
-  mode: 'copilot' | 'demo';
+  mode: 'copilot' | 'demo' | 'real';
   preset?: AutopilotPresetView;
+  realPreset?: AutopilotPresetView;
+  realPresetConfigured?: boolean;
+  realConsentAtMs?: number | null;
   lastDecisionAtMs?: number;
   quota: number;
   quotaUsed?: number;
@@ -267,6 +270,7 @@ export function MiraAssistantView({
   const [apPresetDraft, setApPresetDraft] = useState<AutopilotPresetView | null>(null);
   const [apPresetFormOpen, setApPresetFormOpen] = useState(false);
   const [apGuardDraft, setApGuardDraft] = useState<{ loss: string; profit: string }>({ loss: '', profit: '' });
+  const [apRealConsent, setApRealConsent] = useState(false);
   const apCurrency = (accountCurrency || 'USD').toUpperCase();
   const apMoney = apCurrency === 'IDR' ? 'Rp' : apCurrency === 'USD' ? '$' : `${apCurrency} `;
   // Overlay Mira Command Deck saat autopilot dimulai (1 Jan 2027).
@@ -332,11 +336,12 @@ export function MiraAssistantView({
   const apGuardJson = apState?.dailyGuard ? JSON.stringify(apState.dailyGuard) : '';
   useEffect(() => {
     const g = apGuardJson ? (JSON.parse(apGuardJson) as { lossLimit: number; profitLimit: number }) : null;
+    const realMode = apState?.mode === 'real';
     setApGuardDraft({
-      loss: String(g && g.lossLimit > 0 ? g.lossLimit : apCurrency === 'IDR' ? 50000 : 50),
-      profit: String(g && g.profitLimit > 0 ? g.profitLimit : apCurrency === 'IDR' ? 50000 : 100),
+      loss: String(g && g.lossLimit > 0 ? g.lossLimit : apCurrency === 'IDR' ? (realMode ? 25000 : 50000) : realMode ? 2 : 50),
+      profit: String(g && g.profitLimit > 0 ? g.profitLimit : apCurrency === 'IDR' ? (realMode ? 50000 : 50000) : realMode ? 4 : 100),
     });
-  }, [apGuardJson, apCurrency]);
+  }, [apGuardJson, apCurrency, apState?.mode]);
 
   // Draf preset mengikuti preset server (mis. sesudah ganti pair
   // lewat chip); suntingan lokal baru terkirim saat Simpan Preset.
@@ -465,16 +470,22 @@ export function MiraAssistantView({
   // Preset wajib diatur dulu sebelum autopilot menyala pertama kali:
   // switch/perintah nyala membuka formulir preset di kartu panel,
   // autopilot belum aktif sampai pengguna tap Simpan & Nyalakan.
-  const apNeedsPresetFirst = Boolean(apState && !apState.presetConfigured && !apState.enabled);
+  const apIsReal = apState?.mode === 'real';
+  const apNeedsPresetFirst = Boolean(
+    apState && !apState.enabled &&
+    (apIsReal ? !apState.realPresetConfigured || !apState.realConsentAtMs : !apState.presetConfigured)
+  );
   const openPresetFormFirst = useCallback(() => {
     setApPanelOpen(true);
     setApPresetFormOpen(true);
     pushMiraMessage(
       id
-        ? 'Atur preset dulu sebelum autopilot menyala: batas rugi harian, batas keuntungan harian, maksimal open posisi, lot maks, jam aktif, pair, dan kategori EA. Isi di kartu panel di atas, lalu tap Simpan & Nyalakan. Batas rugi/keuntungan tersambung ke penjaga Maksimal Loss/Profit server yang sama dengan panel Target Harian.'
+        ? apIsReal
+          ? 'Atur preset Autopilot AKUN REAL dulu: pair, batas rugi harian (awal Rp25.000), batas keuntungan (awal Rp50.000), maksimal 2 posisi, lot terkunci 0,01, jam aktif, kategori EA, lalu centang persetujuan risiko AKUN REAL dan tap Simpan & Nyalakan. Preset Real terpisah dari Demo.'
+          : 'Atur preset dulu sebelum autopilot menyala: batas rugi harian, batas keuntungan harian, maksimal open posisi, lot maks, jam aktif, pair, dan kategori EA. Isi di kartu panel di atas, lalu tap Simpan & Nyalakan. Batas rugi/keuntungan tersambung ke penjaga Maksimal Loss/Profit server yang sama dengan panel Target Harian.'
         : 'Set your preset first (daily loss limit, daily profit limit, max open positions, max lot, active hours, pair, EA categories), then tap Save & Turn On.'
     );
-  }, [id, pushMiraMessage]);
+  }, [id, pushMiraMessage, apIsReal]);
 
   const saveAutopilotPreset = useCallback(
     async (enableAfter: boolean) => {
@@ -489,11 +500,21 @@ export function MiraAssistantView({
         );
         return;
       }
+      if (apIsReal && !apRealConsent && !apState?.realConsentAtMs) {
+        setApError(id ? 'Centang persetujuan risiko AKUN REAL dulu.' : 'Tick the REAL account risk consent first.');
+        return;
+      }
       const saved = await apAct(() =>
-        apCall('/api/autopilot/settings', {
-          preset: apPresetDraft,
-          dailyGuard: { lossLimit, profitLimit, currency: apCurrency },
-        })
+        apCall('/api/autopilot/settings', apIsReal
+          ? {
+              realPreset: { ...apPresetDraft, maxLot: 0.01, maxPositions: Math.min(2, apPresetDraft.maxPositions) },
+              realConsent: apRealConsent || Boolean(apState?.realConsentAtMs),
+              dailyGuard: { lossLimit, profitLimit, currency: apCurrency },
+            }
+          : {
+              preset: apPresetDraft,
+              dailyGuard: { lossLimit, profitLimit, currency: apCurrency },
+            })
       );
       if (!saved) return;
       setApPresetFormOpen(false);
@@ -502,7 +523,7 @@ export function MiraAssistantView({
         if (started) {
           pushMiraMessage(
             id
-              ? `Preset tersimpan dan autopilot menyala (${started.mode === 'copilot' ? 'Co-pilot' : 'Autopilot Demo'}, ${apPresetDraft.symbol}, batas rugi ${apMoney}${lossLimit.toLocaleString('id-ID')}/hari, batas keuntungan ${apMoney}${profitLimit.toLocaleString('id-ID')}/hari).`
+              ? `Preset tersimpan dan autopilot menyala (${started.mode === 'copilot' ? 'Co-pilot' : started.mode === 'real' ? 'Autopilot AKUN REAL' : 'Autopilot Demo'}, ${apPresetDraft.symbol}, batas rugi ${apMoney}${lossLimit.toLocaleString('id-ID')}/hari, batas keuntungan ${apMoney}${profitLimit.toLocaleString('id-ID')}/hari).`
               : 'Preset saved and autopilot is on.'
           );
         }
@@ -514,17 +535,17 @@ export function MiraAssistantView({
         );
       }
     },
-    [apAct, apCall, apCurrency, apGuardDraft, apMoney, apPresetDraft, apStartWithDeck, id, pushMiraMessage]
+    [apAct, apCall, apCurrency, apGuardDraft, apMoney, apPresetDraft, apStartWithDeck, id, pushMiraMessage, apIsReal, apRealConsent, apState?.realConsentAtMs]
   );
 
   const apStatusText = useCallback(
     (s: AutopilotChatState | null) => {
       if (!s) return id ? 'Status autopilot belum terbaca dari server.' : 'Autopilot status unavailable.';
-      const mode = s.mode === 'copilot' ? 'Co-pilot' : 'Autopilot Demo';
+      const mode = s.mode === 'copilot' ? 'Co-pilot' : s.mode === 'real' ? 'Autopilot AKUN REAL' : 'Autopilot Demo';
       return s.enabled
         ? id
-          ? `${mode} aktif di akun demo. Kuota Astra tersisa ${s.quotaRemaining}/${s.quota} keputusan bulan ini.`
-          : `${mode} is on (demo). Astra quota left: ${s.quotaRemaining}/${s.quota}.`
+          ? `${mode} aktif${s.mode === 'real' ? ' — uang asli, lot 0,01 maks 2 posisi' : ' di akun demo'}. Kuota Astra tersisa ${s.quotaRemaining}/${s.quota} keputusan bulan ini.`
+          : `${mode} is on. Astra quota left: ${s.quotaRemaining}/${s.quota}.`
         : id
           ? `Autopilot mati (mode ${mode}). Kuota Astra tersisa ${s.quotaRemaining}/${s.quota} keputusan bulan ini.`
           : `Autopilot is off (${mode}). Astra quota left: ${s.quotaRemaining}/${s.quota}.`;
@@ -548,6 +569,17 @@ export function MiraAssistantView({
         return;
       }
       if (cmd.kind === 'on') {
+        if (cmd.mode === 'real' && apState?.mode !== 'real') {
+          const switched = await apAct(() => apCall('/api/autopilot/settings', { mode: 'real' }));
+          if (switched && (!switched.realPresetConfigured || !switched.realConsentAtMs)) {
+            setApPanelOpen(true);
+            setApPresetFormOpen(true);
+            pushMiraMessage(id
+              ? 'Mode Autopilot AKUN REAL dipilih. Atur preset Real + centang persetujuan risiko di kartu panel, lalu Simpan & Nyalakan. Belum menyala.'
+              : 'REAL mode selected. Set the Real preset and tick risk consent, then Save & Turn On.');
+            return;
+          }
+        }
         if (apNeedsPresetFirst) {
           openPresetFormFirst();
           return;
@@ -772,10 +804,14 @@ export function MiraAssistantView({
                 <>
                   <span className={apState.enabled ? 'text-emerald-400' : 'text-rose-400'}>● </span>
                   {apState.enabled
-                    ? `${apState.mode === 'copilot' ? 'Co-pilot' : 'Autopilot Demo'} ${id ? 'aktif · akun demo' : 'on · demo'}`
-                    : id
-                      ? 'Autopilot mati'
-                      : 'Autopilot off'}
+                    ? apState.mode === 'real'
+                      ? <span className="font-bold text-rose-300">Autopilot AKUN REAL {id ? 'aktif' : 'on'}</span>
+                      : `${apState.mode === 'copilot' ? 'Co-pilot' : 'Autopilot Demo'} ${id ? 'aktif · akun demo' : 'on · demo'}`
+                    : apState.mode === 'real'
+                      ? <span className="font-bold text-rose-300">Autopilot AKUN REAL {id ? 'mati' : 'off'}</span>
+                      : id
+                        ? 'Autopilot mati'
+                        : 'Autopilot off'}
                 </>
               ) : id ? (
                 'Memeriksa autopilot…'
@@ -836,34 +872,47 @@ export function MiraAssistantView({
             [
               ['copilot', 'Co-pilot'],
               ['demo', 'Autopilot Demo'],
+              ['real', 'Real'],
             ] as const
           ).map(([mode, label]) => (
             <button
               key={mode}
               type="button"
               disabled={apBusy || apLocked || !apState}
-              onClick={() =>
-                mode === 'demo' && apState?.enabled && apState.mode !== 'demo'
-                  ? void apStartWithDeck({ mode: 'demo' }, 'demo')
-                  : void apAct(() => apCall('/api/autopilot/settings', { mode }))
-              }
+              onClick={() => {
+                if (mode === 'real' && apState?.mode !== 'real') {
+                  void apAct(async () => {
+                    const switched = await apCall('/api/autopilot/settings', { mode: 'real' });
+                    if (switched && (!switched.realPresetConfigured || !switched.realConsentAtMs)) {
+                      setApPanelOpen(true);
+                      setApPresetFormOpen(true);
+                      pushMiraMessage(id
+                        ? 'Mode Autopilot AKUN REAL dipilih, belum menyala. Atur preset Real (lot terkunci 0,01, maks 2 posisi) + centang persetujuan risiko, lalu Simpan & Nyalakan.'
+                        : 'REAL mode selected, not on yet. Set the Real preset and tick risk consent, then Save & Turn On.');
+                    }
+                    return switched;
+                  });
+                  return;
+                }
+                if ((mode === 'demo' || mode === 'real') && apState?.enabled && apState.mode !== mode) {
+                  void apStartWithDeck({ mode }, mode);
+                  return;
+                }
+                void apAct(() => apCall('/api/autopilot/settings', { mode }));
+              }}
               className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
                 apState?.mode === mode && !apLocked
-                  ? 'bg-amber-500 text-black'
-                  : 'border border-slate-700 text-slate-300'
+                  ? mode === 'real'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-amber-500 text-black'
+                  : mode === 'real'
+                    ? 'border border-rose-500/60 text-rose-200'
+                    : 'border border-slate-700 text-slate-300'
               }`}
             >
-              {label}
+              {mode === 'real' ? (id ? 'AKUN REAL' : 'REAL') : label}
             </button>
           ))}
-          <button
-            type="button"
-            disabled
-            title={id ? 'Belum dibuka' : 'Not open yet'}
-            className="flex items-center gap-1 rounded-full border border-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-500"
-          >
-            <Lock className="h-3 w-3" /> Real {id ? 'terkunci' : 'locked'}
-          </button>
           <span className="ml-auto text-[11px] text-slate-400">
             {apLocked
               ? id
@@ -933,7 +982,7 @@ export function MiraAssistantView({
               <span className="min-w-0 flex-1 truncate text-[11px] text-slate-400">
                 {apState
                   ? apState.enabled
-                    ? `${apState.mode === 'copilot' ? 'Co-pilot' : 'Autopilot Demo'} ${id ? 'aktif' : 'on'} · ${apState.preset?.symbol || ''} · Astra ${apState.quotaRemaining}/${apState.quota}`
+                    ? `${apState.mode === 'copilot' ? 'Co-pilot' : apState.mode === 'real' ? 'Autopilot AKUN REAL' : 'Autopilot Demo'} ${id ? 'aktif' : 'on'} · ${apState.preset?.symbol || ''} · Astra ${apState.quotaRemaining}/${apState.quota}`
                     : apNeedsPresetFirst
                       ? id
                         ? 'Atur preset dulu sebelum menyala'
@@ -954,9 +1003,13 @@ export function MiraAssistantView({
                       ? id
                         ? 'Co-pilot aktif — Mira memberi rekomendasi, kamu yang Setujui'
                         : 'Co-pilot on'
-                      : id
-                        ? 'Autopilot Demo aktif — Mira jalan sendiri di akun demo'
-                        : 'Demo Autopilot on'
+                      : apState.mode === 'real'
+                        ? id
+                          ? 'Autopilot AKUN REAL aktif — Mira jalan sendiri di uang asli, lot 0,01 maks 2 posisi'
+                          : 'REAL Autopilot on — real money, lot 0.01 max 2 positions'
+                        : id
+                          ? 'Autopilot Demo aktif — Mira jalan sendiri di akun demo'
+                          : 'Demo Autopilot on'
                     : id
                       ? 'Autopilot mati'
                       : 'Autopilot off'}
@@ -1049,7 +1102,7 @@ export function MiraAssistantView({
                           onChange={(e) => setApPresetDraft({ ...apPresetDraft, maxPositions: Number(e.target.value) })}
                           className="rounded bg-slate-800 px-2 py-1"
                         >
-                          {[1, 2, 3, 5, 10].map((v) => (
+                          {(apIsReal ? [1, 2] : [1, 2, 3, 5, 10]).map((v) => (
                             <option key={v} value={v}>{v}</option>
                           ))}
                         </select>
@@ -1061,7 +1114,7 @@ export function MiraAssistantView({
                           onChange={(e) => setApPresetDraft({ ...apPresetDraft, maxLot: Number(e.target.value) })}
                           className="rounded bg-slate-800 px-2 py-1"
                         >
-                          {[0.01, 0.02, 0.03, 0.05, 0.1].map((v) => (
+                          {(apIsReal ? [0.01] : [0.01, 0.02, 0.03, 0.05, 0.1]).map((v) => (
                             <option key={v} value={v}>{v.toFixed(2)}</option>
                           ))}
                         </select>
@@ -1124,6 +1177,21 @@ export function MiraAssistantView({
                           ))}
                         </select>
                       </label>
+                      {apIsReal && (
+                        <label className="flex items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-500/10 px-2.5 py-2 text-rose-100">
+                          <input
+                            type="checkbox"
+                            checked={apRealConsent || Boolean(apState.realConsentAtMs)}
+                            onChange={(e) => setApRealConsent(e.target.checked)}
+                            className="mt-0.5"
+                          />
+                          <span>
+                            {id
+                              ? 'Saya paham ini AKUN REAL: Mira akan mengaktifkan/mematikan EA di uang asli saya (lot terkunci 0,01, maks 2 posisi gabungan). Trading bisa rugi, bukan janji profit. Posisi manual saya tidak disentuh, posisi terbuka tidak ditutup paksa oleh kill-switch.'
+                              : 'I understand this is a REAL account: Mira will start/stop EAs with my real money (lot locked 0.01, max 2 combined positions). Trading can lose money; no profit promise.'}
+                          </span>
+                        </label>
+                      )}
                       <button
                         type="button"
                         disabled={apBusy}
@@ -1146,7 +1214,7 @@ export function MiraAssistantView({
 
                 {(apState.runningAutopilotBots?.length || 0) > 0 && (
                   <div className="text-[11px] text-slate-300">
-                    {id ? 'EA autopilot berjalan di demo: ' : 'Autopilot EAs running on demo: '}
+                    {apIsReal ? (id ? 'EA autopilot berjalan di AKUN REAL: ' : 'Autopilot EAs running on REAL account: ') : id ? 'EA autopilot berjalan di demo: ' : 'Autopilot EAs running on demo: '}
                     {apState.runningAutopilotBots!.map((b) => `${b.name} (${b.symbol})`).join(', ')}
                   </div>
                 )}

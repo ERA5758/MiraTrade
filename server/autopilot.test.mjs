@@ -21,6 +21,9 @@ import {
   rollAutopilotQuota,
   sanitizeAutopilotPreset,
   validateAutopilotDailyGuard,
+  validateAutopilotRealPreset,
+  sanitizeAutopilotRealPreset,
+  DEFAULT_AUTOPILOT_REAL_PRESET,
   validateAutopilotDecision,
   withinPresetHours,
   autopilotScanFingerprint,
@@ -304,5 +307,73 @@ assert.equal(verdict({ eaRemoved: true, autopilotEaRunning: true }).action, 'ski
 // Scan pertama tanpa keputusan -> panggil; migrasi sudah berkeputusan -> baseline.
 assert.equal(verdict({ prev: null, hasDecisions: false }).action, 'call_astra');
 assert.equal(verdict({ prev: null, hasDecisions: true }).action, 'baseline');
+
+// --- Autopilot Real preset kecil: pagar keras server ---
+const realPreset = { ...DEFAULT_AUTOPILOT_REAL_PRESET };
+assert.equal(realPreset.maxLot, 0.01);
+assert.equal(realPreset.maxPositions, 2);
+assert.equal(validateAutopilotRealPreset(realPreset).ok, true);
+// Lot > 0,01 ditolak, posisi > 2 ditolak, deadline > 24 ditolak.
+assert.equal(validateAutopilotRealPreset({ ...realPreset, maxLot: 0.1 }).ok, false);
+assert.equal(validateAutopilotRealPreset({ ...realPreset, maxLot: 0.02 }).ok, false);
+assert.equal(validateAutopilotRealPreset({ ...realPreset, maxPositions: 10 }).ok, false);
+assert.equal(validateAutopilotRealPreset({ ...realPreset, maxPositions: 3 }).ok, false);
+assert.equal(validateAutopilotRealPreset({ ...realPreset, deadlineHours: 48 }).ok, false);
+// Sanitasi catatan lama tidak pernah melonggarkan pagar.
+const sanitizedReal = sanitizeAutopilotRealPreset({ symbol: 'BTCUSD', maxLot: 0.1, maxPositions: 10, deadlineHours: 99 });
+assert.equal(sanitizedReal.maxLot, 0.01);
+assert.ok(sanitizedReal.maxPositions <= 2);
+assert.ok(sanitizedReal.deadlineHours <= 24);
+// Preset demo longgar tidak terbawa: record baru realPreset terpisah.
+const recReal = emptyAutopilotRecord('uid-real', now);
+recReal.preset = sanitizeAutopilotPreset({ symbol: 'BTCUSD', maxLot: 0.1, maxPositions: 10 });
+assert.equal(recReal.realPreset.maxLot, 0.01);
+assert.equal(recReal.realPreset.maxPositions, 2);
+assert.deepEqual(recReal.realBots, []);
+assert.equal(recReal.realAutoScan.fingerprint, null);
+
+const realGate = {
+  planId: 'PRO', planExpired: false, mode: 'real', enabled: true,
+  demoVerified: false, realVerified: true, realConsent: true,
+  realPresetConfigured: true, openRealPositions: 0,
+  preset: { ...realPreset, symbol: 'XAUUSD', startHourWib: 14, endHourWib: 22 },
+  nowMs: now, openDemoPositions: 0, runningDemoBots: 0,
+  guardLocked: false, alreadyRunningSameBot: false,
+};
+assert.equal(evaluateAutopilotRiskGate({ ...realGate, decision: activate }).pass, true);
+// Tanpa persetujuan / tanpa preset Real / sesi putus (tidak verified) ditolak.
+assert.equal(evaluateAutopilotRiskGate({ ...realGate, realConsent: false, decision: activate }).pass, false);
+assert.equal(evaluateAutopilotRiskGate({ ...realGate, realPresetConfigured: false, decision: activate }).pass, false);
+assert.equal(evaluateAutopilotRiskGate({ ...realGate, realVerified: false, decision: activate }).pass, false);
+// Posisi gabungan (termasuk EA manual) mencapai 2 -> ditolak; belum terbaca -> ditahan.
+assert.equal(evaluateAutopilotRiskGate({ ...realGate, openRealPositions: 2, decision: activate }).pass, false);
+assert.equal(evaluateAutopilotRiskGate({ ...realGate, openRealPositions: null, decision: activate }).pass, false);
+assert.equal(evaluateAutopilotRiskGate({ ...realGate, openRealPositions: 1, decision: activate }).pass, true);
+// Preset melanggar pagar keras ditolak gate walau lolos formulir.
+assert.equal(
+  evaluateAutopilotRiskGate({ ...realGate, preset: { ...realGate.preset, maxLot: 0.1 }, decision: activate }).pass,
+  false
+);
+assert.equal(
+  evaluateAutopilotRiskGate({ ...realGate, preset: { ...realGate.preset, maxPositions: 10 }, decision: activate }).pass,
+  false
+);
+// Ichimoku tetap ditolak di Real; penjaga terkunci ditolak.
+assert.equal(
+  evaluateAutopilotRiskGate({
+    ...realGate, preset: { ...realGate.preset, categories: ['BREAKOUT', 'PENERUSAN'] },
+    decision: { ...activate, strategyId: 'ICHIMOKU_KUMO' },
+  }).pass,
+  false
+);
+assert.equal(evaluateAutopilotRiskGate({ ...realGate, guardLocked: true, decision: activate }).pass, false);
+// Hold tetap boleh walau sesi putus (tidak ada eksekusi).
+assert.equal(
+  evaluateAutopilotRiskGate({
+    ...realGate, realVerified: false,
+    decision: { action: 'hold', symbol: 'XAUUSD', reason: 'Tahan.' },
+  }).pass,
+  false // gate menandai belum verified; keputusan tahan tetap tidak mengeksekusi apa pun
+);
 
 console.log('autopilot.test.mjs OK');

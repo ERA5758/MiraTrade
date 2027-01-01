@@ -11,7 +11,7 @@
 
 export type CommandDeckPhase = 'scan' | 'astra' | 'gate' | 'done' | 'error' | 'timeout';
 
-export type CommandDeckMode = 'copilot' | 'demo';
+export type CommandDeckMode = 'copilot' | 'demo' | 'real';
 
 export interface CommandDeckDecision {
   status: string;
@@ -170,11 +170,11 @@ export function commandDeckOutcome(
     return {
       kind: 'demo_active',
       tone: 'done',
-      title: 'AUTOPILOT AKTIF',
+      title: mode === 'real' ? 'AUTOPILOT AKUN REAL AKTIF' : 'AUTOPILOT AKTIF',
       detail:
         (id
-          ? `${eaName || 'EA terpilih'} jalan di akun demo ${symbol}. `
-          : `${eaName || 'Selected EA'} is running on the demo account ${symbol}. `) +
+          ? `${eaName || 'EA terpilih'} jalan di ${mode === 'real' ? 'AKUN REAL' : 'akun demo'} ${symbol}. `
+          : `${eaName || 'Selected EA'} is running on the ${mode === 'real' ? 'REAL account' : 'demo account'} ${symbol}. `) +
         reason +
         note,
       eaName,
@@ -187,7 +187,11 @@ export function commandDeckOutcome(
       kind: 'held',
       tone: 'done',
       title:
-        mode === 'demo'
+        mode === 'real'
+          ? id
+            ? 'AUTOPILOT AKUN REAL AKTIF — Mira menahan'
+            : 'REAL AUTOPILOT ON — Mira is holding'
+          : mode === 'demo'
           ? id
             ? 'AUTOPILOT AKTIF — Mira menahan'
             : 'AUTOPILOT ON — Mira is holding'
@@ -223,7 +227,9 @@ export function commandDeckAlreadyActiveOutcome(
     kind: 'already_active',
     tone: 'done',
     title:
-      mode === 'demo'
+      mode === 'real'
+        ? 'AUTOPILOT AKUN REAL AKTIF'
+        : mode === 'demo'
         ? 'AUTOPILOT AKTIF'
         : id
           ? 'Co-pilot aktif'
