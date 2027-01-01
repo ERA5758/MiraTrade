@@ -81,7 +81,20 @@ interface AutopilotDecisionView {
   status: string;
 }
 
-const AUTOPILOT_PAIRS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD'];
+const AUTOPILOT_PAIRS = [
+  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+  'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
+];
+const AUTOPILOT_PAIR_GROUPS: Array<[string, string[]]> = [
+  ['CRYPTO · 24/7', ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD']],
+  ['EMAS + FOREX · SESI PASAR', ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD']],
+];
+const AUTOPILOT_PAIR_LABEL: Record<string, string> = {
+  BTCUSD: 'Bitcoin', ETHUSD: 'Ethereum · baru', SOLUSD: 'Solana · baru',
+  XRPUSD: 'Ripple · cek spek', LTCUSD: 'Litecoin · cek spek', DOGEUSD: 'Dogecoin · cek spek',
+  XAUUSD: 'Emas', EURUSD: 'Euro', GBPUSD: 'Pound', USDJPY: 'Yen', AUDUSD: 'Aussie',
+};
+const AUTOPILOT_SPEC_CHECK_PAIRS = ['XRPUSD', 'LTCUSD', 'DOGEUSD'];
 const AUTOPILOT_CATEGORIES: Array<[string, string]> = [
   ['BREAKOUT', 'Breakout'],
   ['SIDEWAYS', 'Sideways'],
@@ -96,6 +109,8 @@ const AUTOPILOT_SOURCE_LABEL: Record<string, string> = {
 
 interface AutopilotPresetView {
   radarMode?: boolean;
+  pairMode?: 'manual' | 'auto';
+  symbols?: string[];
   symbol: string;
   maxLot: number;
   maxPositions: number;
@@ -148,6 +163,8 @@ interface AutopilotChatState {
     lessons: Array<{ key: string; text: string; wins: number; losses: number }>;
     weeklyReportEnabled: boolean;
     radarMode: boolean;
+    pairMode?: 'manual' | 'auto';
+    symbols?: string[];
     radar: {
       atMs: number; bestSymbol: string | null; note: string;
       pairs: Array<{
@@ -298,6 +315,7 @@ export function MiraAssistantView({
   const [apPresetFormOpen, setApPresetFormOpen] = useState(false);
   const [apGuardDraft, setApGuardDraft] = useState<{ loss: string; profit: string }>({ loss: '', profit: '' });
   const [apRealConsent, setApRealConsent] = useState(false);
+  const [apPairSpecs, setApPairSpecs] = useState<Record<string, { ok: boolean; reason: string }>>({});
   const apCurrency = (accountCurrency || 'USD').toUpperCase();
   const apMoney = apCurrency === 'IDR' ? 'Rp' : apCurrency === 'USD' ? '$' : `${apCurrency} `;
   // Overlay Mira Command Deck saat autopilot dimulai (1 Jan 2027).
@@ -376,6 +394,23 @@ export function MiraAssistantView({
   useEffect(() => {
     if (apPresetJson) setApPresetDraft(JSON.parse(apPresetJson) as AutopilotPresetView);
   }, [apPresetJson]);
+
+  // Spek pair baru dari akun broker: XRP/LTC/DOGE terkunci di formulir
+  // sampai spek terbaca + risiko lot minimum masuk batas preset.
+  useEffect(() => {
+    if (!apPresetFormOpen || apLocked) return;
+    let alive = true;
+    authFetch(`/api/autopilot/pair-specs?mode=${apState?.mode === 'real' ? 'real' : 'demo'}`)
+      .then((r) => r.json().catch(() => null))
+      .then((data) => {
+        if (!alive || !data?.ok || !Array.isArray(data.pairSpecs)) return;
+        const map: Record<string, { ok: boolean; reason: string }> = {};
+        for (const c of data.pairSpecs) map[c.symbol] = { ok: Boolean(c.ok), reason: String(c.reason || '') };
+        setApPairSpecs(map);
+      })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [apPresetFormOpen, apLocked, apState?.mode, authFetch]);
 
   // Refresh status autopilot tiap chat dibuka / paket berubah.
   useEffect(() => {
@@ -955,7 +990,7 @@ export function MiraAssistantView({
             kuota, keputusan berikutnya memakai pair baru. */}
         <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-amber-400/10 px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <span className="flex-none text-[10px] font-bold tracking-widest text-slate-400">
-            PAIR
+            {apState?.preset?.pairMode === 'auto' ? (id ? 'OTOMATIS' : 'AUTO') : 'PAIR'}
           </span>
           {AUTOPILOT_PAIRS.map((pair) => (
             <button
@@ -963,13 +998,13 @@ export function MiraAssistantView({
               type="button"
               disabled={apBusy || apLocked || !apState}
               onClick={() => {
-                if (!apState || apState.preset?.symbol === pair) return;
+                if (!apState || (apState.preset?.pairMode !== 'auto' && apState.preset?.symbol === pair)) return;
                 void apAct(async () => {
                   const next = await apCall('/api/autopilot/settings', { symbol: pair });
                   if (next) {
                     pushMiraMessage(
                       id
-                        ? `Pair autopilot diganti ke ${pair}${pair === 'BTCUSD' ? ' (buka 24 jam)' : ''}. Keputusan berikutnya memakai pair ini; ganti pair tidak memotong kuota Astra.`
+                        ? `Pair Manual autopilot diganti ke ${pair}${['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','DOGEUSD'].includes(pair) ? ' (crypto buka 24 jam)' : ''}. Keputusan berikutnya memakai pair ini; ganti pair tidak memotong kuota Astra.`
                         : `Autopilot pair set to ${pair}. The next decision will use it; changing pair uses no Astra quota.`
                     );
                   }
@@ -977,7 +1012,9 @@ export function MiraAssistantView({
                 });
               }}
               className={`flex-none rounded-full px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
-                apState?.preset?.symbol === pair && !apLocked
+                !apLocked && (apState?.preset?.pairMode === 'auto'
+                  ? (apState.preset.symbols || []).includes(pair)
+                  : apState?.preset?.symbol === pair)
                   ? 'bg-amber-500 text-black'
                   : 'border border-slate-700 text-slate-300'
               }`}
@@ -1009,7 +1046,7 @@ export function MiraAssistantView({
               <span className="min-w-0 flex-1 truncate text-[11px] text-slate-400">
                 {apState
                   ? apState.enabled
-                    ? `${apState.mode === 'copilot' ? 'Co-pilot' : apState.mode === 'real' ? 'Autopilot AKUN REAL' : 'Autopilot Demo'} ${id ? 'aktif' : 'on'} · ${apState.preset?.symbol || ''} · Astra ${apState.quotaRemaining}/${apState.quota}`
+                    ? `${apState.mode === 'copilot' ? 'Co-pilot' : apState.mode === 'real' ? 'Autopilot AKUN REAL' : 'Autopilot Demo'} ${id ? 'aktif' : 'on'} · ${apState.preset?.pairMode === 'auto' ? `Otomatis ${(apState.preset.symbols || []).join('/')}` : apState.preset?.symbol || ''} · Astra ${apState.quotaRemaining}/${apState.quota}`
                     : apNeedsPresetFirst
                       ? id
                         ? 'Atur preset dulu sebelum menyala'
@@ -1072,28 +1109,107 @@ export function MiraAssistantView({
                     </button>
                   </div>
                   <div className="mt-0.5 text-[11px] text-slate-400">
-                    {apPresetDraft.symbol} · lot maks {apPresetDraft.maxLot} · maks {apPresetDraft.maxPositions}{' '}
+                    {apPresetDraft.pairMode === 'auto'
+                      ? `${id ? 'Otomatis' : 'Auto'} ${(apPresetDraft.symbols || []).join(' · ')}`
+                      : `${id ? 'Manual' : 'Manual'} ${apPresetDraft.symbol}`} · lot maks {apPresetDraft.maxLot} · maks {apPresetDraft.maxPositions}{' '}
                     {id ? 'posisi' : 'positions'} · {String(apPresetDraft.startHourWib).padStart(2, '0')}.00–
                     {String(apPresetDraft.endHourWib).padStart(2, '0')}.00 WIB · deadline {apPresetDraft.deadlineHours} jam
                   </div>
                   {apPresetFormOpen && (
                     <div className="mt-2 space-y-2 text-[11px] text-slate-300">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[10px] font-bold tracking-widest text-slate-400">PAIR</span>
-                        {AUTOPILOT_PAIRS.map((pair) => (
-                          <button
-                            key={pair}
-                            type="button"
-                            onClick={() => setApPresetDraft({ ...apPresetDraft, symbol: pair })}
-                            className={`rounded-full px-2.5 py-1 font-semibold ${
-                              apPresetDraft.symbol === pair
-                                ? 'bg-amber-500 text-black'
-                                : 'border border-slate-700 text-slate-300'
-                            }`}
-                          >
-                            {pair}
-                          </button>
+                      <div>
+                        <div className="flex rounded-xl bg-slate-800/80 p-1">
+                          {(['manual', 'auto'] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() =>
+                                setApPresetDraft({
+                                  ...apPresetDraft,
+                                  pairMode: m,
+                                  symbols:
+                                    m === 'manual'
+                                      ? [apPresetDraft.symbol]
+                                      : (apPresetDraft.symbols?.length
+                                          ? apPresetDraft.symbols
+                                          : [apPresetDraft.symbol]),
+                                })
+                              }
+                              className={`flex-1 rounded-lg px-2 py-1.5 font-semibold ${
+                                (apPresetDraft.pairMode || 'manual') === m
+                                  ? 'bg-amber-500 text-black'
+                                  : 'text-slate-300'
+                              }`}
+                            >
+                              {m === 'manual'
+                                ? id ? 'Manual' : 'Manual'
+                                : id ? 'Otomatis' : 'Automatic'}
+                              <span className="block text-[9px] font-normal opacity-80">
+                                {m === 'manual'
+                                  ? id ? 'satu pair pilihanmu' : 'one pair you pick'
+                                  : id ? 'Mira memilih dari centangmu' : 'Mira picks from your ticks'}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                        {AUTOPILOT_PAIR_GROUPS.map(([groupLabel, pairs]) => (
+                          <div key={groupLabel} className="mt-2">
+                            <div className="text-[10px] font-bold tracking-widest text-slate-400">{groupLabel}</div>
+                            <div className="mt-1 grid grid-cols-2 gap-1.5">
+                              {pairs.map((pair) => {
+                                const auto = apPresetDraft.pairMode === 'auto';
+                                const on = auto
+                                  ? (apPresetDraft.symbols || []).includes(pair)
+                                  : apPresetDraft.symbol === pair;
+                                const specLocked =
+                                  AUTOPILOT_SPEC_CHECK_PAIRS.includes(pair) &&
+                                  apPairSpecs[pair] !== undefined &&
+                                  !apPairSpecs[pair].ok &&
+                                  !on;
+                                return (
+                                  <button
+                                    key={pair}
+                                    type="button"
+                                    disabled={specLocked}
+                                    title={specLocked ? apPairSpecs[pair].reason : undefined}
+                                    onClick={() => {
+                                      if (!auto) {
+                                        setApPresetDraft({ ...apPresetDraft, symbol: pair, symbols: [pair] });
+                                        return;
+                                      }
+                                      const cur = apPresetDraft.symbols || [];
+                                      const next = on ? cur.filter((x) => x !== pair) : [...cur, pair];
+                                      if (!next.length) return;
+                                      setApPresetDraft({ ...apPresetDraft, symbols: next, symbol: next[0] });
+                                    }}
+                                    className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-left ${
+                                      on
+                                        ? 'border-amber-400 bg-amber-500/15 text-amber-100'
+                                        : 'border-slate-700 text-slate-300'
+                                    } ${specLocked ? 'opacity-50' : ''}`}
+                                  >
+                                    <span>
+                                      <b>{pair}</b>
+                                      <span className="block text-[9px] text-slate-400">
+                                        {specLocked
+                                          ? id ? 'terkunci · cek spek belum lolos' : 'locked · spec check pending'
+                                          : AUTOPILOT_PAIR_LABEL[pair]}
+                                      </span>
+                                    </span>
+                                    <span className={`grid h-4 w-4 flex-none place-items-center rounded text-[10px] font-black ${on ? 'bg-amber-500 text-black' : 'border border-slate-600'}`}>
+                                      {on ? '✓' : ''}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
                         ))}
+                        <p className="mt-1.5 text-[10px] leading-relaxed text-slate-500">
+                          {id
+                            ? 'Pair baru (ETH/SOL/XRP/LTC/DOGE) hanya diaktifkan sesudah spesifikasi simbol akun broker terbaca dan risiko lot minimumnya masuk batas rugi presetmu. XRP/LTC/DOGE terkunci sampai cek spek lolos. Mira tidak boleh keluar dari centangmu.'
+                            : 'New pairs activate only after broker symbol specs are read and minimum-lot risk fits your loss limit. Mira cannot leave your ticks.'}
+                        </p>
                       </div>
                       <label className="flex items-center justify-between gap-2">
                         {id ? `Batas rugi harian (${apMoney})` : `Daily loss limit (${apMoney})`}
@@ -1203,19 +1319,6 @@ export function MiraAssistantView({
                             <option key={v} value={v}>{v}</option>
                           ))}
                         </select>
-                      </label>
-                      <label className="flex items-start gap-2 rounded-lg border border-cyan-400/30 bg-cyan-400/5 px-2.5 py-2">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(apPresetDraft.radarMode)}
-                          onChange={(e) => setApPresetDraft({ ...apPresetDraft, radarMode: e.target.checked })}
-                          className="mt-0.5 accent-amber-500"
-                        />
-                        <span>
-                          {id
-                            ? 'Radar multi-pair (Tahap 4): Mira memantau XAUUSD, BTCUSD, EURUSD, GBPUSD, USDJPY, AUDUSD dan memilih pair terbaik. Mati = satu pair preset seperti sekarang. Pagar lot, maks posisi, dan batas rugi/keuntungan tetap sama.'
-                            : 'Multi-pair radar (Stage 4): Mira watches 6 pairs and picks the best. Off = single preset pair. Guards stay the same.'}
-                        </span>
                       </label>
                       {apIsReal && (
                         <label className="flex items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-500/10 px-2.5 py-2 text-rose-100">
@@ -1340,10 +1443,10 @@ export function MiraAssistantView({
                     )}
                     <div className="mt-1.5 border-t border-slate-700/60 pt-1.5">
                       <div className="text-[10px] font-bold tracking-widest text-slate-400">
-                        {id ? 'RADAR MULTI-PAIR' : 'MULTI-PAIR RADAR'}
+                        {id ? 'PAIR OTOMATIS' : 'AUTOMATIC PAIRS'}
                         {apState.learning.radarMode
-                          ? (id ? ' · AKTIF, Mira memilih pair terbaik' : ' · ON, Mira picks the best pair')
-                          : (id ? ' · mati, satu pair preset' : ' · off, single preset pair')}
+                          ? (id ? ` · AKTIF, Mira memilih dari ${(apState.learning.symbols || []).join(' · ')}` : ' · ON, Mira picks from your ticks')
+                          : (id ? ` · Manual ${apState.preset?.symbol || ''}` : ' · Manual single pair')}
                       </div>
                       {apState.learning.radarMode && apState.learning.radar ? (
                         <>
@@ -1358,7 +1461,7 @@ export function MiraAssistantView({
                                 }`}
                               >
                                 {p.symbol}{' '}
-                                {p.error ? (id ? 'gagal dibaca' : 'unreadable')
+                                {p.error ? (id ? 'dilewati' : 'skipped')
                                   : p.marketClosed ? (id ? 'pasar tutup' : 'market closed')
                                     : p.regimeLabel || p.regime || ''}
                                 {p.best ? ' ★' : ''}
@@ -1370,8 +1473,8 @@ export function MiraAssistantView({
                       ) : (
                         <div className="text-slate-400">
                           {id
-                            ? 'Nyalakan di Atur Preset bila mau Mira memantau 6 pair dan memilih yang terbaik. Pagar lot/posisi/batas tetap sama.'
-                            : 'Turn it on in Edit Preset to let Mira watch 6 pairs and pick the best. Lot/position/limit guards stay the same.'}
+                            ? 'Pilih Otomatis di Atur Preset dan centang pair-nya (termasuk crypto ETH/SOL) bila mau Mira memilih pair terbaik. Pagar lot/posisi/batas tetap sama.'
+                            : 'Choose Automatic in Edit Preset and tick pairs (incl. ETH/SOL crypto) to let Mira pick the best. Guards stay the same.'}
                         </div>
                       )}
                     </div>

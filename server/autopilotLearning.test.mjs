@@ -136,7 +136,7 @@ const gateBase = {
 };
 const radarPreset = { ...realChecked.preset, categories: ['SIDEWAYS', 'BREAKOUT', 'REVERSAL', 'PENERUSAN'] };
 assert.equal(evaluateAutopilotRiskGate({ ...gateBase, preset: radarPreset }).pass, true);
-assert.equal(evaluateAutopilotRiskGate({ ...gateBase, preset: { ...radarPreset, radarMode: false } }).pass, false);
+assert.equal(evaluateAutopilotRiskGate({ ...gateBase, preset: { ...radarPreset, pairMode: 'manual', symbols: ['BTCUSD'], radarMode: false } }).pass, false);
 assert.equal(
   evaluateAutopilotRiskGate({ ...gateBase, preset: radarPreset, openRealPositions: 1 }).pass,
   false,

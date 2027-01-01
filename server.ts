@@ -42,6 +42,7 @@ import {
   scannerAllowedForPlan,
   scalpingPreset,
 } from './src/engine/scalping.ts';
+import { getDefaultPointsForSymbol } from './src/engine/gridEngine.ts';
 import { DEFAULT_BOT_CONFIG, type PlanId, type ScannerJournalEntry } from './src/types/trading.ts';
 import {
   applyMiraVoiceCharge,
@@ -176,7 +177,12 @@ import {
   type MiraUserSummary,
 } from './server/miraAssistant.ts';
 import {
+  AUTOPILOT_SPEC_CHECK_SYMBOLS,
+  AUTOPILOT_SPEC_REQUIRED_SYMBOLS,
   AUTOPILOT_SYMBOLS,
+  autopilotPresetSymbols,
+  evaluateAutopilotSymbolSpec,
+  normalizeAutopilotSymbol,
   AUTOPILOT_DECISION_TOOL,
   AUTOPILOT_QUOTA_PER_MONTH,
   AutopilotStore,
@@ -211,6 +217,7 @@ import {
   type AutopilotScanSummary,
   type AutopilotSource,
   type AutopilotTrigger,
+  type AutopilotSymbolSpecCheck,
   type AutopilotUserRecord,
 } from './server/autopilot.ts';
 import {
@@ -2795,6 +2802,10 @@ interface BrokerSymbolSpec {
   stopsLevel: number;
   freezeLevel: number;
   minStopDistancePrice: number;
+  volumeMin?: number | null;
+  volumeStep?: number | null;
+  tickValue?: number | null;
+  tickSize?: number | null;
 }
 
 interface BrokerQuote {
@@ -2836,7 +2847,14 @@ async function fetchTickerAllBrokerSpec(
   const stopsLevel = Math.max(0, Number(d.stopLevel ?? 0));
   const freezeLevel = Math.max(0, Number(d.freezeLevel ?? 0));
   const safePoint = Number.isFinite(point) && point > 0 ? point : 0.01;
-  const contractSizeRaw = Number(d.contractSize ?? d.tradeContractSize ?? NaN);
+  const contractSizeRaw = Number(d.contractSize ?? d.tradeContractSize ?? d.trade_contract_size ?? NaN);
+  const numOrNull = (...vals: unknown[]): number | null => {
+    for (const v of vals) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    return null;
+  };
   const spec: BrokerSymbolSpec = {
     symbol: brokerSymbol,
     digits: Number.isFinite(digits) ? digits : 2,
@@ -2845,6 +2863,10 @@ async function fetchTickerAllBrokerSpec(
     stopsLevel: Number.isFinite(stopsLevel) ? stopsLevel : 0,
     freezeLevel: Number.isFinite(freezeLevel) ? freezeLevel : 0,
     minStopDistancePrice: (Number.isFinite(stopsLevel) ? stopsLevel : 0) * safePoint,
+    volumeMin: numOrNull(d.volumeMin, d.volume_min, d.minVolume, d.tradeVolumeMin),
+    volumeStep: numOrNull(d.volumeStep, d.volume_step, d.tradeVolumeStep),
+    tickValue: numOrNull(d.tickValue, d.tick_value, d.tradeTickValue),
+    tickSize: numOrNull(d.tickSize, d.tick_size, d.tradeTickSize),
   };
   session.brokerSpecCache.set(brokerSymbol, spec);
   return spec;
@@ -3094,6 +3116,10 @@ const SYMBOL_BASE: Record<string, ServerSymbolMeta> = {
   ETHUSD: { price: 1557.5, decimals: 2, point: 0.01, volPct: 0.0026, spreadPts: 180, isCrypto: true },
   BTCUSDT: { price: 46981.12, decimals: 2, point: 0.01, volPct: 0.0022, spreadPts: 1400, isCrypto: true },
   ETHUSDT: { price: 1557.5, decimals: 2, point: 0.01, volPct: 0.0026, spreadPts: 180, isCrypto: true },
+  SOLUSD: { price: 59.84, decimals: 2, point: 0.01, volPct: 0.0032, spreadPts: 18, isCrypto: true },
+  XRPUSD: { price: 0.7925, decimals: 4, point: 0.0001, volPct: 0.0035, spreadPts: 12, isCrypto: true },
+  LTCUSD: { price: 75.0, decimals: 2, point: 0.01, volPct: 0.003, spreadPts: 30, isCrypto: true },
+  DOGEUSD: { price: 0.0495, decimals: 5, point: 0.00001, volPct: 0.004, spreadPts: 25, isCrypto: true },
   SOLUSDT: { price: 59.84, decimals: 2, point: 0.01, volPct: 0.0032, spreadPts: 18, isCrypto: true },
   BNBUSDT: { price: 452.75, decimals: 2, point: 0.01, volPct: 0.0024, spreadPts: 40, isCrypto: true },
   XRPUSDT: { price: 0.7925, decimals: 4, point: 0.0001, volPct: 0.0035, spreadPts: 12, isCrypto: true },
@@ -3114,6 +3140,10 @@ const SYMBOL_BASE: Record<string, ServerSymbolMeta> = {
 const BINANCE_SYMBOL_ALIAS: Record<string, string> = {
   BTCUSD: 'BTCUSDT',
   ETHUSD: 'ETHUSDT',
+  SOLUSD: 'SOLUSDT',
+  XRPUSD: 'XRPUSDT',
+  LTCUSD: 'LTCUSDT',
+  DOGEUSD: 'DOGEUSDT',
 };
 function binanceSymbolFor(rawSymbol: string): string {
   const sym = rawSymbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -5366,7 +5396,7 @@ async function runMarketScanForUid(
   | { scan: ReturnType<typeof scanMarketMultiTimeframe>; sourceLabel: string }
   | { error: string }
 > {
-  if (!isDayTradeSymbol(symbolRaw)) {
+  if (!isDayTradeSymbol(symbolRaw) && !isAutopilotSymbol(symbolRaw)) {
     return { error: 'Pair tidak didukung Scan Pasar.' };
   }
   // Wajib candle broker Exness via TickerAll dari akun terhubung pengguna.
@@ -9024,7 +9054,9 @@ function autopilotLearningView(record: AutopilotUserRecord) {
     lessons: lessonsFromJournal(record.journal),
     weeklyReportEnabled: record.weeklyReportEnabled !== false,
     radar: apScanState(record).radar || null,
-    radarMode: apPreset(record).radarMode,
+    radarMode: apPreset(record).pairMode === 'auto',
+    pairMode: apPreset(record).pairMode,
+    symbols: autopilotPresetSymbols(apPreset(record)),
   };
 }
 
@@ -9048,6 +9080,60 @@ type AutopilotMarketScan =
       fingerprint: ReturnType<typeof autopilotScanFingerprint>;
     }
   | { error: string; radar: AutopilotRadarState | null };
+
+
+/**
+ * Cek spesifikasi simbol pair baru dari akun broker terhubung
+ * pengguna (TickerAll, suffix m dinormalisasi resolver existing).
+ * Real memakai sesi akun real terverifikasi; Demo/Co-pilot sesi demo
+ * (real hanya membaca). Batas rugi + mata uang dari penjaga existing.
+ */
+async function autopilotSymbolSpecCheck(
+  record: AutopilotUserRecord,
+  symbol: string,
+  opts: { presetLot?: number; mode?: AutopilotMode } = {}
+): Promise<AutopilotSymbolSpecCheck> {
+  const preset = apPreset(record);
+  const mode = opts.mode || record.mode;
+  const session = mode === 'real'
+    ? autopilotRealSession(record)
+    : brokerSessionForUid(record.uid, 'demo');
+  const guard = autopilotDailyGuardView(
+    record,
+    mode === 'real' ? record.realAccountLogin || '' : '',
+    session?.currency || ''
+  );
+  if (!session) {
+    return evaluateAutopilotSymbolSpec({
+      symbol, spec: null, presetLot: opts.presetLot ?? preset.maxLot,
+      lossLimit: guard.lossLimit, currency: guard.currency,
+    });
+  }
+  const brokerSymbol = await resolveTickerAllBrokerSymbol(session, symbol).catch(() => symbol);
+  const [spec, quote] = await Promise.all([
+    fetchTickerAllBrokerSpec(session, brokerSymbol).catch(() => null),
+    fetchTickerAllBrokerQuote(session, symbol, brokerSymbol, null).catch(() => null),
+  ]);
+  return evaluateAutopilotSymbolSpec({
+    symbol,
+    spec: spec
+      ? {
+          brokerSymbol,
+          digits: spec.digits,
+          point: spec.point,
+          contractSize: spec.contractSize ?? null,
+          volumeMin: spec.volumeMin ?? null,
+          volumeStep: spec.volumeStep ?? null,
+          tickValue: spec.tickValue ?? null,
+          tickSize: spec.tickSize ?? null,
+          spreadPrice: quote ? Math.max(0, quote.ask - quote.bid) : null,
+        }
+      : null,
+    presetLot: opts.presetLot ?? preset.maxLot,
+    lossLimit: guard.lossLimit,
+    currency: guard.currency || session.currency || 'USD',
+  });
+}
 
 /**
  * Scan pasar autopilot: default satu pair preset (perilaku lama persis).
@@ -9079,14 +9165,25 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
       validUntilMs: raw.validUntilMs || Date.now() + 60 * 60_000,
     };
   };
-  if (!preset.radarMode) {
+  if (preset.pairMode !== 'auto') {
     const result = await runMarketScanForUid(record.uid, preset.symbol, prefer);
     const scan = toSummary(preset.symbol, result);
     if (!scan) return { error: 'error' in result ? result.error : 'data scan tidak lengkap', radar: null };
     return { scan, validUntilMs: scan.validUntilMs, radar: null, fingerprint: autopilotScanFingerprint(scan) };
   }
+  // Otomatis: scan HANYA pair centang pengguna. Pair baru yang spek
+  // brokernya belum lolos ditandai jujur dan dilewati dari pilihan.
+  const checkedSymbols = autopilotPresetSymbols(preset);
+  const specChecks = new Map<string, AutopilotSymbolSpecCheck>();
+  await Promise.all(
+    checkedSymbols
+      .filter((sym) => AUTOPILOT_SPEC_REQUIRED_SYMBOLS.includes(sym))
+      .map(async (sym) => {
+        specChecks.set(sym, await autopilotSymbolSpecCheck(record, sym));
+      })
+  );
   const results = await Promise.all(
-    AUTOPILOT_SYMBOLS.map(async (symbol) => ({
+    checkedSymbols.map(async (symbol) => ({
       symbol,
       result: await runMarketScanForUid(record.uid, symbol, prefer),
     }))
@@ -9095,7 +9192,12 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
     .map(({ symbol, result }) => toSummary(symbol, result))
     .filter((x): x is NonNullable<typeof x> => Boolean(x));
   const bestSymbol = pickBestRadarPair(
-    summaries.map((scan) => ({ scan })),
+    summaries
+      .filter((scan) => {
+        const check = specChecks.get(scan.symbol);
+        return !check || check.ok;
+      })
+      .map((scan) => ({ scan })),
     preset.categories
   );
   const pairs: AutopilotRadarPair[] = results.map(({ symbol, result }) => {
@@ -9107,6 +9209,7 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
         best: false, error: 'error' in result ? result.error : 'data scan tidak lengkap',
       };
     }
+    const specCheck = specChecks.get(symbol);
     return {
       symbol,
       regime: scan.regime,
@@ -9116,7 +9219,7 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
       confidenceScore: scan.confidenceScore,
       marketClosed: Boolean(scan.marketClosed),
       best: symbol === bestSymbol,
-      error: null,
+      error: specCheck && !specCheck.ok ? specCheck.reason : null,
     };
   });
   const radar: AutopilotRadarState = {
@@ -9124,14 +9227,14 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
     pairs,
     bestSymbol,
     note: bestSymbol
-      ? `Radar 6 pair: ${bestSymbol} terbaik saat ini.`
-      : 'Radar 6 pair: belum ada pair layak (pasar tutup / tidak ada kategori cocok); Mira tahan.',
+      ? `Otomatis ${checkedSymbols.length} pair centangmu: ${bestSymbol} terbaik saat ini.`
+      : `Otomatis ${checkedSymbols.length} pair centangmu: belum ada pair layak (pasar tutup / tidak ada kategori cocok / spek belum lolos); Mira tahan.`,
   };
   apScanState(record).radar = radar;
   const best = summaries.find((x) => x.symbol === bestSymbol) || null;
   if (!best) {
     return {
-      error: 'Radar multi-pair belum menemukan pair layak; keputusan ditahan, Astra tidak dipanggil.',
+      error: 'Mode Otomatis belum menemukan pair layak dari centangmu; keputusan ditahan, Astra tidak dipanggil.',
       radar,
     };
   }
@@ -9674,7 +9777,13 @@ async function autopilotGateFor(
   const realState = record.mode === 'real'
     ? await autopilotRealAccountState(record)
     : { verified: false, openPositions: null as number | null, login: '' };
+  const symbolSpecCheck =
+    decision.action === 'activate' &&
+    AUTOPILOT_SPEC_REQUIRED_SYMBOLS.includes(decision.symbol as never)
+      ? await autopilotSymbolSpecCheck(record, decision.symbol)
+      : null;
   return evaluateAutopilotRiskGate({
+    symbolSpecCheck,
     planId: record.planId,
     planExpired,
     mode: record.mode,
@@ -9761,13 +9870,21 @@ async function executeAutopilotDecision(
       nowMs + preset.deadlineHours * 3_600_000
     );
     const session = autopilotRealSession(record);
+    // Lot efektif pair baru = maks(lot preset terkunci, volume minimum
+    // broker) yang sudah lolos cek risiko spek di risk gate.
+    const specCheck = AUTOPILOT_SPEC_REQUIRED_SYMBOLS.includes(decision.symbol as never)
+      ? await autopilotSymbolSpecCheck(record, decision.symbol)
+      : null;
+    const effectiveLot = specCheck?.ok && specCheck.effectiveLot
+      ? specCheck.effectiveLot
+      : Math.min(preset.maxLot, 0.01);
     record.realBots = [
       ...record.realBots.filter((b) => b.botId !== botId),
       {
         botId,
         strategyId: decision.strategyId,
         symbol: decision.symbol,
-        lot: Math.min(preset.maxLot, 0.01),
+        lot: effectiveLot,
         deadlineMs,
         accountLogin: session?.accountLogin || record.realAccountLogin || '',
         createdAtMs: nowMs,
@@ -9775,7 +9892,7 @@ async function executeAutopilotDecision(
     ];
     return {
       executedBotId: botId,
-      detail: `${scalpingPreset(decision.strategyId).name} ${decision.symbol} diaktifkan di AKUN REAL, lot 0,01, deadline ${new Date(deadlineMs).toISOString()}. Aplikasi menjalankan EA-nya di akun real terhubung.`,
+      detail: `${scalpingPreset(decision.strategyId).name} ${decision.symbol} diaktifkan di AKUN REAL, lot ${effectiveLot}, deadline ${new Date(deadlineMs).toISOString()}. Aplikasi menjalankan EA-nya di akun real terhubung.`,
     };
   }
   const demoState = demoEngine.getState(record.uid);
@@ -9802,13 +9919,21 @@ async function executeAutopilotDecision(
     { ...DEFAULT_BOT_CONFIG, id: `cfg-${botId}` },
     decision.strategyId
   );
+  const demoSpecCheck = AUTOPILOT_SPEC_REQUIRED_SYMBOLS.includes(decision.symbol as never)
+    ? await autopilotSymbolSpecCheck(record, decision.symbol)
+    : null;
+  const demoLot = demoSpecCheck?.ok && demoSpecCheck.effectiveLot
+    ? demoSpecCheck.effectiveLot
+    : preset.maxLot;
   const config = {
     ...base,
     id: `cfg-${botId}`,
     name: `Autopilot · ${scalpingPreset(decision.strategyId).name}`,
     symbol: decision.symbol,
-    baseVolumeLot: preset.maxLot,
-    orderPerLevelLot: preset.maxLot,
+    // Jarak grid/TP/SL/spread mengikuti skala pair ini, bukan poin XAU.
+    ...getDefaultPointsForSymbol(decision.symbol),
+    baseVolumeLot: demoLot,
+    orderPerLevelLot: demoLot,
     scannerEnabled: true,
     activeUntilMs: deadlineMs,
     closeOnDeadline: false,
@@ -9850,13 +9975,13 @@ async function callAutopilotAstra(
   const preset = apPreset(record);
   ensureAutopilotJournal(record);
   const lessons = lessonsAstraContext(record.journal);
-  const radar = preset.radarMode ? apScanState(record).radar : null;
+  const radar = preset.pairMode === 'auto' ? apScanState(record).radar : null;
   const userText = [
-    preset.radarMode
-      ? `Radar multi-pair AKTIF (dipilih pengguna): kamu boleh memilih pair dari XAUUSD, BTCUSD, EURUSD, GBPUSD, USDJPY, AUDUSD. Pair terbaik menurut scan engine: ${scan.symbol}. Lot maksimal ${preset.maxLot}. Posisi maksimal ${preset.maxPositions}. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (BTCUSD 24 jam). Kategori diizinkan: ${preset.categories.join(', ')}. Deadline maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${Date.now()}).`
-      : `Pair preset: ${preset.symbol}. Lot maksimal ${preset.maxLot}. Posisi maksimal ${preset.maxPositions}. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB. Kategori diizinkan: ${preset.categories.join(', ')}. Deadline maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${Date.now()}).`,
+    preset.pairMode === 'auto'
+      ? `Mode Otomatis AKTIF (dipilih pengguna): kamu HANYA boleh memilih pair dari centang pengguna: ${preset.symbols.join(', ')}. Pair terbaik menurut scan engine: ${scan.symbol}. Lot maksimal ${preset.maxLot}. Posisi maksimal ${preset.maxPositions}. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (crypto 24 jam). Kategori diizinkan: ${preset.categories.join(', ')}. Deadline maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${Date.now()}).`
+      : `Mode Manual, pair preset: ${preset.symbol}. Lot maksimal ${preset.maxLot}. Posisi maksimal ${preset.maxPositions}. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB. Kategori diizinkan: ${preset.categories.join(', ')}. Deadline maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${Date.now()}).`,
     ...(radar
-      ? [`Radar 6 pair: ${radar.pairs.map((x) => `${x.symbol} ${x.error ? 'gagal dibaca' : x.marketClosed ? 'pasar tutup' : `${x.regimeLabel || x.regime} kategori cocok ${x.suitableCategories.join('/') || 'tidak ada'}`}`).join('; ')}.`]
+      ? [`Radar pair centangmu: ${radar.pairs.map((x) => `${x.symbol} ${x.error ? 'gagal dibaca' : x.marketClosed ? 'pasar tutup' : `${x.regimeLabel || x.regime} kategori cocok ${x.suitableCategories.join('/') || 'tidak ada'}`}`).join('; ')}.`]
       : []),
     ...(lessons ? [lessons] : []),
     `Scan Pasar: rezim ${scan.regimeLabel} (${scan.regime}), arah ${scan.direction}, skor kesepakatan indikator ${scan.confidenceScore}/100. ${scan.summary}`,
@@ -10210,6 +10335,22 @@ app.get('/api/autopilot/status', async (req, res) => {
   );
 });
 
+app.get('/api/autopilot/pair-specs', async (req, res) => {
+  const ctx = await requireAutopilotProCaller(req, res);
+  if (!ctx) return;
+  const { record } = ctx;
+  const modeRaw = String(req.query.mode || record.mode);
+  const mode = (modeRaw === 'real' ? 'real' : 'demo') as AutopilotMode;
+  const checks = await Promise.all(
+    AUTOPILOT_SPEC_REQUIRED_SYMBOLS.map(async (symbol) => ({
+      ...(await autopilotSymbolSpecCheck(record, symbol, { mode })),
+      symbol,
+      checkOnly: AUTOPILOT_SPEC_CHECK_SYMBOLS.includes(symbol),
+    }))
+  );
+  return res.json({ ok: true, mode, pairSpecs: checks, serverTime: Date.now() });
+});
+
 app.post('/api/autopilot/settings', async (req, res) => {
   const ctx = await requireAutopilotProCaller(req, res);
   if (!ctx) return;
@@ -10241,6 +10382,29 @@ app.post('/api/autopilot/settings', async (req, res) => {
     const checked = validateAutopilotRealPreset(req.body.preset);
     if (!checked.ok) return res.status(400).json({ ok: false, code: 'AUTOPILOT_REAL_PRESET_INVALID', error: checked.error });
     realPresetChecked = checked.preset;
+  }
+  // Pair "cek spek" (XRP/LTC/DOGE) hanya boleh dicentang/dipilih bila
+  // spesifikasi akun broker terbaca dan risiko lot minimum masuk
+  // batas rugi preset. ETH/SOL boleh dicentang, aktivasi tetap dicek.
+  const presetToCheck = realPresetChecked ||
+    (targetMode !== 'real' && req.body?.preset ? sanitizeAutopilotPreset(req.body.preset) : null);
+  if (presetToCheck) {
+    const wanted = autopilotPresetSymbols(presetToCheck).filter((sym) =>
+      AUTOPILOT_SPEC_CHECK_SYMBOLS.includes(sym)
+    );
+    for (const sym of wanted) {
+      const check = await autopilotSymbolSpecCheck(record, sym, {
+        presetLot: presetToCheck.maxLot,
+        mode: targetMode,
+      });
+      if (!check.ok) {
+        return res.status(409).json({
+          ok: false,
+          code: 'AUTOPILOT_PAIR_SPEC_NOT_READY',
+          error: `${sym} belum bisa dipilih: ${check.reason}`,
+        });
+      }
+    }
   }
   const consentGiven = req.body?.realConsent === true || Boolean(record.realConsentAtMs);
   if (targetMode === 'real' && wantsEnable) {
@@ -10308,21 +10472,33 @@ app.post('/api/autopilot/settings', async (req, res) => {
     record.realConsentAtMs = undefined;
     if (record.mode === 'real') record.enabled = false;
   }
-  // Chip pair mengubah preset mode aktif saja (Real/Demo terpisah).
+  // Chip pair = pilihan Manual satu pair, preset mode aktif saja
+  // (Real/Demo terpisah). Pair cek spek tetap wajib lolos spek dulu.
   if (req.body?.symbol !== undefined) {
-    if (!isAutopilotSymbol(req.body.symbol)) {
+    const symbol = normalizeAutopilotSymbol(req.body.symbol);
+    if (!symbol) {
       return res.status(400).json({
         ok: false,
-        error: 'Pair autopilot hanya XAUUSD, BTCUSD, EURUSD, GBPUSD, USDJPY, atau AUDUSD.',
+        error: `Pair autopilot hanya ${AUTOPILOT_SYMBOLS.join(', ')}.`,
       });
     }
-    const symbol = String(req.body.symbol).toUpperCase() as AutopilotPreset['symbol'];
-    if (record.mode === 'real') record.realPreset = { ...record.realPreset, symbol };
-    else record.preset = { ...record.preset, symbol };
+    if (AUTOPILOT_SPEC_CHECK_SYMBOLS.includes(symbol)) {
+      const check = await autopilotSymbolSpecCheck(record, symbol);
+      if (!check.ok) {
+        return res.status(409).json({
+          ok: false,
+          code: 'AUTOPILOT_PAIR_SPEC_NOT_READY',
+          error: `${symbol} belum bisa dipilih: ${check.reason}`,
+        });
+      }
+    }
+    const manual = { symbol, pairMode: 'manual' as const, symbols: [symbol], radarMode: false };
+    if (record.mode === 'real') record.realPreset = { ...record.realPreset, ...manual };
+    else record.preset = { ...record.preset, ...manual };
   }
   autopilotAudit(
     record, 'settings',
-    `${record.mode === 'real' ? '[AKUN REAL] ' : ''}Mode ${record.mode}, autopilot ${record.enabled ? 'nyala' : 'mati'}, preset ${apPreset(record).symbol} lot maks ${apPreset(record).maxLot}, maks ${apPreset(record).maxPositions} posisi.`
+    `${record.mode === 'real' ? '[AKUN REAL] ' : ''}Mode ${record.mode}, autopilot ${record.enabled ? 'nyala' : 'mati'}, preset ${apPreset(record).pairMode === 'auto' ? `Otomatis ${apPreset(record).symbols.join('/')}` : `Manual ${apPreset(record).symbol}`} lot maks ${apPreset(record).maxLot}, maks ${apPreset(record).maxPositions} posisi.`
   );
   autopilotStore.save(record);
   const justStarted = record.enabled && (!wasEnabled || wasMode !== record.mode);
@@ -10548,7 +10724,7 @@ async function runAutopilotCycle(): Promise<void> {
       if (autopilotInFlight.has(record.uid)) continue;
       if (record.planId !== 'PRO') continue;
       if (record.planExpiresAtMs && now > record.planExpiresAtMs) continue;
-      if (!apPreset(record).radarMode && !withinPresetHours(apPreset(record), now)) continue;
+      if (apPreset(record).pairMode !== 'auto' && !withinPresetHours(apPreset(record), now)) continue;
       const activeBotIds = autopilotActiveBotIds(record, now);
       const known = apScanState(record).knownBotIds.length
         ? apScanState(record).knownBotIds

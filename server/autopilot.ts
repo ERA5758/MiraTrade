@@ -36,8 +36,43 @@ import type {
 } from './autopilotLearning.ts';
 
 export const AUTOPILOT_QUOTA_PER_MONTH = 120;
-export const AUTOPILOT_SYMBOLS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD'] as const;
+export const AUTOPILOT_SYMBOLS = [
+  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+  'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
+] as const;
 export type AutopilotSymbol = (typeof AUTOPILOT_SYMBOLS)[number];
+/** Pair lama radar Tahap 4 (migrasi radar nyala -> Otomatis centang ini). */
+export const AUTOPILOT_LEGACY_RADAR_SYMBOLS: AutopilotSymbol[] = [
+  'XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
+];
+/** Crypto jalan 24/7: jam preset tidak menahan, EA range sesi ditahan. */
+export const AUTOPILOT_CRYPTO_SYMBOLS: AutopilotSymbol[] = [
+  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+];
+/** Pair baru: aktivasi EA wajib cek spesifikasi simbol akun broker dulu. */
+export const AUTOPILOT_SPEC_REQUIRED_SYMBOLS: AutopilotSymbol[] = [
+  'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+];
+/** Pair "cek spek": hanya boleh dicentang bila spek terbaca + risiko
+ *  lot minimum masuk batas rugi harian preset. */
+export const AUTOPILOT_SPEC_CHECK_SYMBOLS: AutopilotSymbol[] = ['XRPUSD', 'LTCUSD', 'DOGEUSD'];
+export type AutopilotPairMode = 'manual' | 'auto';
+
+export function isAutopilotCryptoSymbol(raw: unknown): boolean {
+  return AUTOPILOT_CRYPTO_SYMBOLS.includes(
+    String(raw || '').toUpperCase() as AutopilotSymbol
+  );
+}
+
+/** Simbol broker (ETHUSDm, BTCUSDT, SOLUSDc) -> pair autopilot, null bila bukan. */
+export function normalizeAutopilotSymbol(raw: unknown): AutopilotSymbol | null {
+  let clean = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (clean.endsWith('USDT')) clean = `${clean.slice(0, -4)}USD`;
+  if ((AUTOPILOT_SYMBOLS as readonly string[]).includes(clean)) return clean as AutopilotSymbol;
+  const stripped = clean.replace(/(M|C|Z)$/, '');
+  if ((AUTOPILOT_SYMBOLS as readonly string[]).includes(stripped)) return stripped as AutopilotSymbol;
+  return null;
+}
 export type AutopilotMode = 'copilot' | 'demo' | 'real';
 export type AutopilotAction = 'activate' | 'deactivate' | 'hold' | 'delete_pending';
 export type AutopilotSource = 'astra' | 'astra_shared' | 'engine';
@@ -57,9 +92,13 @@ export interface AutopilotPreset {
   categories: EaCategoryId[];
   /** Deadline bot autopilot maksimal sekian jam dari aktivasi. */
   deadlineHours: number;
-  /** Tahap 4 radar multi-pair: Mira memantau 6 pair dan memilih pair
-   *  terbaik. Default mati = satu pair preset seperti sebelumnya;
-   *  perilaku pengguna yang sedang jalan tidak berubah. */
+  /** Pilihan pair pengguna (mockup 1 Jan 2027 22.59 WIB): Manual =
+   *  satu pair `symbol`; Otomatis = Mira memilih dari `symbols`
+   *  (centang pengguna saja, tidak boleh keluar daftar). */
+  pairMode: AutopilotPairMode;
+  /** Daftar centang mode Otomatis, minimal 1, divalidasi server. */
+  symbols: AutopilotSymbol[];
+  /** Turunan pairMode==='auto', dipertahankan untuk catatan lama/UI lama. */
   radarMode: boolean;
 }
 
@@ -71,6 +110,8 @@ export const DEFAULT_AUTOPILOT_PRESET: AutopilotPreset = {
   endHourWib: 22,
   categories: ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'],
   deadlineHours: 8,
+  pairMode: 'manual',
+  symbols: ['XAUUSD'],
   radarMode: false,
 };
 
@@ -84,13 +125,32 @@ function clamp(v: unknown, min: number, max: number, fallback: number): number {
 
 export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
   const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const symbol = AUTOPILOT_SYMBOLS.includes(String(p.symbol || '').toUpperCase() as AutopilotSymbol)
-    ? (String(p.symbol).toUpperCase() as AutopilotSymbol)
-    : DEFAULT_AUTOPILOT_PRESET.symbol;
+  const symbol = normalizeAutopilotSymbol(p.symbol) || DEFAULT_AUTOPILOT_PRESET.symbol;
   const catsRaw = Array.isArray(p.categories) ? p.categories : DEFAULT_AUTOPILOT_PRESET.categories;
   const categories = CATEGORY_IDS.filter((c) => catsRaw.includes(c));
+  // Migrasi aman model lama radarMode: radar mati -> Manual pair preset
+  // persis (pengguna Real BTCUSD yang sedang jalan tidak berubah);
+  // radar nyala -> Otomatis dengan centang 6 pair lama.
+  let pairMode: AutopilotPairMode;
+  let symbols: AutopilotSymbol[];
+  if (p.pairMode === 'manual' || p.pairMode === 'auto') {
+    pairMode = p.pairMode;
+    const rawList = Array.isArray(p.symbols) ? p.symbols : [];
+    symbols = [...new Set(
+      rawList.map((x) => normalizeAutopilotSymbol(x)).filter((x): x is AutopilotSymbol => Boolean(x))
+    )];
+    if (!symbols.length) symbols = [symbol];
+  } else if (p.radarMode === true) {
+    pairMode = 'auto';
+    symbols = [...AUTOPILOT_LEGACY_RADAR_SYMBOLS];
+  } else {
+    pairMode = 'manual';
+    symbols = [symbol];
+  }
   return {
-    symbol,
+    // Manual: symbol adalah pair pilihan; Otomatis: symbol = centang
+    // pertama (acuan tampilan), daftar lengkapnya di symbols.
+    symbol: pairMode === 'auto' ? symbols[0] : symbol,
     // Lot preset dibatasi keras 0,01-0,10 untuk tahap demo ini.
     maxLot: Math.round(clamp(p.maxLot, 0.01, 0.1, DEFAULT_AUTOPILOT_PRESET.maxLot) * 100) / 100,
     maxPositions: Math.round(clamp(p.maxPositions, 1, 10, DEFAULT_AUTOPILOT_PRESET.maxPositions)),
@@ -98,8 +158,17 @@ export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
     endHourWib: Math.round(clamp(p.endHourWib, 0, 23, DEFAULT_AUTOPILOT_PRESET.endHourWib)),
     categories: categories.length ? categories : [...DEFAULT_AUTOPILOT_PRESET.categories],
     deadlineHours: Math.round(clamp(p.deadlineHours, 1, 24, DEFAULT_AUTOPILOT_PRESET.deadlineHours)),
-    radarMode: p.radarMode === true,
+    pairMode,
+    symbols,
+    radarMode: pairMode === 'auto',
   };
+}
+
+/** Pair yang boleh di-scan/dipilih Mira menurut preset pengguna. */
+export function autopilotPresetSymbols(preset: AutopilotPreset): AutopilotSymbol[] {
+  return preset.pairMode === 'auto' && preset.symbols.length
+    ? preset.symbols
+    : [preset.symbol];
 }
 
 /** Pagar keras Autopilot Real preset kecil (persetujuan pengguna
@@ -115,6 +184,8 @@ export const DEFAULT_AUTOPILOT_REAL_PRESET: AutopilotPreset = {
   endHourWib: 23,
   categories: ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'],
   deadlineHours: 24,
+  pairMode: 'manual',
+  symbols: ['BTCUSD'],
   radarMode: false,
 };
 
@@ -329,17 +400,17 @@ export function wibHour(nowMs = Date.now()): number {
 }
 
 export function isAutopilotSymbol(raw: unknown): raw is AutopilotSymbol {
-  return AUTOPILOT_SYMBOLS.includes(String(raw || '').toUpperCase() as AutopilotSymbol);
+  return normalizeAutopilotSymbol(raw) !== null;
 }
 
 /**
  * EA range sesi (London/NY opening range) dibangun untuk pair sesi
- * forex/emas; BTCUSD jalan 24/7 tanpa pembukaan sesi, jadi EA itu
- * ditahan risk gate untuk BTCUSD, bukan dipaksa. EA indikator lain
+ * forex/emas; crypto jalan 24/7 tanpa pembukaan sesi, jadi EA itu
+ * ditahan risk gate untuk crypto, bukan dipaksa. EA indikator lain
  * generik untuk semua pair preset.
  */
 export function autopilotEaSupportsSymbol(strategyId: string, symbol: string): boolean {
-  if (symbol.toUpperCase() === 'BTCUSD') {
+  if (isAutopilotCryptoSymbol(symbol)) {
     return strategyId !== 'LONDON_BREAKOUT' && strategyId !== 'NY_OPENING_RANGE';
   }
   return true;
@@ -350,8 +421,8 @@ export function withinPresetHours(
   nowMs = Date.now(),
   symbolOverride?: string
 ): boolean {
-  // BTCUSD buka 24 jam: jam preset tidak menahan pair ini.
-  if ((symbolOverride || preset.symbol).toUpperCase() === 'BTCUSD') return true;
+  // Crypto buka 24 jam: jam preset tidak menahan pair ini.
+  if (isAutopilotCryptoSymbol(symbolOverride || preset.symbol)) return true;
   const h = wibHour(nowMs);
   const { startHourWib: s, endHourWib: e } = preset;
   if (s === e) return true; // 24 jam
@@ -387,8 +458,8 @@ export function validateAutopilotDecision(raw: unknown, nowMs = Date.now()): Aut
   if (action !== 'activate' && action !== 'deactivate' && action !== 'hold' && action !== 'delete_pending') {
     return null;
   }
-  const symbol = String(d.symbol || '').toUpperCase();
-  if (!AUTOPILOT_SYMBOLS.includes(symbol as AutopilotSymbol)) return null;
+  const symbol = normalizeAutopilotSymbol(d.symbol);
+  if (!symbol) return null;
   const reason = String(d.reason || '').trim().slice(0, 600);
   if (!reason) return null;
   let strategyId: ScalpingStrategyId | undefined;
@@ -552,6 +623,106 @@ export function estimateAstraCostUsd(promptTokens: number, cachedTokens: number,
   return (uncached * 10 + cachedTokens * 1 + completionTokens * 50) / 1_000_000;
 }
 
+/** Spesifikasi simbol asli dari akun broker terhubung (TickerAll). */
+export interface AutopilotBrokerSymbolSpec {
+  brokerSymbol: string;
+  digits: number;
+  point: number;
+  contractSize: number | null;
+  volumeMin: number | null;
+  volumeStep: number | null;
+  tickValue: number | null;
+  tickSize: number | null;
+  spreadPrice: number | null;
+}
+
+export interface AutopilotSymbolSpecCheck {
+  ok: boolean;
+  symbol: string;
+  brokerSymbol?: string;
+  /** Lot yang benar-benar dipakai: maks(lot preset, volume minimum broker). */
+  effectiveLot?: number;
+  /** Risiko nominal mata uang akun bila SL EA kena pada lot efektif. */
+  riskAmount?: number;
+  currency?: string;
+  reason: string;
+}
+
+/**
+ * Jarak SL acuan per pair (satuan harga), mengikuti skala pair dari
+ * default poin instrumen aplikasi (gridEngine), BUKAN poin XAU untuk
+ * semua. Dipakai menghitung risiko lot minimum sebelum pair baru
+ * boleh diaktifkan; SL EA asli berbasis ATR tetap dijaga penjaga
+ * Maksimal Loss harian server.
+ */
+export const AUTOPILOT_SL_DISTANCE_PRICE: Record<AutopilotSymbol, number> = {
+  BTCUSD: 190, ETHUSD: 13.5, SOLUSD: 0.75, XRPUSD: 0.013, LTCUSD: 0.75,
+  DOGEUSD: 0.0075, XAUUSD: 6, EURUSD: 0.0035, GBPUSD: 0.0042,
+  USDJPY: 0.42, AUDUSD: 0.003,
+};
+
+/**
+ * Cek spesifikasi + risiko minimum pair baru. Spek tidak lengkap
+ * (contract size / volume minimum tidak terbaca) = ditahan jujur.
+ * Risiko = jarak SL x contract size x lot efektif, dikonversi ke
+ * mata uang akun (quote semua pair ini USD; IDR memakai kurs server).
+ * tickValue broker bila terbaca dipakai sebagai pembanding: nilai per
+ * gerak harga 1,0 per lot = tickValue/tickSize, diambil yang lebih
+ * besar (konservatif).
+ */
+export function evaluateAutopilotSymbolSpec(input: {
+  symbol: string;
+  spec: AutopilotBrokerSymbolSpec | null;
+  presetLot: number;
+  /** Batas rugi harian preset, mata uang akun. 0 = belum diatur. */
+  lossLimit: number;
+  currency: string;
+  usdIdrRate?: number;
+}): AutopilotSymbolSpecCheck {
+  const symbol = normalizeAutopilotSymbol(input.symbol) || String(input.symbol || '').toUpperCase();
+  const currency = String(input.currency || 'USD').toUpperCase();
+  const fmt = (n: number) =>
+    currency === 'IDR' ? `Rp${Math.round(n).toLocaleString('id-ID')}` : `$${n.toFixed(2)}`;
+  if (!input.spec) {
+    return {
+      ok: false, symbol, currency,
+      reason: `Spesifikasi simbol ${symbol} di akun broker belum terbaca (akun belum terhubung atau simbol tidak ada di broker); aktivasi ditahan.`,
+    };
+  }
+  const spec = input.spec;
+  if (!spec.contractSize || spec.contractSize <= 0 || !spec.volumeMin || spec.volumeMin <= 0) {
+    return {
+      ok: false, symbol, brokerSymbol: spec.brokerSymbol, currency,
+      reason: `Spesifikasi ${spec.brokerSymbol} belum lengkap dari broker (contract size/volume minimum tidak terbaca); aktivasi ${symbol} ditahan, tidak ada eksekusi buta.`,
+    };
+  }
+  const effectiveLot = Math.max(input.presetLot, spec.volumeMin);
+  const slDistance = AUTOPILOT_SL_DISTANCE_PRICE[symbol as AutopilotSymbol] || 0;
+  if (!slDistance) {
+    return {
+      ok: false, symbol, brokerSymbol: spec.brokerSymbol, currency,
+      reason: `Jarak SL acuan ${symbol} belum dikenal; aktivasi ditahan.`,
+    };
+  }
+  let usdPerPriceUnitPerLot = spec.contractSize;
+  if (spec.tickValue && spec.tickValue > 0 && spec.tickSize && spec.tickSize > 0) {
+    usdPerPriceUnitPerLot = Math.max(usdPerPriceUnitPerLot, spec.tickValue / spec.tickSize);
+  }
+  const riskUsd = slDistance * usdPerPriceUnitPerLot * effectiveLot;
+  const rate = currency === 'IDR' ? (Number(input.usdIdrRate) > 1000 ? Number(input.usdIdrRate) : 18355) : 1;
+  const riskAmount = riskUsd * rate;
+  if (input.lossLimit > 0 && riskAmount > input.lossLimit) {
+    return {
+      ok: false, symbol, brokerSymbol: spec.brokerSymbol, effectiveLot, riskAmount, currency,
+      reason: `Risiko lot minimum ${symbol} (${effectiveLot} lot, SL acuan) sekitar ${fmt(riskAmount)}, melewati batas rugi harian presetmu ${fmt(input.lossLimit)}; pair ini ditolak risk gate. Naikkan batas rugi preset bila memang mau memakai pair ini.`,
+    };
+  }
+  return {
+    ok: true, symbol, brokerSymbol: spec.brokerSymbol, effectiveLot, riskAmount, currency,
+    reason: `Spek ${spec.brokerSymbol} terbaca: lot efektif ${effectiveLot}, risiko SL acuan sekitar ${fmt(riskAmount)}${input.lossLimit > 0 ? ` dari batas rugi ${fmt(input.lossLimit)}/hari` : ''}.`,
+  };
+}
+
 export interface AutopilotGateInput {
   planId: PlanId;
   planExpired: boolean;
@@ -580,6 +751,9 @@ export interface AutopilotGateInput {
   guardLocked: boolean;
   /** Bot autopilot yang sudah berjalan untuk strategi+pair ini. */
   alreadyRunningSameBot: boolean;
+  /** Cek spesifikasi simbol akun broker untuk pair baru (ETH/SOL/
+   *  XRP/LTC/DOGE): wajib lolos sebelum aktivasi. Null = belum dicek. */
+  symbolSpecCheck?: AutopilotSymbolSpecCheck | null;
 }
 
 export interface AutopilotGateResult {
@@ -618,14 +792,25 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
   } else if (!input.demoVerified) {
     reasons.push('Akun demo belum terverifikasi server.');
   }
-  if (preset.radarMode) {
-    // Radar multi-pair (Tahap 4, dipilih pengguna): keenam pair preset
-    // boleh, pagar lot/posisi/batas/jam tetap berlaku per pair tujuan.
-    if (!AUTOPILOT_SYMBOLS.includes(decision.symbol as AutopilotSymbol)) {
-      reasons.push(`Pair ${decision.symbol} di luar radar multi-pair.`);
+  if (preset.pairMode === 'auto') {
+    // Otomatis: Mira hanya boleh memilih dari centang pengguna.
+    if (!preset.symbols.includes(decision.symbol as AutopilotSymbol)) {
+      reasons.push(`Pair ${decision.symbol} tidak ada di centang Otomatis kamu (${preset.symbols.join(', ')}).`);
     }
   } else if (decision.symbol !== preset.symbol) {
-    reasons.push(`Pair ${decision.symbol} di luar preset ${preset.symbol}.`);
+    reasons.push(`Pair ${decision.symbol} di luar preset Manual ${preset.symbol}.`);
+  }
+  if (
+    decision.action === 'activate' &&
+    AUTOPILOT_SPEC_REQUIRED_SYMBOLS.includes(decision.symbol as AutopilotSymbol)
+  ) {
+    const check = input.symbolSpecCheck;
+    if (!check || !check.ok) {
+      reasons.push(
+        check?.reason ||
+          `Spesifikasi simbol ${decision.symbol} di akun broker belum terbaca; aktivasi ditahan, tidak ada eksekusi buta.`
+      );
+    }
   }
   if (decision.action === 'activate') {
     if (!decision.strategyId) {
@@ -990,8 +1175,8 @@ export function emptyAutopilotRecord(uid: string, nowMs = Date.now()): Autopilot
     uid,
     enabled: false,
     mode: 'copilot',
-    preset: { ...DEFAULT_AUTOPILOT_PRESET, categories: [...DEFAULT_AUTOPILOT_PRESET.categories] },
-    realPreset: { ...DEFAULT_AUTOPILOT_REAL_PRESET, categories: [...DEFAULT_AUTOPILOT_REAL_PRESET.categories] },
+    preset: { ...DEFAULT_AUTOPILOT_PRESET, categories: [...DEFAULT_AUTOPILOT_PRESET.categories], symbols: [...DEFAULT_AUTOPILOT_PRESET.symbols] },
+    realPreset: { ...DEFAULT_AUTOPILOT_REAL_PRESET, categories: [...DEFAULT_AUTOPILOT_REAL_PRESET.categories], symbols: [...DEFAULT_AUTOPILOT_REAL_PRESET.symbols] },
     realBots: [],
     realAutoScan: emptyAutoScanState(),
     planId: 'BASIC',
@@ -1297,6 +1482,8 @@ export function buildAutopilotLiveView(
     mode: record.mode,
     accountLabel: record.mode === 'real' ? 'AKUN REAL' : 'AKUN DEMO',
     symbol: preset.symbol,
+    pairMode: preset.pairMode,
+    symbols: autopilotPresetSymbols(preset),
     quotaRemaining: autopilotQuotaRemaining(record, nowMs),
     quotaTotal: AUTOPILOT_QUOTA_PER_MONTH,
     autoScan: {

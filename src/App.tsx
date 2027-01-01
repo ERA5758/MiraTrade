@@ -2795,8 +2795,10 @@ export default function App() {
                 id: `cfg-${want.botId}`,
                 name: `Autopilot · ${scalpingPreset(want.strategyId as never).name}`,
                 symbol: want.symbol as BotConfig['symbol'],
-                baseVolumeLot: 0.01,
-                orderPerLevelLot: 0.01,
+                // Jarak grid/TP/SL/spread skala pair ini, bukan poin XAU.
+                ...getDefaultPointsForSymbol(want.symbol),
+                baseVolumeLot: want.lot || 0.01,
+                orderPerLevelLot: want.lot || 0.01,
                 scannerEnabled: true,
                 activeUntilMs: want.deadlineMs,
                 closeOnDeadline: false,
@@ -2810,7 +2812,7 @@ export default function App() {
             autopilotRealKnownRef.current.add(want.botId);
             void saveActiveBotToCloud(bot);
             showToast(language === 'id'
-              ? `Autopilot AKUN REAL: ${bot.config.name} ${want.symbol} aktif lot 0,01.`
+              ? `Autopilot AKUN REAL: ${bot.config.name} ${want.symbol} aktif lot ${want.lot || 0.01}.`
               : `REAL Autopilot: ${bot.config.name} ${want.symbol} active, lot 0.01.`);
           }
           return next;

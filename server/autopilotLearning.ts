@@ -341,9 +341,10 @@ export function radarFingerprint(
   pairs: AutopilotRadarPair[],
   best: AutopilotScanSummary | null
 ): AutopilotScanFingerprint {
-  const parts = AUTOPILOT_SYMBOLS.map((sym) => {
-    const p = pairs.find((x) => x.symbol === sym);
-    if (!p || p.error) return `${sym}:gagal`;
+  // Hanya pair tercentang pengguna yang masuk sidik jari gabungan.
+  const parts = pairs.map((p) => {
+    const sym = p.symbol;
+    if (p.error) return `${sym}:gagal`;
     if (p.marketClosed) return `${sym}:tutup`;
     return `${sym}:${p.regime || '-'}:${p.direction || '-'}:${[...p.suitableCategories].sort().join('+') || '-'}`;
   });
