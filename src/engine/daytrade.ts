@@ -21,22 +21,40 @@ export interface DayTradeSymbolSpec {
   spreadBlockPoints: number;
   /** Ambang minimum harga bergerak (satuan harga pair). */
   priceMovedFloor: number;
+  /** Rentang kewarasan harga pair (bukan batas trading): di luar ini harga
+   * dianggap salah skala/sumber (mis. BTCUSD terbaca 1,11 seperti forex)
+   * dan rencana ditahan, tidak ditampilkan sebagai rencana valid. */
+  minPlausiblePrice: number;
+  maxPlausiblePrice: number;
   allDay: boolean;
   currencies: string[];
 }
 
 export const DAYTRADE_SYMBOLS: DayTradeSymbolSpec[] = [
-  { symbol: 'XAUUSD', label: 'XAUUSD · Emas', yahooSymbol: 'GC=F', decimals: 2, point: 0.01, contractSize: 100, usdPerPriceUnit: () => 100, spreadWarnPoints: 35, spreadBlockPoints: 50, priceMovedFloor: 1, allDay: false, currencies: ['USD'] },
-  { symbol: 'BTCUSD', label: 'BTCUSD · Bitcoin', yahooSymbol: 'BTC-USD', decimals: 2, point: 0.01, contractSize: 1, usdPerPriceUnit: () => 1, spreadWarnPoints: 4000, spreadBlockPoints: 8000, priceMovedFloor: 100, allDay: true, currencies: ['USD'] },
-  { symbol: 'EURUSD', label: 'EURUSD', yahooSymbol: 'EURUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, allDay: false, currencies: ['EUR', 'USD'] },
-  { symbol: 'GBPUSD', label: 'GBPUSD', yahooSymbol: 'GBPUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, allDay: false, currencies: ['GBP', 'USD'] },
-  { symbol: 'USDJPY', label: 'USDJPY', yahooSymbol: 'JPY=X', decimals: 3, point: 0.001, contractSize: 100000, usdPerPriceUnit: (entry) => (entry > 0 ? 100000 / entry : 0), spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.1, allDay: false, currencies: ['USD', 'JPY'] },
-  { symbol: 'AUDUSD', label: 'AUDUSD', yahooSymbol: 'AUDUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, allDay: false, currencies: ['AUD', 'USD'] },
+  { symbol: 'XAUUSD', label: 'XAUUSD · Emas', yahooSymbol: 'GC=F', decimals: 2, point: 0.01, contractSize: 100, usdPerPriceUnit: () => 100, spreadWarnPoints: 35, spreadBlockPoints: 50, priceMovedFloor: 1, minPlausiblePrice: 500, maxPlausiblePrice: 20000, allDay: false, currencies: ['USD'] },
+  { symbol: 'BTCUSD', label: 'BTCUSD · Bitcoin', yahooSymbol: 'BTC-USD', decimals: 2, point: 0.01, contractSize: 1, usdPerPriceUnit: () => 1, spreadWarnPoints: 4000, spreadBlockPoints: 8000, priceMovedFloor: 100, minPlausiblePrice: 1000, maxPlausiblePrice: 1000000, allDay: true, currencies: ['USD'] },
+  { symbol: 'EURUSD', label: 'EURUSD', yahooSymbol: 'EURUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, minPlausiblePrice: 0.5, maxPlausiblePrice: 2, allDay: false, currencies: ['EUR', 'USD'] },
+  { symbol: 'GBPUSD', label: 'GBPUSD', yahooSymbol: 'GBPUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, minPlausiblePrice: 0.5, maxPlausiblePrice: 3, allDay: false, currencies: ['GBP', 'USD'] },
+  { symbol: 'USDJPY', label: 'USDJPY', yahooSymbol: 'JPY=X', decimals: 3, point: 0.001, contractSize: 100000, usdPerPriceUnit: (entry) => (entry > 0 ? 100000 / entry : 0), spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.1, minPlausiblePrice: 50, maxPlausiblePrice: 300, allDay: false, currencies: ['USD', 'JPY'] },
+  { symbol: 'AUDUSD', label: 'AUDUSD', yahooSymbol: 'AUDUSD=X', decimals: 5, point: 0.00001, contractSize: 100000, usdPerPriceUnit: () => 100000, spreadWarnPoints: 30, spreadBlockPoints: 50, priceMovedFloor: 0.001, minPlausiblePrice: 0.3, maxPlausiblePrice: 2, allDay: false, currencies: ['AUD', 'USD'] },
 ];
 
 export function dayTradeSymbolSpec(symbol: string | null | undefined): DayTradeSymbolSpec {
   return DAYTRADE_SYMBOLS.find((s) => s.symbol === symbol) || DAYTRADE_SYMBOLS[0];
 }
+/** Harga masuk akal untuk pair ini? Menolak salah skala (BTCUSD 1,11). */
+export function isPlausibleDayTradePrice(
+  symbol: string | null | undefined,
+  price: number
+): boolean {
+  const spec = dayTradeSymbolSpec(symbol);
+  return (
+    Number.isFinite(price) &&
+    price >= spec.minPlausiblePrice &&
+    price <= spec.maxPlausiblePrice
+  );
+}
+
 export function isDayTradeSymbol(symbol: string | null | undefined): symbol is DayTradeSymbol {
   return DAYTRADE_SYMBOLS.some((s) => s.symbol === symbol);
 }
@@ -288,6 +306,22 @@ export function evaluateDayTradeRisk(
   const rr = dayTradeRewardRisk(plan);
   const push = (id: string, label: string, status: RiskCheckStatus, detail: string) =>
     checks.push({ id, label, status, detail });
+
+  // Kewarasan harga per pair: entry/SL/TP di luar rentang pair (salah
+  // skala sumber, mis. BTCUSD 1,11 dengan SL negatif) = BLOCK, rencana
+  // tidak boleh lolos/disimpan/dieksekusi.
+  const pricesPlausible =
+    isPlausibleDayTradePrice(spec.symbol, plan.entry) &&
+    isPlausibleDayTradePrice(spec.symbol, plan.stopLoss) &&
+    isPlausibleDayTradePrice(spec.symbol, plan.takeProfit);
+  push(
+    'price_sanity',
+    'Harga masuk akal untuk pair',
+    pricesPlausible ? 'PASS' : 'BLOCK',
+    pricesPlausible
+      ? `Entry ${fmt(plan.entry, spec.decimals)} dalam rentang wajar ${spec.symbol}.`
+      : `Entry/SL/TP (${fmt(plan.entry, spec.decimals)} / ${fmt(plan.stopLoss, spec.decimals)} / ${fmt(plan.takeProfit, spec.decimals)}) di luar rentang wajar ${spec.symbol} (${fmt(spec.minPlausiblePrice, spec.decimals)}–${fmt(spec.maxPlausiblePrice, spec.decimals)}). Harga acuan kemungkinan salah skala; rencana ditahan, muat ulang harga atau isi manual dari chart broker.`
+  );
 
   // SL wajib + sisi benar
   const slOk =

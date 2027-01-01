@@ -603,3 +603,23 @@ assert.equal(ctx.equityAccount, 500000);
 // Detail risk gate tampil Rp untuk akun IDR ber-kurs.
 v = evaluateDayTradeRisk(basePlan, { ...baseCtx, equityUsd: 31.25, accountCurrency: 'IDR', usdToAccountRate: 16000 });
 assert.ok(v.checks.find((c) => c.id === 'risk_pct').detail.includes('Rp'));
+
+// --- Kewarasan harga per pair (bug 1 Jan 2027: BTCUSD acuan 1,11) -----------
+{
+  const { isPlausibleDayTradePrice } = await import('./daytrade.ts');
+  assert.equal(isPlausibleDayTradePrice('BTCUSD', 1.11), false);
+  assert.equal(isPlausibleDayTradePrice('BTCUSD', 49376.42), true);
+  assert.equal(isPlausibleDayTradePrice('EURUSD', 1.11), true);
+  assert.equal(isPlausibleDayTradePrice('XAUUSD', 1.11), false);
+  const bad = evaluateDayTradeRisk(
+    { symbol: 'BTCUSD', side: 'BUY', setup: 'ema_pullback', session: 'ALL_DAY', entry: 1.11, stopLoss: -498.89, takeProfit: 751.11, flatByMs: now + 4 * 3600_000 },
+    { ...baseCtx, sessionOpen: true, spreadPoints: null }
+  );
+  assert.equal(bad.verdict, 'BLOCK');
+  assert.equal(bad.checks.find((c) => c.id === 'price_sanity').status, 'BLOCK');
+  const good = evaluateDayTradeRisk(
+    { symbol: 'BTCUSD', side: 'BUY', setup: 'ema_pullback', session: 'ALL_DAY', entry: 49376.42, stopLoss: 48876.42, takeProfit: 50126.42, flatByMs: now + 4 * 3600_000 },
+    { ...baseCtx, equityUsd: 100000, sessionOpen: true, spreadPoints: null }
+  );
+  assert.equal(good.checks.find((c) => c.id === 'price_sanity').status, 'PASS');
+}

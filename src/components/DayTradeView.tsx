@@ -11,6 +11,7 @@ import {
   DAYTRADE_SETUPS,
   DAYTRADE_SYMBOLS,
   dayTradePriceMovedTooFar,
+  isPlausibleDayTradePrice,
   dayTradeSymbolSpec,
   isDayTradeSymbol,
   buildDayTradeChartScale,
@@ -607,8 +608,14 @@ export const DayTradeView: React.FC<{
       const data = await res.json();
       const candles = Array.isArray(data?.candles) ? data.candles : [];
       const last = candles[candles.length - 1];
-      if (last?.close > 0) {
-        const e = Number(last.close);
+      const e = Number(last?.close);
+      // Harga simulasi (precision_sim) atau salah skala per pair (mis.
+      // BTCUSD 1,11) tidak boleh mengisi entry/SL/TP rencana.
+      const usable =
+        e > 0 &&
+        data?.source !== 'precision_sim' &&
+        isPlausibleDayTradePrice(symbol, e);
+      if (usable) {
         const slDist = spec.priceMovedFloor * 5;
         setEntry(e.toFixed(dec));
         setStopLoss((sideRef.current === 'BUY' ? e - slDist : e + slDist).toFixed(dec));
@@ -619,7 +626,14 @@ export const DayTradeView: React.FC<{
             : `${symbol} reference ${fmt(e, dec)} (${data.source || 'market'}). Adjust to your plan.`
         );
       } else {
-        setPriceNote(id ? `Harga acuan ${symbol} belum tersedia; Analisis Live tetap memakai candle server, atau isi entry manual.` : `${symbol} reference unavailable; use Live Analysis or enter manually.`);
+        setEntry('');
+        setStopLoss('');
+        setTakeProfit('');
+        setPriceNote(
+          id
+            ? `Harga acuan ${symbol} belum tersedia atau tidak masuk akal, jadi rencana tidak diisi otomatis. Analisis Live tetap memakai candle server, atau isi entry manual dari chart broker.`
+            : `${symbol} reference unavailable or implausible, so the plan was not auto-filled. Use Live Analysis or enter manually from the broker chart.`
+        );
       }
     } catch {
       setPriceNote(id ? 'Harga acuan gagal dimuat; isi entry manual.' : 'Reference price failed; enter manually.');

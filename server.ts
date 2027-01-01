@@ -2894,7 +2894,13 @@ const SYMBOL_BASE: Record<string, ServerSymbolMeta> = {
   GER40: { price: 25464.9, decimals: 1, point: 0.1, volPct: 0.001, spreadPts: 15, isCrypto: false },
   UK100: { price: 10684.8, decimals: 1, point: 0.1, volPct: 0.0008, spreadPts: 12, isCrypto: false },
   JP225: { price: 60482, decimals: 0, point: 1, volPct: 0.0011, spreadPts: 10, isCrypto: false },
-  // Crypto (synced to live Binance prices)
+  // Crypto (synced to live Binance prices). BTCUSD/ETHUSD adalah nama
+  // broker/DayTrade untuk aset yang sama; tanpa entri ini BTCUSD jatuh
+  // ke meta forex generik harga 1,1 (bug 1 Jan 2027: acuan 1,11
+  // precision_sim, SL negatif). Harga live diambil dari Binance
+  // BTCUSDT/ETHUSDT lewat binanceSymbolFor di bawah.
+  BTCUSD: { price: 46981.12, decimals: 2, point: 0.01, volPct: 0.0022, spreadPts: 1400, isCrypto: true },
+  ETHUSD: { price: 1557.5, decimals: 2, point: 0.01, volPct: 0.0026, spreadPts: 180, isCrypto: true },
   BTCUSDT: { price: 46981.12, decimals: 2, point: 0.01, volPct: 0.0022, spreadPts: 1400, isCrypto: true },
   ETHUSDT: { price: 1557.5, decimals: 2, point: 0.01, volPct: 0.0026, spreadPts: 180, isCrypto: true },
   SOLUSDT: { price: 59.84, decimals: 2, point: 0.01, volPct: 0.0032, spreadPts: 18, isCrypto: true },
@@ -2912,6 +2918,16 @@ const SYMBOL_BASE: Record<string, ServerSymbolMeta> = {
   MSFT: { price: 452.15, decimals: 2, point: 0.01, volPct: 0.0011, spreadPts: 10, isCrypto: false },
   AMZN: { price: 264.38, decimals: 2, point: 0.01, volPct: 0.0015, spreadPts: 10, isCrypto: false },
 };
+
+/** Nama broker kripto USD -> simbol Binance USDT (BTCUSD -> BTCUSDT). */
+const BINANCE_SYMBOL_ALIAS: Record<string, string> = {
+  BTCUSD: 'BTCUSDT',
+  ETHUSD: 'ETHUSDT',
+};
+function binanceSymbolFor(rawSymbol: string): string {
+  const sym = rawSymbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return BINANCE_SYMBOL_ALIAS[sym] || sym;
+}
 
 function getServerSymbolMeta(rawSymbol: string): ServerSymbolMeta {
   const sym = rawSymbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -2938,6 +2954,8 @@ function deriveFxRate(symbol: string, rates: Record<string, number> | null): num
   const base = symbol.slice(0, 3);
   const quote = symbol.slice(3, 6);
   if (base === 'XAU' || base === 'XAG' || quote === 'XAU' || quote === 'XAG') return undefined;
+  // Kripto bukan pasangan FX: jangan turunkan dari kurs mata uang.
+  if (base === 'BTC' || base === 'ETH' || quote === 'BTC' || quote === 'ETH') return undefined;
   const baseRate = base === 'USD' ? 1 : rates[base];
   const quoteRate = quote === 'USD' ? 1 : rates[quote];
   if (baseRate && quoteRate && baseRate > 0) {
@@ -3137,7 +3155,7 @@ async function fetchBinanceKlines(symbol: string, timeframe: string, limit: numb
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
   try {
-    const url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`;
+    const url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(binanceSymbolFor(symbol))}&interval=${interval}&limit=${limit}`;
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
@@ -3229,6 +3247,8 @@ type ServerCandle = {
 };
 
 const YAHOO_SYMBOL_MAP: Record<string, string> = {
+  BTCUSD: 'BTC-USD',
+  ETHUSD: 'ETH-USD',
   XAUUSD: 'GC=F',
   XAGUSD: 'SI=F',
   USOIL: 'CL=F',
@@ -3261,8 +3281,11 @@ const YAHOO_SYMBOL_MAP: Record<string, string> = {
 
 function resolveYahooSymbol(rawSymbol: string): string | null {
   const sym = rawSymbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!sym || getServerSymbolMeta(sym).isCrypto) return null;
+  if (!sym) return null;
+  // BTCUSD/ETHUSD punya peta Yahoo eksplisit (BTC-USD) sebagai cadangan
+  // bila Binance gagal; kripto USDT lain tetap Binance saja.
   if (YAHOO_SYMBOL_MAP[sym]) return YAHOO_SYMBOL_MAP[sym];
+  if (getServerSymbolMeta(sym).isCrypto) return null;
   if (/^[A-Z]{6}$/.test(sym)) {
     if (sym.startsWith('USD')) return `${sym.slice(3)}=X`;
     return `${sym}=X`;
@@ -3521,6 +3544,11 @@ async function buildServerCandles(
     if (live) {
       return { source: 'binance_live', candles: live };
     }
+    // Cadangan harga asli Yahoo (BTC-USD/ETH-USD) sebelum simulasi.
+    const yahoo = await fetchYahooCandles(symbol, timeframe, limit).catch(() => null);
+    if (yahoo && yahoo.length > 0) {
+      return { source: 'yahoo_live', candles: yahoo };
+    }
   } else {
     const live = await fetchYahooCandles(symbol, timeframe, limit);
     if (live && live.length > 0) {
@@ -3604,7 +3632,9 @@ async function buildServerQuotes(
   const knownCryptoSymbols = Object.entries(SYMBOL_BASE)
     .filter(([sym, m]) => m.isCrypto && allSymbols.includes(sym))
     .map(([sym]) => sym);
-  const nonCryptoSymbols = allSymbols.filter((s) => !getServerSymbolMeta(s).isCrypto);
+  const nonCryptoSymbols = allSymbols.filter(
+    (s) => !getServerSymbolMeta(s).isCrypto || Boolean(BINANCE_SYMBOL_ALIAS[s])
+  );
 
   // Fetch Binance crypto tickers & Yahoo non-crypto live quotes in parallel
   const cryptoMap: Record<string, { bid: number; ask: number }> = {};
@@ -3615,19 +3645,23 @@ async function buildServerQuotes(
       try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 3500);
+        const binanceSymbols = Array.from(new Set(knownCryptoSymbols.map(binanceSymbolFor)));
         const bRes = await fetch(
-          `https://api.binance.com/api/v3/ticker/bookTicker?symbols=${encodeURIComponent(JSON.stringify(knownCryptoSymbols))}`,
+          `https://api.binance.com/api/v3/ticker/bookTicker?symbols=${encodeURIComponent(JSON.stringify(binanceSymbols))}`,
           { signal: controller.signal }
         );
         clearTimeout(timer);
         if (bRes.ok) {
           const arr = (await bRes.json()) as Array<{ symbol: string; bidPrice: string; askPrice: string }>;
-          for (const item of arr) {
+          const byBinance = new Map(arr.map((item) => [item.symbol, item]));
+          for (const sym of knownCryptoSymbols) {
+            const item = byBinance.get(binanceSymbolFor(sym));
+            if (!item) continue;
             const bid = Number(item.bidPrice);
             const ask = Number(item.askPrice);
             if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask > 0) {
-              cryptoMap[item.symbol] = { bid, ask };
-              lastKnownBinanceQuotes[item.symbol] = { bid, ask, ts: now };
+              cryptoMap[sym] = { bid, ask };
+              lastKnownBinanceQuotes[sym] = { bid, ask, ts: now };
             }
           }
         }
@@ -3646,7 +3680,7 @@ async function buildServerQuotes(
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 1500);
           const bRes = await fetch(
-            `https://api.binance.com/api/v3/ticker/bookTicker?symbol=${encodeURIComponent(sym)}`,
+            `https://api.binance.com/api/v3/ticker/bookTicker?symbol=${encodeURIComponent(binanceSymbolFor(sym))}`,
             { signal: controller.signal }
           );
           clearTimeout(timer);
@@ -5169,7 +5203,7 @@ app.post('/api/daytrade/analyze', async (req, res) => {
 
   // Candle segar langsung dari Yahoo (bukan simulasi), digabung ke store pair.
   const store = dayTradeStoreFor(symbol);
-  const fresh = symbol === 'BTCUSD' ? null : await fetchYahooCandles(symbol, 'M5', 500).catch(() => null);
+  const fresh = await fetchYahooCandles(symbol, 'M5', 500).catch(() => null);
   if (fresh?.length) store.merge(fresh as DayTradeCandle[]);
   else await backfillDayTradeCandles(symbol);
 
@@ -5657,8 +5691,7 @@ app.post('/api/miralive/daytrade', async (req, res) => {
     DAYTRADE_SYMBOLS.filter((spec) => spec.symbol === preferred).map(async (spec) => {
       try {
         const store = dayTradeStoreFor(spec.symbol);
-        const fresh =
-          spec.symbol === 'BTCUSD' ? null : await fetchYahooCandles(spec.symbol, 'M5', 500).catch(() => null);
+        const fresh = await fetchYahooCandles(spec.symbol, 'M5', 500).catch(() => null);
         if (fresh?.length) store.merge(fresh as DayTradeCandle[]);
         else await backfillDayTradeCandles(spec.symbol);
         const analysis = analyzeLiveDayTrade({

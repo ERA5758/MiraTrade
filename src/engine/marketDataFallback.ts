@@ -40,7 +40,10 @@ const SYMBOL_BASE: Record<string, FallbackSymbolMeta> = {
   GER40: { price: 25464.9, decimals: 1, point: 0.1, volPct: 0.001, spreadPts: 15, isCrypto: false },
   UK100: { price: 10684.8, decimals: 1, point: 0.1, volPct: 0.0008, spreadPts: 12, isCrypto: false },
   JP225: { price: 60482, decimals: 0, point: 1, volPct: 0.0011, spreadPts: 10, isCrypto: false },
-  // Crypto (synced to live Binance prices)
+  // Crypto (synced to live Binance prices). BTCUSD/ETHUSD nama broker
+  // aset sama; tanpa entri ini jatuh ke meta forex harga 1,1.
+  BTCUSD: { price: 46981.12, decimals: 2, point: 0.01, volPct: 0.0022, spreadPts: 1400, isCrypto: true },
+  ETHUSD: { price: 1557.5, decimals: 2, point: 0.01, volPct: 0.0026, spreadPts: 180, isCrypto: true },
   BTCUSDT: { price: 46981.12, decimals: 2, point: 0.01, volPct: 0.0022, spreadPts: 1400, isCrypto: true },
   ETHUSDT: { price: 1557.5, decimals: 2, point: 0.01, volPct: 0.0026, spreadPts: 180, isCrypto: true },
   SOLUSDT: { price: 59.84, decimals: 2, point: 0.01, volPct: 0.0032, spreadPts: 18, isCrypto: true },
@@ -74,6 +77,15 @@ function normalizeSymbol(rawSymbol: string): string {
   return stripped.replace(/[^A-Z0-9]/g, '') || 'XAUUSD';
 }
 
+const BINANCE_SYMBOL_ALIAS: Record<string, string> = {
+  BTCUSD: 'BTCUSDT',
+  ETHUSD: 'ETHUSDT',
+};
+function binanceSymbolFor(rawSymbol: string): string {
+  const sym = normalizeSymbol(rawSymbol);
+  return BINANCE_SYMBOL_ALIAS[sym] || sym;
+}
+
 function getFallbackSymbolMeta(rawSymbol: string): FallbackSymbolMeta {
   const sym = normalizeSymbol(rawSymbol);
   if (SYMBOL_BASE[sym]) return SYMBOL_BASE[sym];
@@ -104,6 +116,7 @@ function deriveFxRate(symbol: string, rates: Record<string, number> | null): num
   const base = symbol.slice(0, 3);
   const quote = symbol.slice(3, 6);
   if (base === 'XAU' || base === 'XAG' || quote === 'XAU' || quote === 'XAG') return undefined;
+  if (base === 'BTC' || base === 'ETH' || quote === 'BTC' || quote === 'ETH') return undefined;
   const baseRate = base === 'USD' ? 1 : rates[base];
   const quoteRate = quote === 'USD' ? 1 : rates[quote];
   if (baseRate && quoteRate && baseRate > 0) {
@@ -140,7 +153,7 @@ async function fetchBinanceKlinesClient(symbol: string, timeframe: string, limit
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
   try {
-    const url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`;
+    const url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(binanceSymbolFor(symbol))}&interval=${interval}&limit=${limit}`;
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
@@ -332,18 +345,22 @@ export async function fetchMarketQuotesResilient(extraSymbols: string[] = []): P
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 3500);
+      const binanceSymbols = Array.from(new Set(knownCryptoSymbols.map(binanceSymbolFor)));
       const bRes = await fetch(
-        `https://api.binance.com/api/v3/ticker/bookTicker?symbols=${encodeURIComponent(JSON.stringify(knownCryptoSymbols))}`,
+        `https://api.binance.com/api/v3/ticker/bookTicker?symbols=${encodeURIComponent(JSON.stringify(binanceSymbols))}`,
         { signal: controller.signal }
       );
       clearTimeout(timer);
       if (bRes.ok) {
         const arr = (await bRes.json()) as Array<{ symbol: string; bidPrice: string; askPrice: string }>;
-        for (const item of arr) {
+        const byBinance = new Map(arr.map((item) => [item.symbol, item]));
+        for (const sym of knownCryptoSymbols) {
+          const item = byBinance.get(binanceSymbolFor(sym));
+          if (!item) continue;
           const bid = Number(item.bidPrice);
           const ask = Number(item.askPrice);
           if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask > 0) {
-            nextMap[item.symbol] = { bid, ask };
+            nextMap[sym] = { bid, ask };
           }
         }
       }
