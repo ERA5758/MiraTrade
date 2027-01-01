@@ -77,6 +77,7 @@ const STATUS_LABEL: Record<string, string> = {
   executed: 'Dijalankan di demo',
   approved_executed: 'Disetujui + dijalankan di demo',
   rejected: 'Ditolak risk gate',
+  dismissed_by_user: 'Ditolak kamu',
   held: 'Tahan, tidak ada perubahan',
   expired: 'Kedaluwarsa',
 };

@@ -4,6 +4,12 @@ import { MIRA_VIDEOS } from './miraVideos';
 import type { Language, PlanId } from '../types/trading';
 import { HelpTip } from './HelpTip';
 import { HELP_TOPICS } from './helpContent';
+import {
+  AUTOPILOT_ACTION_LABEL,
+  AUTOPILOT_STATUS_LABEL,
+  parseAutopilotChatCommand,
+  type AutopilotChatCommand,
+} from './autopilotChat';
 
 /**
  * Asisten Mira AI — chat di dalam aplikasi (pola Asisten Mira di
@@ -53,6 +59,25 @@ interface ChatMessage {
   text: string;
   proposal?: (MiraProposal & { status: 'menunggu' | 'diterapkan' | 'ditolak' }) | null;
   customDraft?: (MiraCustomBotDraft & { status: 'menunggu' | 'diterapkan' | 'ditolak' }) | null;
+}
+
+interface AutopilotDecisionView {
+  id: string;
+  atMs: number;
+  source: string;
+  decision: { action: string; strategyId?: string; symbol: string; reason: string };
+  gatePass: boolean;
+  gateReasons: string[];
+  status: string;
+}
+
+interface AutopilotChatState {
+  enabled: boolean;
+  mode: 'copilot' | 'demo';
+  quota: number;
+  quotaRemaining: number;
+  configured: boolean;
+  lastDecision: AutopilotDecisionView | null;
 }
 
 interface MiraStatus {
@@ -158,6 +183,13 @@ export function MiraAssistantView({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  // Mira Autopilot di header chat: status yang sama persis dengan panel
+  // Robot Saya (satu sumber kebenaran di server).
+  const [apState, setApState] = useState<AutopilotChatState | null>(null);
+  const [apLocked, setApLocked] = useState(planId !== 'PRO');
+  const [apBusy, setApBusy] = useState(false);
+  const [apError, setApError] = useState<string | null>(null);
+  const [apDecidedId, setApDecidedId] = useState<string | null>(null);
 
   const authFetch = useCallback(
     async (path: string, init?: RequestInit) => {
@@ -172,6 +204,123 @@ export function MiraAssistantView({
       });
     },
     [getIdToken]
+  );
+
+  const apCall = useCallback(
+    async (path: string, body?: unknown): Promise<AutopilotChatState | null> => {
+      const res = await authFetch(path, {
+        method: body === undefined ? 'GET' : 'POST',
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 403 && data?.code === 'AUTOPILOT_PRO_ONLY') {
+        setApLocked(true);
+        setApState(null);
+        return null;
+      }
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `Server error (${res.status})`);
+      }
+      setApLocked(false);
+      setApState(data as AutopilotChatState);
+      return data as AutopilotChatState;
+    },
+    [authFetch]
+  );
+
+  // Refresh status autopilot tiap chat dibuka / paket berubah.
+  useEffect(() => {
+    let alive = true;
+    apCall('/api/autopilot/status').catch((err) => {
+      if (alive) setApError(err instanceof Error ? err.message : 'Status autopilot belum bisa dibaca.');
+    });
+    return () => {
+      alive = false;
+    };
+  }, [apCall, planId]);
+
+  const apAct = useCallback(
+    async (fn: () => Promise<AutopilotChatState | null>): Promise<AutopilotChatState | null> => {
+      if (apBusy) return null;
+      setApBusy(true);
+      setApError(null);
+      try {
+        return await fn();
+      } catch (err) {
+        setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
+        return null;
+      } finally {
+        setApBusy(false);
+      }
+    },
+    [apBusy]
+  );
+
+  const pushMiraMessage = useCallback((text: string) => {
+    setMessages((prev) => [...prev, { id: newMessageId(), ts: Date.now(), role: 'assistant' as const, text }]);
+  }, []);
+
+  const apStatusText = useCallback(
+    (s: AutopilotChatState | null) => {
+      if (!s) return id ? 'Status autopilot belum terbaca dari server.' : 'Autopilot status unavailable.';
+      const mode = s.mode === 'copilot' ? 'Co-pilot' : 'Autopilot Demo';
+      return s.enabled
+        ? id
+          ? `${mode} aktif di akun demo. Kuota Astra tersisa ${s.quotaRemaining}/${s.quota} keputusan bulan ini.`
+          : `${mode} is on (demo). Astra quota left: ${s.quotaRemaining}/${s.quota}.`
+        : id
+          ? `Autopilot mati (mode ${mode}). Kuota Astra tersisa ${s.quotaRemaining}/${s.quota} keputusan bulan ini.`
+          : `Autopilot is off (${mode}). Astra quota left: ${s.quotaRemaining}/${s.quota}.`;
+    },
+    [id]
+  );
+
+  const runAutopilotCommand = useCallback(
+    async (cmd: AutopilotChatCommand) => {
+      if (apLocked) {
+        pushMiraMessage(
+          id
+            ? 'Mira Autopilot khusus paket Pro (120 keputusan Astra/bulan, Co-pilot + Autopilot Demo). Upgrade ke Pro untuk menyalakannya.'
+            : 'Mira Autopilot is Pro-only. Upgrade to Pro to turn it on.'
+        );
+        return;
+      }
+      if (cmd.kind === 'status') {
+        const s = await apAct(() => apCall('/api/autopilot/status'));
+        pushMiraMessage(apStatusText(s || apState));
+        return;
+      }
+      if (cmd.kind === 'on') {
+        const s = await apAct(() =>
+          apCall('/api/autopilot/settings', { enabled: true, ...(cmd.mode ? { mode: cmd.mode } : {}) })
+        );
+        if (s) pushMiraMessage(apStatusText(s));
+        return;
+      }
+      if (cmd.kind === 'off') {
+        const s = await apAct(() => apCall('/api/autopilot/settings', { enabled: false }));
+        if (s) pushMiraMessage(id ? 'Autopilot dimatikan. EA yang sudah jalan tidak saya hentikan; pakai Matikan Semua untuk menghentikannya.' : 'Autopilot off.');
+        return;
+      }
+      if (cmd.kind === 'kill') {
+        const s = await apAct(() => apCall('/api/autopilot/kill-switch', {}));
+        if (s) pushMiraMessage(id ? 'Semua EA autopilot dimatikan dan autopilot berhenti. Posisi terbuka tidak ditutup paksa, bot manual tidak disentuh.' : 'All autopilot EAs stopped.');
+        return;
+      }
+      // decide
+      if (!apState?.enabled) {
+        pushMiraMessage(id ? 'Autopilot masih mati. Nyalakan switch di header dulu, lalu minta keputusan lagi.' : 'Autopilot is off. Turn on the header switch first.');
+        return;
+      }
+      const s = await apAct(() => apCall('/api/autopilot/decide', {}));
+      if (s?.lastDecision) {
+        const d = s.lastDecision;
+        pushMiraMessage(
+          `${AUTOPILOT_ACTION_LABEL[d.decision.action] || d.decision.action}${d.decision.strategyId ? ` · ${d.decision.strategyId}` : ''} · ${d.decision.symbol}\n${d.decision.reason}\nRisk gate: ${d.gatePass ? 'LOLOS' : `DITOLAK — ${d.gateReasons.join(' ')}`}\n${AUTOPILOT_STATUS_LABEL[d.status] || d.status}. Kuota Astra tersisa ${s.quotaRemaining}/${s.quota}.`
+        );
+      }
+    },
+    [apAct, apCall, apLocked, apState, apStatusText, id, pushMiraMessage]
   );
 
   useEffect(() => {
@@ -247,8 +396,14 @@ export function MiraAssistantView({
     if (!text || sending || locked) return;
     setInput('');
     setError(null);
-    const history = messages.slice(-8).map((m) => ({ role: m.role, text: m.text }));
     setMessages((prev) => [...prev, { id: newMessageId(), ts: Date.now(), role: 'user', text }]);
+    // Perintah autopilot deterministik: tanpa model, tanpa potong kuota chat.
+    const apCommand = parseAutopilotChatCommand(text);
+    if (apCommand) {
+      await runAutopilotCommand(apCommand);
+      return;
+    }
+    const history = messages.slice(-8).map((m) => ({ role: m.role, text: m.text }));
     setSending(true);
     try {
       const res = await authFetch('/api/mira-assistant/chat', {
@@ -341,21 +496,30 @@ export function MiraAssistantView({
           )}
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-sm font-bold tracking-wide text-amber-200">
-              Asisten Mira AI <Sparkles className="h-3.5 w-3.5" />
-              <HelpTip topic={HELP_TOPICS.miraAssistant} />
+              Mira AI <Sparkles className="h-3.5 w-3.5" />
+              <span className="rounded-full bg-amber-500 px-1.5 py-px text-[9px] font-bold text-black">PRO</span>
+              <HelpTip topic={HELP_TOPICS.autopilotPro} />
             </p>
             <p className="truncate text-[11px] text-slate-400">
-              {locked
-                ? id
-                  ? 'Khusus paket Advanced & Pro'
-                  : 'Advanced & Pro plans only'
-                : status
-                  ? id
-                    ? `Kuota bulan ini: ${status.remaining} dari ${status.quota} balasan tersisa`
-                    : `This month: ${status.remaining} of ${status.quota} replies left`
-                  : id
-                    ? 'Memeriksa kuota…'
-                    : 'Checking quota…'}
+              {apLocked ? (
+                <>
+                  <Lock className="mr-1 inline h-3 w-3 text-amber-300" />
+                  {id ? 'Autopilot khusus Pro' : 'Autopilot is Pro-only'}
+                </>
+              ) : apState ? (
+                <>
+                  <span className={apState.enabled ? 'text-emerald-400' : 'text-rose-400'}>● </span>
+                  {apState.enabled
+                    ? `${apState.mode === 'copilot' ? 'Co-pilot' : 'Autopilot Demo'} ${id ? 'aktif · akun demo' : 'on · demo'}`
+                    : id
+                      ? 'Autopilot mati'
+                      : 'Autopilot off'}
+                </>
+              ) : id ? (
+                'Memeriksa autopilot…'
+              ) : (
+                'Checking autopilot…'
+              )}
             </p>
           </div>
           {!locked && messages.length > 1 && (
@@ -364,12 +528,85 @@ export function MiraAssistantView({
               onClick={() => void clearHistory()}
               title={id ? 'Hapus histori chat' : 'Clear chat history'}
               aria-label={id ? 'Hapus histori chat' : 'Clear chat history'}
-              className="flex h-9 w-9 flex-none items-center justify-center rounded-full border border-slate-700 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+              className="flex h-8 w-8 flex-none items-center justify-center rounded-full border border-slate-700 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
             >
-              <Trash2 className="h-4 w-4" />
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
+          <div className="flex flex-none flex-col items-end gap-0.5">
+            <span className="text-[9px] font-bold tracking-widest text-amber-300">AUTOPILOT</span>
+            <button
+              type="button"
+              disabled={apBusy}
+              onClick={() => {
+                if (apLocked) {
+                  onOpenPlans();
+                  return;
+                }
+                if (!apState) return;
+                void apAct(() => apCall('/api/autopilot/settings', { enabled: !apState.enabled }));
+              }}
+              aria-label={id ? 'Switch Mira Autopilot' : 'Mira Autopilot switch'}
+              title={apLocked ? (id ? 'Khusus Pro — lihat paket' : 'Pro only') : 'Mira Autopilot'}
+              className={`relative h-7 w-12 rounded-full transition disabled:opacity-50 ${
+                apState?.enabled && !apLocked ? 'bg-amber-500' : 'bg-slate-600'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 flex h-6 w-6 items-center justify-center rounded-full bg-white text-slate-500 transition-all ${
+                  apState?.enabled && !apLocked ? 'left-[22px]' : 'left-0.5'
+                }`}
+              >
+                {apLocked ? <Lock className="h-3 w-3" /> : null}
+              </span>
+            </button>
+          </div>
         </div>
+
+        <div className="flex shrink-0 items-center gap-1.5 border-b border-amber-400/10 px-3 py-1.5">
+          {(
+            [
+              ['copilot', 'Co-pilot'],
+              ['demo', 'Autopilot Demo'],
+            ] as const
+          ).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              disabled={apBusy || apLocked || !apState}
+              onClick={() => void apAct(() => apCall('/api/autopilot/settings', { mode }))}
+              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+                apState?.mode === mode && !apLocked
+                  ? 'bg-amber-500 text-black'
+                  : 'border border-slate-700 text-slate-300'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            type="button"
+            disabled
+            title={id ? 'Belum dibuka' : 'Not open yet'}
+            className="flex items-center gap-1 rounded-full border border-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-500"
+          >
+            <Lock className="h-3 w-3" /> Real {id ? 'terkunci' : 'locked'}
+          </button>
+          <span className="ml-auto text-[11px] text-slate-400">
+            {apLocked
+              ? id
+                ? '120 keputusan/bulan di Pro'
+                : '120 decisions/mo on Pro'
+              : apState
+                ? `Astra ${apState.quotaRemaining}/${apState.quota}`
+                : 'Astra …'}
+          </span>
+        </div>
+        {apError && (
+          <p className="mx-3 mt-2 shrink-0 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+            {apError}
+          </p>
+        )}
 
         {locked ? (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-6 py-8 text-center">
@@ -499,8 +736,87 @@ export function MiraAssistantView({
                   </div>
                 </div>
               )}
+              {apState?.lastDecision &&
+                (apState.lastDecision.status === 'pending_approval' ||
+                  apDecidedId === apState.lastDecision.id) && (
+                  <div className="w-[92%] self-start rounded-2xl border border-amber-400/40 bg-slate-900 px-3.5 py-3 text-sm leading-relaxed text-slate-100">
+                    <p className="text-[11px] font-bold tracking-wider text-amber-300">
+                      {id ? 'REKOMENDASI AUTOPILOT' : 'AUTOPILOT RECOMMENDATION'}
+                    </p>
+                    <p className="mt-1">
+                      {AUTOPILOT_ACTION_LABEL[apState.lastDecision.decision.action] ||
+                        apState.lastDecision.decision.action}
+                      {apState.lastDecision.decision.strategyId
+                        ? ` · ${apState.lastDecision.decision.strategyId}`
+                        : ''}{' '}
+                      · {apState.lastDecision.decision.symbol}
+                    </p>
+                    <p className="mt-0.5 text-[13px] text-slate-300">{apState.lastDecision.decision.reason}</p>
+                    <p className={`mt-1 text-xs ${apState.lastDecision.gatePass ? 'text-emerald-300' : 'text-rose-300'}`}>
+                      Risk gate: {apState.lastDecision.gatePass ? 'LOLOS' : `DITOLAK — ${apState.lastDecision.gateReasons.join(' ')}`}
+                    </p>
+                    {apState.lastDecision.status === 'pending_approval' ? (
+                      <div className="mt-2 flex gap-2">
+                        <button
+                          type="button"
+                          disabled={apBusy}
+                          onClick={() => {
+                            const decisionId = apState.lastDecision!.id;
+                            void apAct(async () => {
+                              const s = await apCall('/api/autopilot/approve', { decisionId });
+                              if (s) setApDecidedId(decisionId);
+                              return s;
+                            });
+                          }}
+                          className="flex items-center gap-1 rounded-full bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-black hover:bg-amber-300 disabled:opacity-50"
+                        >
+                          <Check className="h-3.5 w-3.5" /> {id ? 'Setujui' : 'Approve'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={apBusy}
+                          onClick={() => {
+                            const decisionId = apState.lastDecision!.id;
+                            void apAct(async () => {
+                              const s = await apCall('/api/autopilot/reject', { decisionId });
+                              if (s) setApDecidedId(decisionId);
+                              return s;
+                            });
+                          }}
+                          className="flex items-center gap-1 rounded-full border border-slate-600 px-3.5 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          <X className="h-3.5 w-3.5" /> {id ? 'Tolak' : 'Reject'}
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="mt-1.5 text-[11px] font-semibold text-slate-400">
+                        {AUTOPILOT_STATUS_LABEL[apState.lastDecision.status] || apState.lastDecision.status}
+                      </p>
+                    )}
+                  </div>
+                )}
               <div ref={bottomRef} />
             </div>
+            {!apLocked && (
+              <div className="flex shrink-0 flex-wrap gap-1.5 px-3 pb-1.5">
+                <button
+                  type="button"
+                  disabled={apBusy}
+                  onClick={() => void runAutopilotCommand({ kind: 'decide' })}
+                  className="rounded-full border border-amber-400/40 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/10 disabled:opacity-50"
+                >
+                  {id ? 'Minta Keputusan' : 'Request Decision'}
+                </button>
+                <button
+                  type="button"
+                  disabled={apBusy}
+                  onClick={() => void runAutopilotCommand({ kind: 'kill' })}
+                  className="rounded-full border border-rose-500/40 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/10 disabled:opacity-50"
+                >
+                  {id ? 'Matikan Semua' : 'Kill Switch'}
+                </button>
+              </div>
+            )}
             {status && !status.configured && (
               <p className="mx-3 mb-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                 {id
@@ -539,9 +855,13 @@ export function MiraAssistantView({
               </button>
             </div>
             <p className="shrink-0 px-4 pb-2 text-center text-[10px] leading-relaxed text-slate-500">
-              {id
-                ? 'Edukasi saja. Bukan saran investasi / janji profit.'
-                : 'Education only. Not investment advice / profit promise.'}
+              {status
+                ? id
+                  ? `Kuota chat ${status.remaining}/${status.quota} · perintah autopilot tidak memotong kuota chat · edukasi saja, bukan janji profit.`
+                  : `Chat quota ${status.remaining}/${status.quota} · autopilot commands don't use chat quota · education only.`
+                : id
+                  ? 'Edukasi saja. Bukan saran investasi / janji profit.'
+                  : 'Education only. Not investment advice / profit promise.'}
             </p>
           </>
         )}

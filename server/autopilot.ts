@@ -349,7 +349,7 @@ export interface AutopilotDecisionRecord {
   decision: AutopilotDecisionInput;
   gatePass: boolean;
   gateReasons: string[];
-  status: 'pending_approval' | 'executed' | 'rejected' | 'held' | 'approved_executed' | 'expired';
+  status: 'pending_approval' | 'executed' | 'rejected' | 'dismissed_by_user' | 'held' | 'approved_executed' | 'expired';
   executedBotId?: string;
   scanRegime?: string;
   scanSourceLabel?: string;

@@ -17,6 +17,7 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
       'Co-pilot: Mira memberi rekomendasi, kamu tap Setujui baru dijalankan. Autopilot Demo: Mira jalan sendiri hanya di akun demo MiraTrade, tetap jalan walau aplikasi ditutup.',
       'Mode Real belum dibuka pada tahap ini. Tidak ada eksekusi uang asli dari autopilot.',
       'Kuota 120 keputusan Astra/bulan termasuk paket Pro. Kuota habis: keputusan engine berlabel dipakai, bukan diam-diam tetap Astra.',
+      'Switch Autopilot juga ada di header chat Mira, statusnya sama dengan panel Robot Saya. Di chat kamu bisa mengetik "autopilot nyalakan", "status autopilot", "minta keputusan autopilot", atau "matikan semua" — perintah ini tidak memotong kuota chat.',
       'Tombol Matikan Semua menghentikan autopilot dan EA yang diaktifkannya. Posisi terbuka tidak ditutup paksa dan bot manual tidak disentuh.',
       'Bukan janji profit atau winrate. Uji di demo dulu dan periksa audit log tiap keputusan.',
     ],

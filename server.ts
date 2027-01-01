@@ -9670,6 +9670,21 @@ app.post('/api/autopilot/approve', async (req, res) => {
   return res.json({ ...autopilotPublicState(record), decision: entry });
 });
 
+app.post('/api/autopilot/reject', async (req, res) => {
+  const ctx = await requireAutopilotProCaller(req, res);
+  if (!ctx) return;
+  const { record } = ctx;
+  const decisionId = String(req.body?.decisionId || '');
+  const entry = record.decisions.find((d) => d.id === decisionId);
+  if (!entry || entry.status !== 'pending_approval') {
+    return res.status(404).json({ ok: false, error: 'Rekomendasi Co-pilot tidak ditemukan atau sudah diproses.' });
+  }
+  entry.status = 'dismissed_by_user';
+  autopilotAudit(record, 'co_pilot_tolak', 'Rekomendasi Co-pilot ditolak pengguna; tidak ada perubahan EA.');
+  autopilotStore.save(record);
+  return res.json({ ...autopilotPublicState(record), decision: entry });
+});
+
 app.post('/api/autopilot/kill-switch', async (req, res) => {
   const ctx = await requireAutopilotProCaller(req, res);
   if (!ctx) return;
