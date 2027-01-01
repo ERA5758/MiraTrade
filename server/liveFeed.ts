@@ -369,6 +369,65 @@ export interface ExnessDemoDealLike {
   commission: number;
   swap: number;
   time: string;
+  comment?: string;
+}
+
+/**
+ * Nama EA urutan strip 13 EA show MiraLive untuk serial bot
+ * BOT-015..BOT-027 (indeks = serial - 15). Komentar order broker
+ * MiraTrade-BOT-xxx hanya dipakai server untuk memetakan nama ini;
+ * komentar mentah dan serial tidak pernah ikut keluar di feed.
+ */
+export const LIVE_FEED_EA_NAMES = [
+  'EMA Pullback',
+  'Supertrend',
+  'Ichimoku',
+  'Bollinger',
+  'Donchian',
+  'London Breakout',
+  'VWAP Reversion',
+  'Stochastic',
+  'MACD Zero',
+  'Keltner Pullback',
+  'CCI Extreme',
+  'NY Range',
+  'GRID Micro',
+] as const;
+
+/**
+ * Nama EA dari serial BOT-015..027 di komentar broker, atau null bila
+ * tidak ada serial dikenal. Toleran kapitalisasi/sufiks broker seperti
+ * penjaga deadline: serial harus token utuh (BOT-0155 bukan BOT-015,
+ * BOT-028 di luar katalog strip tidak dipetakan).
+ */
+export function eaNameForBrokerComment(
+  comment: string | null | undefined,
+): string | null {
+  const match = String(comment || '').match(
+    /(?:^|[^A-Z0-9])BOT-0?(1[5-9]|2[0-7])(?![0-9])/i,
+  );
+  if (!match) return null;
+  return LIVE_FEED_EA_NAMES[Number(match[1]) - 15] || null;
+}
+
+/**
+ * Baris posisi otoritatif dari respons endpoint /positions TickerAll:
+ * bentuk { positions: [...] } atau array langsung. Array kosong valid
+ * (benar-benar tidak ada posisi) dan harus dipakai apa adanya; respons
+ * gagal/bentuk tidak dikenal = null supaya pemanggil fallback ke
+ * detail.positions. Detail akun terbukti kadang tidak membawa daftar
+ * posisi/orders, jadi endpoint khusus ini yang otoritatif.
+ */
+export function authoritativePositionRows(
+  res: { ok: boolean; data: unknown } | null | undefined,
+): unknown[] | null {
+  if (!res || !res.ok) return null;
+  if (Array.isArray(res.data)) return res.data;
+  if (res.data && typeof res.data === 'object') {
+    const rows = (res.data as Record<string, unknown>).positions;
+    if (Array.isArray(rows)) return rows;
+  }
+  return null;
 }
 
 function epochMs(value: string): number {
@@ -380,7 +439,9 @@ function epochMs(value: string): number {
  * Sanitisi data akun demo MT5 (sudah dinormalkan adapter TickerAll)
  * menjadi bagian `demo` kontrak live-feed yang sama dengan demo engine.
  * ID posisi/deal, login, dan komentar order broker tidak ikut keluar;
- * nama bot tidak diketahui dari MT5 sehingga dilabeli jujur.
+ * serial BOT-015..027 di komentar hanya dipetakan server menjadi nama
+ * EA strip show, tanpa serial posisi dilabeli generik jujur. Posisi
+ * semua symbol tampil apa adanya, tidak disaring symbol chart.
  */
 export function sanitizeExnessAccount(args: {
   account: ExnessDemoAccountLike;
@@ -402,7 +463,7 @@ export function sanitizeExnessAccount(args: {
     stopLoss: numOrNull(pos.stopLoss),
     unrealizedPnl: num(pos.unrealizedProfit),
     openedAt: epochMs(pos.time),
-    bot: botLabel,
+    bot: eaNameForBrokerComment(pos.comment) || botLabel,
   }));
   const floatingPnl = positions.reduce((sum, pos) => sum + pos.unrealizedPnl, 0);
   const outDeals = (args.deals || []).filter(
@@ -423,7 +484,7 @@ export function sanitizeExnessAccount(args: {
       openedAt: 0,
       closedAt: epochMs(deal.time),
       reason: isDemo ? 'MT5_DEMO_CLOSE' : 'MT5_CLOSE',
-      bot: botLabel,
+      bot: eaNameForBrokerComment(deal.comment) || botLabel,
     }));
   // Profit hari ini WIB dari deal OUT hari kalender WIB yang sama.
   const nowMs = num(args.serverTime) || Date.now();

@@ -89,6 +89,7 @@ import {
 } from './server/daytrade.ts';
 import { rateLimit } from './server/rateLimit.ts';
 import {
+  authoritativePositionRows,
   buildLiveFeedPayload,
   checkLiveFeedToken,
   isDemoServerName,
@@ -4535,7 +4536,7 @@ async function buildExnessRealLiveFeed(symbol: string) {
   if (!session) return null;
   const displaySymbol = symbol.endsWith('USDT') ? symbol.slice(0, -1) : symbol;
   const brokerSymbol = await resolveTickerAllBrokerSymbol(session, displaySymbol);
-  const [detail, brokerQuote, candles, dealsRes] = await Promise.all([
+  const [detail, brokerQuote, candles, dealsRes, positionsRes] = await Promise.all([
     fetchTickerAllAccountDetail(session.tickerAllAccountId, session.apiToken, 12000).catch(
       () => null
     ),
@@ -4543,6 +4544,16 @@ async function buildExnessRealLiveFeed(symbol: string) {
     fetchTickerAllBrokerCandles(session, brokerSymbol, 'M5', 120).catch(() => []),
     tickerAllFetchJson(
       `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/deals-history?limit=200`,
+      session.apiToken,
+      { method: 'GET' },
+      12000
+    ).catch(() => null),
+    // Daftar posisi otoritatif endpoint /positions (detail akun terbukti
+    // kadang tidak membawa positions/orders, sama seperti pending di
+    // penjaga deadline memakai /orders). Posisi semua symbol tampil apa
+    // adanya walau symbol chart beda, tidak disaring symbol.
+    tickerAllFetchJson(
+      `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/positions`,
       session.apiToken,
       { method: 'GET' },
       12000
@@ -4577,6 +4588,12 @@ async function buildExnessRealLiveFeed(symbol: string) {
         : [];
   const firstOpen = candles[0]?.open || quote.mid;
   const serverTime = Date.now();
+  // Array valid dari /positions (termasuk kosong) otoritatif; hanya
+  // respons gagal/bentuk tak dikenal yang fallback detail.positions.
+  const positionRows = authoritativePositionRows(positionsRes);
+  const positions = positionRows
+    ? normalizeTickerAllPositions(positionRows)
+    : detail.positions;
   return buildLiveFeedPayload({
     symbol,
     quote: {
@@ -4592,7 +4609,7 @@ async function buildExnessRealLiveFeed(symbol: string) {
     state: null,
     demo: sanitizeExnessAccount({
       account: detail.info,
-      positions: detail.positions,
+      positions,
       deals: normalizeTickerAllDeals(dealRows),
       isDemo: false,
       currency: 'IDR',

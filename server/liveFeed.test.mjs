@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import {
+  authoritativePositionRows,
   brokerDisplaySymbol,
   buildLiveFeedPayload,
   checkLiveFeedToken,
+  eaNameForBrokerComment,
+  LIVE_FEED_EA_NAMES,
   isDemoServerName,
   liveFeedCorsOrigin,
   liveFeedDisplaySymbol,
@@ -366,4 +369,98 @@ assert.equal(payloadReal.currency, 'IDR');
 assert.equal(payloadReal.source, 'exness_real');
 assert.equal(payloadReal.chart.source, 'tickerall_exness_real_mt5');
 assert.equal(payloadReal.account.balance, 500000);
+
+// --- posisi otoritatif /positions + nama EA dari serial komentar ------------
+// Bentuk { positions: [...] } dan array langsung sama-sama valid; array
+// kosong valid otoritatif (bukan fallback); gagal/bentuk aneh = null.
+assert.deepEqual(
+  authoritativePositionRows({ ok: true, data: { positions: [{ ticket: 1 }] } }),
+  [{ ticket: 1 }],
+);
+assert.deepEqual(authoritativePositionRows({ ok: true, data: [{ ticket: 2 }] }), [
+  { ticket: 2 },
+]);
+assert.deepEqual(authoritativePositionRows({ ok: true, data: { positions: [] } }), []);
+assert.deepEqual(authoritativePositionRows({ ok: true, data: [] }), []);
+assert.equal(authoritativePositionRows({ ok: false, data: { positions: [{}] } }), null);
+assert.equal(authoritativePositionRows({ ok: true, data: { positions: 'x' } }), null);
+assert.equal(authoritativePositionRows({ ok: true, data: null }), null);
+assert.equal(authoritativePositionRows(null), null);
+
+// Serial BOT-015..027 memetakan persis urutan strip 13 EA show.
+assert.deepEqual([...LIVE_FEED_EA_NAMES], [
+  'EMA Pullback', 'Supertrend', 'Ichimoku', 'Bollinger', 'Donchian',
+  'London Breakout', 'VWAP Reversion', 'Stochastic', 'MACD Zero',
+  'Keltner Pullback', 'CCI Extreme', 'NY Range', 'GRID Micro',
+]);
+for (let serial = 15; serial <= 27; serial++) {
+  assert.equal(
+    eaNameForBrokerComment(`MiraTrade-BOT-0${serial}`),
+    LIVE_FEED_EA_NAMES[serial - 15],
+  );
+}
+// Toleran kapitalisasi/sufiks broker, tetap token utuh.
+assert.equal(eaNameForBrokerComment('miratrade-bot-019 [tp]'), 'Donchian');
+assert.equal(eaNameForBrokerComment('MiraTrade-BOT-0271'), null);
+assert.equal(eaNameForBrokerComment('MiraTrade-BOT-014'), null);
+assert.equal(eaNameForBrokerComment('MiraTrade-BOT-028'), null);
+assert.equal(eaNameForBrokerComment('manual'), null);
+assert.equal(eaNameForBrokerComment(''), null);
+assert.equal(eaNameForBrokerComment(undefined), null);
+
+// Posisi semua symbol tampil apa adanya (chart XAUUSD, posisi EURUSD
+// tetap keluar), bot = nama EA serial, tanpa serial label generik jujur,
+// komentar mentah/serial/ID tidak bocor.
+const realWithPositions = sanitizeExnessAccount({
+  account: { balance: 500000, equity: 501250, margin: 15000, freeMargin: 486250, currency: 'IDR', online: true },
+  positions: [
+    {
+      id: 'POS-REAL-RAHASIA', symbol: 'XAUUSDm', type: 'POSITION_TYPE_BUY',
+      volume: 0.01, openPrice: 4400, currentPrice: 4410, takeProfit: 4450,
+      stopLoss: 4380, unrealizedProfit: 1000, time: '2027-01-01T03:00:00.000Z',
+      comment: 'MiraTrade-BOT-019',
+    },
+    {
+      id: 'POS-REAL-RAHASIA-2', symbol: 'EURUSDm', type: 'POSITION_TYPE_SELL',
+      volume: 0.01, openPrice: 1.17, currentPrice: 1.169, takeProfit: 0,
+      stopLoss: 0, unrealizedProfit: 250, time: '2027-01-01T03:05:00.000Z',
+      comment: 'MiraTrade-BOT-026',
+    },
+    {
+      id: 'POS-REAL-RAHASIA-3', symbol: 'GBPUSDm', type: 'POSITION_TYPE_BUY',
+      volume: 0.02, openPrice: 1.35, currentPrice: 1.351, takeProfit: 0,
+      stopLoss: 0, unrealizedProfit: 0, time: '2027-01-01T03:10:00.000Z',
+      comment: 'order manual KOMENTAR-RAHASIA',
+    },
+  ],
+  deals: [
+    {
+      id: 'DEAL-REAL-RAHASIA', type: 'DEAL_TYPE_SELL',
+      entryType: 'DEAL_ENTRY_OUT', symbol: 'XAUUSDm', volume: 0.01,
+      price: 4420, profit: 5000, commission: 0, swap: 0,
+      time: '2027-01-01T02:00:00.000Z', comment: 'MiraTrade-BOT-015',
+    },
+  ],
+  isDemo: false,
+  currency: 'IDR',
+  serverTime: Date.UTC(2027, 0, 1, 5, 0),
+});
+assert.equal(realWithPositions.positions.length, 3);
+assert.deepEqual(
+  realWithPositions.positions.map((pos) => [pos.symbol, pos.bot]),
+  [
+    ['XAUUSD', 'Donchian'],
+    ['EURUSD', 'NY Range'],
+    ['GBPUSD', 'EA MiraTrade'],
+  ],
+);
+assert.equal(realWithPositions.floatingPnl, 1250);
+assert.equal(realWithPositions.closedTrades[0].bot, 'EMA Pullback');
+const realSerialized = JSON.stringify(realWithPositions);
+for (const forbidden of [
+  'POS-REAL-RAHASIA', 'DEAL-REAL-RAHASIA', 'KOMENTAR-RAHASIA',
+  'MiraTrade-BOT', 'BOT-015', 'BOT-019', 'BOT-026', 'comment',
+]) {
+  assert.ok(!realSerialized.includes(forbidden), `feed real tidak boleh memuat ${forbidden}`);
+}
 console.log('liveFeed.test.mjs OK');
