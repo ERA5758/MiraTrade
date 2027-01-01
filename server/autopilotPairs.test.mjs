@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import {
   AUTOPILOT_LEGACY_RADAR_SYMBOLS,
   autopilotEaSupportsSymbol,
+  autopilotEffectiveLot,
   autopilotPresetSymbols,
+  buildAutopilotAllPairsContext,
   evaluateAutopilotRiskGate,
   evaluateAutopilotSymbolSpec,
   normalizeAutopilotSymbol,
@@ -121,5 +123,51 @@ assert.equal(
     symbolSpecCheck: { ok: true, symbol: 'XRPUSD', reason: 'ok' },
   }).pass,
   false, 'XRP di luar centang ditolak walau spek ok');
+
+
+// Lot efektif satu aturan (2 Jan 2027): volume minimum broker di atas
+// lot preset 0,01 BOLEH jalan bila risiko rupiah masuk batas rugi.
+assert.equal(autopilotEffectiveLot(0.01, 0.03, 0.02), 0.04, 'dibulatkan naik ke step');
+assert.equal(autopilotEffectiveLot(0.01, 0.1, 0.01), 0.1);
+const ethMinLot = evaluateAutopilotSymbolSpec({
+  symbol: 'ETHUSD', mode: 'real',
+  spec: { brokerSymbol: 'ETHUSDm', digits: 2, point: 0.01, contractSize: 1, volumeMin: 0.1, volumeStep: 0.01, tickValue: 0.01, tickSize: 0.01, spreadPrice: 0.5 },
+  presetLot: 0.01, lossLimit: 100000, currency: 'IDR', usdIdrRate: 18355,
+});
+assert.equal(ethMinLot.ok, true, 'ETH lot efektif 0,1 lolos risiko Rp100rb');
+assert.equal(ethMinLot.effectiveLot, 0.1);
+assert.match(ethMinLot.reason, /LOLOS/);
+assert.match(ethMinLot.reason, /jangan ditolak hanya karena lot efektif/);
+// XRP/LTC pola sama: lot efektif besar, risiko kecil = lolos.
+const xrpMinLot = evaluateAutopilotSymbolSpec({
+  symbol: 'XRPUSD', mode: 'real',
+  spec: { brokerSymbol: 'XRPUSDTm', digits: 4, point: 0.0001, contractSize: 10, volumeMin: 10, volumeStep: 1, tickValue: null, tickSize: null, spreadPrice: 0.001 },
+  presetLot: 0.01, lossLimit: 100000, currency: 'IDR', usdIdrRate: 18355,
+});
+assert.equal(xrpMinLot.ok, true);
+assert.equal(xrpMinLot.effectiveLot, 10);
+// Risiko melewati batas = terkunci beralasan; pagar per pair Real juga.
+const ethRisky = evaluateAutopilotSymbolSpec({
+  symbol: 'ETHUSD', mode: 'real',
+  spec: { brokerSymbol: 'ETHUSDm', digits: 2, point: 0.01, contractSize: 10, volumeMin: 0.5, volumeStep: 0.01, tickValue: null, tickSize: null, spreadPrice: 0.5 },
+  presetLot: 0.01, lossLimit: 100000, currency: 'IDR', usdIdrRate: 18355,
+});
+assert.equal(ethRisky.ok, false);
+assert.match(ethRisky.reason, /melewati batas rugi/);
+const xrpOverCap = evaluateAutopilotSymbolSpec({
+  symbol: 'XRPUSD', mode: 'real',
+  spec: { brokerSymbol: 'XRPUSDTm', digits: 4, point: 0.0001, contractSize: 1, volumeMin: 100, volumeStep: 1, tickValue: null, tickSize: null, spreadPrice: 0.001 },
+  presetLot: 0.01, lossLimit: 100000, currency: 'IDR', usdIdrRate: 18355,
+});
+assert.equal(xrpOverCap.ok, false);
+assert.match(xrpOverCap.reason, /pagar keras Real per pair/);
+// Konteks Astra menyebut lot efektif + risiko + larangan tolak lot>0,01.
+const ctx = buildAutopilotAllPairsContext([{
+  symbol: 'ETHUSD', regimeLabel: 'Sideways', direction: 'NETRAL', confidenceScore: 50,
+  suitableCategories: ['SIDEWAYS'], avoidCategories: [], specOk: true,
+  effectiveLot: 0.1, riskAmount: 24780, currency: 'IDR',
+}]);
+assert.match(ctx, /lot efektif 0\.1/);
+assert.match(ctx, /jangan tolak hanya karena lot>0,01/);
 
 console.log('autopilotPairs.test.mjs OK');

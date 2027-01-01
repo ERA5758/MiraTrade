@@ -178,6 +178,12 @@ import {
 } from './server/miraAssistant.ts';
 import { answerFeatureQuestion } from './server/featureFacts.ts';
 import {
+  brokerCandleHoursAttempts,
+  brokerCandleShortageText,
+  buildBrokerSymbolAliasMap,
+  mergeBrokerCandles,
+} from './server/brokerCandles.ts';
+import {
   AUTOPILOT_SPEC_CHECK_SYMBOLS,
   AUTOPILOT_SPEC_REQUIRED_SYMBOLS,
   AUTOPILOT_SYMBOLS,
@@ -2769,14 +2775,11 @@ async function resolveTickerAllBrokerSymbol(
         const names = rawList.filter(
           (item): item is string => typeof item === 'string'
         );
-        for (const rawSym of names) {
-          const upper = rawSym.toUpperCase();
-          if (!session.resolvedSymbols.has(upper)) {
-            session.resolvedSymbols.set(upper, rawSym);
-          }
-          const stripped = upper.replace(/(M|C|Z)$/i, '');
-          if (stripped && !session.resolvedSymbols.has(stripped)) {
-            session.resolvedSymbols.set(stripped, rawSym);
+        // Alias lengkap termasuk USDT->USD (DOGEUSDTm -> DOGEUSD);
+        // USDm menang atas USDTm bila keduanya ada (brokerCandles.ts).
+        for (const [alias, rawSym] of buildBrokerSymbolAliasMap(names)) {
+          if (!session.resolvedSymbols.has(alias)) {
+            session.resolvedSymbols.set(alias, rawSym);
           }
         }
         for (const rawSym of names) {
@@ -2938,38 +2941,79 @@ async function fetchTickerAllBrokerCandles(
   const tfMinutes: Record<string, number> = {
     M1: 1, M5: 5, M15: 15, M30: 30, H1: 60, H4: 240, D1: 1440, W1: 10080, MN1: 43200,
   };
-  const hours = Math.max(1, Math.ceil(((tfMinutes[tf] || 15) * limit * 2) / 60));
-  const res = await tickerAllFetchJson(
-    `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/candles?symbol=${encodeURIComponent(brokerSymbol)}&timeframe=${tf}&hours=${hours}`,
-    session.apiToken,
-    { method: 'GET' },
-    12000
-  ).catch(() => null);
-  const rows =
-    res && res.ok && res.data && !Array.isArray(res.data)
-      ? ((res.data as Record<string, unknown>).candles as unknown[])
-      : null;
-  if (!Array.isArray(rows)) return cachedCandles?.candles ?? [];
-  const candles = (rows as Array<Record<string, unknown>>)
-    .map((c) => ({
-      time: Number(c.timestamp ?? 0),
-      open: Number(c.open),
-      high: Number(c.high),
-      low: Number(c.low),
-      close: Number(c.close),
-      volume: Number(c.tickVolume ?? c.volume ?? 0),
-    }))
-    .filter(
-      (c) =>
-        c.time > 0 &&
-        [c.open, c.high, c.low, c.close].every((v) => Number.isFinite(v) && v > 0)
-    )
-    .sort((a, b) => a.time - b.time);
-  const sliced = candles.slice(-limit);
-  if (sliced.length > 0) {
-    session.brokerCandleCache.set(cacheKey, { candles: sliced, fetchedAt: Date.now() });
+  // Backfill berlapis (2 Jan 2027 SOL 166/220, DOGE kosong): jendela
+  // hours dilebarkan bertahap dan hasilnya digabung; cache persisten
+  // di volume server mengisi kekurangan sesudah restart/deploy.
+  let merged: ServerCandle[] = loadBrokerCandleFileCache(brokerSymbol, tf);
+  for (const hours of brokerCandleHoursAttempts(tfMinutes[tf] || 15, limit)) {
+    const res = await tickerAllFetchJson(
+      `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/candles?symbol=${encodeURIComponent(brokerSymbol)}&timeframe=${tf}&hours=${hours}`,
+      session.apiToken,
+      { method: 'GET' },
+      12000
+    ).catch(() => null);
+    const rows =
+      res && res.ok && res.data && !Array.isArray(res.data)
+        ? ((res.data as Record<string, unknown>).candles as unknown[])
+        : null;
+    if (!Array.isArray(rows)) continue;
+    const candles = (rows as Array<Record<string, unknown>>)
+      .map((c) => ({
+        time: Number(c.timestamp ?? 0),
+        open: Number(c.open),
+        high: Number(c.high),
+        low: Number(c.low),
+        close: Number(c.close),
+        volume: Number(c.tickVolume ?? c.volume ?? 0),
+      }))
+      .filter(
+        (c) =>
+          c.time > 0 &&
+          [c.open, c.high, c.low, c.close].every((v) => Number.isFinite(v) && v > 0)
+      );
+    merged = mergeBrokerCandles(merged, candles);
+    if (merged.length >= limit) break;
   }
-  return sliced;
+  const sliced = merged.slice(-Math.max(limit, 1500));
+  if (sliced.length > 0) {
+    session.brokerCandleCache.set(cacheKey, { candles: sliced.slice(-limit), fetchedAt: Date.now() });
+    saveBrokerCandleFileCache(brokerSymbol, tf, sliced);
+  }
+  return sliced.slice(-limit).length ? sliced.slice(-limit) : cachedCandles?.candles ?? [];
+}
+
+// Cache candle broker persisten per simbol+timeframe di volume server
+// (candle pasar saja, bukan data akun): backfill SOL/DOGE tidak mulai
+// dari nol sesudah restart deploy. Gagal baca/tulis = abaikan jujur.
+function brokerCandleCacheDir(): string {
+  return (
+    (process.env.DEMO_ENGINE_DATA_DIR || '').trim() ||
+    (process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim() ||
+    path.join(__dirname, 'data')
+  );
+}
+function brokerCandleCacheFile(brokerSymbol: string, tf: string): string {
+  const safe = `${brokerSymbol}-${tf}`.replace(/[^A-Za-z0-9_-]/g, '');
+  return path.join(brokerCandleCacheDir(), `broker-candles-${safe}.json`);
+}
+function loadBrokerCandleFileCache(brokerSymbol: string, tf: string): ServerCandle[] {
+  try {
+    const raw = JSON.parse(fs.readFileSync(brokerCandleCacheFile(brokerSymbol, tf), 'utf8'));
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (c: ServerCandle) => c && c.time > 0 && [c.open, c.high, c.low, c.close].every((v) => Number.isFinite(v) && v > 0)
+    );
+  } catch {
+    return [];
+  }
+}
+function saveBrokerCandleFileCache(brokerSymbol: string, tf: string, candles: ServerCandle[]): void {
+  try {
+    fs.mkdirSync(brokerCandleCacheDir(), { recursive: true });
+    fs.writeFileSync(brokerCandleCacheFile(brokerSymbol, tf), JSON.stringify(candles.slice(-1500)));
+  } catch {
+    // Cache gagal ditulis tidak menggagalkan scan.
+  }
 }
 
 
@@ -5428,6 +5472,12 @@ async function runMarketScanForUid(
       fetchTickerAllBrokerQuote(brokerSession, symbolRaw, brokerSymbol, null).catch(() => null),
     ]);
     bh1 = h1; bm15 = m15; bm5 = m5;
+    // Backfill M5 dari candle M1 broker asli yang sama bila M5 kurang
+    // dari kebutuhan indikator 220 (SOLUSD 166/220, 2 Jan 2027).
+    if (bm5.length < 220) {
+      const m1 = await fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M1', 1500).catch(() => []);
+      if (m1.length) bm5 = mergeBrokerCandles(bm5, aggregateCandlesByBucket(m1, 300));
+    }
     const lastBrokerM5 = bm5[bm5.length - 1];
     brokerQuoteFresh = Boolean(
       bquote && lastBrokerM5 && Date.now() - (lastBrokerM5.time + 300) * 1000 <= 20 * 60_000
@@ -5442,7 +5492,23 @@ async function runMarketScanForUid(
   const h1Candles = bh1.length >= 220 ? bh1 : m5Candles ? aggregateCandlesByBucket(m5Candles, 3600) : m15Candles ? aggregateCandlesByBucket(m15Candles, 3600) : null;
   if (!h1Candles?.length || !m15Candles?.length || !m5Candles?.length ||
       h1Candles.length < 60 || m15Candles.length < 60 || m5Candles.length < 220) {
-    return { error: BROKER_CANDLE_UNAVAILABLE };
+    // Alasan jujur berangka per pair (bukan pesan generik), termasuk
+    // simbol yang memang tidak ada di daftar broker akun ini.
+    const known = brokerSession.resolvedSymbols?.has(
+      String(symbolRaw).toUpperCase().replace(/[^A-Z0-9]/g, '')
+    );
+    if (brokerSession.symbolsLoaded && known === false) {
+      return {
+        error: `Simbol ${symbolRaw} tidak tersedia di akun broker ini (tidak ada di daftar simbol Exness akun terhubung); pair ini dilewati.`,
+      };
+    }
+    return {
+      error: brokerCandleShortageText(symbolRaw, {
+        h1: h1Candles?.length || 0,
+        m15: m15Candles?.length || 0,
+        m5: m5Candles?.length || 0,
+      }),
+    };
   }
   const now = Date.now();
   const scan = scanMarketMultiTimeframe(symbolRaw, { H1: h1Candles, M15: m15Candles, M5: m5Candles }, now, { dataSource: 'broker Exness via TickerAll', brokerQuoteFresh });
@@ -9181,7 +9247,7 @@ async function autopilotSymbolSpecCheck(
   if (!session) {
     return evaluateAutopilotSymbolSpec({
       symbol, spec: null, presetLot: opts.presetLot ?? preset.maxLot,
-      lossLimit: guard.lossLimit, currency: guard.currency,
+      lossLimit: guard.lossLimit, currency: guard.currency, mode,
     });
   }
   const brokerSymbol = await resolveTickerAllBrokerSymbol(session, symbol).catch(() => symbol);
@@ -9207,6 +9273,7 @@ async function autopilotSymbolSpecCheck(
     presetLot: opts.presetLot ?? preset.maxLot,
     lossLimit: guard.lossLimit,
     currency: guard.currency || session.currency || 'USD',
+    mode,
   });
 }
 
@@ -10469,7 +10536,7 @@ app.get('/api/autopilot/pair-specs', async (req, res) => {
   const modeRaw = String(req.query.mode || record.mode);
   const mode = (modeRaw === 'real' ? 'real' : 'demo') as AutopilotMode;
   const checks = await Promise.all(
-    AUTOPILOT_SPEC_REQUIRED_SYMBOLS.map(async (symbol) => ({
+    AUTOPILOT_SYMBOLS.map(async (symbol) => ({
       ...(await autopilotSymbolSpecCheck(record, symbol, { mode })),
       symbol,
       checkOnly: AUTOPILOT_SPEC_CHECK_SYMBOLS.includes(symbol),
@@ -10511,20 +10578,25 @@ app.post('/api/autopilot/settings', async (req, res) => {
     realPresetChecked = checked.preset;
   }
   // Pair "cek spek" (XRP/LTC/DOGE) hanya boleh dicentang/dipilih bila
-  // spesifikasi akun broker terbaca dan risiko lot minimum masuk
-  // batas rugi preset. ETH/SOL boleh dicentang, aktivasi tetap dicek.
+  // spesifikasi akun broker terbaca dan risiko lot efektif masuk
+  // batas rugi preset. Pair baru lain (ETH/SOL) boleh dicentang saat
+  // spek belum terbaca, tetapi pair yang risiko lot efektifnya
+  // TERBUKTI melewati batas/pagar terkunci sebelum dicentang
+  // (2 Jan 2027: jangan centang pair yang tidak akan pernah jalan).
   const presetToCheck = realPresetChecked ||
     (targetMode !== 'real' && req.body?.preset ? sanitizeAutopilotPreset(req.body.preset) : null);
   if (presetToCheck) {
     const wanted = autopilotPresetSymbols(presetToCheck).filter((sym) =>
-      AUTOPILOT_SPEC_CHECK_SYMBOLS.includes(sym)
+      AUTOPILOT_SPEC_REQUIRED_SYMBOLS.includes(sym)
     );
     for (const sym of wanted) {
       const check = await autopilotSymbolSpecCheck(record, sym, {
         presetLot: presetToCheck.maxLot,
         mode: targetMode,
       });
-      if (!check.ok) {
+      const hardLock = !check.ok &&
+        (AUTOPILOT_SPEC_CHECK_SYMBOLS.includes(sym) || check.effectiveLot !== undefined);
+      if (hardLock) {
         return res.status(409).json({
           ok: false,
           code: 'AUTOPILOT_PAIR_SPEC_NOT_READY',

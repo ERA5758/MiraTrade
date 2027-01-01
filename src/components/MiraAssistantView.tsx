@@ -319,7 +319,7 @@ export function MiraAssistantView({
   const [apPresetFormOpen, setApPresetFormOpen] = useState(false);
   const [apGuardDraft, setApGuardDraft] = useState<{ loss: string; profit: string }>({ loss: '', profit: '' });
   const [apRealConsent, setApRealConsent] = useState(false);
-  const [apPairSpecs, setApPairSpecs] = useState<Record<string, { ok: boolean; reason: string }>>({});
+  const [apPairSpecs, setApPairSpecs] = useState<Record<string, { ok: boolean; reason: string; effectiveLot?: number; riskAmount?: number; currency?: string }>>({});
   const apCurrency = (accountCurrency || 'USD').toUpperCase();
   const apMoney = apCurrency === 'IDR' ? 'Rp' : apCurrency === 'USD' ? '$' : `${apCurrency} `;
   // Overlay Mira Command Deck saat autopilot dimulai (1 Jan 2027).
@@ -408,8 +408,8 @@ export function MiraAssistantView({
       .then((r) => r.json().catch(() => null))
       .then((data) => {
         if (!alive || !data?.ok || !Array.isArray(data.pairSpecs)) return;
-        const map: Record<string, { ok: boolean; reason: string }> = {};
-        for (const c of data.pairSpecs) map[c.symbol] = { ok: Boolean(c.ok), reason: String(c.reason || '') };
+        const map: Record<string, { ok: boolean; reason: string; effectiveLot?: number; riskAmount?: number; currency?: string }> = {};
+        for (const c of data.pairSpecs) map[c.symbol] = { ok: Boolean(c.ok), reason: String(c.reason || ''), effectiveLot: c.effectiveLot, riskAmount: c.riskAmount, currency: c.currency };
         setApPairSpecs(map);
       })
       .catch(() => undefined);
@@ -1182,17 +1182,28 @@ export function MiraAssistantView({
                                 const on = auto
                                   ? (apPresetDraft.symbols || []).includes(pair)
                                   : apPresetDraft.symbol === pair;
+                                const specInfo = apPairSpecs[pair];
+                                // Terkunci sebelum dicentang bila spek terbukti
+                                // tidak lolos risiko/pagar (lot efektif terbaca),
+                                // atau pair cek-spek belum lolos sama sekali.
                                 const specLocked =
-                                  AUTOPILOT_SPEC_CHECK_PAIRS.includes(pair) &&
-                                  apPairSpecs[pair] !== undefined &&
-                                  !apPairSpecs[pair].ok &&
-                                  !on;
+                                  specInfo !== undefined &&
+                                  !specInfo.ok &&
+                                  !on &&
+                                  (AUTOPILOT_SPEC_CHECK_PAIRS.includes(pair) ||
+                                    specInfo.effectiveLot !== undefined);
+                                const specLabel = specInfo?.effectiveLot !== undefined
+                                  ? `${id ? 'lot efektif' : 'effective lot'} ${specInfo.effectiveLot}` +
+                                    (specInfo.riskAmount !== undefined
+                                      ? ` · ${id ? 'risiko' : 'risk'} ±${specInfo.currency === 'IDR' ? `Rp${Math.round(specInfo.riskAmount).toLocaleString('id-ID')}` : `$${specInfo.riskAmount.toFixed(2)}`}`
+                                      : '')
+                                  : null;
                                 return (
                                   <button
                                     key={pair}
                                     type="button"
                                     disabled={specLocked}
-                                    title={specLocked ? apPairSpecs[pair].reason : undefined}
+                                    title={specInfo ? specInfo.reason : undefined}
                                     onClick={() => {
                                       if (!auto) {
                                         setApPresetDraft({ ...apPresetDraft, symbol: pair, symbols: [pair] });
@@ -1213,8 +1224,8 @@ export function MiraAssistantView({
                                       <b>{pair}</b>
                                       <span className="block text-[9px] text-slate-400">
                                         {specLocked
-                                          ? id ? 'terkunci · cek spek belum lolos' : 'locked · spec check pending'
-                                          : AUTOPILOT_PAIR_LABEL[pair]}
+                                          ? id ? 'terkunci · risiko lot efektif melewati batas' : 'locked · effective-lot risk over limit'
+                                          : specLabel || AUTOPILOT_PAIR_LABEL[pair]}
                                       </span>
                                     </span>
                                     <span className={`grid h-4 w-4 flex-none place-items-center rounded text-[10px] font-black ${on ? 'bg-amber-500 text-black' : 'border border-slate-600'}`}>
@@ -1228,7 +1239,7 @@ export function MiraAssistantView({
                         ))}
                         <p className="mt-1.5 text-[10px] leading-relaxed text-slate-500">
                           {id
-                            ? 'Pair baru (ETH/SOL/XRP/LTC/DOGE) hanya diaktifkan sesudah spesifikasi simbol akun broker terbaca dan risiko lot minimumnya masuk batas rugi presetmu. XRP/LTC/DOGE terkunci sampai cek spek lolos. Mira tidak boleh keluar dari centangmu.'
+                            ? 'Lot efektif tiap pair = lot preset atau volume minimum broker (yang lebih besar), ditampilkan beserta estimasi risiko rupiahnya dari spek akun aslimu. Pair yang risiko lot efektifnya melewati batas rugi preset terkunci sebelum dicentang. Mira tidak boleh keluar dari centangmu.'
                             : 'New pairs activate only after broker symbol specs are read and minimum-lot risk fits your loss limit. Mira cannot leave your ticks.'}
                         </p>
                       </div>

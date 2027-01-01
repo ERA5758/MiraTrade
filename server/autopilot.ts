@@ -683,8 +683,13 @@ export interface AutopilotSymbolSpecCheck {
   ok: boolean;
   symbol: string;
   brokerSymbol?: string;
-  /** Lot yang benar-benar dipakai: maks(lot preset, volume minimum broker). */
+  /** Lot yang benar-benar dipakai: maks(lot preset, volume minimum
+   *  broker) dibulatkan naik ke volume step broker. */
   effectiveLot?: number;
+  volumeMin?: number | null;
+  volumeStep?: number | null;
+  /** Pagar keras lot efektif Real per pair (berbasis risiko). */
+  maxEffectiveLot?: number;
   /** Risiko nominal mata uang akun bila SL EA kena pada lot efektif. */
   riskAmount?: number;
   currency?: string;
@@ -705,6 +710,29 @@ export const AUTOPILOT_SL_DISTANCE_PRICE: Record<AutopilotSymbol, number> = {
 };
 
 /**
+ * Pagar keras lot efektif AKUN REAL per pair (perbaikan 2 Jan 2027:
+ * ETH/XRP/LTC ditolak Astra hanya karena lot efektif > 0,01 padahal
+ * volume minimum broker memang di atas itu dan risikonya masuk batas
+ * rugi preset). Lot preset Real tetap dikunci 0,01; yang boleh naik
+ * hanya lot efektif mengikuti volume minimum broker, dan hanya bila
+ * risiko rupiahnya masuk batas rugi harian preset DAN lot efektif
+ * tidak melewati pagar per pair ini. BTC/XAU/forex tetap 0,01.
+ */
+export const AUTOPILOT_REAL_MAX_EFFECTIVE_LOT: Record<AutopilotSymbol, number> = {
+  BTCUSD: 0.01, ETHUSD: 0.5, SOLUSD: 5, XRPUSD: 50, LTCUSD: 0.5,
+  DOGEUSD: 500, XAUUSD: 0.01, EURUSD: 0.01, GBPUSD: 0.01,
+  USDJPY: 0.01, AUDUSD: 0.01,
+};
+
+/** Lot efektif satu aturan: maks(lot preset, volume min) naik ke step. */
+export function autopilotEffectiveLot(presetLot: number, volumeMin: number, volumeStep?: number | null): number {
+  const base = Math.max(presetLot, volumeMin);
+  const step = volumeStep && volumeStep > 0 ? volumeStep : 0;
+  const rounded = step ? Math.ceil(base / step - 1e-9) * step : base;
+  return Math.round(rounded * 1e8) / 1e8;
+}
+
+/**
  * Cek spesifikasi + risiko minimum pair baru. Spek tidak lengkap
  * (contract size / volume minimum tidak terbaca) = ditahan jujur.
  * Risiko = jarak SL x contract size x lot efektif, dikonversi ke
@@ -721,6 +749,8 @@ export function evaluateAutopilotSymbolSpec(input: {
   lossLimit: number;
   currency: string;
   usdIdrRate?: number;
+  /** Mode aktif: pagar lot efektif per pair hanya untuk Real. */
+  mode?: AutopilotMode;
 }): AutopilotSymbolSpecCheck {
   const symbol = normalizeAutopilotSymbol(input.symbol) || String(input.symbol || '').toUpperCase();
   const currency = String(input.currency || 'USD').toUpperCase();
@@ -739,7 +769,7 @@ export function evaluateAutopilotSymbolSpec(input: {
       reason: `Spesifikasi ${spec.brokerSymbol} belum lengkap dari broker (contract size/volume minimum tidak terbaca); aktivasi ${symbol} ditahan, tidak ada eksekusi buta.`,
     };
   }
-  const effectiveLot = Math.max(input.presetLot, spec.volumeMin);
+  const effectiveLot = autopilotEffectiveLot(input.presetLot, spec.volumeMin, spec.volumeStep);
   const slDistance = AUTOPILOT_SL_DISTANCE_PRICE[symbol as AutopilotSymbol] || 0;
   if (!slDistance) {
     return {
@@ -754,15 +784,29 @@ export function evaluateAutopilotSymbolSpec(input: {
   const riskUsd = slDistance * usdPerPriceUnitPerLot * effectiveLot;
   const rate = currency === 'IDR' ? (Number(input.usdIdrRate) > 1000 ? Number(input.usdIdrRate) : 18355) : 1;
   const riskAmount = riskUsd * rate;
+  const maxEffectiveLot = AUTOPILOT_REAL_MAX_EFFECTIVE_LOT[symbol as AutopilotSymbol];
+  if (input.mode === 'real' && maxEffectiveLot && effectiveLot > maxEffectiveLot) {
+    return {
+      ok: false, symbol, brokerSymbol: spec.brokerSymbol, effectiveLot, riskAmount, currency,
+      volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot,
+      reason: `Lot efektif minimum ${symbol} ${effectiveLot} lot melewati pagar keras Real per pair ${maxEffectiveLot} lot; pair ini terkunci untuk Autopilot Real.`,
+    };
+  }
   if (input.lossLimit > 0 && riskAmount > input.lossLimit) {
     return {
       ok: false, symbol, brokerSymbol: spec.brokerSymbol, effectiveLot, riskAmount, currency,
+      volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot,
       reason: `Risiko lot minimum ${symbol} (${effectiveLot} lot, SL acuan) sekitar ${fmt(riskAmount)}, melewati batas rugi harian presetmu ${fmt(input.lossLimit)}; pair ini ditolak risk gate. Naikkan batas rugi preset bila memang mau memakai pair ini.`,
     };
   }
   return {
     ok: true, symbol, brokerSymbol: spec.brokerSymbol, effectiveLot, riskAmount, currency,
-    reason: `Spek ${spec.brokerSymbol} terbaca: lot efektif ${effectiveLot}, risiko SL acuan sekitar ${fmt(riskAmount)}${input.lossLimit > 0 ? ` dari batas rugi ${fmt(input.lossLimit)}/hari` : ''}.`,
+    volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot,
+    reason:
+      `Spek ${spec.brokerSymbol} terbaca: lot efektif ${effectiveLot}` +
+      (effectiveLot > input.presetLot
+        ? ` (volume minimum broker, di atas lot preset ${input.presetLot}) LOLOS karena risiko SL acuan sekitar ${fmt(riskAmount)} masuk batas rugi preset${input.lossLimit > 0 ? ` ${fmt(input.lossLimit)}/hari` : ''}; jangan ditolak hanya karena lot efektif di atas ${input.presetLot}.`
+        : `, risiko SL acuan sekitar ${fmt(riskAmount)}${input.lossLimit > 0 ? ` dari batas rugi ${fmt(input.lossLimit)}/hari` : ''}.`),
   };
 }
 
@@ -992,7 +1036,7 @@ export function buildAutopilotAllPairsContext(
     if (x.marketClosed) return `- ${x.symbol}: pasar tutup, dilewati`;
     const spec =
       x.specOk === true
-        ? `spek lolos${x.effectiveLot ? ` lot efektif ${x.effectiveLot}` : ''}${
+        ? `spek LOLOS${x.effectiveLot ? ` lot efektif ${x.effectiveLot}${x.effectiveLot > 0.01 ? ' (boleh dipakai walau di atas lot preset 0,01 selama risiko ini masuk batas rugi preset; jangan tolak hanya karena lot>0,01)' : ''}` : ''}${
             x.riskAmount != null ? ` risiko SL ±${x.currency || ''} ${Math.round(x.riskAmount)}` : ''
           }`
         : x.specOk === false
@@ -1560,7 +1604,7 @@ export function buildAutopilotSystemPrompt(
       ? 'Kamu Mira, autopilot MiraTrade khusus paket Pro, mode Autopilot Real preset kecil di AKUN REAL pengguna.'
       : 'Kamu Mira, autopilot MiraTrade khusus paket Pro, tahap Co-pilot + Autopilot Demo.',
     mode === 'real'
-      ? 'Kamu HANYA memilih satu tindakan untuk AKUN REAL lewat tool autopilot_decision. Lot dikunci server 0,01 dan maksimal 2 posisi gabungan; uang asli bisa rugi, jadi lebih konservatif: ragu sedikit saja pilih hold.'
+      ? 'Kamu HANYA memilih satu tindakan untuk AKUN REAL lewat tool autopilot_decision. Lot preset dikunci server 0,01 dan maksimal 2 posisi gabungan; lot efektif pair crypto boleh di atas 0,01 mengikuti volume minimum broker HANYA bila konteks menyatakan spek LOLOS dan risiko rupiahnya masuk batas rugi preset — jangan menolak pair hanya karena lot efektif > 0,01. Uang asli bisa rugi, jadi lebih konservatif: ragu sedikit saja pilih hold.'
       : 'Kamu HANYA memilih satu tindakan untuk akun DEMO MiraTrade lewat tool autopilot_decision.',
     'Preset pengguna terkunci: kamu tidak bisa mengubah pair, lot, jam, kategori, atau deadline melebihi preset, tidak bisa withdraw, dan tidak bisa mematikan penjaga Maksimal Loss/Profit.',
     'Risk gate server deterministik adalah otoritas akhir; usulan yang melanggar preset akan ditolak.',

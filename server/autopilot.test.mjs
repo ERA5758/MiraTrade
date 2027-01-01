@@ -451,7 +451,7 @@ console.log('autopilot.test.mjs OK');
   }
   assert.match(ctx, /6 pair, satu keputusan/);
   assert.match(ctx, /bukan wajib dipilih/);
-  assert.match(ctx, /spek lolos/);
+  assert.match(ctx, /spek LOLOS/);
   // System prompt Otomatis mewajibkan menilai semuanya.
   assert.match(buildAutopilotSystemPrompt('real', 'auto'), /nilai SEMUA pair tercentang/);
   assert.match(buildAutopilotSystemPrompt('real', 'auto'), /kenapa pair lain dilewati/);
