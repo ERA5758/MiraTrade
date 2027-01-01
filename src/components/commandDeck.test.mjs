@@ -104,12 +104,12 @@ test('scan semua pair: Otomatis mengikuti centang asli, label crypto USDT', asyn
   const { buildCommandDeckScanPairs, commandDeckPairLabel } = await import('./commandDeck.ts');
   const pairs = buildCommandDeckScanPairs({
     pairMode: 'auto',
-    symbols: ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD'],
+    symbols: ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD'],
     symbol: 'BTCUSD',
   });
   assert.deepEqual(
     pairs.map((p) => p.label),
-    ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'LTCUSDT', 'DOGEUSDT']
+    ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'LTCUSDT', 'BNBUSDT']
   );
   // Sebelum hasil scan server: rezim tidak dikarang.
   assert.ok(pairs.every((p) => !p.regimeLabel && !p.skippedReason));
@@ -131,10 +131,10 @@ test('rezim asli dan alasan dilewati dari radar server masuk panel', async () =>
   const { buildCommandDeckScanPairs } = await import('./commandDeck.ts');
   const pairs = buildCommandDeckScanPairs({
     pairMode: 'auto',
-    symbols: ['BTCUSD', 'DOGEUSD', 'XAUUSD'],
+    symbols: ['BTCUSD', 'BNBUSD', 'XAUUSD'],
     radarPairs: [
       { symbol: 'BTCUSD', regimeLabel: 'Sideways / Range', best: true },
-      { symbol: 'DOGEUSD', error: 'candle broker kurang (12/220)' },
+      { symbol: 'BNBUSD', error: 'candle broker kurang (12/220)' },
       { symbol: 'XAUUSD', marketClosed: true },
     ],
   });
@@ -154,7 +154,7 @@ test('urutan animasi scan dan label fase per pair', async () => {
   } = await import('./commandDeck.ts');
   const pairs = buildCommandDeckScanPairs({
     pairMode: 'auto',
-    symbols: ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD'],
+    symbols: ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD'],
   });
   assert.equal(commandDeckActiveScanIndex(0, 6), 0);
   assert.equal(commandDeckActiveScanIndex(COMMAND_DECK_SCAN_STEP_MS, 6), 1);

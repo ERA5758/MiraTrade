@@ -106,7 +106,7 @@ export function answerFeatureQuestion(
   if (has('kuota astra', 'kuota autopilot', 'berapa keputusan', '120 keputusan')) {
     return `Kuota Mira Autopilot Pro termasuk ${f.autopilotQuotaPerMonth} keputusan GPT Astra 6 per bulan. Kuota hanya dipotong bila keputusan Astra berhasil; auto scan engine dan hasil scan yang sama tidak memotong kuota. Sisa kuotamu tampil x/${f.autopilotQuotaPerMonth} di header chat ini.`;
   }
-  if (has('crypto', 'kripto', 'ethusd', 'solusd', 'xrp', 'ltc', 'doge', 'pair apa', 'pairnya', 'pair autopilot', 'manual atau otomatis', 'pair otomatis')) {
+  if (has('crypto', 'kripto', 'ethusd', 'solusd', 'xrp', 'ltc', 'bnb', 'pair apa', 'pairnya', 'pair autopilot', 'manual atau otomatis', 'pair otomatis')) {
     return `Pair Autopilot ada dua cara: Manual (satu pair pilihanmu) atau Otomatis (Mira auto scan dan memilih hanya dari pair yang kamu centang). Crypto 24/7: ${f.cryptoSymbols.join(', ')}. Emas + forex: ${nonCrypto.join(', ')}. Pair crypto baru wajib cek spesifikasi simbol akun broker dulu dan risiko lot minimumnya harus masuk batas rugi harian presetmu; ${f.specCheckSymbols.join('/')} hanya bisa dicentang bila cek spek itu lolos, karena lot ${lot(f.realMaxLot)} risikonya tidak sama di tiap crypto.`;
   }
   if (has('autopilot real', 'real aman', 'aman nggak real', 'aman gak real', 'lot real', 'batas rugi autopilot')) {

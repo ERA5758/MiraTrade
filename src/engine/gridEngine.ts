@@ -172,7 +172,7 @@ const SYMBOL_POINT_DEFAULTS: Record<string, InstrumentPointDefaults> = {
   SOLUSD: { gridStepPoints: 30, takeProfitPoints: 45, stopLossPoints: 75, maxSpreadPoints: 30 },
   XRPUSD: { gridStepPoints: 50, takeProfitPoints: 75, stopLossPoints: 130, maxSpreadPoints: 30 },
   LTCUSD: { gridStepPoints: 30, takeProfitPoints: 45, stopLossPoints: 75, maxSpreadPoints: 30 },
-  DOGEUSD: { gridStepPoints: 30, takeProfitPoints: 45, stopLossPoints: 75, maxSpreadPoints: 30 },
+  BNBUSD: { gridStepPoints: 160, takeProfitPoints: 240, stopLossPoints: 400, maxSpreadPoints: 100 },
   BNBUSDT: { gridStepPoints: 160, takeProfitPoints: 240, stopLossPoints: 400, maxSpreadPoints: 100 },
   XRPUSDT: { gridStepPoints: 50, takeProfitPoints: 75, stopLossPoints: 130, maxSpreadPoints: 30 },
   DOGEUSDT: { gridStepPoints: 30, takeProfitPoints: 45, stopLossPoints: 75, maxSpreadPoints: 30 },

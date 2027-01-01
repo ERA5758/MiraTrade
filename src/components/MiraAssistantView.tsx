@@ -83,19 +83,19 @@ interface AutopilotDecisionView {
 }
 
 const AUTOPILOT_PAIRS = [
-  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
   'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
 ];
 const AUTOPILOT_PAIR_GROUPS: Array<[string, string[]]> = [
-  ['CRYPTO · 24/7', ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD']],
+  ['CRYPTO · 24/7', ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD']],
   ['EMAS + FOREX · SESI PASAR', ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD']],
 ];
 const AUTOPILOT_PAIR_LABEL: Record<string, string> = {
   BTCUSD: 'Bitcoin', ETHUSD: 'Ethereum · baru', SOLUSD: 'Solana · baru',
-  XRPUSD: 'Ripple · cek spek', LTCUSD: 'Litecoin · cek spek', DOGEUSD: 'Dogecoin · cek spek',
+  XRPUSD: 'Ripple · cek spek', LTCUSD: 'Litecoin · cek spek', BNBUSD: 'BNB · cek spek',
   XAUUSD: 'Emas', EURUSD: 'Euro', GBPUSD: 'Pound', USDJPY: 'Yen', AUDUSD: 'Aussie',
 };
-const AUTOPILOT_SPEC_CHECK_PAIRS = ['XRPUSD', 'LTCUSD', 'DOGEUSD'];
+const AUTOPILOT_SPEC_CHECK_PAIRS = ['XRPUSD', 'LTCUSD', 'BNBUSD'];
 const AUTOPILOT_CATEGORIES: Array<[string, string]> = [
   ['BREAKOUT', 'Breakout'],
   ['SIDEWAYS', 'Sideways'],
@@ -400,7 +400,7 @@ export function MiraAssistantView({
     if (apPresetJson) setApPresetDraft(JSON.parse(apPresetJson) as AutopilotPresetView);
   }, [apPresetJson]);
 
-  // Spek pair baru dari akun broker: XRP/LTC/DOGE terkunci di formulir
+  // Spek pair baru dari akun broker: XRP/LTC/BNB terkunci di formulir
   // sampai spek terbaca + risiko lot minimum masuk batas preset.
   useEffect(() => {
     if (!apPresetFormOpen || apLocked) return;
@@ -1058,7 +1058,7 @@ export function MiraAssistantView({
                   if (next) {
                     pushMiraMessage(
                       id
-                        ? `Pair Manual autopilot diganti ke ${pair}${['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','DOGEUSD'].includes(pair) ? ' (crypto buka 24 jam)' : ''}. Keputusan berikutnya memakai pair ini; ganti pair tidak memotong kuota Astra.`
+                        ? `Pair Manual autopilot diganti ke ${pair}${['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','BNBUSD'].includes(pair) ? ' (crypto buka 24 jam)' : ''}. Keputusan berikutnya memakai pair ini; ganti pair tidak memotong kuota Astra.`
                         : `Autopilot pair set to ${pair}. The next decision will use it; changing pair uses no Astra quota.`
                     );
                   }

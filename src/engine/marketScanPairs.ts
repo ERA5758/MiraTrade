@@ -6,7 +6,7 @@
 // autopilot tidak berubah nama; label tampilan crypto memakai USDT.
 
 export const MARKET_SCAN_CRYPTO_SYMBOLS = [
-  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
 ] as const;
 export const MARKET_SCAN_FOREX_SYMBOLS = [
   'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',

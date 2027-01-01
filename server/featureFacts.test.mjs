@@ -17,7 +17,7 @@ for (const needle of [
   'Co-pilot', 'Autopilot Demo', 'Autopilot Real', 'lot maks 0,01',
   'maks 2 posisi gabungan', 'persetujuan risiko AKUN REAL',
   '60 menit (1 jam)', 'tiap 5 menit', 'sidik jari',
-  'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+  'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
   'cek spesifikasi simbol', 'Mira Belajar', '24 jam',
   'Command Deck', 'Kill-switch', 'candle broker Exness via TickerAll',
   'feed umum tidak dipakai', '13 EA aktif', 'Scanner', 'DayTrade', 'Challenge',

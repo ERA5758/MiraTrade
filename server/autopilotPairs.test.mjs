@@ -45,10 +45,11 @@ assert.equal(normalizeAutopilotSymbol('BTCUSDT'), 'BTCUSD');
 // Posisi/deals simbol USDT broker terpetakan ke label pengguna.
 assert.equal(normalizeAutopilotSymbol('BTCUSDTm'), 'BTCUSD');
 assert.equal(normalizeAutopilotSymbol('ETHUSDTm'), 'ETHUSD');
-assert.equal(normalizeAutopilotSymbol('DOGEUSDTm'), 'DOGEUSD');
+assert.equal(normalizeAutopilotSymbol('BNBUSDTm'), 'BNBUSD');
+assert.equal(normalizeAutopilotSymbol('DOGEUSDTm'), null, 'DOGE diganti BNB 2 Jan 2027');
 assert.equal(normalizeAutopilotSymbol('BTCUSDm'), 'BTCUSD', 'posisi USD lama tetap dikenali');
 assert.equal(normalizeAutopilotSymbol('XRPUSDm'), 'XRPUSD');
-assert.equal(normalizeAutopilotSymbol('DOGEUSD'), 'DOGEUSD');
+assert.equal(normalizeAutopilotSymbol('BNBUSD'), 'BNBUSD');
 assert.equal(normalizeAutopilotSymbol('USOIL'), null);
 
 // Keputusan Astra pair baru valid, suffix dinormalisasi.
@@ -64,7 +65,7 @@ assert.equal(withinPresetHours(preset, night, 'ETHUSD'), true);
 assert.equal(withinPresetHours(preset, night, 'SOLUSD'), true);
 assert.equal(withinPresetHours(preset, night, 'XAUUSD'), false);
 assert.equal(autopilotEaSupportsSymbol('LONDON_BREAKOUT', 'ETHUSD'), false);
-assert.equal(autopilotEaSupportsSymbol('NY_OPENING_RANGE', 'DOGEUSD'), false);
+assert.equal(autopilotEaSupportsSymbol('NY_OPENING_RANGE', 'BNBUSD'), false);
 assert.equal(autopilotEaSupportsSymbol('RANGE_STOCHASTIC', 'ETHUSD'), true);
 
 // Cek spek: tidak terbaca = tahan jujur.
@@ -194,3 +195,16 @@ assert.equal(usdFallback.usdtFallback, true);
 assert.match(usdFallback.reason, /Fallback USD: varian USDT BTCUSDT tidak ada/);
 
 console.log('autopilotPairs.test.mjs OK');
+
+// Migrasi DOGE -> BNB (2 Jan 2027): centang Otomatis pengguna tetap
+// 6 crypto, preset lain tidak berubah.
+const migratedDogeBnb = sanitizeAutopilotPreset({
+  symbol: 'BTCUSD', pairMode: 'auto', maxLot: 0.01, maxPositions: 2,
+  startHourWib: 0, endHourWib: 23, deadlineHours: 8,
+  symbols: ['BTCUSD', 'ETHUSD', 'XRPUSD', 'SOLUSD', 'LTCUSD', 'DOGEUSD'],
+});
+assert.deepEqual(migratedDogeBnb.symbols, ['BTCUSD', 'ETHUSD', 'XRPUSD', 'SOLUSD', 'LTCUSD', 'BNBUSD']);
+assert.equal(migratedDogeBnb.maxPositions, 2);
+assert.equal(migratedDogeBnb.deadlineHours, 8);
+assert.equal(sanitizeAutopilotPreset({ symbol: 'DOGEUSD', pairMode: 'manual' }).symbol, 'BNBUSD');
+console.log('autopilotPairs migrasi DOGE->BNB OK');

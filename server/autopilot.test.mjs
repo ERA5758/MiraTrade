@@ -436,17 +436,17 @@ console.log('autopilot.test.mjs OK');
 {
   const { buildAutopilotAllPairsContext, engineFallbackDecisionAllPairs } =
     await import('./autopilot.ts');
-  const pairs = ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','DOGEUSD'].map((symbol, i) => ({
+  const pairs = ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','BNBUSD'].map((symbol, i) => ({
     symbol,
     regime: 'SIDEWAYS', regimeLabel: 'Sideways / Range', direction: 'NETRAL',
     suitableCategories: ['Sideways'], avoidCategories: ['Breakout'],
     confidenceScore: 60 - i, marketClosed: false, best: i === 0,
-    error: symbol === 'DOGEUSD' ? 'candle broker belum tersedia' : null,
-    specOk: symbol === 'DOGEUSD' ? null : true,
+    error: symbol === 'BNBUSD' ? 'candle broker belum tersedia' : null,
+    specOk: symbol === 'BNBUSD' ? null : true,
     effectiveLot: 0.01, riskAmount: 12000, currency: 'IDR',
   }));
   const ctx = buildAutopilotAllPairsContext(pairs);
-  for (const sym of ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','DOGEUSD']) {
+  for (const sym of ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','BNBUSD']) {
     assert.match(ctx, new RegExp(sym), `konteks Astra memuat ${sym}`);
   }
   assert.match(ctx, /6 pair, satu keputusan/);
@@ -458,7 +458,7 @@ console.log('autopilot.test.mjs OK');
   assert.doesNotMatch(buildAutopilotSystemPrompt('real', 'manual'), /nilai SEMUA pair/);
   // Pilihan pair bukan terbaik diterima risk gate; di luar centang ditolak.
   const autoPreset = sanitizeAutopilotPreset({
-    pairMode: 'auto', symbols: ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','DOGEUSD'],
+    pairMode: 'auto', symbols: ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','BNBUSD'],
     maxLot: 0.01, maxPositions: 2, categories: ['SIDEWAYS'],
   });
   const gateBase = {
@@ -501,7 +501,7 @@ console.log('autopilot all-pairs tests ok');
   const { buildAutopilotPresetContext, sanitizeAutopilotReason } =
     await import('./autopilot.ts');
   const preset = sanitizeAutopilotPreset({
-    pairMode: 'auto', symbols: ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','DOGEUSD'],
+    pairMode: 'auto', symbols: ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','BNBUSD'],
     maxLot: 0.01, maxPositions: 2, startHourWib: 0, endHourWib: 23,
     categories: ['SIDEWAYS','BREAKOUT'], deadlineHours: 8,
   });

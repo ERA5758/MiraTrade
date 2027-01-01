@@ -296,7 +296,7 @@ export function commandDeckTimeoutOutcome(language: 'id' | 'en' = 'id'): Command
 // Daftar mengikuti centang preset asli, bukan hardcode. ---
 
 const COMMAND_DECK_CRYPTO = new Set([
-  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
 ]);
 
 /** Label panel: crypto memakai simbol USDT broker, emas/forex tetap. */

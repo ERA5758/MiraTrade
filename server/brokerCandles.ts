@@ -138,7 +138,7 @@ export function parseBrokerSymbolNames(data: unknown): string[] {
 export function brokerSymbolCandidates(rawSymbol: string): string[] {
   const clean = cleanSymbol(rawSymbol).replace(/(M|C|Z)$/, '');
   const base = clean.endsWith('USDT') ? `${clean.slice(0, -4)}USD` : clean;
-  const crypto = ['BTC', 'ETH', 'SOL', 'XRP', 'LTC', 'DOGE'].some(
+  const crypto = ['BTC', 'ETH', 'SOL', 'XRP', 'LTC', 'BNB', 'DOGE'].some(
     (c) => base === `${c}USD`
   );
   if (crypto) {

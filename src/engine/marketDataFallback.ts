@@ -49,7 +49,7 @@ const SYMBOL_BASE: Record<string, FallbackSymbolMeta> = {
   SOLUSD: { price: 59.84, decimals: 2, point: 0.01, volPct: 0.0032, spreadPts: 18, isCrypto: true },
   XRPUSD: { price: 0.7925, decimals: 4, point: 0.0001, volPct: 0.0035, spreadPts: 12, isCrypto: true },
   LTCUSD: { price: 75.0, decimals: 2, point: 0.01, volPct: 0.003, spreadPts: 30, isCrypto: true },
-  DOGEUSD: { price: 0.0495, decimals: 5, point: 0.00001, volPct: 0.004, spreadPts: 25, isCrypto: true },
+  BNBUSD: { price: 452.75, decimals: 2, point: 0.01, volPct: 0.0024, spreadPts: 40, isCrypto: true },
   SOLUSDT: { price: 59.84, decimals: 2, point: 0.01, volPct: 0.0032, spreadPts: 18, isCrypto: true },
   BNBUSDT: { price: 452.75, decimals: 2, point: 0.01, volPct: 0.0024, spreadPts: 40, isCrypto: true },
   XRPUSDT: { price: 0.7925, decimals: 4, point: 0.0001, volPct: 0.0035, spreadPts: 12, isCrypto: true },
@@ -87,7 +87,7 @@ const BINANCE_SYMBOL_ALIAS: Record<string, string> = {
   SOLUSD: 'SOLUSDT',
   XRPUSD: 'XRPUSDT',
   LTCUSD: 'LTCUSDT',
-  DOGEUSD: 'DOGEUSDT',
+  BNBUSD: 'BNBUSDT',
 };
 function binanceSymbolFor(rawSymbol: string): string {
   const sym = normalizeSymbol(rawSymbol);

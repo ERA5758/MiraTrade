@@ -43,7 +43,7 @@ export const AUTOPILOT_SCHEDULER_INTERVAL_MS = 5 * 60_000;
 /** Scan gagal (candle broker belum tersedia) dicoba lagi sesudah ini. */
 export const AUTOPILOT_SCAN_RETRY_MS = 15 * 60_000;
 export const AUTOPILOT_SYMBOLS = [
-  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
   'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
 ] as const;
 export type AutopilotSymbol = (typeof AUTOPILOT_SYMBOLS)[number];
@@ -53,15 +53,15 @@ export const AUTOPILOT_LEGACY_RADAR_SYMBOLS: AutopilotSymbol[] = [
 ];
 /** Crypto jalan 24/7: jam preset tidak menahan, EA range sesi ditahan. */
 export const AUTOPILOT_CRYPTO_SYMBOLS: AutopilotSymbol[] = [
-  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
 ];
 /** Pair baru: aktivasi EA wajib cek spesifikasi simbol akun broker dulu. */
 export const AUTOPILOT_SPEC_REQUIRED_SYMBOLS: AutopilotSymbol[] = [
-  'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+  'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
 ];
 /** Pair "cek spek": hanya boleh dicentang bila spek terbaca + risiko
  *  lot minimum masuk batas rugi harian preset. */
-export const AUTOPILOT_SPEC_CHECK_SYMBOLS: AutopilotSymbol[] = ['XRPUSD', 'LTCUSD', 'DOGEUSD'];
+export const AUTOPILOT_SPEC_CHECK_SYMBOLS: AutopilotSymbol[] = ['XRPUSD', 'LTCUSD', 'BNBUSD'];
 export type AutopilotPairMode = 'manual' | 'auto';
 
 export function isAutopilotCryptoSymbol(raw: unknown): boolean {
@@ -77,6 +77,12 @@ export function isAutopilotCryptoSymbol(raw: unknown): boolean {
  * deals BTCUSDTm, ETHUSDTm, dst wajib terpetakan ke BTCUSD/ETHUSD;
  * varian USD lama (BTCUSDm) tetap dikenali untuk posisi lama.
  */
+/** Pair preset lama yang diganti: DOGEUSD -> BNBUSD (2 Jan 2027). */
+export function migrateLegacyAutopilotSymbol(raw: unknown): unknown {
+  const clean = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(M|C|Z)$/, '');
+  return clean === 'DOGEUSD' || clean === 'DOGEUSDT' ? 'BNBUSD' : raw;
+}
+
 export function normalizeAutopilotSymbol(raw: unknown): AutopilotSymbol | null {
   let clean = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   clean = clean.replace(/(M|C|Z)$/, '');
@@ -142,7 +148,12 @@ function clamp(v: unknown, min: number, max: number, fallback: number): number {
 
 export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
   const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const symbol = normalizeAutopilotSymbol(p.symbol) || DEFAULT_AUTOPILOT_PRESET.symbol;
+  // Migrasi 2 Jan 2027: DOGEUSD candle broker kosong terus di akun
+  // pengguna, diganti BNBUSD (terbukti quote+candle broker asli).
+  // Centang/pair Manual DOGE lama otomatis jadi BNB, preset lain
+  // (maks posisi, batas, jam, deadline) tidak berubah. Jurnal lama
+  // tetap menampilkan DOGE apa adanya (string historis).
+  const symbol = normalizeAutopilotSymbol(migrateLegacyAutopilotSymbol(p.symbol)) || DEFAULT_AUTOPILOT_PRESET.symbol;
   const catsRaw = Array.isArray(p.categories) ? p.categories : DEFAULT_AUTOPILOT_PRESET.categories;
   const categories = CATEGORY_IDS.filter((c) => catsRaw.includes(c));
   // Migrasi aman model lama radarMode: radar mati -> Manual pair preset
@@ -154,7 +165,7 @@ export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
     pairMode = p.pairMode;
     const rawList = Array.isArray(p.symbols) ? p.symbols : [];
     symbols = [...new Set(
-      rawList.map((x) => normalizeAutopilotSymbol(x)).filter((x): x is AutopilotSymbol => Boolean(x))
+      rawList.map((x) => normalizeAutopilotSymbol(migrateLegacyAutopilotSymbol(x))).filter((x): x is AutopilotSymbol => Boolean(x))
     )];
     if (!symbols.length) symbols = [symbol];
   } else if (p.radarMode === true) {
@@ -723,7 +734,7 @@ export interface AutopilotSymbolSpecCheck {
  */
 export const AUTOPILOT_SL_DISTANCE_PRICE: Record<AutopilotSymbol, number> = {
   BTCUSD: 190, ETHUSD: 13.5, SOLUSD: 0.75, XRPUSD: 0.013, LTCUSD: 0.75,
-  DOGEUSD: 0.0075, XAUUSD: 6, EURUSD: 0.0035, GBPUSD: 0.0042,
+  BNBUSD: 4, XAUUSD: 6, EURUSD: 0.0035, GBPUSD: 0.0042,
   USDJPY: 0.42, AUDUSD: 0.003,
 };
 
@@ -738,7 +749,7 @@ export const AUTOPILOT_SL_DISTANCE_PRICE: Record<AutopilotSymbol, number> = {
  */
 export const AUTOPILOT_REAL_MAX_EFFECTIVE_LOT: Record<AutopilotSymbol, number> = {
   BTCUSD: 0.01, ETHUSD: 0.5, SOLUSD: 5, XRPUSD: 50, LTCUSD: 0.5,
-  DOGEUSD: 500, XAUUSD: 0.01, EURUSD: 0.01, GBPUSD: 0.01,
+  BNBUSD: 0.5, XAUUSD: 0.01, EURUSD: 0.01, GBPUSD: 0.01,
   USDJPY: 0.01, AUDUSD: 0.01,
 };
 
@@ -862,7 +873,7 @@ export interface AutopilotGateInput {
   /** Bot autopilot yang sudah berjalan untuk strategi+pair ini. */
   alreadyRunningSameBot: boolean;
   /** Cek spesifikasi simbol akun broker untuk pair baru (ETH/SOL/
-   *  XRP/LTC/DOGE): wajib lolos sebelum aktivasi. Null = belum dicek. */
+   *  XRP/LTC/BNB): wajib lolos sebelum aktivasi. Null = belum dicek. */
   symbolSpecCheck?: AutopilotSymbolSpecCheck | null;
 }
 
