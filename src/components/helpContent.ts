@@ -18,6 +18,7 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
       'Mode Real belum dibuka pada tahap ini. Tidak ada eksekusi uang asli dari autopilot.',
       'Kuota 120 keputusan Astra/bulan termasuk paket Pro. Kuota habis: keputusan engine berlabel dipakai, bukan diam-diam tetap Astra.',
       'Saat autopilot dimulai, layar Mira Command Deck tampil: Mira memeriksa pasar dan memilih EA di panel hologram mengikuti proses asli (Scan Pasar, Astra Berpikir, Risk Gate). Tombol Lewati selalu ada dan proses server tetap jalan. Menyalakan switch hanya meminta keputusan baru bila keputusan terakhir sudah lebih dari 30 menit, supaya kuota tidak terbakar toggle berulang.',
+      'Pair bisa dipilih dari chip PAIR di chat Mira atau panel Robot Saya: XAUUSD, BTCUSD, EURUSD, GBPUSD, USDJPY, AUDUSD. Ganti pair tidak memotong kuota dan keputusan berikutnya memakai pair baru. BTCUSD buka 24 jam sehingga tidak ditahan jam preset; EA range sesi London/New York ditahan untuk BTCUSD.',
       'Switch Autopilot juga ada di header chat Mira, statusnya sama dengan panel Robot Saya. Di chat kamu bisa mengetik "autopilot nyalakan", "status autopilot", "minta keputusan autopilot", atau "matikan semua" — perintah ini tidak memotong kuota chat.',
       'Tombol Matikan Semua menghentikan autopilot dan EA yang diaktifkannya. Posisi terbuka tidak ditutup paksa dan bot manual tidak disentuh.',
       'Bukan janji profit atau winrate. Uji di demo dulu dan periksa audit log tiap keputusan.',

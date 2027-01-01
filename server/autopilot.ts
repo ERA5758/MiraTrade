@@ -104,7 +104,26 @@ export function wibHour(nowMs = Date.now()): number {
   return Number(h) % 24;
 }
 
+export function isAutopilotSymbol(raw: unknown): raw is AutopilotSymbol {
+  return AUTOPILOT_SYMBOLS.includes(String(raw || '').toUpperCase() as AutopilotSymbol);
+}
+
+/**
+ * EA range sesi (London/NY opening range) dibangun untuk pair sesi
+ * forex/emas; BTCUSD jalan 24/7 tanpa pembukaan sesi, jadi EA itu
+ * ditahan risk gate untuk BTCUSD, bukan dipaksa. EA indikator lain
+ * generik untuk semua pair preset.
+ */
+export function autopilotEaSupportsSymbol(strategyId: string, symbol: string): boolean {
+  if (symbol.toUpperCase() === 'BTCUSD') {
+    return strategyId !== 'LONDON_BREAKOUT' && strategyId !== 'NY_OPENING_RANGE';
+  }
+  return true;
+}
+
 export function withinPresetHours(preset: AutopilotPreset, nowMs = Date.now()): boolean {
+  // BTCUSD buka 24 jam: jam preset tidak menahan pair ini.
+  if (preset.symbol === 'BTCUSD') return true;
   const h = wibHour(nowMs);
   const { startHourWib: s, endHourWib: e } = preset;
   if (s === e) return true; // 24 jam
@@ -202,6 +221,103 @@ export function parseAutopilotModelResponse(json: unknown, nowMs = Date.now()): 
   return { decision: null, promptTokens, completionTokens, cachedTokens };
 }
 
+/**
+ * Payload Responses API untuk GPT Astra 6. Astra mewajibkan Responses
+ * API untuk tool calling; Chat Completions + function tools ditolak
+ * HTTP 400 (terbukti di HP pengguna 1 Jan 2027, kuota tidak terpotong).
+ * tool_choice bernama juga tidak didukung Astra, jadi pakai 'required'
+ * (hanya satu tool yang didefinisikan). max_output_tokens >= 2048
+ * mengikuti batas minimum model ini.
+ */
+export function buildAstraResponsesPayload(opts: {
+  model: string;
+  systemPrompt: string;
+  userText: string;
+  /** Fallback parameter aman sekali bila provider menolak 400. */
+  minimal?: boolean;
+}): Record<string, unknown> {
+  return {
+    model: opts.model,
+    instructions: opts.systemPrompt,
+    input: opts.userText,
+    reasoning: { effort: 'low' },
+    max_output_tokens: 2400,
+    ...(opts.minimal ? {} : { prompt_cache_key: 'miratrade-autopilot' }),
+    tools: [
+      {
+        type: 'function',
+        name: AUTOPILOT_DECISION_TOOL.function.name,
+        description: AUTOPILOT_DECISION_TOOL.function.description,
+        parameters: AUTOPILOT_DECISION_TOOL.function.parameters,
+        strict: false,
+      },
+    ],
+    tool_choice: opts.minimal ? 'auto' : 'required',
+    parallel_tool_calls: false,
+  };
+}
+
+/** Parse respons Responses API: item function_call atau teks JSON. */
+export function parseAstraResponsesResponse(json: unknown, nowMs = Date.now()): {
+  decision: AutopilotDecisionInput | null;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+} {
+  const root = (json && typeof json === 'object' ? json : {}) as Record<string, any>;
+  const usage = root.usage || {};
+  const promptTokens = Math.max(0, Math.round(Number(usage.input_tokens ?? usage.prompt_tokens ?? 0)) || 0);
+  const completionTokens = Math.max(0, Math.round(Number(usage.output_tokens ?? usage.completion_tokens ?? 0)) || 0);
+  const cachedTokens = Math.max(
+    0,
+    Math.round(Number(usage.input_tokens_details?.cached_tokens ?? usage.prompt_tokens_details?.cached_tokens ?? 0)) || 0
+  );
+  const output = Array.isArray(root.output) ? root.output : [];
+  for (const item of output) {
+    if (item?.type !== 'function_call' || item?.name !== 'autopilot_decision') continue;
+    try {
+      const args = typeof item.arguments === 'string' ? JSON.parse(item.arguments) : item.arguments;
+      return { decision: validateAutopilotDecision(args, nowMs), promptTokens, completionTokens, cachedTokens };
+    } catch {
+      return { decision: null, promptTokens, completionTokens, cachedTokens };
+    }
+  }
+  const text =
+    typeof root.output_text === 'string'
+      ? root.output_text.trim()
+      : output
+          .flatMap((item: any) => (Array.isArray(item?.content) ? item.content : []))
+          .filter((c: any) => c?.type === 'output_text' && typeof c.text === 'string')
+          .map((c: any) => c.text)
+          .join('')
+          .trim();
+  if (text) {
+    try {
+      const jsonText = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+      return { decision: validateAutopilotDecision(JSON.parse(jsonText), nowMs), promptTokens, completionTokens, cachedTokens };
+    } catch {
+      return { decision: null, promptTokens, completionTokens, cachedTokens };
+    }
+  }
+  return { decision: null, promptTokens, completionTokens, cachedTokens };
+}
+
+/**
+ * Detail error provider untuk log server + alasan jujur ke pengguna.
+ * Hanya code/message/param; tidak pernah memuat API key (disaring).
+ */
+export function astraProviderErrorDetail(json: unknown): string {
+  const root = (json && typeof json === 'object' ? json : {}) as Record<string, any>;
+  const err = root.error && typeof root.error === 'object' ? root.error : root;
+  const parts = [err.code, err.param ? `param=${err.param}` : '', err.message]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  return parts
+    .join(' · ')
+    .replace(/sk-[A-Za-z0-9_-]+/g, '[key disembunyikan]')
+    .slice(0, 300);
+}
+
 /** Estimasi biaya Astra internal: $10 input / $1 cached / $50 output per 1jt token. */
 export function estimateAstraCostUsd(promptTokens: number, cachedTokens: number, completionTokens: number): number {
   const uncached = Math.max(0, promptTokens - cachedTokens);
@@ -257,6 +373,11 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
     } else {
       if (isScalpingStrategyDisabled(decision.strategyId)) {
         reasons.push(`${scalpingPreset(decision.strategyId).name} sedang dinonaktifkan di katalog.`);
+      }
+      if (!autopilotEaSupportsSymbol(decision.strategyId, preset.symbol)) {
+        reasons.push(
+          `${scalpingPreset(decision.strategyId).name} adalah EA range sesi forex/emas dan tidak mendukung ${preset.symbol} yang jalan 24 jam.`
+        );
       }
       const category = EA_CATEGORY_BY_STRATEGY[decision.strategyId];
       if (!preset.categories.includes(category)) {
@@ -319,6 +440,7 @@ export function engineFallbackDecision(
     const candidate = ACTIVE_SCALPING_PRESETS.find(
       (p) =>
         EA_CATEGORY_BY_STRATEGY[p.id] === catId &&
+        autopilotEaSupportsSymbol(p.id, preset.symbol) &&
         !runningStrategyIds.includes(p.id) &&
         // Range Rejection backtest awal negatif: engine tidak memilihnya
         // sendiri; hanya Astra/pengguna yang boleh mengusulkannya.

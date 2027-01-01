@@ -182,12 +182,15 @@ import {
   autopilotBotId,
   autopilotQuotaRemaining,
   autopilotSessionKey,
+  astraProviderErrorDetail,
+  buildAstraResponsesPayload,
   buildAutopilotSystemPrompt,
   engineFallbackDecision,
   estimateAstraCostUsd,
   evaluateAutopilotRiskGate,
+  isAutopilotSymbol,
   newAutopilotDecisionId,
-  parseAutopilotModelResponse,
+  parseAstraResponsesResponse,
   rollAutopilotQuota,
   sanitizeAutopilotPreset,
   validateAutopilotDecision,
@@ -9412,31 +9415,50 @@ async function callAutopilotAstra(
     `Status demo: ${demoSummary}`,
     'Panggil tool autopilot_decision satu kali dengan keputusanmu.',
   ].join('\n');
-  try {
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+  // GPT Astra 6 mewajibkan Responses API untuk tool calling; jalur
+  // Chat Completions + function tools ditolak HTTP 400 (terbukti
+  // 1 Jan 2027 di HP pengguna). Bila provider tetap menolak 400,
+  // catat detail errornya di log server (tanpa key) lalu coba sekali
+  // payload parameter aman minimal.
+  const callResponses = (minimal: boolean) =>
+    fetch('https://api.openai.com/v1/responses', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model,
-        reasoning_effort: 'low',
-        max_completion_tokens: 1200,
-        prompt_cache_key: 'miratrade-autopilot',
-        messages: [
-          { role: 'system', content: buildAutopilotSystemPrompt() },
-          { role: 'user', content: userText },
-        ],
-        tools: [AUTOPILOT_DECISION_TOOL],
-        tool_choice: { type: 'function', function: { name: 'autopilot_decision' } },
-      }),
+      body: JSON.stringify(
+        buildAstraResponsesPayload({
+          model,
+          systemPrompt: buildAutopilotSystemPrompt(),
+          userText,
+          minimal,
+        })
+      ),
     });
-    if (!res.ok) {
-      console.error('[autopilot] Astra error status:', res.status);
-      return { decision: null, promptTokens: 0, cachedTokens: 0, completionTokens: 0, error: `Astra menolak panggilan (status ${res.status}).` };
+  try {
+    let res = await callResponses(false);
+    if (res.status === 400) {
+      const detail = astraProviderErrorDetail(await res.json().catch(() => null));
+      console.error('[autopilot] Astra 400, coba payload minimal. Detail provider:', detail || '(kosong)');
+      res = await callResponses(true);
+      if (!res.ok) {
+        const detail2 = astraProviderErrorDetail(await res.json().catch(() => null));
+        console.error('[autopilot] Astra error status:', res.status, 'Detail provider:', detail2 || '(kosong)');
+        return {
+          decision: null, promptTokens: 0, cachedTokens: 0, completionTokens: 0,
+          error: `Astra menolak panggilan (status ${res.status}${detail2 ? `: ${detail2}` : ''}). Tahan dulu, kuota tidak dipotong.`,
+        };
+      }
+    } else if (!res.ok) {
+      const detail = astraProviderErrorDetail(await res.json().catch(() => null));
+      console.error('[autopilot] Astra error status:', res.status, 'Detail provider:', detail || '(kosong)');
+      return {
+        decision: null, promptTokens: 0, cachedTokens: 0, completionTokens: 0,
+        error: `Astra menolak panggilan (status ${res.status}${detail ? `: ${detail}` : ''}). Tahan dulu, kuota tidak dipotong.`,
+      };
     }
-    const parsed = parseAutopilotModelResponse(await res.json());
+    const parsed = parseAstraResponsesResponse(await res.json());
     return {
       decision: parsed.decision,
       promptTokens: parsed.promptTokens,
@@ -9606,6 +9628,21 @@ app.post('/api/autopilot/settings', async (req, res) => {
   record.mode = modeRaw as AutopilotMode;
   if (typeof req.body?.enabled === 'boolean') record.enabled = req.body.enabled;
   if (req.body?.preset) record.preset = sanitizeAutopilotPreset(req.body.preset);
+  // Pilihan pair langsung dari chip chat/panel: tersimpan di preset
+  // server yang sama, tidak membakar kuota, keputusan berikutnya
+  // memakai pair baru. Pair di luar daftar ditolak jujur.
+  if (req.body?.symbol !== undefined) {
+    if (!isAutopilotSymbol(req.body.symbol)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Pair autopilot hanya XAUUSD, BTCUSD, EURUSD, GBPUSD, USDJPY, atau AUDUSD.',
+      });
+    }
+    record.preset = {
+      ...record.preset,
+      symbol: String(req.body.symbol).toUpperCase() as typeof record.preset.symbol,
+    };
+  }
   autopilotAudit(
     record, 'settings',
     `Mode ${record.mode}, autopilot ${record.enabled ? 'nyala' : 'mati'}, preset ${record.preset.symbol} lot maks ${record.preset.maxLot}.`

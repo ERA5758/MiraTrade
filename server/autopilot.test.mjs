@@ -5,6 +5,11 @@ import path from 'node:path';
 import {
   AUTOPILOT_QUOTA_PER_MONTH,
   AutopilotStore,
+  astraProviderErrorDetail,
+  autopilotEaSupportsSymbol,
+  buildAstraResponsesPayload,
+  isAutopilotSymbol,
+  parseAstraResponsesResponse,
   autopilotBotId,
   autopilotQuotaRemaining,
   emptyAutopilotRecord,
@@ -155,5 +160,77 @@ assert.equal(store2.listEnabled().length, 1);
 assert.ok(store2.getSharedView('XAUUSD|2027-01-01-3', 60_000, now + 1000));
 assert.equal(store2.getSharedView('XAUUSD|2027-01-01-3', 60_000, now + 120_000), null);
 fs.rmSync(dir, { recursive: true, force: true });
+
+// Pilihan pair: hanya enam pair populer, BTCUSD 24 jam tanpa jam preset.
+assert.equal(isAutopilotSymbol('btcusd'), true);
+assert.equal(isAutopilotSymbol('XAGUSD'), false);
+assert.equal(sanitizeAutopilotPreset({ symbol: 'EURUSD' }).symbol, 'EURUSD');
+assert.equal(withinPresetHours({ ...preset, symbol: 'BTCUSD' }, Date.UTC(2027, 0, 1, 3, 0)), true);
+assert.equal(withinPresetHours({ ...preset, symbol: 'EURUSD' }, Date.UTC(2027, 0, 1, 3, 0)), false);
+// EA range sesi ditahan untuk BTCUSD, EA generik boleh.
+assert.equal(autopilotEaSupportsSymbol('LONDON_BREAKOUT', 'BTCUSD'), false);
+assert.equal(autopilotEaSupportsSymbol('NY_OPENING_RANGE', 'BTCUSD'), false);
+assert.equal(autopilotEaSupportsSymbol('DONCHIAN_BREAKOUT', 'BTCUSD'), true);
+assert.equal(autopilotEaSupportsSymbol('LONDON_BREAKOUT', 'EURUSD'), true);
+const btcGate = evaluateAutopilotRiskGate({
+  ...baseGate,
+  preset: { ...preset, symbol: 'BTCUSD' },
+  nowMs: Date.UTC(2027, 0, 1, 3, 0), // 10.00 WIB, di luar jam preset
+  decision: { action: 'activate', strategyId: 'DONCHIAN_BREAKOUT', symbol: 'BTCUSD', reason: 'Breakout BTC.' },
+});
+assert.equal(btcGate.pass, true);
+assert.equal(
+  evaluateAutopilotRiskGate({
+    ...baseGate,
+    preset: { ...preset, symbol: 'BTCUSD' },
+    decision: { action: 'activate', strategyId: 'LONDON_BREAKOUT', symbol: 'BTCUSD', reason: 'Range sesi.' },
+  }).pass,
+  false
+);
+
+// Astra wajib Responses API untuk tool calling (Chat Completions 400).
+const payload = buildAstraResponsesPayload({
+  model: 'gpt-6-astra', systemPrompt: 'sistem', userText: 'pengguna',
+});
+assert.equal(payload.model, 'gpt-6-astra');
+assert.equal(payload.instructions, 'sistem');
+assert.equal(payload.input, 'pengguna');
+assert.deepEqual(payload.reasoning, { effort: 'low' });
+assert.ok(payload.max_output_tokens >= 2048);
+assert.equal(payload.tool_choice, 'required');
+assert.equal(payload.parallel_tool_calls, false);
+assert.equal(payload.tools[0].type, 'function');
+assert.equal(payload.tools[0].name, 'autopilot_decision');
+assert.equal(payload.tools[0].function, undefined);
+assert.equal('temperature' in payload, false);
+assert.equal('max_tokens' in payload, false);
+assert.equal('max_completion_tokens' in payload, false);
+const minimal = buildAstraResponsesPayload({
+  model: 'gpt-6-astra', systemPrompt: 's', userText: 'u', minimal: true,
+});
+assert.equal(minimal.tool_choice, 'auto');
+assert.equal('prompt_cache_key' in minimal, false);
+
+// Parse function_call Responses API + usage token baru.
+const parsedResponses = parseAstraResponsesResponse({
+  output: [
+    { type: 'reasoning', summary: [] },
+    { type: 'function_call', name: 'autopilot_decision', arguments: JSON.stringify(activate) },
+  ],
+  usage: { input_tokens: 4000, output_tokens: 1000, input_tokens_details: { cached_tokens: 2000 } },
+}, now);
+assert.equal(parsedResponses.decision?.strategyId, 'DONCHIAN_BREAKOUT');
+assert.equal(parsedResponses.promptTokens, 4000);
+assert.equal(parsedResponses.completionTokens, 1000);
+assert.equal(parsedResponses.cachedTokens, 2000);
+assert.equal(parseAstraResponsesResponse({ output: [] }, now).decision, null);
+
+// Detail error provider: terbaca, key tidak pernah bocor.
+const detail = astraProviderErrorDetail({
+  error: { code: 'invalid_request_error', param: 'tools', message: 'Function tools need Responses API sk-rahasia123' },
+});
+assert.match(detail, /invalid_request_error/);
+assert.match(detail, /param=tools/);
+assert.doesNotMatch(detail, /sk-rahasia123/);
 
 console.log('autopilot.test.mjs OK');

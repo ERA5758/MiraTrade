@@ -79,6 +79,8 @@ interface AutopilotDecisionView {
   status: string;
 }
 
+const AUTOPILOT_PAIRS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD'];
+
 interface AutopilotChatState {
   enabled: boolean;
   mode: 'copilot' | 'demo';
@@ -695,6 +697,42 @@ export function MiraAssistantView({
                 ? `Astra ${apState.quotaRemaining}/${apState.quota}`
                 : 'Astra …'}
           </span>
+        </div>
+        {/* Pilihan pair autopilot: tersimpan di preset server yang
+            sama dengan panel Robot Saya, ganti pair tidak membakar
+            kuota, keputusan berikutnya memakai pair baru. */}
+        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-amber-400/10 px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <span className="flex-none text-[10px] font-bold tracking-widest text-slate-400">
+            PAIR
+          </span>
+          {AUTOPILOT_PAIRS.map((pair) => (
+            <button
+              key={pair}
+              type="button"
+              disabled={apBusy || apLocked || !apState}
+              onClick={() => {
+                if (!apState || apState.preset?.symbol === pair) return;
+                void apAct(async () => {
+                  const next = await apCall('/api/autopilot/settings', { symbol: pair });
+                  if (next) {
+                    pushMiraMessage(
+                      id
+                        ? `Pair autopilot diganti ke ${pair}${pair === 'BTCUSD' ? ' (buka 24 jam)' : ''}. Keputusan berikutnya memakai pair ini; ganti pair tidak memotong kuota Astra.`
+                        : `Autopilot pair set to ${pair}. The next decision will use it; changing pair uses no Astra quota.`
+                    );
+                  }
+                  return next;
+                });
+              }}
+              className={`flex-none rounded-full px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+                apState?.preset?.symbol === pair && !apLocked
+                  ? 'bg-amber-500 text-black'
+                  : 'border border-slate-700 text-slate-300'
+              }`}
+            >
+              {pair}
+            </button>
+          ))}
         </div>
         {apError && (
           <p className="mx-3 mt-2 shrink-0 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">

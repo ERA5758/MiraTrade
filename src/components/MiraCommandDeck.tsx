@@ -11,8 +11,9 @@ import {
 
 // Mira Command Deck — overlay full-screen saat Autopilot dimulai
 // (persetujuan pengguna 1 Jan 2027 "Pakai yg ini aja", referensi video
-// pengguna: layar terkunci, aplikasi blur, Mira setengah badan
-// mengoperasikan panel hologram seperti Iron Man).
+// pengguna: layar terkunci, aplikasi blur, Mira setengah badan di
+// depan panel hologram seperti Iron Man; tangan robot dihilangkan
+// atas permintaan pengguna 1 Jan 2027, panel bercahaya sendiri).
 //
 // Fase mengikuti proses asli: SCAN PASAR -> ASTRA BERPIKIR selama
 // request keputusan berjalan -> RISK GATE -> hasil asli server
@@ -269,7 +270,7 @@ export const MiraCommandDeckOverlay: React.FC<{
           )}
         </div>
 
-        {/* Panel chart hologram besar yang disentuh tangan robot */}
+        {/* Panel chart hologram besar */}
         <div
           className={`mcd-chart absolute bottom-[19%] left-[7%] right-3 z-[5] h-[30%] rounded-2xl border bg-black/40 ${
             isError && finished
@@ -317,29 +318,8 @@ export const MiraCommandDeckOverlay: React.FC<{
             ))}
         </div>
 
-        {/* Tangan robot Mira menyentuh + menggeser panel */}
-        <svg
-          viewBox="0 0 180 110"
-          aria-hidden="true"
-          className="mcd-hand pointer-events-none absolute bottom-[38%] left-[30%] z-[15] w-[46%] max-w-[210px]"
-          style={{ filter: 'drop-shadow(0 0 10px rgba(64,224,255,.45))' }}
-        >
-          <path d="M4 96 L74 58" stroke="#8d99a8" strokeWidth="17" strokeLinecap="round" fill="none" />
-          <path d="M4 96 L74 58" stroke="#2b303a" strokeWidth="7" strokeLinecap="round" fill="none" />
-          <circle cx="80" cy="54" r="13" fill="#c7d3de" />
-          <circle cx="80" cy="54" r="6" fill="#40e0ff" opacity="0.85" />
-          {[
-            'M88 44 L128 26',
-            'M92 54 L140 48',
-            'M90 64 L132 72',
-            'M84 72 L112 90',
-          ].map((d, i) => (
-            <g key={i}>
-              <path d={d} stroke="#c7d3de" strokeWidth="8" strokeLinecap="round" fill="none" />
-              <path d={d} stroke="#5d6b78" strokeWidth="3" strokeLinecap="round" fill="none" strokeDasharray="7 6" />
-            </g>
-          ))}
-        </svg>
+        {/* Titik cahaya hologram bergerak sendiri di atas panel
+            (tangan robot dihilangkan atas permintaan pengguna). */}
         <span
           aria-hidden="true"
           className="mcd-touch pointer-events-none absolute bottom-[41%] left-[63%] z-[16] h-5 w-5 rounded-full bg-amber-100"
@@ -347,7 +327,7 @@ export const MiraCommandDeckOverlay: React.FC<{
         />
 
         {/* Fase + hasil */}
-        <div className="absolute inset-x-4 bottom-[4%] z-20 text-center">
+        <div key={phase} className="mcd-phase absolute inset-x-4 bottom-[4%] z-20 text-center">
           <div
             className={`text-[11px] font-extrabold tracking-[0.32em] ${
               isError && finished ? 'text-rose-300' : 'text-cyan-300'
@@ -390,13 +370,13 @@ const MCD_CSS = `
 @keyframes mcd-panel-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes mcd-chart-in { from { opacity: 0; transform: perspective(650px) rotateX(12deg) translateY(20px); } to { opacity: 1; transform: perspective(650px) rotateX(6deg) translateY(0); } }
 @keyframes mcd-rise { from { transform: scaleY(0); } to { transform: scaleY(1); } }
-@keyframes mcd-hand-move {
-  0% { transform: translate(-16px, 22px) rotate(5deg); }
-  38% { transform: translate(0, 0) rotate(0deg); }
-  66% { transform: translate(20px, -16px) rotate(-4deg); }
-  100% { transform: translate(10px, -6px) rotate(-2deg); }
+@keyframes mcd-touch-glow {
+  0% { transform: translate(-90px, 26px) scale(.65); opacity: .5; }
+  45% { transform: translate(0, 0) scale(1.2); opacity: 1; }
+  75% { transform: translate(34px, -30px) scale(.9); opacity: .85; }
+  100% { transform: translate(14px, -10px) scale(1.1); opacity: 1; }
 }
-@keyframes mcd-touch-glow { from { transform: scale(.65); opacity: .5; } to { transform: scale(1.2); opacity: 1; } }
+@keyframes mcd-phase-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes mcd-particle-fly {
   0% { opacity: 0; transform: translate(0,0); }
   25% { opacity: 1; }
@@ -407,13 +387,13 @@ const MCD_CSS = `
 .mcd-panel { opacity: 0; animation: mcd-panel-in .55s ease both; }
 .mcd-chart { animation: mcd-chart-in .7s ease .35s both; transform-origin: bottom center; }
 .mcd-candle { transform-origin: bottom; animation: mcd-rise .55s ease both; }
-.mcd-hand { animation: mcd-hand-move 4.2s ease both; }
-.mcd-touch { animation: mcd-touch-glow .9s ease-in-out infinite alternate; }
+.mcd-touch { animation: mcd-touch-glow 4.2s ease both; }
+.mcd-phase { animation: mcd-phase-in .35s ease both; }
 .mcd-particle { opacity: 0; animation: mcd-particle-fly 1.6s ease both; }
 .mcd-pulse { animation: mcd-pulse 1.2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .mcd-mira, .mcd-panel, .mcd-chart, .mcd-candle, .mcd-hand,
-  .mcd-touch, .mcd-particle, .mcd-pulse {
+  .mcd-mira, .mcd-panel, .mcd-chart, .mcd-candle,
+  .mcd-touch, .mcd-particle, .mcd-pulse, .mcd-phase {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;

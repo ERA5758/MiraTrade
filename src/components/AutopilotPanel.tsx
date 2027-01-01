@@ -320,23 +320,40 @@ export const AutopilotPanel: React.FC<{
             </button>
           </div>
 
+          {/* Pilihan pair: tersimpan langsung di preset server yang
+              sama dengan chat Mira, tidak membakar kuota. */}
+          <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <span className="flex-none text-[10px] font-bold tracking-widest text-slate-400">
+              PAIR
+            </span>
+            {PAIRS.map((pair) => (
+              <button
+                key={pair}
+                type="button"
+                disabled={loading}
+                onClick={() => {
+                  if (state.preset.symbol === pair) return;
+                  act(() => call('/api/autopilot/settings', { symbol: pair }));
+                }}
+                className={`flex-none rounded-full px-2.5 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                  state.preset.symbol === pair
+                    ? 'bg-amber-500 font-bold text-black'
+                    : 'border border-slate-700 text-slate-300'
+                }`}
+              >
+                {pair}
+              </button>
+            ))}
+            <span className="flex-none text-[10px] text-slate-500">
+              {id ? 'BTCUSD buka 24 jam · ganti pair tanpa potong kuota' : 'BTCUSD trades 24h · no quota used'}
+            </span>
+          </div>
+
           <details className="rounded-lg border border-slate-700 bg-slate-900/60 px-2.5 py-2">
             <summary className="cursor-pointer text-[11px] font-semibold text-slate-200">
               {id ? 'Preset kamu (terkunci, AI tidak bisa mengubah)' : 'Your locked preset'} · {preset.symbol} · lot maks {preset.maxLot} · maks {preset.maxPositions} posisi · {String(preset.startHourWib).padStart(2, '0')}.00–{String(preset.endHourWib).padStart(2, '0')}.00 WIB
             </summary>
             <div className="mt-2 space-y-2 text-[11px] text-slate-300">
-              <div className="flex flex-wrap gap-1.5">
-                {PAIRS.map((pair) => (
-                  <button
-                    key={pair}
-                    type="button"
-                    onClick={() => setPresetDraft({ ...preset, symbol: pair })}
-                    className={`rounded-full px-2 py-1 cursor-pointer ${preset.symbol === pair ? 'bg-amber-500 font-bold text-black' : 'bg-slate-800'}`}
-                  >
-                    {pair}
-                  </button>
-                ))}
-              </div>
               <label className="flex items-center justify-between gap-2">
                 {id ? 'Lot maksimal' : 'Max lot'}
                 <select
