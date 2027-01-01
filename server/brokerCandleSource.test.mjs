@@ -48,7 +48,7 @@ assert.ok(
 assert.ok(server.includes("dataSource: 'broker Exness via TickerAll'"));
 assert.ok(
   server.includes(
-    'sourceLabel: `Candle H1/M15/M5 ${symbolRaw} dari broker Exness via TickerAll'
+    'sourceLabel: `Candle H1/M15/M5 ${marketScanPairLabel(symbolRaw)} (${brokerSymbol}) dari broker Exness via TickerAll'
   )
 );
 // Autopilot: scan gagal -> tahan sebelum Astra dipanggil, kuota aman.

@@ -99,6 +99,55 @@ export function buildBrokerSymbolAliasMap(names: string[]): Map<string, string> 
   return map;
 }
 
+/**
+ * Nama simbol dari respons TickerAll /symbols, apa pun bentuknya:
+ * array string, {symbols:[string]}, atau baris objek {symbol|name}.
+ * Audit DOGE 2 Jan 2027: resolver lama hanya membaca {symbols:[string]}
+ * sedangkan jalur lain (cek Cent) menerima array/objek — bila bentuk
+ * responsnya array/objek, peta alias kosong dan permintaan DOGEUSD
+ * tidak pernah ter-resolve ke DOGEUSDTm, candle kosong terus.
+ */
+export function parseBrokerSymbolNames(data: unknown): string[] {
+  const rows = Array.isArray(data)
+    ? data
+    : data && Array.isArray((data as Record<string, unknown>).symbols)
+      ? ((data as Record<string, unknown>).symbols as unknown[])
+      : [];
+  return rows
+    .map((row) =>
+      typeof row === 'string'
+        ? row
+        : String(
+            (row as Record<string, unknown>)?.symbol ||
+              (row as Record<string, unknown>)?.name ||
+              ''
+          )
+    )
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Kandidat nama broker untuk satu pair, urutan prioritas: crypto
+ * USDTm -> USDT -> USDm -> USD (semua crypto pakai USDT, USD hanya
+ * fallback); emas/forex USDm -> USD. Dipakai bila simbol ter-resolve
+ * dari daftar akun ternyata tidak mengembalikan candle cukup
+ * (DOGE masih kurang sesudah resolver USDT): coba varian berikutnya
+ * apa adanya, jangan karang candle.
+ */
+export function brokerSymbolCandidates(rawSymbol: string): string[] {
+  const clean = cleanSymbol(rawSymbol).replace(/(M|C|Z)$/, '');
+  const base = clean.endsWith('USDT') ? `${clean.slice(0, -4)}USD` : clean;
+  const crypto = ['BTC', 'ETH', 'SOL', 'XRP', 'LTC', 'DOGE'].some(
+    (c) => base === `${c}USD`
+  );
+  if (crypto) {
+    const usdt = `${base.slice(0, -3)}USDT`;
+    return [`${usdt}m`, usdt, `${base}m`, base];
+  }
+  return [`${base}m`, base];
+}
+
 /** Gabung candle dari beberapa percobaan jendela, dedupe per waktu. */
 export function mergeBrokerCandles<T extends BrokerCandleRow>(...lists: T[][]): T[] {
   const byTime = new Map<number, T>();

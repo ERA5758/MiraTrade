@@ -180,9 +180,16 @@ import { answerFeatureQuestion } from './server/featureFacts.ts';
 import {
   brokerCandleHoursAttempts,
   brokerCandleShortageText,
+  brokerSymbolCandidates,
   buildBrokerSymbolAliasMap,
   mergeBrokerCandles,
+  parseBrokerSymbolNames,
 } from './server/brokerCandles.ts';
+import {
+  marketScanPairLabel,
+  normalizeMarketScanSymbols,
+  pickBestMarketScanPair,
+} from './src/engine/marketScanPairs.ts';
 import {
   AUTOPILOT_CRYPTO_SYMBOLS,
   AUTOPILOT_SPEC_CHECK_SYMBOLS,
@@ -209,6 +216,7 @@ import {
   buildAstraResponsesPayload,
   buildAutopilotLiveView,
   buildAutopilotAllPairsContext,
+  buildAutopilotPresetContext,
   buildAutopilotSystemPrompt,
   engineFallbackDecision,
   engineFallbackDecisionAllPairs,
@@ -2758,7 +2766,6 @@ async function resolveTickerAllBrokerSymbol(
   if (cached) return cached;
 
   if (!session.symbolsLoaded) {
-    session.symbolsLoaded = true;
     try {
       // Nama simbol TickerAll adalah nama asli broker (mis. XAUUSDm);
       // jangan mengasumsikan bentuk tanpa akhiran ada.
@@ -2768,14 +2775,13 @@ async function resolveTickerAllBrokerSymbol(
         { method: 'GET' },
         8000
       );
-      const rawList =
-        symRes.ok && symRes.data && !Array.isArray(symRes.data)
-          ? ((symRes.data as Record<string, unknown>).symbols as unknown[])
-          : null;
-      if (Array.isArray(rawList)) {
-        const names = rawList.filter(
-          (item): item is string => typeof item === 'string'
-        );
+      // Bentuk respons bisa array, {symbols:[string]}, atau baris
+      // objek {symbol|name} (audit DOGE 2 Jan 2027: bentuk selain
+      // {symbols:[string]} membuat peta alias kosong dan DOGEUSD
+      // tidak pernah ter-resolve ke DOGEUSDTm).
+      const names = symRes.ok ? parseBrokerSymbolNames(symRes.data) : [];
+      if (names.length) {
+        session.symbolsLoaded = true;
         // Semua crypto pakai simbol USDT broker (keputusan pengguna
         // 2 Jan 2027, termasuk BTCUSDT): varian USDT menang atas USD
         // untuk candle/spek/quote/eksekusi, USD hanya fallback bila
@@ -2784,9 +2790,9 @@ async function resolveTickerAllBrokerSymbol(
         for (const [alias, rawSym] of buildBrokerSymbolAliasMap(names)) {
           session.resolvedSymbols.set(alias, rawSym);
         }
-      } else {
-        session.symbolsLoaded = false;
       }
+      // Daftar kosong/gagal: symbolsLoaded tetap false supaya
+      // permintaan berikutnya mencoba lagi, bukan terkunci kosong.
     } catch {
       session.symbolsLoaded = false;
     }
@@ -5439,16 +5445,36 @@ app.post('/api/mira/tts', async (req, res) => {
 // ---------------------------------------------------------------------------
 // Scan Pasar bersama: endpoint pengguna + Mira Autopilot memakai jalur
 // yang sama persis (candle broker Exness akun pengguna didahulukan).
+// Cache hasil Scan Pasar per pengguna+pair selama masa berlaku scan
+// (1 jam): hasil scan manual pengguna bisa dipakai autopilot untuk
+// pair yang sama (dan sebaliknya) tanpa scan ulang ke broker.
+// Engine saja, tanpa Astra/kuota.
+const marketScanResultCache = new Map<
+  string,
+  { scan: ReturnType<typeof scanMarketMultiTimeframe>; sourceLabel: string; brokerSymbol: string }
+>();
+
 async function runMarketScanForUid(
   uid: string,
   symbolRaw: string,
   prefer: 'demo' | 'any' = 'any'
 ): Promise<
-  | { scan: ReturnType<typeof scanMarketMultiTimeframe>; sourceLabel: string }
+  | { scan: ReturnType<typeof scanMarketMultiTimeframe>; sourceLabel: string; brokerSymbol: string }
   | { error: string }
 > {
-  if (!isDayTradeSymbol(symbolRaw) && !isAutopilotSymbol(symbolRaw)) {
+  const normalized = normalizeMarketScanSymbols(symbolRaw)[0];
+  if (!normalized) {
     return { error: 'Pair tidak didukung Scan Pasar.' };
+  }
+  symbolRaw = normalized;
+  const cacheKey = `${uid}|${symbolRaw}`;
+  const cachedScan = marketScanResultCache.get(cacheKey);
+  if (
+    cachedScan && cachedScan.scan.ok &&
+    (cachedScan.scan as { validUntilMs?: number }).validUntilMs &&
+    Date.now() < ((cachedScan.scan as { validUntilMs?: number }).validUntilMs as number)
+  ) {
+    return cachedScan;
   }
   // Wajib candle broker Exness via TickerAll dari akun terhubung pengguna.
   // Tidak terhubung / candle tidak cukup = tahan jujur, tanpa fallback
@@ -5458,39 +5484,75 @@ async function runMarketScanForUid(
   if (!brokerSession) {
     return { error: BROKER_CANDLE_UNAVAILABLE };
   }
-  let bh1: ServerCandle[] = [];
-  let bm15: ServerCandle[] = [];
-  let bm5: ServerCandle[] = [];
-  let brokerQuoteFresh = false;
-  try {
-    const brokerSymbol = await resolveTickerAllBrokerSymbol(brokerSession, symbolRaw);
+  const fetchForBrokerSymbol = async (brokerSymbol: string) => {
     const [h1, m15, m5, bquote] = await Promise.all([
       fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'H1', 300).catch(() => []),
       fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M15', 400).catch(() => []),
       fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M5', 500).catch(() => []),
       fetchTickerAllBrokerQuote(brokerSession, symbolRaw, brokerSymbol, null).catch(() => null),
     ]);
-    bh1 = h1; bm15 = m15; bm5 = m5;
+    let bm5 = m5;
     // Backfill M5 dari candle M1 broker asli yang sama bila M5 kurang
     // dari kebutuhan indikator 220 (SOLUSD 166/220, 2 Jan 2027).
     if (bm5.length < 220) {
       const m1 = await fetchTickerAllBrokerCandles(brokerSession, brokerSymbol, 'M1', 1500).catch(() => []);
       if (m1.length) bm5 = mergeBrokerCandles(bm5, aggregateCandlesByBucket(m1, 300));
     }
-    const lastBrokerM5 = bm5[bm5.length - 1];
-    brokerQuoteFresh = Boolean(
-      bquote && lastBrokerM5 && Date.now() - (lastBrokerM5.time + 300) * 1000 <= 20 * 60_000
+    return { bh1: h1, bm15: m15, bm5, bquote };
+  };
+  const derive = (raw: Awaited<ReturnType<typeof fetchForBrokerSymbol>>) => {
+    const m5Candles = raw.bm5.length ? raw.bm5 : null;
+    const m15Candles = raw.bm15.length >= 220 ? raw.bm15 : m5Candles ? aggregateCandlesByBucket(m5Candles, 900) : null;
+    const h1Candles = raw.bh1.length >= 220 ? raw.bh1 : m5Candles ? aggregateCandlesByBucket(m5Candles, 3600) : m15Candles ? aggregateCandlesByBucket(m15Candles, 3600) : null;
+    const enough = Boolean(
+      h1Candles && m15Candles && m5Candles &&
+      h1Candles.length >= 60 && m15Candles.length >= 60 && m5Candles.length >= 220
     );
+    return { h1Candles, m15Candles, m5Candles, enough };
+  };
+  let brokerSymbol = '';
+  let derived: ReturnType<typeof derive> | null = null;
+  let brokerQuoteFresh = false;
+  try {
+    const resolved = await resolveTickerAllBrokerSymbol(brokerSession, symbolRaw);
+    // Simbol ter-resolve dulu; bila candle-nya tidak cukup (DOGE masih
+    // kurang sesudah resolver USDT, 2 Jan 2027), coba varian broker
+    // berikutnya apa adanya (USDTm -> USDT -> USDm -> USD untuk
+    // crypto) dan pakai yang pertama cukup, atau yang M5-nya terbanyak
+    // untuk alasan kekurangan yang jujur. Tanpa candle karangan.
+    const candidates = [...new Set([resolved, ...brokerSymbolCandidates(symbolRaw)])];
+    let bestM5 = -1;
+    for (const candidate of candidates) {
+      const raw = await fetchForBrokerSymbol(candidate);
+      const d = derive(raw);
+      const lastBrokerM5 = raw.bm5[raw.bm5.length - 1];
+      const fresh = Boolean(
+        raw.bquote && lastBrokerM5 && Date.now() - (lastBrokerM5.time + 300) * 1000 <= 20 * 60_000
+      );
+      if (d.enough) {
+        brokerSymbol = candidate;
+        derived = d;
+        brokerQuoteFresh = fresh;
+        break;
+      }
+      if ((d.m5Candles?.length || 0) > bestM5) {
+        bestM5 = d.m5Candles?.length || 0;
+        brokerSymbol = candidate;
+        derived = d;
+        brokerQuoteFresh = fresh;
+      }
+      // Varian pertama sudah memberi candle sebagian: varian lain
+      // simbol yang sama di broker yang sama, tidak perlu dicoba
+      // semuanya kecuali candle benar-benar kosong/kurang jauh.
+      if (bestM5 >= 220) break;
+    }
   } catch {
     return { error: BROKER_CANDLE_UNAVAILABLE };
   }
-  // Timeframe yang kurang diturunkan dari candle broker M5/M15 asli yang
-  // sama (agregasi), bukan dari sumber lain.
-  const m5Candles = bm5.length ? bm5 : null;
-  const m15Candles = bm15.length >= 220 ? bm15 : m5Candles ? aggregateCandlesByBucket(m5Candles, 900) : null;
-  const h1Candles = bh1.length >= 220 ? bh1 : m5Candles ? aggregateCandlesByBucket(m5Candles, 3600) : m15Candles ? aggregateCandlesByBucket(m15Candles, 3600) : null;
-  if (!h1Candles?.length || !m15Candles?.length || !m5Candles?.length ||
-      h1Candles.length < 60 || m15Candles.length < 60 || m5Candles.length < 220) {
+  const { h1Candles, m15Candles, m5Candles, enough } = derived || {
+    h1Candles: null, m15Candles: null, m5Candles: null, enough: false,
+  };
+  if (!enough || !h1Candles || !m15Candles || !m5Candles) {
     // Alasan jujur berangka per pair (bukan pesan generik), termasuk
     // simbol yang memang tidak ada di daftar broker akun ini.
     const known = brokerSession.resolvedSymbols?.has(
@@ -5498,31 +5560,98 @@ async function runMarketScanForUid(
     );
     if (brokerSession.symbolsLoaded && known === false) {
       return {
-        error: `Simbol ${symbolRaw} tidak tersedia di akun broker ini (tidak ada di daftar simbol Exness akun terhubung); pair ini dilewati.`,
+        error: `Simbol ${marketScanPairLabel(symbolRaw)} tidak tersedia di akun broker ini (tidak ada di daftar simbol Exness akun terhubung); pair ini dilewati.`,
       };
     }
     return {
-      error: brokerCandleShortageText(symbolRaw, {
-        h1: h1Candles?.length || 0,
-        m15: m15Candles?.length || 0,
-        m5: m5Candles?.length || 0,
-      }),
+      error:
+        brokerCandleShortageText(marketScanPairLabel(symbolRaw), {
+          h1: h1Candles?.length || 0,
+          m15: m15Candles?.length || 0,
+          m5: m5Candles?.length || 0,
+        }) + (brokerSymbol ? ` Simbol broker yang dicoba terakhir: ${brokerSymbol}.` : ''),
     };
   }
   const now = Date.now();
   const scan = scanMarketMultiTimeframe(symbolRaw, { H1: h1Candles, M15: m15Candles, M5: m5Candles }, now, { dataSource: 'broker Exness via TickerAll', brokerQuoteFresh });
   if (!scan.ok) return { error: scan.error };
-  return {
+  const out = {
     scan,
-    sourceLabel: `Candle H1/M15/M5 ${symbolRaw} dari broker Exness via TickerAll, candle tertutup terakhir saja.`,
+    brokerSymbol,
+    sourceLabel: `Candle H1/M15/M5 ${marketScanPairLabel(symbolRaw)} (${brokerSymbol}) dari broker Exness via TickerAll, candle tertutup terakhir saja.`,
   };
+  marketScanResultCache.set(cacheKey, out);
+  return out;
 }
 
 app.post('/api/market/scan', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
-  const symbolRaw = String(req.body?.symbol || 'XAUUSD').toUpperCase();
-  if (!isDayTradeSymbol(symbolRaw)) {
+  const disclaimer =
+    'Scan Pasar membaca kondisi pasar saat ini dari indikator terukur. Ini bukan sinyal buy/sell, bukan prediksi, dan bukan janji profit. Skor keyakinan adalah kesepakatan indikator, bukan peluang menang.';
+  // Scan banyak (2 Jan 2027): symbols[] centang pengguna / Scan Semua
+  // 11 pair. Engine saja, tanpa Astra/kuota. Hasil per pair jujur:
+  // yang gagal candle/pasar tutup dilewati beralasan, bukan menggagalkan
+  // semuanya. Bentuk lama {symbol} tetap didukung persis.
+  if (Array.isArray(req.body?.symbols)) {
+    const symbols = normalizeMarketScanSymbols(req.body.symbols);
+    if (!symbols.length) {
+      return res.status(400).json({ ok: false, error: 'Pilih minimal satu pair Scan Pasar.' });
+    }
+    const results: Array<Record<string, unknown>> = [];
+    // Concurrency terbatas supaya TickerAll tidak dihantam 11 pair sekaligus.
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < symbols.length) {
+        const symbol = symbols[cursor++];
+        const result = await runMarketScanForUid(caller.uid, symbol);
+        if ('error' in result) {
+          results.push({ symbol, label: marketScanPairLabel(symbol), ok: false, error: result.error });
+        } else {
+          const scan = result.scan as typeof result.scan & {
+            regime?: string; marketClosed?: boolean; validUntilMs?: number;
+            confidenceScore?: number;
+            suitableCategories?: Array<{ category: string }>;
+          };
+          results.push({
+            symbol,
+            label: marketScanPairLabel(symbol),
+            ok: true,
+            scan: result.scan,
+            sourceLabel: result.sourceLabel,
+            brokerSymbol: result.brokerSymbol,
+            regime: scan.regime || null,
+            marketClosed: Boolean(scan.marketClosed),
+            confidenceScore: scan.confidenceScore ?? null,
+            suitableCategories: scan.suitableCategories || [],
+            validUntilMs: scan.validUntilMs || null,
+          });
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    results.sort(
+      (a, b) => symbols.indexOf(a.symbol as never) - symbols.indexOf(b.symbol as never)
+    );
+    const bestSymbol = pickBestMarketScanPair(
+      results as unknown as Array<Parameters<typeof pickBestMarketScanPair>[0][number]>
+    );
+    for (const r of results) r.best = r.symbol === bestSymbol;
+    const validUntilMs = results
+      .map((r) => Number(r.validUntilMs || 0))
+      .filter((n) => n > 0)
+      .sort((a, b) => a - b)[0] || null;
+    return res.json({
+      ok: true,
+      results,
+      bestSymbol,
+      validUntilMs,
+      disclaimer,
+      serverTime: Date.now(),
+    });
+  }
+  const symbolRaw = normalizeMarketScanSymbols(req.body?.symbol || 'XAUUSD')[0];
+  if (!symbolRaw) {
     return res.status(400).json({ ok: false, error: 'Pair tidak didukung Scan Pasar.' });
   }
   const result = await runMarketScanForUid(caller.uid, symbolRaw);
@@ -5533,12 +5662,11 @@ app.post('/api/market/scan', async (req, res) => {
     ok: true,
     scan: result.scan,
     sourceLabel: result.sourceLabel,
-    disclaimer:
-      'Scan Pasar membaca kondisi pasar saat ini dari indikator terukur. Ini bukan sinyal buy/sell, bukan prediksi, dan bukan janji profit. Skor keyakinan adalah kesepakatan indikator, bukan peluang menang.',
+    brokerSymbol: result.brokerSymbol,
+    disclaimer,
     serverTime: Date.now(),
   });
 });
-
 
 // ---------------------------------------------------------------------------
 // Mira DayTrade Live (segmen LIVE trading MiraLive, 30 Des 2026): scan
@@ -7052,18 +7180,7 @@ async function fetchTickerAllSymbolNames(
     10000
   ).catch(() => null);
   if (!res || !res.ok) return [];
-  const rows = Array.isArray(res.data)
-    ? res.data
-    : res.data && Array.isArray((res.data as Record<string, unknown>).symbols)
-      ? ((res.data as Record<string, unknown>).symbols as unknown[])
-      : [];
-  return rows
-    .map((row) =>
-      typeof row === 'string'
-        ? row
-        : String((row as Record<string, unknown>)?.symbol || (row as Record<string, unknown>)?.name || '')
-    )
-    .filter(Boolean);
+  return parseBrokerSymbolNames(res.data);
 }
 
 /** Nilai Cent dari detail akun + simbol posisi/pending + daftar simbol
@@ -9316,12 +9433,13 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
   // brokernya belum lolos ditandai jujur dan dilewati dari pilihan.
   const checkedSymbols = autopilotPresetSymbols(preset);
   const specChecks = new Map<string, AutopilotSymbolSpecCheck>();
+  // Spek + lot efektif + risiko dicek SEMUA pair centang (2 Jan 2027:
+  // konteks Astra wajib memuat lot efektif/risiko tiap pair, bukan
+  // hanya pair baru) — spec broker ter-cache per sesi.
   await Promise.all(
-    checkedSymbols
-      .filter((sym) => AUTOPILOT_SPEC_REQUIRED_SYMBOLS.includes(sym))
-      .map(async (sym) => {
-        specChecks.set(sym, await autopilotSymbolSpecCheck(record, sym));
-      })
+    checkedSymbols.map(async (sym) => {
+      specChecks.set(sym, await autopilotSymbolSpecCheck(record, sym));
+    })
   );
   const results = await Promise.all(
     checkedSymbols.map(async (symbol) => ({
@@ -10139,10 +10257,35 @@ async function callAutopilotAstra(
     preset.pairMode === 'auto' && radar
       ? buildAutopilotAllPairsContext(radar.pairs)
       : '';
+  // Preset LENGKAP termasuk batas rugi/keuntungan dari penjaga
+  // existing (2 Jan 2027: Astra bilang batas belum tercantum padahal
+  // preset pengguna Rp100.000/hari — angkanya belum masuk konteks).
+  const guardSession = record.mode === 'real' ? autopilotRealSession(record) : null;
+  const guard = autopilotDailyGuardView(
+    record,
+    record.mode === 'real' ? record.realAccountLogin || '' : '',
+    guardSession?.currency || (record.mode === 'real' ? 'IDR' : 'USD')
+  );
+  const manualSpecContext =
+    preset.pairMode !== 'auto'
+      ? await autopilotSymbolSpecCheck(record, preset.symbol)
+          .then(
+            (check) =>
+              `Spek ${preset.symbol}: ${check.ok ? 'LOLOS' : 'BELUM lolos'} — ${check.reason}` +
+              (check.effectiveLot
+                ? ` Lot efektif ${check.effectiveLot}, risiko SL ±${check.currency || guard.currency} ${Math.round(check.riskAmount || 0)} dari batas rugi ${guard.currency} ${Math.round(guard.lossLimit)}/hari.`
+                : '')
+          )
+          .catch(() => '')
+      : '';
   const userText = [
-    preset.pairMode === 'auto'
-      ? `Mode Otomatis AKTIF (dipilih pengguna): nilai SEMUA pair dari centang pengguna: ${preset.symbols.join(', ')}. Kamu boleh memilih EA di pair centang mana pun yang speknya lolos, bukan hanya pair terbaik menurut engine (${scan.symbol}); hold hanya sesudah menilai semuanya. Alasan wajib menyebut pair terpilih dan kenapa pair lain dilewati secara ringkas. Lot maksimal ${preset.maxLot}. Posisi maksimal ${preset.maxPositions}. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (crypto 24 jam). Kategori diizinkan: ${preset.categories.join(', ')}. Deadline maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${Date.now()}).`
-      : `Mode Manual, pair preset: ${preset.symbol}. Lot maksimal ${preset.maxLot}. Posisi maksimal ${preset.maxPositions}. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB. Kategori diizinkan: ${preset.categories.join(', ')}. Deadline maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${Date.now()}).`,
+    buildAutopilotPresetContext(preset, guard),
+    ...(preset.pairMode === 'auto'
+      ? [
+          `Mode Otomatis AKTIF (dipilih pengguna): nilai SEMUA pair dari centang pengguna: ${preset.symbols.join(', ')}. Kamu boleh memilih EA di pair centang mana pun yang speknya lolos, bukan hanya pair terbaik menurut engine (${scan.symbol}); hold hanya sesudah menilai semuanya. Alasan wajib menyebut pair terpilih dan kenapa pair lain dilewati secara ringkas.`,
+        ]
+      : []),
+    ...(manualSpecContext ? [manualSpecContext] : []),
     ...(allPairsContext ? [allPairsContext] : []),
     ...(lessons ? [lessons] : []),
     ...(preset.pairMode === 'auto'

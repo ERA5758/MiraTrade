@@ -494,3 +494,32 @@ console.log('autopilot.test.mjs OK');
   assert.equal(engineDecision.symbol, 'ETHUSD');
 }
 console.log('autopilot all-pairs tests ok');
+
+// Konteks preset lengkap Astra (2 Jan 2027: Astra bilang batas rugi
+// preset belum tercantum padahal preset Rp100rb).
+{
+  const { buildAutopilotPresetContext, sanitizeAutopilotReason } =
+    await import('./autopilot.ts');
+  const preset = sanitizeAutopilotPreset({
+    pairMode: 'auto', symbols: ['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','DOGEUSD'],
+    maxLot: 0.01, maxPositions: 2, startHourWib: 0, endHourWib: 23,
+    categories: ['SIDEWAYS','BREAKOUT'], deadlineHours: 8,
+  });
+  const ctx = buildAutopilotPresetContext(
+    preset, { lossLimit: 100000, profitLimit: 100000, currency: 'IDR' }, 123
+  );
+  assert.match(ctx, /batas rugi harian preset Rp100\.000\/hari/);
+  assert.match(ctx, /batas keuntungan harian preset Rp100\.000\/hari/);
+  assert.match(ctx, /Maksimal 2 posisi/);
+  assert.match(ctx, /Lot preset maksimal 0\.01/);
+  assert.match(ctx, /Deadline EA maksimal 8 jam/);
+  assert.match(ctx, /SUDAH tercantum/);
+  assert.match(buildAutopilotSystemPrompt('real', 'auto'), /JANGAN menyatakan batas belum tercantum/);
+  const cleaned = sanitizeAutopilotReason(
+    'BTCUSD sideways tanpa pemicu. Speknya lolos, tetapi batas rugi preset belum tercantum untuk memastikan risiko. Tetap hold.',
+    'real'
+  );
+  assert.doesNotMatch(cleaned, /belum tercantum/);
+  assert.match(cleaned, /sideways/);
+}
+console.log('autopilot preset-context tests ok');

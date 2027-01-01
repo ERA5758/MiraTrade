@@ -3,13 +3,31 @@ import { auth } from '../firebase';
 import type { ActiveBot, Language } from '../types/trading';
 import { eaCategoryLabel } from '../engine/eaCategories';
 import { formatWibDateTime } from '../engine/botDeadline';
+import {
+  MARKET_SCAN_GROUPS,
+  MARKET_SCAN_SYMBOLS,
+  marketScanPairLabel,
+  normalizeMarketScanSymbols,
+} from '../engine/marketScanPairs';
 
 // Mira Scan Pasar: tombol sebelum mulai trading. Mira membaca rezim pasar
 // H1/M15/M5 dari candle asli (server), menampilkan indikator yang dipakai
 // beserta nilainya, kategori EA yang cocok/dihindari, sesi, volatilitas,
 // dan masa berlaku hasil 1 jam. Bukan sinyal buy/sell, bukan janji profit.
 
-const PAIRS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD'];
+// 11 pair: 6 crypto 24/7 label USDT + emas/forex (2 Jan 2027).
+const PAIRS: readonly string[] = MARKET_SCAN_SYMBOLS;
+
+export interface ScanPairResult {
+  symbol: string;
+  label: string;
+  ok: boolean;
+  best?: boolean;
+  error?: string;
+  scan?: ScanResult;
+  sourceLabel?: string;
+  brokerSymbol?: string;
+}
 
 export interface ScanIndicator {
   key: string;
@@ -85,18 +103,14 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
   const id = language === 'id';
   const [internalSymbol, setInternalSymbol] = React.useState('XAUUSD');
   const symbol = controlledSymbol || internalSymbol;
-  const setSymbol = (next: string) => {
-    setInternalSymbol(next);
-    onSymbolChange?.(next);
-    setScan(null);
-    setError(null);
-    setApplied(false);
-  };
   const [applied, setApplied] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [scan, setScan] = React.useState<ScanResult | null>(null);
-  const [sourceLabel, setSourceLabel] = React.useState('');
+  const [results, setResults] = React.useState<ScanPairResult[]>([]);
+  const [detailSymbol, setDetailSymbol] = React.useState<string>('');
+  const [checked, setChecked] = React.useState<string[]>(() =>
+    normalizeMarketScanSymbols(controlledSymbol || 'XAUUSD')
+  );
   const [disclaimer, setDisclaimer] = React.useState('');
   const [nowMs, setNowMs] = React.useState(Date.now());
 
@@ -105,9 +119,28 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
     return () => window.clearInterval(t);
   }, []);
 
+  const detail = results.find((r) => r.symbol === detailSymbol && r.ok) ||
+    results.find((r) => r.best && r.ok) ||
+    results.find((r) => r.ok) || null;
+  const scan = detail?.scan || null;
+  const sourceLabel = detail?.sourceLabel || '';
   const expired = scan !== null && nowMs > scan.validUntilMs;
 
-  const runScan = async () => {
+  const togglePair = (pair: string) => {
+    setChecked((prev) =>
+      prev.includes(pair) ? prev.filter((x) => x !== pair) : [...prev, pair]
+    );
+    // Chart utama ikut pair terakhir yang diketuk.
+    setInternalSymbol(pair);
+    onSymbolChange?.(pair);
+  };
+
+  const runScan = async (symbols: string[]) => {
+    const wanted = normalizeMarketScanSymbols(symbols);
+    if (!wanted.length) {
+      setError(id ? 'Centang minimal satu pair dulu.' : 'Check at least one pair first.');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -118,16 +151,25 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ symbol }),
+        body: JSON.stringify({ symbols: wanted }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) throw new Error(data?.error || `Server error (${res.status})`);
-      setScan(data.scan);
-      onScanComplete?.(data.scan, symbol);
+      const list: ScanPairResult[] = Array.isArray(data.results) ? data.results : [];
+      setResults(list);
+      const best = list.find((r) => r.best && r.ok) || list.find((r) => r.ok);
+      setDetailSymbol(best?.symbol || '');
+      if (best?.scan) onScanComplete?.(best.scan, best.symbol);
       setApplied(false);
-      setSourceLabel(data.sourceLabel || '');
       setDisclaimer(data.disclaimer || '');
       setNowMs(Date.now());
+      if (list.length && !list.some((r) => r.ok)) {
+        setError(
+          id
+            ? 'Semua pair yang dipilih dilewati; alasannya ada di kartu tiap pair di bawah.'
+            : 'Every selected pair was skipped; reasons are on each pair card below.'
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Scan gagal. Coba lagi.');
     } finally {
@@ -144,42 +186,115 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
           </div>
           <div className="text-[10px] text-slate-500 dark:text-slate-400">
             {id
-              ? 'Sebelum mulai: Mira baca H1 arah · M15 struktur · M5 timing, lalu rekomendasikan kategori EA.'
-              : 'Before trading: Mira reads H1/M15/M5 and recommends EA categories.'}
+              ? 'Centang pair, Mira baca H1 arah · M15 struktur · M5 timing dari candle broker, lalu rekomendasikan kategori EA per pair.'
+              : 'Check pairs; Mira reads H1/M15/M5 broker candles and recommends EA categories per pair.'}
           </div>
         </div>
+      </div>
+
+      {MARKET_SCAN_GROUPS.map((group) => (
+        <div key={group.id} className="space-y-1">
+          <div className="text-[9px] font-bold tracking-wider text-slate-500 dark:text-slate-400">
+            {id ? group.labelId : group.labelEn}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {group.symbols.map((p) => {
+              const on = checked.includes(p);
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => togglePair(p)}
+                  className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+                    on
+                      ? 'bg-amber-500 text-black'
+                      : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {on ? '✓ ' : ''}{marketScanPairLabel(p)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+
+      <div className="flex gap-2">
         <button
           type="button"
-          onClick={runScan}
-          disabled={loading || !PAIRS.includes(symbol)}
-          className="shrink-0 rounded-md bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-black transition-colors hover:bg-amber-400 disabled:opacity-50"
+          onClick={() => void runScan(checked)}
+          disabled={loading || checked.length === 0}
+          className="flex-1 rounded-md bg-amber-500 px-3 py-2 text-[11px] font-bold text-black transition-colors hover:bg-amber-400 disabled:opacity-50"
         >
-          {loading ? (id ? 'Memindai…' : 'Scanning…') : expired ? (id ? 'Scan ulang' : 'Rescan') : id ? 'Scan Pasar' : 'Scan Market'}
+          {loading
+            ? id ? 'Memindai…' : 'Scanning…'
+            : id
+              ? `Scan Terpilih (${checked.length} pair)`
+              : `Scan Selected (${checked.length} pairs)`}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setChecked([...PAIRS]);
+            void runScan([...PAIRS]);
+          }}
+          disabled={loading}
+          className="flex-1 rounded-md border border-amber-500/60 px-3 py-2 text-[11px] font-bold text-amber-600 transition-colors hover:bg-amber-500/10 disabled:opacity-50 dark:text-amber-300"
+        >
+          {id ? 'Scan Semua (11 pair)' : 'Scan All (11 pairs)'}
         </button>
       </div>
 
-      <div className="flex flex-wrap gap-1.5">
-        {(PAIRS.includes(symbol) ? PAIRS : [symbol, ...PAIRS]).map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => setSymbol(p)}
-            className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${
-              symbol === p
-                ? 'bg-amber-500 text-black'
-                : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-            }`}
-          >
-            {p}
-          </button>
-        ))}
-      </div>
-
-      {!PAIRS.includes(symbol) && (
-        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-300">
-          {id
-            ? `Chart sedang ${symbol}. Scan Pasar baru mendukung ${PAIRS.join(', ')} — ketuk salah satu pair di atas, chart utama ikut berganti ke pair itu.`
-            : `Chart is ${symbol}. Market Scan supports ${PAIRS.join(', ')} — tap a pair above and the main chart follows it.`}
+      {results.length > 0 && (
+        <div className="grid grid-cols-1 gap-1.5 min-[420px]:grid-cols-2">
+          {results.map((r) => (
+            <button
+              key={r.symbol}
+              type="button"
+              onClick={() => {
+                if (r.ok) {
+                  setDetailSymbol(r.symbol);
+                  setInternalSymbol(r.symbol);
+                  onSymbolChange?.(r.symbol);
+                }
+              }}
+              className={`rounded-lg border px-2.5 py-2 text-left ${
+                detail?.symbol === r.symbol && r.ok
+                  ? 'border-amber-500 bg-amber-500/10'
+                  : 'border-slate-300 bg-white/60 dark:border-slate-700 dark:bg-slate-900/60'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-bold text-slate-900 dark:text-slate-50">
+                  {r.label}{r.best ? ' ★' : ''}
+                </span>
+                {r.best && (
+                  <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[8px] font-bold text-black">
+                    {id ? 'TERBAIK' : 'BEST'}
+                  </span>
+                )}
+              </div>
+              {r.ok && r.scan ? (
+                <div className="mt-0.5 text-[10px] leading-snug text-slate-600 dark:text-slate-300">
+                  {r.scan.regimeLabel} · {r.scan.direction} · {r.scan.confidenceScore}/100
+                  <br />
+                  {id ? 'Cocok' : 'Fits'}:{' '}
+                  {r.scan.suitableCategories.map((c) => c.category).join(', ') || (id ? 'tidak ada' : 'none')}
+                  {' · '}
+                  {id ? 'Hindari' : 'Avoid'}:{' '}
+                  {r.scan.avoidCategories.map((c) => c.category).join(', ') || '-'}
+                  <br />
+                  {r.scan.marketClosed
+                    ? id ? '🌙 Pasar tutup / data lama' : '🌙 Market closed / stale'
+                    : `${id ? 'Berlaku sampai' : 'Valid until'} ${wibTime(r.scan.validUntilMs)}`}
+                </div>
+              ) : (
+                <div className="mt-0.5 text-[10px] leading-snug text-red-600 dark:text-red-300">
+                  {id ? 'Dilewati: ' : 'Skipped: '}{r.error}
+                </div>
+              )}
+            </button>
+          ))}
         </div>
       )}
 
@@ -194,7 +309,7 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
           <div className="flex flex-wrap items-baseline gap-x-2">
             <span className="text-base font-bold text-slate-900 dark:text-slate-50">{scan.regimeLabel}</span>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              {symbol} · {id ? 'keyakinan' : 'confidence'} {scan.confidenceLabel} ({scan.confidenceScore}/100)
+              {detail ? detail.label : symbol} · {id ? 'keyakinan' : 'confidence'} {scan.confidenceLabel} ({scan.confidenceScore}/100)
             </span>
           </div>
           <div className="text-[11px] text-slate-600 dark:text-slate-300">

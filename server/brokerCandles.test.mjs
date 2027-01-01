@@ -5,6 +5,8 @@ import {
   brokerSymbolAliases,
   buildBrokerSymbolAliasMap,
   mergeBrokerCandles,
+  parseBrokerSymbolNames,
+  brokerSymbolCandidates,
 } from './brokerCandles.ts';
 
 // Bug 2 Jan 2027: DOGEUSD kosong karena simbol broker DOGEUSDTm
@@ -48,5 +50,17 @@ assert.equal(merged[1].close, 2);
 
 // Alasan kekurangan candle jujur berangka (SOL 166/220).
 assert.match(brokerCandleShortageText('SOLUSD', { h1: 80, m15: 90, m5: 166 }), /M5 166\/220/);
+
+// Audit DOGE: daftar simbol TickerAll bisa array/objek, bukan hanya
+// {symbols:[string]}; semua bentuk wajib terbaca supaya alias terbentuk.
+assert.deepEqual(parseBrokerSymbolNames(['DOGEUSDTm']), ['DOGEUSDTm']);
+assert.deepEqual(parseBrokerSymbolNames({ symbols: ['DOGEUSDTm'] }), ['DOGEUSDTm']);
+assert.deepEqual(parseBrokerSymbolNames([{ symbol: 'DOGEUSDTm' }, { name: 'SOLUSDTm' }]), ['DOGEUSDTm', 'SOLUSDTm']);
+assert.deepEqual(parseBrokerSymbolNames({ symbols: [{ symbol: 'DOGEUSDTm' }] }), ['DOGEUSDTm']);
+assert.deepEqual(parseBrokerSymbolNames(null), []);
+// Kandidat varian crypto USDT dulu, USD fallback; emas/forex tetap.
+assert.deepEqual(brokerSymbolCandidates('DOGEUSD'), ['DOGEUSDTm', 'DOGEUSDT', 'DOGEUSDm', 'DOGEUSD']);
+assert.deepEqual(brokerSymbolCandidates('BTCUSDT'), ['BTCUSDTm', 'BTCUSDT', 'BTCUSDm', 'BTCUSD']);
+assert.deepEqual(brokerSymbolCandidates('XAUUSD'), ['XAUUSDm', 'XAUUSD']);
 
 console.log('brokerCandles.test.mjs OK');

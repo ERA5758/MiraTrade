@@ -517,6 +517,10 @@ export function sanitizeAutopilotReason(
     /yah\w{2}|feed umum|pasti (untung|profit)|dijamin|jaminan (profit|untung)|winrate\s*\d/i;
   const vagueStale =
     /waktu pembaruan data belum jelas|pembaruan data[^.;]*belum jelas|kesegaran data belum jelas/i;
+  // Batas preset kini selalu tercantum di konteks Astra; segmen yang
+  // menyatakan batas belum tercantum adalah karangan lama, buang.
+  const falseMissingLimit =
+    /batas (rugi|keuntungan|profit)[^.;]*belum tercantum|belum tercantum[^.;]*batas (rugi|keuntungan)/i;
   const cleaned = String(reason || '')
     .replace(/\s*(dan|serta)?\s*waktu pembaruan data belum jelas/gi, '')
     .replace(/\s*(dan|serta)?\s*pembaruan data belum jelas/gi, '');
@@ -525,7 +529,7 @@ export function sanitizeAutopilotReason(
     .flatMap((s) => s.split(/;\s*/))
     .map((s) => s.trim().replace(/[.;]+$/, '').trim())
     .filter(Boolean)
-    .filter((s) => !crossMode.test(s) && !alwaysBad.test(s))
+    .filter((s) => !crossMode.test(s) && !alwaysBad.test(s) && !falseMissingLimit.test(s))
     .filter((s) => !vagueStale.test(s) || /\d+\s*(menit|jam)/i.test(s));
   if (segments.length) return segments.join('. ').slice(0, 900) + '.';
   return mode === 'real'
@@ -1019,6 +1023,49 @@ export function engineFallbackDecision(
     symbol: scan.symbol.toUpperCase(),
     reason: `Engine: rezim ${scan.regimeLabel} belum memberi kategori EA yang cocok dengan preset. Tahan dulu. Ini keputusan engine, bukan Astra.`,
   };
+}
+
+/**
+ * Konteks preset LENGKAP untuk Astra (perbaikan 2 Jan 2027: Astra
+ * bilang "batas rugi preset belum tercantum" padahal preset pengguna
+ * Rp100.000/hari — angka penjaga memang belum pernah masuk konteks).
+ * Batas rugi/keuntungan dibaca pemanggil dari penjaga Maksimal
+ * Loss/Profit existing (satu sumber), nominal mata uang akun apa
+ * adanya. Lot efektif + risiko tiap pair ada di ringkasan semua pair;
+ * di sini pagar presetnya yang dinyatakan eksplisit supaya Astra
+ * tidak mengarang keraguan soal batas yang sebenarnya sudah ada.
+ */
+export function buildAutopilotPresetContext(
+  preset: AutopilotPreset,
+  guard: { lossLimit: number; profitLimit: number; currency: string },
+  nowMs = Date.now()
+): string {
+  const currency = String(guard.currency || 'USD').toUpperCase();
+  const fmt = (n: number) =>
+    currency === 'IDR'
+      ? `Rp${Math.round(n).toLocaleString('id-ID')}`
+      : `$${Number(n).toFixed(2)}`;
+  const pairText =
+    preset.pairMode === 'auto'
+      ? `Mode Otomatis, centang pengguna: ${preset.symbols.join(', ')}`
+      : `Mode Manual, pair preset: ${preset.symbol}`;
+  const loss =
+    guard.lossLimit > 0
+      ? `batas rugi harian preset ${fmt(guard.lossLimit)}/hari (penjaga Maksimal Loss server, tercapai = bot dikunci hari itu)`
+      : 'batas rugi harian preset belum diatur pengguna (0)';
+  const profit =
+    guard.profitLimit > 0
+      ? `batas keuntungan harian preset ${fmt(guard.profitLimit)}/hari (penjaga Maksimal Profit server)`
+      : 'batas keuntungan harian preset belum diatur pengguna (0)';
+  return (
+    `Preset terkunci pengguna (kamu tidak bisa mengubahnya): ${pairText}. ` +
+    `${loss}; ${profit}; mata uang akun ${currency}. ` +
+    `Lot preset maksimal ${preset.maxLot} (lot efektif crypto boleh di atas itu mengikuti volume minimum broker HANYA bila ringkasan pair menyatakan spek LOLOS dan risiko SL-nya masuk batas rugi di atas). ` +
+    `Maksimal ${preset.maxPositions} posisi terbuka. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (crypto 24 jam). ` +
+    `Kategori EA diizinkan: ${preset.categories.join(', ')}. ` +
+    `Deadline EA maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${nowMs}). ` +
+    'Angka batas di atas SUDAH tercantum dan berlaku; jangan menyatakan batas rugi/keuntungan belum tercantum.'
+  );
 }
 
 /** Jeda minimal antar panggilan Astra otomatis (manual tetap boleh). */
@@ -1626,6 +1673,7 @@ export function buildAutopilotSystemPrompt(
       ? 'Kamu HANYA memilih satu tindakan untuk AKUN REAL lewat tool autopilot_decision. Lot preset dikunci server 0,01 dan maksimal 2 posisi gabungan; lot efektif pair crypto boleh di atas 0,01 mengikuti volume minimum broker HANYA bila konteks menyatakan spek LOLOS dan risiko rupiahnya masuk batas rugi preset — jangan menolak pair hanya karena lot efektif > 0,01. Uang asli bisa rugi, jadi lebih konservatif: ragu sedikit saja pilih hold.'
       : 'Kamu HANYA memilih satu tindakan untuk akun DEMO MiraTrade lewat tool autopilot_decision.',
     'Preset pengguna terkunci: kamu tidak bisa mengubah pair, lot, jam, kategori, atau deadline melebihi preset, tidak bisa withdraw, dan tidak bisa mematikan penjaga Maksimal Loss/Profit.',
+    'Batas rugi dan batas keuntungan harian preset tercantum eksplisit di pesan pengguna (nominal mata uang akun); pakai angka itu apa adanya dan JANGAN menyatakan batas belum tercantum bila angkanya ada.',
     'Risk gate server deterministik adalah otoritas akhir; usulan yang melanggar preset akan ditolak.',
     'Pilih EA hanya dari katalog aktif ini: ' + eaList + '.',
     'Range Rejection Sideways backtest awalnya negatif; jangan jadikan pilihan utama.',
