@@ -35,7 +35,9 @@ export type AutopilotSymbol = (typeof AUTOPILOT_SYMBOLS)[number];
 export type AutopilotMode = 'copilot' | 'demo';
 export type AutopilotAction = 'activate' | 'deactivate' | 'hold' | 'delete_pending';
 export type AutopilotSource = 'astra' | 'astra_shared' | 'engine';
-export type AutopilotTrigger = 'manual' | 'session' | 'regime' | 'approve' | 'kill_switch' | 'settings';
+export type AutopilotTrigger =
+  | 'manual' | 'session' | 'regime' | 'approve' | 'kill_switch' | 'settings'
+  | 'auto_scan' | 'ea_removed';
 
 export interface AutopilotPreset {
   symbol: AutopilotSymbol;
@@ -506,6 +508,169 @@ export function engineFallbackDecision(
   };
 }
 
+/** Jeda minimal antar panggilan Astra otomatis (manual tetap boleh). */
+export const AUTOPILOT_ASTRA_COOLDOWN_MS = 30 * 60_000;
+
+/**
+ * Sidik jari pasar dari satu Scan Pasar: pair + rezim + kategori EA
+ * cocok + arah bias. Auto scan membandingkan sidik jari baru dengan
+ * sebelumnya; sama = Astra tidak dipanggil (kuota utuh), beda = Astra
+ * memutuskan ulang. Skor/keyakinan tidak masuk sidik jari supaya
+ * perubahan kecil indikator tidak membakar kuota.
+ */
+export interface AutopilotScanFingerprint {
+  symbol: string;
+  regime: string;
+  regimeLabel: string;
+  direction: string;
+  suitableCategories: string[];
+  key: string;
+}
+
+export function autopilotScanFingerprint(scan: AutopilotScanSummary): AutopilotScanFingerprint {
+  const suitableCategories = [...new Set(scan.suitableCategories.map((c) => c.category))].sort();
+  const symbol = scan.symbol.toUpperCase();
+  return {
+    symbol,
+    regime: scan.regime,
+    regimeLabel: scan.regimeLabel,
+    direction: scan.direction,
+    suitableCategories,
+    key: [symbol, scan.regime, scan.direction, suitableCategories.join('+') || '-'].join('|'),
+  };
+}
+
+/**
+ * Perubahan besar yang boleh melewati jeda 30 menit: masuk rezim
+ * volatil, squeeze menembus jadi tren (breakout), atau arah tren
+ * berbalik penuh bullish<->bearish.
+ */
+export function isMajorRegimeChange(
+  prev: AutopilotScanFingerprint,
+  next: AutopilotScanFingerprint
+): boolean {
+  if (next.regime === 'VOLATIL' && prev.regime !== 'VOLATIL') return true;
+  if (
+    prev.regime === 'SQUEEZE_BREAKOUT_WATCH' &&
+    (next.regime === 'TRENDING_BULLISH' || next.regime === 'TRENDING_BEARISH')
+  ) {
+    return true;
+  }
+  if (
+    (prev.regime === 'TRENDING_BULLISH' && next.regime === 'TRENDING_BEARISH') ||
+    (prev.regime === 'TRENDING_BEARISH' && next.regime === 'TRENDING_BULLISH')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export type AutopilotAutoScanAction = 'call_astra' | 'skip_same' | 'skip_cooldown' | 'baseline';
+
+export interface AutopilotAutoScanVerdict {
+  action: AutopilotAutoScanAction;
+  major: boolean;
+  reason: string;
+}
+
+/**
+ * Putusan auto scan (desain disetujui pengguna 1 Jan 2027 21.10 WIB):
+ * scan engine gratis sering, Astra hanya bila sidik jari berubah.
+ * - Belum ada sidik jari + belum pernah berkeputusan: panggil Astra
+ *   (keputusan pertama saat autopilot dinyalakan).
+ * - Belum ada sidik jari tetapi sudah pernah berkeputusan (migrasi
+ *   fitur ini): catat sidik jari awal saja, jangan bakar kuota.
+ * - Sidik jari sama: Astra tidak dipanggil, EA berjalan dibiarkan.
+ *   Pengecualian: EA autopilot hilang dan tidak ada EA autopilot lain
+ *   yang berjalan — keadaan berubah, Astra menilai pengganti.
+ * - Sidik jari beda tetapi jeda 30 menit belum lewat dan bukan
+ *   perubahan besar: tahan panggilan; sidik jari lama dipertahankan
+ *   pemanggil supaya scan berikutnya tetap terdeteksi beda.
+ */
+export function decideAutoScanAction(input: {
+  prev: AutopilotScanFingerprint | null;
+  next: AutopilotScanFingerprint;
+  lastAstraAtMs: number;
+  nowMs: number;
+  hasDecisions: boolean;
+  eaRemoved: boolean;
+  autopilotEaRunning: boolean;
+}): AutopilotAutoScanVerdict {
+  const { prev, next } = input;
+  if (!prev) {
+    return input.hasDecisions
+      ? {
+          action: 'baseline',
+          major: false,
+          reason: 'Sidik jari pasar awal dicatat; Astra tidak dipanggil supaya kuota tidak terbakar untuk migrasi.',
+        }
+      : {
+          action: 'call_astra',
+          major: false,
+          reason: 'Auto scan pertama: Astra dipanggil untuk keputusan awal.',
+        };
+  }
+  const same = prev.key === next.key;
+  if (same && !(input.eaRemoved && !input.autopilotEaRunning)) {
+    return {
+      action: 'skip_same',
+      major: false,
+      reason: `Hasil sama (${next.regimeLabel}${next.suitableCategories.length ? `, kategori cocok ${next.suitableCategories.join(', ')}` : ', belum ada kategori cocok'}), Astra tidak dipanggil.`,
+    };
+  }
+  const major = isMajorRegimeChange(prev, next);
+  const sinceAstra = input.nowMs - input.lastAstraAtMs;
+  if (
+    input.lastAstraAtMs > 0 &&
+    sinceAstra < AUTOPILOT_ASTRA_COOLDOWN_MS &&
+    !major &&
+    !input.eaRemoved
+  ) {
+    return {
+      action: 'skip_cooldown',
+      major,
+      reason: `Hasil berubah (${prev.regimeLabel} → ${next.regimeLabel}) tetapi jeda Astra 30 menit belum lewat; panggilan ditahan, scan berikutnya menilai lagi.`,
+    };
+  }
+  return {
+    action: 'call_astra',
+    major,
+    reason: input.eaRemoved && same
+      ? 'EA autopilot hilang dan tidak ada EA autopilot berjalan; Astra dipanggil menilai pengganti.'
+      : major
+        ? `Perubahan besar (${prev.regimeLabel} → ${next.regimeLabel}); Astra dipanggil melewati jeda.`
+        : `Hasil berubah (${prev.regimeLabel} → ${next.regimeLabel}); Astra dipanggil.`,
+  };
+}
+
+/** Status auto scan tersimpan per pengguna (persisten, idempoten restart). */
+export interface AutopilotAutoScanState {
+  fingerprint: AutopilotScanFingerprint | null;
+  lastScanAtMs: number;
+  /** Kapan auto scan berikutnya (masa berlaku scan / coba lagi gagal). */
+  nextScanAtMs: number;
+  lastTrigger: string;
+  /** Apakah scan terakhir memanggil Astra. */
+  astraCalled: boolean;
+  note: string;
+  sourceLabel: string;
+  /** Bot autopilot aktif yang diketahui scan terakhir (deteksi EA hilang). */
+  knownBotIds: string[];
+}
+
+export function emptyAutoScanState(): AutopilotAutoScanState {
+  return {
+    fingerprint: null,
+    lastScanAtMs: 0,
+    nextScanAtMs: 0,
+    lastTrigger: '',
+    astraCalled: false,
+    note: '',
+    sourceLabel: '',
+    knownBotIds: [],
+  };
+}
+
 export interface AutopilotDecisionRecord {
   id: string;
   atMs: number;
@@ -553,6 +718,9 @@ export interface AutopilotUserRecord {
   lastRegime: string;
   lastSessionKey: string;
   lastDecisionAtMs: number;
+  /** Panggilan Astra terakhir yang memotong kuota (jeda auto scan). */
+  lastAstraAtMs: number;
+  autoScan: AutopilotAutoScanState;
   updatedAtMs: number;
 }
 
@@ -576,6 +744,8 @@ export function emptyAutopilotRecord(uid: string, nowMs = Date.now()): Autopilot
     lastRegime: '',
     lastSessionKey: '',
     lastDecisionAtMs: 0,
+    lastAstraAtMs: 0,
+    autoScan: emptyAutoScanState(),
     updatedAtMs: nowMs,
   };
 }
@@ -663,6 +833,19 @@ export class AutopilotStore {
     record.decisions = Array.isArray(record.decisions) ? record.decisions : [];
     record.audit = Array.isArray(record.audit) ? record.audit : [];
     record.autopilotBotIds = Array.isArray(record.autopilotBotIds) ? record.autopilotBotIds : [];
+    record.lastAstraAtMs = Number(record.lastAstraAtMs) || 0;
+    const as = (record.autoScan && typeof record.autoScan === 'object'
+      ? record.autoScan
+      : {}) as Partial<AutopilotAutoScanState>;
+    record.autoScan = {
+      ...emptyAutoScanState(),
+      ...as,
+      fingerprint:
+        as.fingerprint && typeof as.fingerprint === 'object' && typeof as.fingerprint.key === 'string'
+          ? as.fingerprint
+          : null,
+      knownBotIds: Array.isArray(as.knownBotIds) ? as.knownBotIds : [],
+    };
     return record;
   }
 

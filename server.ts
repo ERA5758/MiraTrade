@@ -182,7 +182,9 @@ import {
   autopilotBotId,
   autopilotPresetConfigured,
   autopilotQuotaRemaining,
+  autopilotScanFingerprint,
   autopilotSessionKey,
+  decideAutoScanAction,
   astraProviderErrorDetail,
   buildAstraResponsesPayload,
   buildAutopilotSystemPrompt,
@@ -9047,6 +9049,19 @@ function autopilotPublicState(
     quotaMonth: record.quotaMonth,
     configured: Boolean((process.env.OPENAI_API_KEY || '').trim()),
     runningAutopilotBots,
+    autoScan: {
+      lastScanAtMs: record.autoScan.lastScanAtMs || null,
+      nextScanAtMs: record.autoScan.nextScanAtMs || null,
+      lastTrigger: record.autoScan.lastTrigger || null,
+      astraCalled: record.autoScan.astraCalled,
+      note: record.autoScan.note || null,
+      regime: record.autoScan.fingerprint?.regime || null,
+      regimeLabel: record.autoScan.fingerprint?.regimeLabel || null,
+      direction: record.autoScan.fingerprint?.direction || null,
+      suitableCategories: record.autoScan.fingerprint?.suitableCategories || [],
+      symbol: record.autoScan.fingerprint?.symbol || null,
+      sourceLabel: record.autoScan.sourceLabel || null,
+    },
     lastDecision: record.decisions[record.decisions.length - 1] || null,
     decisions: [...record.decisions].reverse().slice(0, 20),
     audit: [...record.audit].reverse().slice(0, 30),
@@ -9270,6 +9285,130 @@ async function callAutopilotAstra(
   }
 }
 
+
+function autopilotWibClock(ms: number): string {
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(new Date(ms)).replace(':', '.');
+}
+
+/**
+ * Bot autopilot yang benar-benar aktif di demoEngine: berjalan dan
+ * belum lewat deadline. Bot yang dihapus manual, dimatikan, atau
+ * deadline-nya habis tidak masuk daftar ini — selisihnya dengan
+ * knownBotIds scan terakhir adalah pemicu auto scan EA hilang.
+ */
+function autopilotActiveBotIds(record: AutopilotUserRecord, nowMs = Date.now()): string[] {
+  const demoState = demoEngine.getState(record.uid);
+  return (demoState?.bots || [])
+    .filter(
+      (b) =>
+        record.autopilotBotIds.includes(b.id) &&
+        b.running &&
+        !(b.config.activeUntilMs && b.config.activeUntilMs <= nowMs)
+    )
+    .map((b) => b.id);
+}
+
+/**
+ * Auto scan Mira Autopilot (desain disetujui pengguna 1 Jan 2027
+ * 21.10 WIB): scan engine candle broker gratis saat autopilot
+ * dinyalakan, masa berlaku scan habis, atau EA autopilot hilang.
+ * Sidik jari sama = Astra tidak dipanggil (kuota utuh); beda = Astra
+ * memutuskan lewat risk gate existing. Scan gagal = tahan jujur,
+ * Astra tidak dipanggil, coba lagi 15 menit. Idempoten: sidik jari +
+ * knownBotIds + nextScanAtMs persisten, restart tidak mendobel.
+ */
+async function runAutopilotAutoScan(
+  record: AutopilotUserRecord,
+  trigger: 'enable' | 'expiry' | 'ea_removed'
+): Promise<void> {
+  const now = Date.now();
+  rollAutopilotQuota(record, now);
+  const activeBefore = autopilotActiveBotIds(record, now);
+  const known = record.autoScan.knownBotIds.length
+    ? record.autoScan.knownBotIds
+    : [...record.autopilotBotIds];
+  const removedBotIds = known.filter((id) => !activeBefore.includes(id));
+  const eaRemoved = trigger === 'ea_removed' || removedBotIds.length > 0;
+
+  const scanResult = await runMarketScanForUid(record.uid, record.preset.symbol, 'demo');
+  if ('error' in scanResult || !scanResult.scan.ok) {
+    const detail = 'error' in scanResult ? scanResult.error : 'data scan tidak lengkap';
+    record.autoScan.lastScanAtMs = now;
+    record.autoScan.nextScanAtMs = now + 15 * 60_000;
+    record.autoScan.lastTrigger = trigger;
+    record.autoScan.astraCalled = false;
+    record.autoScan.note =
+      `Scan ${autopilotWibClock(now)} WIB gagal (${detail}) Astra tidak dipanggil, kuota utuh. ` +
+      `Coba lagi ${autopilotWibClock(record.autoScan.nextScanAtMs)} WIB.`;
+    autopilotAudit(record, 'auto_scan_gagal', record.autoScan.note);
+    autopilotStore.save(record);
+    return;
+  }
+  const scanRaw = scanResult.scan;
+  const scan: AutopilotScanSummary = {
+    symbol: record.preset.symbol,
+    regime: scanRaw.regime,
+    regimeLabel: scanRaw.regimeLabel,
+    direction: scanRaw.direction,
+    confidenceScore: scanRaw.confidenceScore,
+    summary: scanRaw.summary,
+    suitableCategories: scanRaw.suitableCategories,
+    avoidCategories: scanRaw.avoidCategories,
+    sourceLabel: scanResult.sourceLabel,
+  };
+  const validUntilMs = scanRaw.validUntilMs || now + 60 * 60_000;
+  const fingerprint = autopilotScanFingerprint(scan);
+  const verdict = decideAutoScanAction({
+    prev: record.autoScan.fingerprint,
+    next: fingerprint,
+    lastAstraAtMs: record.lastAstraAtMs || 0,
+    nowMs: now,
+    hasDecisions: record.decisions.length > 0,
+    eaRemoved,
+    autopilotEaRunning: activeBefore.length > 0,
+  });
+
+  if (verdict.action === 'call_astra') {
+    record.autoScan.lastTrigger = trigger;
+    record.autoScan.astraCalled = true;
+    record.autoScan.note =
+      `Scan ${autopilotWibClock(now)} WIB · ${verdict.reason} ` +
+      `Scan berikutnya ${autopilotWibClock(validUntilMs)} WIB.`;
+    autopilotAudit(record, 'auto_scan', record.autoScan.note);
+    // Keputusan memakai scan yang sama (tidak scan dua kali) dan
+    // memperbarui sidik jari + nextScanAtMs + knownBotIds.
+    await runAutopilotDecision(
+      record,
+      trigger === 'ea_removed' ? 'ea_removed' : 'auto_scan',
+      { scan, validUntilMs }
+    );
+    return;
+  }
+
+  // Sama / baseline / jeda: Astra tidak dipanggil. Sidik jari hanya
+  // diperbarui bila bukan skip_cooldown — hasil beda yang ditahan
+  // jeda harus tetap terdeteksi beda pada scan berikutnya.
+  if (verdict.action !== 'skip_cooldown') {
+    record.autoScan.fingerprint = fingerprint;
+  }
+  record.autoScan.lastScanAtMs = now;
+  record.autoScan.nextScanAtMs =
+    verdict.action === 'skip_cooldown'
+      ? Math.min(validUntilMs, (record.lastAstraAtMs || now) + 30 * 60_000)
+      : validUntilMs;
+  record.autoScan.lastTrigger = trigger;
+  record.autoScan.astraCalled = false;
+  record.autoScan.sourceLabel = scan.sourceLabel;
+  record.autoScan.knownBotIds = activeBefore;
+  record.autoScan.note =
+    `Scan ${autopilotWibClock(now)} WIB · ${verdict.reason} ` +
+    `Scan berikutnya ${autopilotWibClock(record.autoScan.nextScanAtMs)} WIB.`;
+  autopilotAudit(record, 'auto_scan', record.autoScan.note);
+  autopilotStore.save(record);
+}
+
 /**
  * Satu siklus keputusan autopilot untuk satu pengguna.
  * Urutan hemat: scan -> pandangan Astra bersama (cache jendela sesi) ->
@@ -9278,11 +9417,14 @@ async function callAutopilotAstra(
  */
 async function runAutopilotDecision(
   record: AutopilotUserRecord,
-  trigger: AutopilotTrigger
+  trigger: AutopilotTrigger,
+  preScan?: { scan: AutopilotScanSummary; validUntilMs: number }
 ): Promise<AutopilotDecisionRecord> {
   const now = Date.now();
   rollAutopilotQuota(record, now);
-  const scanResult = await runMarketScanForUid(record.uid, record.preset.symbol, 'demo');
+  const scanResult = preScan
+    ? { scan: { ok: true as const, ...preScan.scan }, sourceLabel: preScan.scan.sourceLabel }
+    : await runMarketScanForUid(record.uid, record.preset.symbol, 'demo');
   if ('error' in scanResult || !scanResult.scan.ok) {
     const decision: AutopilotDecisionInput = {
       action: 'hold',
@@ -9339,6 +9481,7 @@ async function runAutopilotDecision(
       // memotong kuota.
       record.quotaUsed += 1;
       quotaCharged = true;
+      record.lastAstraAtMs = now;
       record.promptTokens += astra.promptTokens;
       record.cachedTokens += astra.cachedTokens;
       record.completionTokens += astra.completionTokens;
@@ -9397,6 +9540,13 @@ async function runAutopilotDecision(
   record.lastRegime = scan.regime;
   record.lastSessionKey = autopilotSessionKey(now);
   record.lastDecisionAtMs = now;
+  // Sidik jari auto scan mengikuti scan keputusan ini supaya scan
+  // berikutnya yang hasilnya sama tidak memanggil Astra lagi.
+  record.autoScan.fingerprint = autopilotScanFingerprint(scan);
+  record.autoScan.lastScanAtMs = now;
+  record.autoScan.nextScanAtMs = preScan?.validUntilMs || now + 60 * 60_000;
+  record.autoScan.sourceLabel = scan.sourceLabel;
+  record.autoScan.knownBotIds = autopilotActiveBotIds(record, now);
   autopilotStore.save(record);
   return entry;
 }
@@ -9447,6 +9597,8 @@ app.post('/api/autopilot/settings', async (req, res) => {
       Number(req.body?.usdIdrRate) || undefined
     );
   }
+  const wasEnabled = record.enabled;
+  const wasMode = record.mode;
   record.mode = modeRaw as AutopilotMode;
   if (typeof req.body?.enabled === 'boolean') record.enabled = req.body.enabled;
   if (req.body?.preset) {
@@ -9473,6 +9625,21 @@ app.post('/api/autopilot/settings', async (req, res) => {
     `Mode ${record.mode}, autopilot ${record.enabled ? 'nyala' : 'mati'}, preset ${record.preset.symbol} lot maks ${record.preset.maxLot}.`
   );
   autopilotStore.save(record);
+  // Auto scan langsung saat autopilot dinyalakan atau pindah ke
+  // Autopilot Demo (desain 1 Jan 2027): scan engine candle broker,
+  // Astra hanya bila sidik jari berubah / keputusan pertama.
+  const justEnabled = record.enabled && !wasEnabled;
+  const justDemo = record.enabled && record.mode === 'demo' && wasMode !== 'demo';
+  if ((justEnabled || justDemo) && !autopilotInFlight.has(record.uid)) {
+    autopilotInFlight.add(record.uid);
+    try {
+      await runAutopilotAutoScan(record, 'enable');
+    } catch (err) {
+      console.warn('[autopilot] auto scan nyala gagal', err instanceof Error ? err.message : err);
+    } finally {
+      autopilotInFlight.delete(record.uid);
+    }
+  }
   return res.json(
     autopilotPublicState(record, String(req.body?.accountLogin || ''), String(req.body?.currency || ''))
   );
@@ -9565,6 +9732,8 @@ app.post('/api/autopilot/kill-switch', async (req, res) => {
     }
   }
   record.autopilotBotIds = [];
+  record.autoScan.knownBotIds = [];
+  record.autoScan.nextScanAtMs = 0;
   for (const entry of record.decisions) {
     if (entry.status === 'pending_approval') entry.status = 'expired';
   }
@@ -9593,12 +9762,14 @@ app.get('/api/admin/autopilot/usage', async (req, res) => {
   });
 });
 
-// Scheduler autopilot hemat: cek engine tiap 5 menit hanya untuk pengguna
-// Pro yang menyalakan autopilot. Astra dipanggil hanya bila jendela sesi
-// berganti atau rezim berubah (dicek dari scan engine), di dalam jam
-// preset, dan kuota masih ada; selain itu tidak ada panggilan model.
-// Idempoten: bot id deterministik + lastSessionKey/lastRegime persisten,
-// restart server tidak mendobel aktivasi.
+// Scheduler auto scan autopilot: cek tiap 5 menit hanya pengguna Pro
+// yang menyalakan autopilot, di dalam jam preset (BTCUSD 24 jam).
+// Auto scan jalan bila EA autopilot hilang (dihapus manual/dimatikan/
+// deadline habis) atau masa berlaku scan habis (nextScanAtMs). Scan
+// engine candle broker gratis; Astra hanya bila sidik jari berubah
+// (jeda 30 menit, perubahan besar breakout/volatil boleh lewat).
+// Idempoten: sidik jari + knownBotIds + nextScanAtMs persisten,
+// restart server tidak mendobel keputusan untuk sidik jari sama.
 let autopilotCycleRunning = false;
 async function runAutopilotCycle(): Promise<void> {
   if (autopilotCycleRunning || !demoEngine.isLeader()) return;
@@ -9610,25 +9781,18 @@ async function runAutopilotCycle(): Promise<void> {
       if (record.planId !== 'PRO') continue;
       if (record.planExpiresAtMs && now > record.planExpiresAtMs) continue;
       if (!withinPresetHours(record.preset, now)) continue;
-      const sessionKey = autopilotSessionKey(now);
-      const sessionChanged = record.lastSessionKey !== sessionKey;
-      // Tanpa perubahan sesi, cek rezim hanya tiap 30 menit supaya hemat.
-      if (!sessionChanged && now - record.lastDecisionAtMs < 30 * 60_000) continue;
+      const activeBotIds = autopilotActiveBotIds(record, now);
+      const known = record.autoScan.knownBotIds.length
+        ? record.autoScan.knownBotIds
+        : [...record.autopilotBotIds];
+      const eaRemoved = known.some((id) => !activeBotIds.includes(id));
+      const scanDue = !record.autoScan.nextScanAtMs || now >= record.autoScan.nextScanAtMs;
+      if (!eaRemoved && !scanDue) continue;
       autopilotInFlight.add(record.uid);
       try {
-        if (sessionChanged) {
-          await runAutopilotDecision(record, 'session');
-        } else {
-          const scanResult = await runMarketScanForUid(record.uid, record.preset.symbol, 'demo');
-          if (!('error' in scanResult) && scanResult.scan.ok && scanResult.scan.regime !== record.lastRegime) {
-            await runAutopilotDecision(record, 'regime');
-          } else {
-            record.lastDecisionAtMs = now;
-            autopilotStore.save(record);
-          }
-        }
+        await runAutopilotAutoScan(record, eaRemoved ? 'ea_removed' : 'expiry');
       } catch (err) {
-        console.warn('[autopilot] siklus gagal', err instanceof Error ? err.message : err);
+        console.warn('[autopilot] auto scan siklus gagal', err instanceof Error ? err.message : err);
       } finally {
         autopilotInFlight.delete(record.uid);
       }

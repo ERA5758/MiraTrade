@@ -120,6 +120,17 @@ interface AutopilotChatState {
   presetConfigured?: boolean;
   dailyGuard?: { currency: string; lossLimit: number; profitLimit: number; source: string };
   runningAutopilotBots?: Array<{ id: string; name: string; symbol: string }>;
+  autoScan?: {
+    lastScanAtMs: number | null;
+    nextScanAtMs: number | null;
+    lastTrigger: string | null;
+    astraCalled: boolean;
+    note: string | null;
+    regimeLabel: string | null;
+    direction: string | null;
+    suitableCategories: string[];
+    symbol: string | null;
+  } | null;
   lastDecision: AutopilotDecisionView | null;
   decisions?: AutopilotDecisionView[];
   audit?: Array<{ atMs: number; kind: string; detail: string }>;
@@ -384,6 +395,17 @@ export function MiraAssistantView({
             try {
               latest = await apCall('/api/autopilot/settings', settingsBody);
               if (!latest) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
+              // Server menjalankan auto scan saat autopilot dinyalakan /
+              // pindah ke Demo: bila scan baru saja jalan, keputusan
+              // (atau tahan tanpa Astra) sudah dari sana, jangan dobel.
+              const autoScanned =
+                latest.autoScan?.lastScanAtMs &&
+                Date.now() - latest.autoScan.lastScanAtMs < 2 * 60_000;
+              if (autoScanned) {
+                return latest.lastDecision && latest.lastDecision.atMs !== lastAtMs
+                  ? commandDeckOutcome(latest.lastDecision, latest.mode, id ? 'id' : 'en')
+                  : commandDeckAlreadyActiveOutcome(latest.mode, latest.lastDecision, id ? 'id' : 'en');
+              }
               if (shouldStartDecision(lastAtMs)) {
                 latest = await apCall('/api/autopilot/decide', {});
                 if (!latest) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
@@ -1126,6 +1148,33 @@ export function MiraAssistantView({
                   <div className="text-[11px] text-slate-300">
                     {id ? 'EA autopilot berjalan di demo: ' : 'Autopilot EAs running on demo: '}
                     {apState.runningAutopilotBots!.map((b) => `${b.name} (${b.symbol})`).join(', ')}
+                  </div>
+                )}
+
+                {apState.autoScan?.lastScanAtMs && (
+                  <div className="rounded-xl border border-cyan-400/25 bg-cyan-400/5 px-2.5 py-2 text-[11px] leading-relaxed text-slate-200">
+                    <div className="font-semibold text-cyan-200">
+                      {id ? 'Auto scan' : 'Auto scan'} · {wibDateTime(apState.autoScan.lastScanAtMs)}
+                      {apState.autoScan.regimeLabel
+                        ? ` · ${apState.autoScan.symbol || ''} ${apState.autoScan.regimeLabel}`
+                        : ''}
+                      {apState.autoScan.suitableCategories.length
+                        ? ` · ${id ? 'kategori cocok' : 'suitable'} ${apState.autoScan.suitableCategories.join(', ')}`
+                        : ''}
+                    </div>
+                    {apState.autoScan.note && <div className="text-slate-300">{apState.autoScan.note}</div>}
+                    <div className="text-slate-400">
+                      {apState.autoScan.astraCalled
+                        ? id
+                          ? 'Astra dipanggil pada scan ini.'
+                          : 'Astra was called on this scan.'
+                        : id
+                          ? 'Astra tidak dipanggil — kuota utuh.'
+                          : 'Astra not called — quota untouched.'}
+                      {apState.autoScan.nextScanAtMs
+                        ? ` ${id ? 'Scan berikutnya' : 'Next scan'} ${wibDateTime(apState.autoScan.nextScanAtMs)}.`
+                        : ''}
+                    </div>
                   </div>
                 )}
 

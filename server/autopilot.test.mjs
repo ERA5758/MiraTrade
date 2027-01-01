@@ -23,6 +23,9 @@ import {
   validateAutopilotDailyGuard,
   validateAutopilotDecision,
   withinPresetHours,
+  autopilotScanFingerprint,
+  decideAutoScanAction,
+  isMajorRegimeChange,
 } from './autopilot.ts';
 
 // Kuota terkunci 120 keputusan Astra/bulan.
@@ -251,5 +254,55 @@ assert.equal(validateAutopilotDailyGuard(null).ok, false);
 const guardIdr = validateAutopilotDailyGuard({ lossLimit: 50000, profitLimit: 100000, currency: 'idr' });
 assert.equal(guardIdr.ok, true);
 assert.deepEqual(guardIdr.guard, { lossLimit: 50000, profitLimit: 100000, currency: 'IDR' });
+
+// --- Auto scan: sidik jari sama = tanpa Astra, beda = panggil Astra ---
+const scanOf = (regime, regimeLabel, direction, cats) => ({
+  symbol: 'BTCUSD', regime, regimeLabel, direction, confidenceScore: 60,
+  summary: '', suitableCategories: cats.map((category) => ({ category, eaNames: [], reason: '' })),
+  avoidCategories: [], sourceLabel: 'Candle broker Exness via TickerAll',
+});
+const fpSideways = autopilotScanFingerprint(scanOf('SIDEWAYS', 'Sideways / Range', 'NETRAL', ['Sideways']));
+const fpSideways2 = autopilotScanFingerprint(scanOf('SIDEWAYS', 'Sideways / Range', 'NETRAL', ['Sideways']));
+const fpTrend = autopilotScanFingerprint(scanOf('TRENDING_BULLISH', 'Tren Naik', 'BULLISH', ['Penerusan Tren', 'Breakout']));
+const fpVolatil = autopilotScanFingerprint(scanOf('VOLATIL', 'Volatil', 'NETRAL', []));
+const fpSqueeze = autopilotScanFingerprint(scanOf('SQUEEZE_BREAKOUT_WATCH', 'Squeeze', 'NETRAL', ['Breakout']));
+assert.equal(fpSideways.key, fpSideways2.key);
+assert.notEqual(fpSideways.key, fpTrend.key);
+// Kategori urutan beda tetap sidik jari sama.
+assert.equal(
+  autopilotScanFingerprint(scanOf('TRENDING_BULLISH', 'Tren Naik', 'BULLISH', ['Breakout', 'Penerusan Tren'])).key,
+  fpTrend.key
+);
+const t0 = Date.UTC(2027, 0, 1, 14, 0);
+const verdict = (over) => decideAutoScanAction({
+  prev: fpSideways, next: fpSideways2, lastAstraAtMs: t0 - 3_600_000, nowMs: t0,
+  hasDecisions: true, eaRemoved: false, autopilotEaRunning: true, ...over,
+});
+// Sama -> tidak panggil Astra.
+assert.equal(verdict({}).action, 'skip_same');
+// Beda + jeda lewat -> panggil.
+assert.equal(verdict({ next: fpTrend }).action, 'call_astra');
+// Beda tetapi jeda 30 menit belum lewat -> tahan.
+assert.equal(verdict({ next: fpTrend, lastAstraAtMs: t0 - 10 * 60_000 }).action, 'skip_cooldown');
+// Perubahan besar volatil melewati jeda.
+assert.equal(isMajorRegimeChange(fpSideways, fpVolatil), true);
+assert.equal(verdict({ next: fpVolatil, lastAstraAtMs: t0 - 5 * 60_000 }).action, 'call_astra');
+// Squeeze menembus jadi tren = breakout, melewati jeda.
+assert.equal(isMajorRegimeChange(fpSqueeze, fpTrend), true);
+assert.equal(
+  verdict({ prev: fpSqueeze, next: fpTrend, lastAstraAtMs: t0 - 5 * 60_000 }).action,
+  'call_astra'
+);
+// EA terhapus + hasil sama + tidak ada EA autopilot berjalan -> panggil
+// (keadaan berubah, perlu pengganti), juga melewati jeda.
+assert.equal(
+  verdict({ eaRemoved: true, autopilotEaRunning: false, lastAstraAtMs: t0 - 5 * 60_000 }).action,
+  'call_astra'
+);
+// EA terhapus tetapi EA autopilot lain masih berjalan + hasil sama -> skip.
+assert.equal(verdict({ eaRemoved: true, autopilotEaRunning: true }).action, 'skip_same');
+// Scan pertama tanpa keputusan -> panggil; migrasi sudah berkeputusan -> baseline.
+assert.equal(verdict({ prev: null, hasDecisions: false }).action, 'call_astra');
+assert.equal(verdict({ prev: null, hasDecisions: true }).action, 'baseline');
 
 console.log('autopilot.test.mjs OK');
