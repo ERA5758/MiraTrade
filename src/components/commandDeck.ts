@@ -289,3 +289,132 @@ export function commandDeckTimeoutOutcome(language: 'id' | 'en' = 'id'): Command
       : 'The decision is still running after 30 seconds. The overlay closes so you are not locked out; the result appears in the chat/panel.',
   };
 }
+
+// --- Animasi scan semua pair (persetujuan pengguna 2 Jan 2027,
+// mockup widget-b48a7f5ee47a): mode Otomatis panel hologram tiap
+// pair tercentang bergantian menyala emas lalu centang hijau.
+// Daftar mengikuti centang preset asli, bukan hardcode. ---
+
+const COMMAND_DECK_CRYPTO = new Set([
+  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'DOGEUSD',
+]);
+
+/** Label panel: crypto memakai simbol USDT broker, emas/forex tetap. */
+export function commandDeckPairLabel(symbol: string): string {
+  const s = String(symbol || '').toUpperCase();
+  if (COMMAND_DECK_CRYPTO.has(s)) return `${s.slice(0, -3)}USDT`;
+  if (s.endsWith('USDTM')) return s.slice(0, -1);
+  return s;
+}
+
+export interface CommandDeckScanPair {
+  symbol: string;
+  label: string;
+  /** Rezim asli hasil scan server; kosong = belum ada hasil. */
+  regimeLabel?: string;
+  /** Alasan ringkas pair dilewati (pasar tutup/candle kurang/dll). */
+  skippedReason?: string;
+  best?: boolean;
+}
+
+export interface CommandDeckRadarPair {
+  symbol: string;
+  regime?: string | null;
+  regimeLabel?: string | null;
+  marketClosed?: boolean;
+  best?: boolean;
+  error?: string | null;
+}
+
+/**
+ * Daftar panel scan dari preset asli: Manual = satu pair, Otomatis =
+ * semua centang berurutan apa adanya. Rezim/alasan dilewati hanya
+ * diisi bila hasil scan server diberikan (radarPairs); sebelum hasil
+ * datang panel menulis Scanning, rezim tidak dikarang.
+ */
+export function buildCommandDeckScanPairs(input: {
+  pairMode?: 'manual' | 'auto' | null;
+  symbols?: string[] | null;
+  symbol?: string | null;
+  radarPairs?: CommandDeckRadarPair[] | null;
+  language?: 'id' | 'en';
+}): CommandDeckScanPair[] {
+  const id = (input.language || 'id') === 'id';
+  const raw =
+    input.pairMode === 'auto' && input.symbols && input.symbols.length
+      ? input.symbols
+      : [input.symbol || input.symbols?.[0] || 'XAUUSD'];
+  const seen = new Set<string>();
+  const symbols: string[] = [];
+  for (const s of raw) {
+    const sym = String(s || '').toUpperCase();
+    if (sym && !seen.has(sym)) {
+      seen.add(sym);
+      symbols.push(sym);
+    }
+  }
+  const radar = new Map(
+    (input.radarPairs || []).map((p) => [String(p.symbol || '').toUpperCase(), p])
+  );
+  return symbols.map((symbol) => {
+    const r = radar.get(symbol);
+    if (!r) return { symbol, label: commandDeckPairLabel(symbol) };
+    if (r.error) {
+      return {
+        symbol,
+        label: commandDeckPairLabel(symbol),
+        skippedReason: r.error,
+        best: Boolean(r.best),
+      };
+    }
+    if (r.marketClosed) {
+      return {
+        symbol,
+        label: commandDeckPairLabel(symbol),
+        skippedReason: id ? 'dilewati · pasar tutup' : 'skipped · market closed',
+        best: Boolean(r.best),
+      };
+    }
+    return {
+      symbol,
+      label: commandDeckPairLabel(symbol),
+      regimeLabel: r.regimeLabel || r.regime || undefined,
+      best: Boolean(r.best),
+    };
+  });
+}
+
+/** Satu panel menyala per langkah; 11 pair tetap di bawah batas 30 dtk. */
+export const COMMAND_DECK_SCAN_STEP_MS = 650;
+
+export function commandDeckScanDurationMs(pairCount: number): number {
+  if (pairCount <= 1) return 1100;
+  return Math.max(1100, pairCount * COMMAND_DECK_SCAN_STEP_MS);
+}
+
+/** Indeks panel yang sedang dipindai; -1 = semua selesai. */
+export function commandDeckActiveScanIndex(elapsedMs: number, pairCount: number): number {
+  if (pairCount <= 0) return -1;
+  const idx = Math.floor(Math.max(0, elapsedMs) / COMMAND_DECK_SCAN_STEP_MS);
+  return idx >= pairCount ? -1 : idx;
+}
+
+/** Label fase: AUTO SCAN · <pair> lalu ASTRA BERPIKIR · n PAIR DINILAI. */
+export function commandDeckScanPhaseLabel(
+  phase: CommandDeckPhase,
+  pairs: CommandDeckScanPair[],
+  activeIndex: number,
+  language: 'id' | 'en' = 'id'
+): string | null {
+  const id = language === 'id';
+  if (phase === 'scan' && pairs.length > 1) {
+    const current = pairs[Math.min(Math.max(activeIndex, 0), pairs.length - 1)];
+    return `AUTO SCAN · ${current.label}`;
+  }
+  if (phase === 'astra' && pairs.length > 1) {
+    return id
+      ? `ASTRA BERPIKIR · ${pairs.length} PAIR DINILAI`
+      : `ASTRA THINKING · ${pairs.length} PAIRS ASSESSED`;
+  }
+  return null;
+}

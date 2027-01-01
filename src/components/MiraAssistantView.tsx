@@ -7,6 +7,7 @@ import { HELP_TOPICS } from './helpContent';
 import { useMiraCommandDeck } from './MiraCommandDeck';
 import { useMiraAutopilotSplash } from './MiraAutopilotSplash';
 import {
+  buildCommandDeckScanPairs,
   commandDeckAlreadyActiveOutcome,
   commandDeckOutcome,
   shouldStartDecision,
@@ -444,6 +445,21 @@ export function MiraAssistantView({
     [apBusy]
   );
 
+  // Panel scan Command Deck dari preset asli: Otomatis = semua
+  // centang, Manual = satu pair. Rezim hanya dari hasil scan server
+  // (radar) sesudah proses selesai; sebelum itu panel Scanning.
+  const deckScanPairs = useCallback(
+    (state: AutopilotChatState | null, withRegime: boolean) =>
+      buildCommandDeckScanPairs({
+        pairMode: state?.preset?.pairMode,
+        symbols: state?.preset?.symbols,
+        symbol: state?.preset?.symbol,
+        radarPairs: withRegime ? state?.learning?.radar?.pairs : undefined,
+        language: id ? 'id' : 'en',
+      }),
+    [id]
+  );
+
   // Proses asli di balik overlay Command Deck: settings lalu keputusan
   // baru hanya bila keputusan terakhir sudah lama (toggle berulang
   // tidak membakar kuota Astra). Kembalikan state terakhir server.
@@ -462,7 +478,10 @@ export function MiraAssistantView({
         await deck.start({
           symbol: symbolOverride || apState?.preset?.symbol || 'XAUUSD',
           mode,
-          run: async (): Promise<CommandDeckOutcome> => {
+          scanPairs: symbolOverride
+            ? buildCommandDeckScanPairs({ symbol: symbolOverride, language: id ? 'id' : 'en' })
+            : deckScanPairs(apState, false),
+          run: async () => {
             try {
               latest = await apCall('/api/autopilot/settings', settingsBody);
               if (!latest) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
@@ -473,16 +492,26 @@ export function MiraAssistantView({
                 latest.autoScan?.lastScanAtMs &&
                 Date.now() - latest.autoScan.lastScanAtMs < 2 * 60_000;
               if (autoScanned) {
-                return latest.lastDecision && latest.lastDecision.atMs !== lastAtMs
-                  ? commandDeckOutcome(latest.lastDecision, latest.mode, id ? 'id' : 'en')
-                  : commandDeckAlreadyActiveOutcome(latest.mode, latest.lastDecision, id ? 'id' : 'en');
+                return {
+                  outcome:
+                    latest.lastDecision && latest.lastDecision.atMs !== lastAtMs
+                      ? commandDeckOutcome(latest.lastDecision, latest.mode, id ? 'id' : 'en')
+                      : commandDeckAlreadyActiveOutcome(latest.mode, latest.lastDecision, id ? 'id' : 'en'),
+                  scanPairs: deckScanPairs(latest, true),
+                };
               }
               if (shouldStartDecision(lastAtMs)) {
                 latest = await apCall('/api/autopilot/decide', {});
                 if (!latest) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
-                return commandDeckOutcome(latest.lastDecision, latest.mode, id ? 'id' : 'en');
+                return {
+                  outcome: commandDeckOutcome(latest.lastDecision, latest.mode, id ? 'id' : 'en'),
+                  scanPairs: deckScanPairs(latest, true),
+                };
               }
-              return commandDeckAlreadyActiveOutcome(latest.mode, latest.lastDecision, id ? 'id' : 'en');
+              return {
+                outcome: commandDeckAlreadyActiveOutcome(latest.mode, latest.lastDecision, id ? 'id' : 'en'),
+                scanPairs: deckScanPairs(latest, true),
+              };
             } catch (err) {
               setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
               throw err;
@@ -497,7 +526,7 @@ export function MiraAssistantView({
         setApBusy(false);
       }
     },
-    [apBusy, apCall, apState, deck, id]
+    [apBusy, apCall, apState, deck, deckScanPairs, id]
   );
 
   const apDecideWithDeck = useCallback(async (): Promise<AutopilotChatState | null> => {
@@ -509,11 +538,15 @@ export function MiraAssistantView({
       await deck.start({
         symbol: apState.preset?.symbol || 'XAUUSD',
         mode: apState.mode,
-        run: async (): Promise<CommandDeckOutcome> => {
+        scanPairs: deckScanPairs(apState, false),
+        run: async () => {
           try {
             latest = await apCall('/api/autopilot/decide', {});
             if (!latest) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
-            return commandDeckOutcome(latest.lastDecision, latest.mode, id ? 'id' : 'en');
+            return {
+              outcome: commandDeckOutcome(latest.lastDecision, latest.mode, id ? 'id' : 'en'),
+              scanPairs: deckScanPairs(latest, true),
+            };
           } catch (err) {
             setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
             throw err;
@@ -527,7 +560,7 @@ export function MiraAssistantView({
     } finally {
       setApBusy(false);
     }
-  }, [apBusy, apCall, apState, deck, id]);
+  }, [apBusy, apCall, apState, deck, deckScanPairs, id]);
 
   const pushMiraMessage = useCallback((text: string) => {
     setMessages((prev) => [...prev, { id: newMessageId(), ts: Date.now(), role: 'assistant' as const, text }]);

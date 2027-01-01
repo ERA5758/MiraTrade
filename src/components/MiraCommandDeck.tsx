@@ -2,12 +2,18 @@ import React from 'react';
 import { MIRA_COMMAND_DECK_IMG } from './miraCommandDeckAsset';
 import {
   COMMAND_DECK_TIMEOUT_MS,
+  buildCommandDeckScanPairs,
+  commandDeckActiveScanIndex,
   commandDeckErrorOutcome,
   commandDeckModeDetail,
+  commandDeckPairLabel,
+  commandDeckScanDurationMs,
+  commandDeckScanPhaseLabel,
   commandDeckTimeoutOutcome,
   type CommandDeckMode,
   type CommandDeckOutcome,
   type CommandDeckPhase,
+  type CommandDeckScanPair,
 } from './commandDeck';
 
 // Mira Command Deck — overlay full-screen saat Autopilot dimulai
@@ -27,13 +33,23 @@ interface DeckState {
   symbol: string;
   mode: CommandDeckMode;
   outcome: CommandDeckOutcome | null;
+  scanPairs: CommandDeckScanPair[];
+  activeScanIndex: number;
+}
+
+export interface CommandDeckRunResult {
+  outcome: CommandDeckOutcome;
+  /** Hasil scan server asli (rezim/alasan dilewati) untuk panel. */
+  scanPairs?: CommandDeckScanPair[];
 }
 
 export interface CommandDeckRunOptions {
   symbol: string;
   mode: CommandDeckMode;
+  /** Panel pair yang dipindai: centang preset asli (Otomatis) / satu pair (Manual). */
+  scanPairs?: CommandDeckScanPair[];
   /** Proses asli (settings/decide). Kembalikan hasil akhir overlay. */
-  run: () => Promise<CommandDeckOutcome>;
+  run: () => Promise<CommandDeckOutcome | CommandDeckRunResult>;
 }
 
 export function useMiraCommandDeck(language: 'id' | 'en') {
@@ -57,17 +73,49 @@ export function useMiraCommandDeck(language: 'id' | 'en') {
   }, [clearTimers]);
 
   const start = React.useCallback(
-    async ({ symbol, mode, run }: CommandDeckRunOptions): Promise<void> => {
+    async ({ symbol, mode, scanPairs, run }: CommandDeckRunOptions): Promise<void> => {
       const runId = ++runIdRef.current;
       clearTimers();
       const alive = () => runIdRef.current === runId;
-      setDeck({ phase: 'scan', symbol, mode, outcome: null });
-      // Scan pasar + Astra berjalan di dalam satu request server;
-      // label fase bergeser ke ASTRA BERPIKIR dan bertahan di sana
-      // sampai request benar-benar selesai.
+      const pairs =
+        scanPairs && scanPairs.length
+          ? scanPairs
+          : buildCommandDeckScanPairs({ symbol, language });
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      setDeck({
+        phase: 'scan',
+        symbol,
+        mode,
+        outcome: null,
+        scanPairs: pairs,
+        activeScanIndex: reducedMotion ? -1 : 0,
+      });
+      // Panel tiap pair tercentang menyala bergantian (AUTO SCAN ·
+      // <pair>), lalu fase bergeser ke ASTRA BERPIKIR · n PAIR
+      // DINILAI dan bertahan sampai request benar-benar selesai.
+      // Reduced-motion: tenang, semua panel langsung tercentang.
+      if (!reducedMotion && pairs.length > 1) {
+        const startedAt = Date.now();
+        const tick = () => {
+          if (!alive()) return;
+          const idx = commandDeckActiveScanIndex(Date.now() - startedAt, pairs.length);
+          setDeck((d) =>
+            d && d.phase === 'scan' && d.activeScanIndex !== idx
+              ? { ...d, activeScanIndex: idx }
+              : d
+          );
+          if (idx >= 0) later(tick, 120);
+        };
+        later(tick, 120);
+      }
       later(() => {
-        if (alive()) setDeck((d) => (d && d.phase === 'scan' ? { ...d, phase: 'astra' } : d));
-      }, 1100);
+        if (alive())
+          setDeck((d) =>
+            d && d.phase === 'scan' ? { ...d, phase: 'astra', activeScanIndex: -1 } : d
+          );
+      }, reducedMotion ? 1100 : commandDeckScanDurationMs(pairs.length));
       // Batas aman: jangan kunci pengguna lebih dari prosesnya.
       later(() => {
         if (!alive()) return;
@@ -82,9 +130,23 @@ export function useMiraCommandDeck(language: 'id' | 'en') {
       }, COMMAND_DECK_TIMEOUT_MS);
 
       try {
-        const outcome = await run();
+        const result = await run();
         if (!alive()) return; // dilewati pengguna; hasil tetap di chat/panel
-        setDeck((d) => (d ? { ...d, phase: 'gate', outcome } : d));
+        const outcome: CommandDeckOutcome =
+          'outcome' in result ? result.outcome : result;
+        const freshPairs =
+          'outcome' in result && result.scanPairs?.length ? result.scanPairs : null;
+        setDeck((d) =>
+          d
+            ? {
+                ...d,
+                phase: 'gate',
+                outcome,
+                activeScanIndex: -1,
+                scanPairs: freshPairs || d.scanPairs,
+              }
+            : d
+        );
         later(() => {
           if (!alive()) return;
           setDeck((d) => (d ? { ...d, phase: outcome.tone === 'error' ? 'error' : 'done' } : d));
@@ -115,6 +177,8 @@ export function useMiraCommandDeck(language: 'id' | 'en') {
       symbol={deck.symbol}
       mode={deck.mode}
       outcome={deck.outcome}
+      scanPairs={deck.scanPairs}
+      activeScanIndex={deck.activeScanIndex}
       language={language}
       onSkip={close}
     />
@@ -158,14 +222,30 @@ export const MiraCommandDeckOverlay: React.FC<{
   symbol: string;
   mode: CommandDeckMode;
   outcome: CommandDeckOutcome | null;
+  scanPairs?: CommandDeckScanPair[];
+  activeScanIndex?: number;
   language: 'id' | 'en';
   onSkip: () => void;
-}> = ({ phase, symbol, mode, outcome, language, onSkip }) => {
+}> = ({ phase, symbol, mode, outcome, scanPairs, activeScanIndex = -1, language, onSkip }) => {
   const id = language === 'id';
   const finished = phase === 'done' || phase === 'error' || phase === 'timeout';
   const isError = phase === 'error' || outcome?.tone === 'error';
-  const [phaseLabel, phaseTitle] = PHASE_TEXT[phase][language];
-  const title = finished && outcome ? outcome.title : phaseTitle;
+  const pairs =
+    scanPairs && scanPairs.length
+      ? scanPairs
+      : buildCommandDeckScanPairs({ symbol, language });
+  const multi = pairs.length > 1;
+  const [basePhaseLabel, phaseTitle] = PHASE_TEXT[phase][language];
+  const phaseLabel =
+    commandDeckScanPhaseLabel(phase, pairs, activeScanIndex, language) || basePhaseLabel;
+  const title =
+    finished && outcome
+      ? outcome.title
+      : multi && phase === 'scan'
+        ? id
+          ? `Mira memindai ${pairs.length} pair untukmu…`
+          : `Mira is scanning ${pairs.length} pairs…`
+        : phaseTitle;
   const detail =
     finished && outcome
       ? outcome.detail
@@ -208,33 +288,79 @@ export const MiraCommandDeckOverlay: React.FC<{
           src={MIRA_COMMAND_DECK_IMG}
           alt="Mira AI"
           draggable={false}
-          className="mcd-mira pointer-events-none absolute bottom-[24%] left-0 z-10 w-[58%] max-w-[270px] select-none"
+          className={`mcd-mira pointer-events-none absolute bottom-[24%] left-0 z-10 select-none ${multi ? 'w-[46%] max-w-[210px]' : 'w-[58%] max-w-[270px]'}`}
           style={{ filter: 'drop-shadow(0 0 26px rgba(246,211,101,.35))' }}
         />
 
-        {/* Panel hologram kecil: pair preset + scanning */}
-        <div className="mcd-panel absolute right-3 top-[11%] z-10 w-[44%] rounded-xl border border-amber-300/60 bg-black/45 px-3 py-2 shadow-[0_0_22px_rgba(246,211,101,.18)]" style={{ animationDelay: '.25s' }}>
-          <div className="flex items-center justify-between text-sm font-extrabold tracking-wide text-white">
-            {outcome?.symbol || symbol}
-            <span className="text-emerald-300">✓</span>
+        {/* Panel hologram pair: Otomatis = grid semua pair tercentang
+            bergantian menyala emas lalu centang hijau; Manual = satu
+            pair seperti lama. Label crypto memakai simbol USDT. */}
+        {multi ? (
+          <div
+            className={`absolute inset-x-3 top-[8%] z-10 grid gap-1.5 ${pairs.length > 6 ? 'grid-cols-3' : 'grid-cols-2'}`}
+            aria-label={id ? `Memindai ${pairs.length} pair` : `Scanning ${pairs.length} pairs`}
+          >
+            {pairs.map((pair, i) => {
+              const active = phase === 'scan' && i === activeScanIndex;
+              const scanned = phase !== 'scan' || activeScanIndex === -1 || i < activeScanIndex;
+              const selected =
+                finished && !isError && outcome?.symbol === pair.symbol;
+              return (
+                <div
+                  key={pair.symbol}
+                  className={`mcd-pair rounded-xl border px-2.5 py-1.5 backdrop-blur-sm transition-all duration-300 ${
+                    selected
+                      ? 'border-amber-300 bg-amber-400/25 shadow-[0_0_26px_rgba(246,211,101,.55)]'
+                      : active
+                        ? 'border-amber-300 bg-amber-400/15 shadow-[0_0_22px_rgba(246,211,101,.45)]'
+                        : scanned
+                          ? 'border-cyan-300/50 bg-black/45'
+                          : 'border-slate-500/40 bg-black/35 opacity-45'
+                  }`}
+                  style={{ animationDelay: `${0.15 + i * 0.08}s` }}
+                >
+                  <div className="flex items-center justify-between gap-1 text-[12px] font-extrabold tracking-wide text-white">
+                    <span className="truncate">{pair.label}</span>
+                    <span className={pair.skippedReason ? 'text-amber-300' : 'text-emerald-300'}>
+                      {scanned && !active ? (pair.skippedReason ? '–' : '✓') : ''}
+                    </span>
+                  </div>
+                  <div className="truncate text-[10px] font-semibold text-slate-300">
+                    {pair.skippedReason ||
+                      pair.regimeLabel ||
+                      (active || !scanned ? 'Scanning…' : id ? 'terpindai' : 'scanned')}
+                    {pair.best && !pair.skippedReason ? ' ★' : ''}
+                  </div>
+                </div>
+              );
+            })}
           </div>
-          <svg viewBox="0 0 100 22" className="mt-1 h-5 w-full" aria-hidden="true">
-            <polyline points="0,16 12,10 24,14 36,7 48,12 60,5 72,10 84,4 100,8" fill="none" stroke="#f6d365" strokeWidth="1.6" />
-          </svg>
-        </div>
-        <div className="mcd-panel absolute right-3 top-[24%] z-10 w-[44%] rounded-xl border border-amber-300/60 bg-black/45 px-3 py-2 shadow-[0_0_22px_rgba(246,211,101,.18)]" style={{ animationDelay: '.55s' }}>
-          <div className="flex items-center justify-between text-sm font-extrabold tracking-wide text-white">
-            {finished ? (isError ? (id ? 'Berhenti' : 'Stopped') : id ? 'Selesai' : 'Done') : 'Scanning…'}
-            <span className={isError ? 'text-rose-300' : 'text-emerald-300'}>{isError ? '✕' : '✓'}</span>
-          </div>
-          <svg viewBox="0 0 100 22" className="mt-1 h-5 w-full" aria-hidden="true">
-            <polyline points="0,14 14,8 28,13 42,6 56,11 70,5 84,9 100,6" fill="none" stroke="#40e0ff" strokeWidth="1.6" />
-          </svg>
-        </div>
+        ) : (
+          <>
+            <div className="mcd-panel absolute right-3 top-[11%] z-10 w-[44%] rounded-xl border border-amber-300/60 bg-black/45 px-3 py-2 shadow-[0_0_22px_rgba(246,211,101,.18)]" style={{ animationDelay: '.25s' }}>
+              <div className="flex items-center justify-between text-sm font-extrabold tracking-wide text-white">
+                {commandDeckPairLabel(outcome?.symbol || symbol)}
+                <span className="text-emerald-300">✓</span>
+              </div>
+              <svg viewBox="0 0 100 22" className="mt-1 h-5 w-full" aria-hidden="true">
+                <polyline points="0,16 12,10 24,14 36,7 48,12 60,5 72,10 84,4 100,8" fill="none" stroke="#f6d365" strokeWidth="1.6" />
+              </svg>
+            </div>
+            <div className="mcd-panel absolute right-3 top-[24%] z-10 w-[44%] rounded-xl border border-amber-300/60 bg-black/45 px-3 py-2 shadow-[0_0_22px_rgba(246,211,101,.18)]" style={{ animationDelay: '.55s' }}>
+              <div className="flex items-center justify-between text-sm font-extrabold tracking-wide text-white">
+                {finished ? (isError ? (id ? 'Berhenti' : 'Stopped') : id ? 'Selesai' : 'Done') : pairs[0]?.regimeLabel || 'Scanning…'}
+                <span className={isError ? 'text-rose-300' : 'text-emerald-300'}>{isError ? '✕' : '✓'}</span>
+              </div>
+              <svg viewBox="0 0 100 22" className="mt-1 h-5 w-full" aria-hidden="true">
+                <polyline points="0,14 14,8 28,13 42,6 56,11 70,5 84,9 100,6" fill="none" stroke="#40e0ff" strokeWidth="1.6" />
+              </svg>
+            </div>
+          </>
+        )}
 
         {/* Chip kategori EA generik sebelum keputusan; EA terpilih
             hanya tampil sesudah keputusan asli datang. */}
-        <div className="absolute right-3 top-[37%] z-10 flex w-[44%] flex-col items-stretch gap-1.5">
+        <div className={`absolute right-3 z-10 flex w-[44%] flex-col items-stretch gap-1.5 ${multi ? (pairs.length > 6 ? 'top-[38%]' : 'top-[34%]') : 'top-[37%]'}`}>
           {finished && outcome?.eaName ? (
             <div
               className={`mcd-panel rounded-xl border px-3 py-2 text-[12px] font-extrabold ${
@@ -257,7 +383,7 @@ export const MiraCommandDeckOverlay: React.FC<{
                       : id
                         ? 'jalan di akun demo'
                         : 'running on demo'
-                    : outcome.symbol || symbol}
+                    : commandDeckPairLabel(outcome.symbol || symbol)}
               </span>
             </div>
           ) : (
@@ -353,7 +479,9 @@ export const MiraCommandDeckOverlay: React.FC<{
               style={{
                 width:
                   phase === 'scan'
-                    ? '28%'
+                    ? multi
+                      ? `${Math.round(((Math.max(activeScanIndex, 0) + 1) / pairs.length) * 45)}%`
+                      : '28%'
                     : phase === 'astra'
                       ? '62%'
                       : phase === 'gate'
@@ -388,6 +516,7 @@ const MCD_CSS = `
 @keyframes mcd-pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
 .mcd-mira { animation: mcd-float 3.4s ease-in-out infinite; }
 .mcd-panel { opacity: 0; animation: mcd-panel-in .55s ease both; }
+.mcd-pair { opacity: 0; animation: mcd-panel-in .45s ease both; }
 .mcd-chart { animation: mcd-chart-in .7s ease .35s both; transform-origin: bottom center; }
 .mcd-candle { transform-origin: bottom; animation: mcd-rise .55s ease both; }
 .mcd-touch { animation: mcd-touch-glow 4.2s ease both; }
@@ -395,7 +524,7 @@ const MCD_CSS = `
 .mcd-particle { opacity: 0; animation: mcd-particle-fly 1.6s ease both; }
 .mcd-pulse { animation: mcd-pulse 1.2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .mcd-mira, .mcd-panel, .mcd-chart, .mcd-candle,
+  .mcd-mira, .mcd-panel, .mcd-pair, .mcd-chart, .mcd-candle,
   .mcd-touch, .mcd-particle, .mcd-pulse, .mcd-phase {
     animation: none !important;
     opacity: 1 !important;
