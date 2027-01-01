@@ -204,7 +204,15 @@ import {
   AUTOPILOT_SCAN_RETRY_MS,
   AUTOPILOT_SCAN_VALIDITY_MS,
   AUTOPILOT_SCHEDULER_INTERVAL_MS,
+  AUTOPILOT_TRIGGER_CHECK_MS,
+  AUTOPILOT_TRIGGER_MAX_VALID_MS,
+  AUTOPILOT_TRIGGER_MAX_WAITING,
   AutopilotStore,
+  autopilotTriggerText,
+  buildAutopilotLevelsContext,
+  isScanTriggerTouched,
+  sanitizeScanTriggers,
+  validateNextScanTrigger,
   autopilotBotId,
   autopilotPresetConfigured,
   autopilotQuotaRemaining,
@@ -5457,7 +5465,8 @@ const marketScanResultCache = new Map<
 async function runMarketScanForUid(
   uid: string,
   symbolRaw: string,
-  prefer: 'demo' | 'any' = 'any'
+  prefer: 'demo' | 'any' = 'any',
+  opts: { forceFresh?: boolean } = {}
 ): Promise<
   | { scan: ReturnType<typeof scanMarketMultiTimeframe>; sourceLabel: string; brokerSymbol: string }
   | { error: string }
@@ -5470,6 +5479,7 @@ async function runMarketScanForUid(
   const cacheKey = `${uid}|${symbolRaw}`;
   const cachedScan = marketScanResultCache.get(cacheKey);
   if (
+    !opts.forceFresh &&
     cachedScan && cachedScan.scan.ok &&
     (cachedScan.scan as { validUntilMs?: number }).validUntilMs &&
     Date.now() < ((cachedScan.scan as { validUntilMs?: number }).validUntilMs as number)
@@ -6660,6 +6670,10 @@ function miraAutopilotStatusText(uid: string, planId: string): string | null {
     last
       ? `Keputusan terakhir: ${last.decision.action} ${last.decision.symbol}${last.decision.strategyId ? ` ${last.decision.strategyId}` : ''} — ${last.decision.reason}`
       : 'Belum ada keputusan Autopilot tercatat.',
+    ...sanitizeScanTriggers(record.scanTriggers)
+      .filter((t) => t.status === 'waiting' && t.mode === record.mode)
+      .slice(0, 3)
+      .map((t) => `Trigger menunggu: ${autopilotTriggerText(t)} — ${t.reason}`),
   ].join(' ');
 }
 
@@ -9312,7 +9326,8 @@ function recordAutopilotJournal(
   entry: AutopilotDecisionRecord,
   priceAtDecision?: number,
   regimeLabel?: string,
-  pairAssessment?: { evaluatedSymbols: string[]; pairAssessmentSummary: string }
+  pairAssessment?: { evaluatedSymbols: string[]; pairAssessmentSummary: string },
+  scanTrigger?: NonNullable<Parameters<typeof journalEntryFromDecision>[1]>['scanTrigger']
 ): void {
   ensureAutopilotJournal(record);
   if (!record.journal.some((j) => j.id === entry.id)) {
@@ -9322,6 +9337,7 @@ function recordAutopilotJournal(
         regimeLabel,
         evaluatedSymbols: pairAssessment?.evaluatedSymbols,
         pairAssessmentSummary: pairAssessment?.pairAssessmentSummary,
+        scanTrigger,
       })
     );
   }
@@ -9399,7 +9415,10 @@ async function autopilotSymbolSpecCheck(
  * pair di-scan candle broker, pair terbaik dipilih engine, sidik jari
  * gabungan. Pair sesi tutup/gagal ditandai jujur di radar.
  */
-async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<AutopilotMarketScan> {
+async function scanAutopilotMarket(
+  record: AutopilotUserRecord,
+  opts: { forceFresh?: boolean } = {}
+): Promise<AutopilotMarketScan> {
   const preset = apPreset(record);
   const prefer = record.mode === 'real' ? 'any' : 'demo';
   const toSummary = (
@@ -9407,7 +9426,33 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
     result: Awaited<ReturnType<typeof runMarketScanForUid>>
   ): (AutopilotScanSummary & { price?: number; marketClosed?: boolean; validUntilMs: number }) | null => {
     if ('error' in result || !result.scan.ok) return null;
-    const raw = result.scan as typeof result.scan & { price?: number; marketClosed?: boolean };
+    const raw = result.scan as typeof result.scan & {
+      price?: number; marketClosed?: boolean;
+      timeframes?: Array<{ timeframe: string; mini?: {
+        support: number | null; resistance: number | null;
+        trendline: { y1: number; y2: number } | null;
+        fibonacci: { levels: Array<{ ratio: number; price: number }> } | null;
+        swings: Array<{ price: number; kind: string }>;
+      } }>;
+    };
+    // Level asli analisis mini per timeframe: sumber sah trigger harga.
+    const levels = (raw.timeframes || []).flatMap((tf) => {
+      const mini = tf.mini;
+      if (!mini) return [];
+      const out: Array<{ price: number; kind: 'support' | 'resistance' | 'fibonacci' | 'trendline' | 'swing'; label: string; timeframe: string }> = [];
+      if (mini.support) out.push({ price: mini.support, kind: 'support', label: 'Support', timeframe: tf.timeframe });
+      if (mini.resistance) out.push({ price: mini.resistance, kind: 'resistance', label: 'Resistance', timeframe: tf.timeframe });
+      for (const l of mini.fibonacci?.levels || []) {
+        out.push({ price: l.price, kind: 'fibonacci', label: `Fibonacci ${String(l.ratio).replace('.', ',')}`, timeframe: tf.timeframe });
+      }
+      if (mini.trendline) {
+        out.push({ price: mini.trendline.y2, kind: 'trendline', label: 'Trendline', timeframe: tf.timeframe });
+      }
+      for (const sw of mini.swings || []) {
+        out.push({ price: sw.price, kind: 'swing', label: sw.kind === 'high' ? 'Swing high' : 'Swing low', timeframe: tf.timeframe });
+      }
+      return out.filter((l) => Number.isFinite(l.price) && l.price > 0);
+    });
     return {
       symbol,
       regime: raw.regime,
@@ -9419,12 +9464,13 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
       avoidCategories: raw.avoidCategories,
       sourceLabel: result.sourceLabel,
       price: raw.price,
+      levels,
       marketClosed: raw.marketClosed,
       validUntilMs: raw.validUntilMs || Date.now() + AUTOPILOT_SCAN_VALIDITY_MS,
     };
   };
   if (preset.pairMode !== 'auto') {
-    const result = await runMarketScanForUid(record.uid, preset.symbol, prefer);
+    const result = await runMarketScanForUid(record.uid, preset.symbol, prefer, opts);
     const scan = toSummary(preset.symbol, result);
     if (!scan) return { error: 'error' in result ? result.error : 'data scan tidak lengkap', radar: null };
     return { scan, summaries: [scan], validUntilMs: scan.validUntilMs, radar: null, fingerprint: autopilotScanFingerprint(scan) };
@@ -9444,7 +9490,7 @@ async function scanAutopilotMarket(record: AutopilotUserRecord): Promise<Autopil
   const results = await Promise.all(
     checkedSymbols.map(async (symbol) => ({
       symbol,
-      result: await runMarketScanForUid(record.uid, symbol, prefer),
+      result: await runMarketScanForUid(record.uid, symbol, prefer, opts),
     }))
   );
   const summaries = results
@@ -9984,6 +10030,11 @@ function autopilotPublicState(
       symbol: scanState.fingerprint?.symbol || null,
       sourceLabel: scanState.sourceLabel || null,
     },
+    scanTriggers: sanitizeScanTriggers(record.scanTriggers)
+      .filter((t) => t.mode === record.mode)
+      .slice(-10)
+      .reverse()
+      .map((t) => ({ ...t, text: autopilotTriggerText(t) })),
     learning: autopilotLearningView(record),
     lastDecision: record.decisions[record.decisions.length - 1] || null,
     lastDecisionAtMs: record.lastDecisionAtMs || null,
@@ -10287,6 +10338,7 @@ async function callAutopilotAstra(
       : []),
     ...(manualSpecContext ? [manualSpecContext] : []),
     ...(allPairsContext ? [allPairsContext] : []),
+    ...([buildAutopilotLevelsContext(summaries)].filter(Boolean)),
     ...(lessons ? [lessons] : []),
     ...(preset.pairMode === 'auto'
       ? summaries.map(
@@ -10398,7 +10450,7 @@ function autopilotActiveBotIds(record: AutopilotUserRecord, nowMs = Date.now()):
  */
 async function runAutopilotAutoScan(
   record: AutopilotUserRecord,
-  trigger: 'enable' | 'expiry' | 'ea_removed'
+  trigger: 'enable' | 'expiry' | 'ea_removed' | 'price_trigger' | 'time_trigger'
 ): Promise<void> {
   const now = Date.now();
   rollAutopilotQuota(record, now);
@@ -10414,7 +10466,10 @@ async function runAutopilotAutoScan(
   const realState = record.mode === 'real' ? await autopilotRealAccountState(record) : null;
   const scanResult = record.mode === 'real' && !realState?.verified
     ? { error: `${realState?.reason || 'Akun real Standard belum terhubung/terverifikasi server.'} Auto scan AKUN REAL ditahan.`, radar: null }
-    : await scanAutopilotMarket(record);
+    : await scanAutopilotMarket(record, {
+        // Trigger harga/jam: scan segar, jangan hasil cache 1 jam.
+        forceFresh: trigger === 'price_trigger' || trigger === 'time_trigger',
+      });
   if ('error' in scanResult) {
     const detail = scanResult.error;
     apScanState(record).lastScanAtMs = now;
@@ -10452,7 +10507,11 @@ async function runAutopilotAutoScan(
     // memperbarui sidik jari + nextScanAtMs + knownBotIds.
     await runAutopilotDecision(
       record,
-      trigger === 'ea_removed' ? 'ea_removed' : 'auto_scan',
+      trigger === 'ea_removed'
+        ? 'ea_removed'
+        : trigger === 'price_trigger' || trigger === 'time_trigger'
+          ? trigger
+          : 'auto_scan',
       { scan, summaries: scanResult.summaries, validUntilMs, fingerprint }
     );
     return;
@@ -10611,6 +10670,59 @@ async function runAutopilotDecision(
   // sebelum disimpan/ditampilkan; aksi keputusan tidak berubah.
   decision = { ...decision, reason: sanitizeAutopilotReason(decision.reason, record.mode) };
 
+  // Trigger scan harga/jam titipan Astra: divalidasi terhadap level
+  // asli scan ini + preset pengguna. Tidak valid = titipan dibuang
+  // beralasan audit, keputusan utamanya tidak berubah.
+  let storedTrigger: ReturnType<typeof sanitizeScanTriggers>[number] | null = null;
+  if (decision.nextScanTrigger) {
+    const checked = validateNextScanTrigger(decision.nextScanTrigger, {
+      presetSymbols: autopilotPresetSymbols(presetNow),
+      summaries: scanResult.summaries,
+      nowMs: now,
+    });
+    if (!checked.ok) {
+      autopilotAudit(record, 'trigger_scan_ditolak', `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${checked.error}`);
+      decision = { ...decision, nextScanTrigger: undefined };
+    } else {
+      decision = { ...decision, nextScanTrigger: checked.trigger };
+      record.scanTriggers = sanitizeScanTriggers(record.scanTriggers);
+      // Maks 1 trigger harga menunggu per pair+mode: titipan baru
+      // menggantikan yang lama di pair yang sama.
+      for (const old of record.scanTriggers) {
+        if (
+          old.status === 'waiting' && old.mode === record.mode &&
+          old.symbol === checked.trigger.symbol && old.kind === checked.trigger.kind
+        ) {
+          old.status = 'cancelled';
+          old.outcomeNote = 'Digantikan titipan trigger baru dari keputusan berikutnya.';
+        }
+      }
+      const waiting = record.scanTriggers.filter((t) => t.status === 'waiting' && t.mode === record.mode);
+      if (waiting.length >= AUTOPILOT_TRIGGER_MAX_WAITING) {
+        autopilotAudit(record, 'trigger_scan_ditolak', `Trigger scan ditolak: sudah ${waiting.length} trigger menunggu (maks ${AUTOPILOT_TRIGGER_MAX_WAITING}).`);
+        decision = { ...decision, nextScanTrigger: undefined };
+      } else {
+        storedTrigger = {
+          ...checked.trigger,
+          id: newAutopilotDecisionId(),
+          mode: record.mode,
+          status: 'waiting',
+          createdAtMs: now,
+          expiresAtMs:
+            checked.trigger.kind === 'time' && checked.trigger.atMs
+              ? checked.trigger.atMs + 60 * 60_000
+              : now + Math.min(AUTOPILOT_TRIGGER_MAX_VALID_MS, (checked.trigger.validHours || 24) * 3_600_000),
+        };
+        record.scanTriggers.push(storedTrigger);
+        autopilotAudit(
+          record,
+          'trigger_scan_dipasang',
+          `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${autopilotTriggerText(storedTrigger)} — ${checked.trigger.reason} Server memantau quote broker tiap menit; terpicu = auto scan langsung.`
+        );
+      }
+    }
+  }
+
   const gate = await autopilotGateFor(record, decision, now);
   // Pair keputusan bisa bukan pair terbaik (mode Otomatis menilai
   // semuanya): rezim/harga jurnal mengikuti pair yang dipilih Astra.
@@ -10643,6 +10755,7 @@ async function runAutopilotDecision(
       `autopilot-${entry.id}`
     );
   }
+  if (storedTrigger) storedTrigger.decisionId = entry.id;
   record.decisions.push(entry);
   recordAutopilotJournal(
     record,
@@ -10653,6 +10766,17 @@ async function runAutopilotDecision(
       ? {
           evaluatedSymbols: scanResult.radar.pairs.map((x) => x.symbol),
           pairAssessmentSummary: buildAutopilotAllPairsContext(scanResult.radar.pairs),
+        }
+      : undefined,
+    storedTrigger
+      ? {
+          kind: storedTrigger.kind,
+          symbol: storedTrigger.symbol,
+          level: storedTrigger.level,
+          atMs: storedTrigger.atMs,
+          reason: storedTrigger.reason,
+          levelLabel: storedTrigger.levelLabel,
+          status: 'waiting',
         }
       : undefined
   );
@@ -10845,6 +10969,9 @@ app.post('/api/autopilot/settings', async (req, res) => {
     if (record.mode === 'real') record.realPreset = { ...record.realPreset, ...manual };
     else record.preset = { ...record.preset, ...manual };
   }
+  if (!record.enabled && wasEnabled) {
+    cancelWaitingAutopilotTriggers(record, 'Autopilot dimatikan pengguna; trigger menunggu dibatalkan.');
+  }
   autopilotAudit(
     record, 'settings',
     `${record.mode === 'real' ? '[AKUN REAL] ' : ''}Mode ${record.mode}, autopilot ${record.enabled ? 'nyala' : 'mati'}, preset ${apPreset(record).pairMode === 'auto' ? `Otomatis ${apPreset(record).symbols.join('/')}` : `Manual ${apPreset(record).symbol}`} lot maks ${apPreset(record).maxLot}, maks ${apPreset(record).maxPositions} posisi.`
@@ -10990,6 +11117,7 @@ app.post('/api/autopilot/kill-switch', async (req, res) => {
   const { record } = ctx;
   const wasReal = record.mode === 'real';
   record.enabled = false;
+  cancelWaitingAutopilotTriggers(record, 'Autopilot dimatikan (kill-switch); trigger menunggu dibatalkan.');
   const demoState = demoEngine.getState(record.uid);
   const stopped: string[] = [];
   for (const botId of [...record.autopilotBotIds]) {
@@ -11098,6 +11226,124 @@ async function runAutopilotCycle(): Promise<void> {
 }
 const autopilotTimer = setInterval(() => { void runAutopilotCycle(); }, AUTOPILOT_SCHEDULER_INTERVAL_MS);
 autopilotTimer.unref?.();
+
+/** Batalkan trigger menunggu (autopilot dimatikan/kill-switch). */
+function cancelWaitingAutopilotTriggers(record: AutopilotUserRecord, note: string): void {
+  record.scanTriggers = sanitizeScanTriggers(record.scanTriggers);
+  for (const t of record.scanTriggers) {
+    if (t.status !== 'waiting') continue;
+    t.status = 'cancelled';
+    t.outcomeNote = note;
+    const j = record.journal.find((x) => x.id === t.decisionId);
+    if (j?.scanTrigger) {
+      j.scanTrigger.status = 'cancelled';
+      j.scanTrigger.outcomeNote = note;
+    }
+  }
+}
+
+/**
+ * Pemantau trigger scan harga/jam (usulan pengguna 2 Jan 2027):
+ * tiap 1 menit cek quote broker Exness via TickerAll untuk trigger
+ * menunggu saja — tanpa Astra, gratis, aplikasi boleh ditutup.
+ * Harga menyentuh level asli / jam tiba = auto scan segar langsung;
+ * sidik jari sama Astra tidak dipanggil, beda Astra memutuskan
+ * (jeda 30 menit + pengecualian existing tetap berlaku di auto scan).
+ * Kedaluwarsa tercatat audit + jurnal, tidak memicu scan.
+ */
+let autopilotTriggerCycleRunning = false;
+async function runAutopilotTriggerCycle(): Promise<void> {
+  if (autopilotTriggerCycleRunning || !demoEngine.isLeader()) return;
+  autopilotTriggerCycleRunning = true;
+  try {
+    const now = Date.now();
+    for (const record of autopilotStore.listEnabled()) {
+      if (record.planId !== 'PRO') continue;
+      if (record.planExpiresAtMs && now > record.planExpiresAtMs) continue;
+      if (autopilotInFlight.has(record.uid)) continue;
+      record.scanTriggers = sanitizeScanTriggers(record.scanTriggers);
+      const waiting = record.scanTriggers.filter(
+        (t) => t.status === 'waiting' && t.mode === record.mode
+      );
+      if (!waiting.length) continue;
+      let changed = false;
+      let fired: (typeof waiting)[number] | null = null;
+      for (const t of waiting) {
+        if (now > t.expiresAtMs) {
+          t.status = 'expired';
+          t.outcomeNote = 'Trigger kedaluwarsa tanpa tersentuh; auto scan jadwal 1 jam tetap jadi pengaman.';
+          const j = record.journal.find((x) => x.id === t.decisionId);
+          if (j?.scanTrigger) {
+            j.scanTrigger.status = 'expired';
+            j.scanTrigger.outcomeNote = t.outcomeNote;
+          }
+          autopilotAudit(record, 'trigger_scan_kedaluwarsa',
+            `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${autopilotTriggerText(t)} kedaluwarsa tanpa tersentuh.`);
+          changed = true;
+          continue;
+        }
+        if (t.kind === 'time') {
+          if (isScanTriggerTouched(t, null, now)) fired = t;
+          continue;
+        }
+        // Quote broker asli akun terhubung pengguna (crypto USDT
+        // diprioritaskan resolver existing). Tidak terbaca = tunggu
+        // cek berikutnya, tidak dikarang tersentuh.
+        const session = brokerSessionForUid(record.uid, record.mode === 'real' ? 'any' : 'demo');
+        if (!session) continue;
+        const brokerSymbol = await resolveTickerAllBrokerSymbol(session, t.symbol).catch(() => t.symbol);
+        const quote = await fetchTickerAllBrokerQuote(session, t.symbol, brokerSymbol, null).catch(() => null);
+        if (!quote) continue;
+        t.lastPrice = quote.mid;
+        changed = true;
+        if (isScanTriggerTouched(t, quote.mid, now)) fired = t;
+      }
+      if (!fired) {
+        if (changed) autopilotStore.save(record);
+        continue;
+      }
+      fired.status = 'triggered';
+      fired.triggeredAtMs = now;
+      fired.outcomeNote = 'Trigger terpicu; auto scan segar langsung jalan.';
+      const journal = record.journal.find((x) => x.id === fired.decisionId);
+      if (journal?.scanTrigger) {
+        journal.scanTrigger.status = 'triggered';
+        journal.scanTrigger.outcomeNote = fired.outcomeNote;
+      }
+      const label = record.mode === 'real' ? '[AKUN REAL] ' : '';
+      autopilotAudit(record, 'trigger_scan_terpicu',
+        `${label}${autopilotTriggerText(fired)} terpicu${fired.lastPrice ? ` di harga broker ${fired.lastPrice}` : ''} — ${fired.reason} Auto scan segar langsung.`);
+      notifyAutopilotWa(
+        record,
+        record.mode === 'real'
+          ? `Mira Autopilot AKUN REAL: trigger scan terpicu — ${autopilotTriggerText(fired)}. ${fired.reason} Mira auto scan sekarang; Astra hanya dipanggil bila hasil scan berubah.`
+          : `Mira Autopilot Demo: trigger scan terpicu — ${autopilotTriggerText(fired)}. ${fired.reason} Mira auto scan sekarang; Astra hanya dipanggil bila hasil scan berubah.`,
+        `autopilot-trigger-${fired.id}`
+      );
+      autopilotStore.save(record);
+      autopilotInFlight.add(record.uid);
+      try {
+        await runAutopilotAutoScan(record, fired.kind === 'time' ? 'time_trigger' : 'price_trigger');
+        // Hasil sesudah trigger dicatat ke jurnal titipannya.
+        const note = apScanState(record).note || '';
+        fired.outcomeNote = `Trigger terpicu, auto scan jalan. ${note}`.slice(0, 300);
+        if (journal?.scanTrigger) journal.scanTrigger.outcomeNote = fired.outcomeNote;
+        autopilotStore.save(record);
+      } catch (err) {
+        console.warn('[autopilot] auto scan trigger gagal', err instanceof Error ? err.message : err);
+      } finally {
+        autopilotInFlight.delete(record.uid);
+      }
+    }
+  } finally {
+    autopilotTriggerCycleRunning = false;
+  }
+}
+const autopilotTriggerTimer = setInterval(
+  () => { void runAutopilotTriggerCycle(); },
+  AUTOPILOT_TRIGGER_CHECK_MS
+);
+autopilotTriggerTimer.unref?.();
 
 app.get('/api/challenge/status', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);

@@ -42,6 +42,14 @@ export const AUTOPILOT_SCAN_VALIDITY_MS = 60 * 60_000;
 export const AUTOPILOT_SCHEDULER_INTERVAL_MS = 5 * 60_000;
 /** Scan gagal (candle broker belum tersedia) dicoba lagi sesudah ini. */
 export const AUTOPILOT_SCAN_RETRY_MS = 15 * 60_000;
+/** Trigger scan harga/jam titipan Astra (usulan pengguna 2 Jan 2027):
+ *  server memantau quote broker tiap menit tanpa memanggil Astra;
+ *  harga menyentuh level asli / jam tiba = auto scan langsung. */
+export const AUTOPILOT_TRIGGER_CHECK_MS = 60_000;
+export const AUTOPILOT_TRIGGER_MAX_VALID_MS = 24 * 3_600_000;
+export const AUTOPILOT_TRIGGER_MIN_DISTANCE_PCT = 0.15;
+export const AUTOPILOT_TRIGGER_LEVEL_TOLERANCE_PCT = 0.1;
+export const AUTOPILOT_TRIGGER_MAX_WAITING = 6;
 export const AUTOPILOT_SYMBOLS = [
   'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
   'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
@@ -101,7 +109,46 @@ export type AutopilotAction = 'activate' | 'deactivate' | 'hold' | 'delete_pendi
 export type AutopilotSource = 'astra' | 'astra_shared' | 'engine';
 export type AutopilotTrigger =
   | 'manual' | 'session' | 'regime' | 'approve' | 'kill_switch' | 'settings'
-  | 'auto_scan' | 'ea_removed';
+  | 'auto_scan' | 'ea_removed' | 'price_trigger' | 'time_trigger';
+
+/** Level asli hasil analisis mini/scan (S/R, Fibonacci, trendline,
+ *  swing) — satu-satunya sumber level trigger harga yang sah. */
+export interface AutopilotScanLevel {
+  price: number;
+  kind: 'support' | 'resistance' | 'fibonacci' | 'trendline' | 'swing';
+  label: string;
+  timeframe: string;
+}
+
+/** Perintah scan berikutnya titipan Astra dalam keputusannya. */
+export interface AutopilotNextScanTriggerInput {
+  kind: 'price' | 'time';
+  symbol: string;
+  /** Trigger harga: level yang harus disentuh harga broker. */
+  level?: number;
+  /** from_above = harga turun menyentuh level di bawahnya (mis.
+   *  support); from_below = harga naik menyentuh level di atasnya. */
+  direction?: 'from_above' | 'from_below';
+  /** Trigger jam: epoch ms scan berikutnya (WIB ditampilkan UI). */
+  atMs?: number;
+  /** Masa berlaku trigger harga, jam (maks 24). */
+  validHours?: number;
+  reason: string;
+  /** Label level asli yang cocok (diisi server sesudah validasi). */
+  levelLabel?: string;
+}
+
+export interface AutopilotScanTrigger extends AutopilotNextScanTriggerInput {
+  id: string;
+  mode: AutopilotMode;
+  status: 'waiting' | 'triggered' | 'expired' | 'cancelled';
+  createdAtMs: number;
+  expiresAtMs: number;
+  decisionId?: string;
+  lastPrice?: number;
+  triggeredAtMs?: number;
+  outcomeNote?: string;
+}
 
 export interface AutopilotPreset {
   symbol: AutopilotSymbol;
@@ -473,6 +520,9 @@ export interface AutopilotDecisionInput {
   symbol: string;
   deadlineMs?: number;
   reason: string;
+  /** Opsional: titipan scan berikutnya saat harga menyentuh level
+   *  asli / jam tertentu. Divalidasi server terhadap level scan. */
+  nextScanTrigger?: AutopilotNextScanTriggerInput;
 }
 
 /**
@@ -504,7 +554,167 @@ export function validateAutopilotDecision(raw: unknown, nowMs = Date.now()): Aut
     if (!Number.isFinite(n) || n <= nowMs || n > nowMs + 48 * 3_600_000) return null;
     deadlineMs = Math.round(n);
   }
-  return { action, ...(strategyId ? { strategyId } : {}), symbol, ...(deadlineMs ? { deadlineMs } : {}), reason };
+  let nextScanTrigger: AutopilotNextScanTriggerInput | undefined;
+  if (d.nextScanTrigger !== undefined && d.nextScanTrigger !== null) {
+    const t = d.nextScanTrigger as Record<string, unknown>;
+    const tSymbol = normalizeAutopilotSymbol(t.symbol);
+    const tReason = String(t.reason || '').trim().slice(0, 240);
+    if (!tSymbol || !tReason || (t.kind !== 'price' && t.kind !== 'time')) return null;
+    if (t.kind === 'price') {
+      const level = Number(t.level);
+      if (!Number.isFinite(level) || level <= 0) return null;
+      if (t.direction !== 'from_above' && t.direction !== 'from_below') return null;
+      const validHours = t.validHours === undefined ? 24 : Number(t.validHours);
+      if (!Number.isFinite(validHours) || validHours < 1 || validHours > 24) return null;
+      nextScanTrigger = { kind: 'price', symbol: tSymbol, level, direction: t.direction, validHours, reason: tReason };
+    } else {
+      const atMs = Number(t.atMs);
+      if (!Number.isFinite(atMs) || atMs <= nowMs || atMs > nowMs + AUTOPILOT_TRIGGER_MAX_VALID_MS) return null;
+      nextScanTrigger = { kind: 'time', symbol: tSymbol, atMs: Math.round(atMs), reason: tReason };
+    }
+  }
+  return {
+    action,
+    ...(strategyId ? { strategyId } : {}),
+    symbol,
+    ...(deadlineMs ? { deadlineMs } : {}),
+    reason,
+    ...(nextScanTrigger ? { nextScanTrigger } : {}),
+  };
+}
+
+/**
+ * Validasi trigger titipan Astra terhadap keadaan asli: pair harus
+ * di dalam preset pengguna, level harga wajib dekat level asli hasil
+ * analisis (S/R/Fibonacci/trendline/swing) dalam toleransi dan
+ * di-snap ke level asli itu (angka karangan ditolak), jarak minimum
+ * dari harga sekarang supaya tidak memicu beruntun, arah sentuh
+ * konsisten, masa berlaku maks 24 jam.
+ */
+export function validateNextScanTrigger(
+  trigger: AutopilotNextScanTriggerInput,
+  input: {
+    presetSymbols: string[];
+    summaries: Array<{ symbol: string; price?: number; levels?: AutopilotScanLevel[] }>;
+    nowMs?: number;
+  }
+): { ok: true; trigger: AutopilotNextScanTriggerInput } | { ok: false; error: string } {
+  const nowMs = input.nowMs ?? Date.now();
+  const symbol = normalizeAutopilotSymbol(trigger.symbol);
+  if (!symbol || !input.presetSymbols.includes(symbol)) {
+    return { ok: false, error: `Trigger scan ditolak: pair ${trigger.symbol} di luar preset pengguna.` };
+  }
+  if (trigger.kind === 'time') {
+    const atMs = Number(trigger.atMs);
+    if (!Number.isFinite(atMs) || atMs <= nowMs + 5 * 60_000 || atMs > nowMs + AUTOPILOT_TRIGGER_MAX_VALID_MS) {
+      return { ok: false, error: 'Trigger jam ditolak: jam scan harus 5 menit sampai 24 jam dari sekarang.' };
+    }
+    return { ok: true, trigger: { ...trigger, symbol, atMs: Math.round(atMs) } };
+  }
+  const summary = input.summaries.find((x) => x.symbol.toUpperCase() === symbol);
+  const price = Number(summary?.price);
+  const level = Number(trigger.level);
+  if (!summary || !Number.isFinite(price) || price <= 0 || !Number.isFinite(level) || level <= 0) {
+    return { ok: false, error: `Trigger harga ${symbol} ditolak: harga/level scan asli belum terbaca.` };
+  }
+  const levels = (summary.levels || []).filter((l) => Number.isFinite(l.price) && l.price > 0);
+  const matched = levels
+    .map((l) => ({ l, diffPct: Math.abs(level - l.price) / l.price * 100 }))
+    .sort((a, b) => a.diffPct - b.diffPct)[0];
+  if (!matched || matched.diffPct > AUTOPILOT_TRIGGER_LEVEL_TOLERANCE_PCT) {
+    return {
+      ok: false,
+      error: `Trigger harga ${symbol} ${level} ditolak: tidak dekat level asli S/R/Fibonacci/trendline hasil analisis (level karangan tidak dipakai).`,
+    };
+  }
+  const snapped = matched.l.price;
+  const distancePct = Math.abs(price - snapped) / price * 100;
+  if (distancePct < AUTOPILOT_TRIGGER_MIN_DISTANCE_PCT) {
+    return {
+      ok: false,
+      error: `Trigger harga ${symbol} ditolak: level ${snapped} terlalu dekat harga sekarang ${price} (${distancePct.toFixed(3)}% < ${AUTOPILOT_TRIGGER_MIN_DISTANCE_PCT}%), rawan memicu beruntun.`,
+    };
+  }
+  const direction = snapped < price ? 'from_above' : 'from_below';
+  if (trigger.direction && trigger.direction !== direction) {
+    return {
+      ok: false,
+      error: `Trigger harga ${symbol} ditolak: arah sentuh tidak konsisten (level ${snapped} ${snapped < price ? 'di bawah' : 'di atas'} harga ${price}).`,
+    };
+  }
+  const validHours = Math.min(24, Math.max(1, Number(trigger.validHours) || 24));
+  return {
+    ok: true,
+    trigger: {
+      ...trigger,
+      symbol,
+      level: snapped,
+      direction,
+      validHours,
+      levelLabel: `${matched.l.label} ${matched.l.timeframe}`,
+    },
+  };
+}
+
+/** Harga broker menyentuh level trigger sesuai arahnya. */
+export function isScanTriggerTouched(
+  trigger: Pick<AutopilotScanTrigger, 'kind' | 'level' | 'direction' | 'atMs'>,
+  price: number | null,
+  nowMs = Date.now()
+): boolean {
+  if (trigger.kind === 'time') return Boolean(trigger.atMs && nowMs >= trigger.atMs);
+  if (!price || !Number.isFinite(price) || price <= 0 || !trigger.level) return false;
+  return trigger.direction === 'from_below' ? price >= trigger.level : price <= trigger.level;
+}
+
+export function sanitizeScanTriggers(raw: unknown): AutopilotScanTrigger[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AutopilotScanTrigger[] = [];
+  for (const r of raw) {
+    if (!r || typeof r !== 'object') continue;
+    const t = r as Record<string, unknown>;
+    const symbol = normalizeAutopilotSymbol(t.symbol);
+    if (!symbol || (t.kind !== 'price' && t.kind !== 'time')) continue;
+    if (typeof t.id !== 'string' || !Number.isFinite(Number(t.createdAtMs))) continue;
+    out.push({
+      id: t.id,
+      kind: t.kind,
+      symbol,
+      level: Number(t.level) > 0 ? Number(t.level) : undefined,
+      direction: t.direction === 'from_below' ? 'from_below' : t.direction === 'from_above' ? 'from_above' : undefined,
+      atMs: Number(t.atMs) > 0 ? Number(t.atMs) : undefined,
+      validHours: Number(t.validHours) > 0 ? Number(t.validHours) : undefined,
+      reason: String(t.reason || '').slice(0, 240),
+      levelLabel: typeof t.levelLabel === 'string' ? t.levelLabel.slice(0, 80) : undefined,
+      mode: (['copilot', 'demo', 'real'].includes(String(t.mode)) ? t.mode : 'demo') as AutopilotMode,
+      status: (['waiting', 'triggered', 'expired', 'cancelled'].includes(String(t.status))
+        ? t.status
+        : 'waiting') as AutopilotScanTrigger['status'],
+      createdAtMs: Number(t.createdAtMs),
+      expiresAtMs: Number(t.expiresAtMs) || Number(t.createdAtMs) + AUTOPILOT_TRIGGER_MAX_VALID_MS,
+      decisionId: typeof t.decisionId === 'string' ? t.decisionId : undefined,
+      lastPrice: Number(t.lastPrice) > 0 ? Number(t.lastPrice) : undefined,
+      triggeredAtMs: Number(t.triggeredAtMs) > 0 ? Number(t.triggeredAtMs) : undefined,
+      outcomeNote: typeof t.outcomeNote === 'string' ? t.outcomeNote.slice(0, 300) : undefined,
+    });
+  }
+  return out.slice(-30);
+}
+
+/** Teks trigger untuk panel/WA/LIVE, label pair crypto USDT. */
+export function autopilotTriggerText(
+  trigger: Pick<AutopilotScanTrigger, 'kind' | 'symbol' | 'level' | 'atMs' | 'levelLabel'>
+): string {
+  const label = isAutopilotCryptoSymbol(trigger.symbol)
+    ? trigger.symbol.replace(/USD$/, 'USDT')
+    : trigger.symbol;
+  if (trigger.kind === 'time' && trigger.atMs) {
+    const clock = new Intl.DateTimeFormat('id-ID', {
+      timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+    }).format(new Date(trigger.atMs));
+    return `Scan lagi ${clock} WIB · ${label}`;
+  }
+  return `Menunggu harga ${trigger.level} · ${label}${trigger.levelLabel ? ` (${trigger.levelLabel})` : ''}`;
 }
 
 /**
@@ -989,6 +1199,8 @@ export interface AutopilotScanSummary {
   suitableCategories: { category: string; eaNames: string[]; reason: string }[];
   avoidCategories: { category: string; reason: string }[];
   sourceLabel: string;
+  /** Level asli S/R/Fibonacci/trendline/swing per timeframe. */
+  levels?: AutopilotScanLevel[];
 }
 
 const CATEGORY_LABEL_TO_ID: Record<string, EaCategoryId> = {
@@ -1129,6 +1341,28 @@ export function buildAutopilotAllPairsContext(
   return (
     `Penilaian SEMUA pair centangmu (${pairs.length} pair, satu keputusan):\n` +
     lines.join('\n')
+  );
+}
+
+/** Level asli tiap pair untuk titipan trigger Astra. */
+export function buildAutopilotLevelsContext(
+  summaries: Array<{ symbol: string; price?: number; levels?: AutopilotScanLevel[] }>
+): string {
+  const lines = summaries
+    .filter((x) => x.levels?.length)
+    .map((x) => {
+      const levels = [...(x.levels || [])]
+        .sort((a, b) => Math.abs(a.price - (x.price || a.price)) - Math.abs(b.price - (x.price || b.price)))
+        .slice(0, 8)
+        .map((l) => `${l.label} ${l.timeframe} ${l.price}`)
+        .join('; ');
+      return `- ${x.symbol} harga sekarang ${x.price ?? '-'}; level asli: ${levels}`;
+    });
+  if (!lines.length) return '';
+  return (
+    'Level asli hasil analisis mini (support/resistance/Fibonacci/trendline/swing):\n' +
+    lines.join('\n') +
+    '\nKamu BOLEH menitipkan nextScanTrigger: scan lagi saat harga menyentuh salah satu level asli di atas (level wajib persis dari daftar ini, jarak minimal 0,15% dari harga sekarang, arah from_above bila level di bawah harga / from_below bila di atas, validHours maks 24, alasan singkat mis. support range kemungkinan memantul) ATAU trigger jam atMs epoch ms dalam 24 jam. Titipkan hanya bila memang ada level/jam yang layak ditunggu; tanpa titipan, auto scan jadwal 1 jam tetap jalan.'
   );
 }
 
@@ -1408,6 +1642,8 @@ export interface AutopilotUserRecord {
   /** Panggilan Astra terakhir yang memotong kuota (jeda auto scan). */
   lastAstraAtMs: number;
   autoScan: AutopilotAutoScanState;
+  /** Trigger scan harga/jam titipan Astra (menunggu/terpicu/kedaluwarsa). */
+  scanTriggers: AutopilotScanTrigger[];
   /** Jurnal keputusan Mira Belajar (Tahap 4), dinilai sesudah 24 jam. */
   journal: AutopilotJournalEntry[];
   /** Laporan WA mingguan Senin 08.00 WIB; master WA tetap gerbangnya. */
@@ -1442,6 +1678,7 @@ export function emptyAutopilotRecord(uid: string, nowMs = Date.now()): Autopilot
     lastDecisionAtMs: 0,
     lastAstraAtMs: 0,
     autoScan: emptyAutoScanState(),
+    scanTriggers: [],
     journal: [],
     weeklyReportEnabled: true,
     updatedAtMs: nowMs,
@@ -1560,6 +1797,7 @@ export class AutopilotStore {
       knownBotIds: Array.isArray(as.knownBotIds) ? as.knownBotIds : [],
       radar: as.radar && typeof as.radar === 'object' ? as.radar : null,
     };
+    record.scanTriggers = sanitizeScanTriggers(record.scanTriggers);
     record.journal = Array.isArray(record.journal) ? record.journal : [];
     record.weeklyReportEnabled = record.weeklyReportEnabled !== false;
     return record;
@@ -1569,6 +1807,7 @@ export class AutopilotStore {
     record.updatedAtMs = Date.now();
     record.decisions = record.decisions.slice(-100);
     record.audit = record.audit.slice(-200);
+    record.scanTriggers = sanitizeScanTriggers(record.scanTriggers);
     record.journal = (record.journal || []).slice(-200);
     this.data.users[record.uid] = record;
     this.persist();
@@ -1664,6 +1903,22 @@ export const AUTOPILOT_DECISION_TOOL = {
           description:
             'Alasan bahasa Indonesia awam 1-3 kalimat: rezim, posisi harga/indikator, kategori EA, risiko/pagar preset mode aktif saja. Mode Otomatis wajib menyebut pair terpilih dan kenapa pair centang lain dilewati secara ringkas. Tanpa janji profit, tanpa menyinggung mode akun lain, tanpa feed umum lama, tanpa frasa basi kabur.',
         },
+        nextScanTrigger: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'symbol', 'reason'],
+          description:
+            'Opsional: titipan scan berikutnya. kind price = scan lagi saat harga menyentuh level asli S/R/Fibonacci/trendline dari daftar level di pesan (level persis, jarak >=0,15% dari harga sekarang); kind time = scan lagi pada atMs. Server memantau quote broker tiap menit tanpa memanggilmu; terpicu = auto scan langsung.',
+          properties: {
+            kind: { type: 'string', enum: ['price', 'time'] },
+            symbol: { type: 'string', enum: [...AUTOPILOT_SYMBOLS] },
+            level: { type: 'number', description: 'Level asli untuk kind price.' },
+            direction: { type: 'string', enum: ['from_above', 'from_below'] },
+            atMs: { type: 'number', description: 'Epoch ms untuk kind time, dalam 24 jam.' },
+            validHours: { type: 'number', description: 'Masa berlaku trigger harga, 1-24 jam.' },
+            reason: { type: 'string', description: 'Alasan singkat menunggu level/jam itu.' },
+          },
+        },
       },
     },
   },
@@ -1689,6 +1944,7 @@ export function buildAutopilotSystemPrompt(
     'Pilih EA hanya dari katalog aktif ini: ' + eaList + '.',
     'Range Rejection Sideways backtest awalnya negatif; jangan jadikan pilihan utama.',
     'Bila rezim tidak jelas, kategori cocok kosong, atau data scan basi, pilih hold.',
+    'Kamu boleh menitipkan nextScanTrigger (scan lagi saat harga menyentuh level asli S/R/Fibonacci/trendline dari daftar level, atau pada jam tertentu dalam 24 jam) supaya Mira menunggu momen yang tepat seperti trader, bukan hanya jadwal 1 jam. Level karangan di luar daftar akan ditolak server.',
     ...(pairMode === 'auto'
       ? [
           'Mode Otomatis: nilai SEMUA pair tercentang pengguna yang diringkas di pesan, bukan hanya pair terbaik menurut engine. Kamu boleh memilih EA di pair centang mana pun yang speknya lolos, dan hanya boleh hold sesudah menilai semuanya. Alasan wajib menyebut pair terpilih dan kenapa pair lain dilewati secara ringkas.',
@@ -1763,6 +2019,22 @@ export function buildAutopilotLiveView(
       symbol: scan.fingerprint?.symbol || null,
       sourceLabel: scan.sourceLabel || null,
     },
+    scanTriggers: sanitizeScanTriggers(record.scanTriggers)
+      .filter((t) => t.mode === record.mode && (t.status === 'waiting' || t.status === 'triggered'))
+      .slice(-4)
+      .map((t) => ({
+        kind: t.kind,
+        symbol: t.symbol,
+        level: t.level ?? null,
+        direction: t.direction ?? null,
+        atMs: t.atMs ?? null,
+        status: t.status,
+        reason: t.reason.slice(0, 200),
+        levelLabel: t.levelLabel ?? null,
+        expiresAtMs: t.expiresAtMs,
+        triggeredAtMs: t.triggeredAtMs ?? null,
+        text: autopilotTriggerText(t),
+      })),
     runningBots: runningBots.slice(0, 4).map((b) => ({
       name: String(b.name || '').slice(0, 80),
       symbol: String(b.symbol || '').toUpperCase().slice(0, 12),

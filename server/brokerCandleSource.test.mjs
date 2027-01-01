@@ -55,8 +55,8 @@ assert.ok(
 // Tahap 4: autopilot scan lewat scanAutopilotMarket, yang tetap hanya
 // runMarketScanForUid candle broker (satu pair preset / radar 6 pair).
 assert.ok(server.includes('async function scanAutopilotMarket'));
-assert.ok(server.includes("runMarketScanForUid(record.uid, preset.symbol, prefer)"));
-assert.ok(server.includes('runMarketScanForUid(record.uid, symbol, prefer)'));
+assert.ok(server.includes("runMarketScanForUid(record.uid, preset.symbol, prefer, opts)"));
+assert.ok(server.includes('runMarketScanForUid(record.uid, symbol, prefer, opts)'));
 const decisionFn = server.slice(server.indexOf('async function runAutopilotDecision'));
 assert.ok(
   decisionFn.indexOf("if ('error' in scanResult") <

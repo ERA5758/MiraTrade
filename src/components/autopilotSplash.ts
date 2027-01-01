@@ -14,6 +14,7 @@ export interface AutopilotSplashState {
   enabled: boolean;
   mode: 'copilot' | 'demo' | 'real';
   preset?: { symbol: string; pairMode?: string; symbols?: string[] };
+  scanTriggers?: Array<{ status: string; text: string }>;
   quota: number;
   quotaRemaining: number;
 }
@@ -56,7 +57,9 @@ export function autopilotSplashStatusText(
       : `Autopilot off · ${pair} · ${quota}`;
   }
   const mode = state.mode === 'copilot' ? 'Co-pilot' : state.mode === 'real' ? 'Autopilot AKUN REAL' : 'Autopilot Demo';
+  const waiting = (state.scanTriggers || []).find((t) => t.status === 'waiting');
+  const trigger = waiting ? ` · ${waiting.text}` : '';
   return id
-    ? `${mode} aktif · ${pair} · ${quota}`
-    : `${mode} on · ${pair} · ${quota}`;
+    ? `${mode} aktif · ${pair} · ${quota}${trigger}`
+    : `${mode} on · ${pair} · ${quota}${trigger}`;
 }

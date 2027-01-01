@@ -151,6 +151,11 @@ interface AutopilotChatState {
     suitableCategories: string[];
     symbol: string | null;
   } | null;
+  scanTriggers?: Array<{
+    id: string; kind: 'price' | 'time'; symbol: string; level?: number; atMs?: number;
+    status: string; reason: string; levelLabel?: string; expiresAtMs: number;
+    triggeredAtMs?: number; outcomeNote?: string; text: string;
+  }>;
   learning?: {
     score: {
       evaluated: number; correct: number; wrong: number; holdCorrect: number;
@@ -1594,6 +1599,24 @@ export function MiraAssistantView({
                     </div>
                   </div>
                 )}
+
+                {(apState.scanTriggers || []).filter((t) => t.status === 'waiting' || t.status === 'triggered').slice(0, 3).map((t) => (
+                  <div key={t.id} className="rounded-xl border border-fuchsia-400/25 bg-fuchsia-400/5 px-2.5 py-2 text-[11px] leading-relaxed text-slate-200">
+                    <div className="font-semibold text-fuchsia-200">
+                      {t.status === 'triggered'
+                        ? id ? 'Trigger scan terpicu' : 'Scan trigger fired'
+                        : id ? 'Trigger scan menunggu' : 'Scan trigger waiting'} · {t.text}
+                    </div>
+                    <div className="text-slate-300">{t.reason}</div>
+                    <div className="text-slate-400">
+                      {t.status === 'triggered'
+                        ? t.outcomeNote || (id ? 'Auto scan segar langsung jalan.' : 'A fresh auto-scan ran immediately.')
+                        : id
+                          ? `Server memantau harga broker tiap 1 menit, gratis tanpa kuota Astra. Berlaku sampai ${wibDateTime(t.expiresAtMs)}; jadwal scan 1 jam tetap pengaman.`
+                          : `Server watches the broker price every minute, free. Valid until ${wibDateTime(t.expiresAtMs)}.`}
+                    </div>
+                  </div>
+                ))}
 
                 {apState.lastDecision && (
                   <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-[11px] leading-relaxed text-slate-200">

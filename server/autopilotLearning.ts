@@ -46,6 +46,17 @@ export interface AutopilotJournalEntry {
   evaluatedSymbols?: string[];
   /** Ringkasan padat penilaian semua pair (rezim/kategori/spek). */
   pairAssessmentSummary?: string;
+  /** Trigger scan harga/jam titipan keputusan ini + hasilnya. */
+  scanTrigger?: {
+    kind: 'price' | 'time';
+    symbol: string;
+    level?: number;
+    atMs?: number;
+    reason: string;
+    levelLabel?: string;
+    status: 'waiting' | 'triggered' | 'expired' | 'cancelled';
+    outcomeNote?: string;
+  };
   verdict: AutopilotJournalVerdict;
   evaluatedAtMs?: number;
   /** Hasil bersih aktivasi EA, mata uang akun apa adanya. */
@@ -69,6 +80,7 @@ export function journalEntryFromDecision(
     regimeLabel?: string;
     evaluatedSymbols?: string[];
     pairAssessmentSummary?: string;
+    scanTrigger?: AutopilotJournalEntry['scanTrigger'];
   } = {}
 ): AutopilotJournalEntry {
   return {
@@ -93,6 +105,7 @@ export function journalEntryFromDecision(
     pairAssessmentSummary: opts.pairAssessmentSummary
       ? String(opts.pairAssessmentSummary).slice(0, 1200)
       : undefined,
+    scanTrigger: opts.scanTrigger,
     verdict: 'waiting',
     note: 'Menunggu penilaian 24 jam.',
   };
@@ -148,6 +161,22 @@ export function sanitizeJournal(raw: unknown): AutopilotJournalEntry[] {
         typeof j.pairAssessmentSummary === 'string'
           ? j.pairAssessmentSummary.slice(0, 1200)
           : undefined,
+      scanTrigger: (() => {
+        const t = j.scanTrigger as Record<string, unknown> | undefined;
+        if (!t || (t.kind !== 'price' && t.kind !== 'time')) return undefined;
+        return {
+          kind: t.kind,
+          symbol: String(t.symbol || '').toUpperCase(),
+          level: Number(t.level) > 0 ? Number(t.level) : undefined,
+          atMs: Number(t.atMs) > 0 ? Number(t.atMs) : undefined,
+          reason: String(t.reason || '').slice(0, 240),
+          levelLabel: typeof t.levelLabel === 'string' ? t.levelLabel.slice(0, 80) : undefined,
+          status: (['waiting', 'triggered', 'expired', 'cancelled'].includes(String(t.status))
+            ? t.status
+            : 'waiting') as 'waiting' | 'triggered' | 'expired' | 'cancelled',
+          outcomeNote: typeof t.outcomeNote === 'string' ? t.outcomeNote.slice(0, 300) : undefined,
+        };
+      })(),
       verdict,
       evaluatedAtMs: Number(j.evaluatedAtMs) > 0 ? Number(j.evaluatedAtMs) : undefined,
       netResult: Number.isFinite(Number(j.netResult)) && j.netResult !== undefined ? Number(j.netResult) : undefined,

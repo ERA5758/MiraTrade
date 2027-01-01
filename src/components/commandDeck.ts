@@ -23,6 +23,10 @@ export interface CommandDeckDecision {
     strategyId?: string;
     symbol: string;
     reason: string;
+    nextScanTrigger?: {
+      kind: 'price' | 'time'; symbol: string; level?: number; atMs?: number;
+      reason: string; levelLabel?: string;
+    };
   };
 }
 
@@ -152,7 +156,13 @@ export function commandDeckOutcome(
   const eaName = eaDisplayName(decision.decision.strategyId);
   const symbol = decision.decision.symbol;
   const reason = decision.decision.reason || '';
-  const note = sourceNote(decision.source, id);
+  const trig = decision.decision.nextScanTrigger;
+  const triggerNote = trig
+    ? id
+      ? ` Trigger scan berikutnya: ${trig.kind === 'time' ? `scan lagi pada jam yang dititipkan Mira (${trig.symbol})` : `menunggu harga ${trig.level} · ${trig.symbol}${trig.levelLabel ? ` (${trig.levelLabel})` : ''}`} — ${trig.reason}`
+      : ` Next scan trigger: ${trig.kind === 'time' ? `rescan at Mira's set time (${trig.symbol})` : `waiting for price ${trig.level} · ${trig.symbol}`} — ${trig.reason}`
+    : '';
+  const note = sourceNote(decision.source, id) + triggerNote;
 
   if (!decision.gatePass || decision.status === 'rejected') {
     return {
