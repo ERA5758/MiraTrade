@@ -68,52 +68,40 @@ const point = (ea: OrbitEaTalkInput): MiraGesture =>
   ea.pointSide === 'left' ? 'point-left' : 'point-right';
 
 /**
- * Urutan "Mira bicara" dashboard orbit: pembuka buka tangan, lalu
- * menunjukkan EA berposisi terbuka (emas), EA aktif menunggu (cyan),
- * EA off/lewat deadline (redup, tanpa benang), dan penutup senyum.
- * Setiap EA disebut dalam segmennya sendiri supaya benangnya menyala
- * tepat saat namanya diucapkan.
+ * Urutan "Mira bicara" dashboard orbit — RINGKAS (1 Jan 2027,
+ * permintaan pengguna: "terlalu panjang, intinya saja").
+ * Akun satu kalimat; EA berposisi disebut singkat satu per satu
+ * (penting + benang emas menyala per EA); EA aktif dan off diringkas
+ * jumlah + nama dalam satu segmen (benang cyan tetap tergambar,
+ * EA aktif pertama disorot); penutup satu kalimat pendek.
  */
 export function buildOrbitTalkSegments(input: OrbitTalkInput): MiraTalkSegment[] {
   const id = input.language === 'id';
   const open = input.eas.filter((e) => e.status === 'open');
   const active = input.eas.filter((e) => e.status === 'active');
-  const off = input.eas.filter((e) => e.status === 'off' || e.status === 'deadline-passed');
-  const totalPositions = open.reduce((s, e) => s + e.positions.length, 0);
+  const off = input.eas.filter((e) => e.status === 'off');
+  const passed = input.eas.filter((e) => e.status === 'deadline-passed');
+  const shortName = (name: string) => name.replace(/^Mira\s+/, '');
 
   const segments: MiraTalkSegment[] = [
     {
       kind: 'intro',
       gesture: 'open-hands',
       text: id
-        ? `Halo, saya Mira. Ini dashboard orbit ${input.isReal ? 'akun real, uang asli' : 'akun demo'}. Saldo ${input.balanceText}, ekuitas ${input.equityText}, profit hari ini ${input.profitTodayText}. Saya tunjukkan satu per satu ya: ${open.length} EA berposisi terbuka, ${active.length} EA aktif menunggu, dan ${off.length} EA off.`
-        : `Hello, I am Mira. This is the ${input.isReal ? 'real account, real money' : 'demo account'} orbit dashboard. Balance ${input.balanceText}, equity ${input.equityText}, profit today ${input.profitTodayText}. Let me show you one by one: ${open.length} EAs with open positions, ${active.length} active and waiting, and ${off.length} off.`,
+        ? `${input.isReal ? 'Akun real' : 'Akun demo'}: saldo ${input.balanceText}, ekuitas ${input.equityText}, profit hari ini ${input.profitTodayText}.`
+        : `${input.isReal ? 'Real account' : 'Demo account'}: balance ${input.balanceText}, equity ${input.equityText}, profit today ${input.profitTodayText}.`,
     },
   ];
 
-  if (open.length === 0) {
-    segments.push({
-      kind: 'open',
-      gesture: 'nod',
-      text: id
-        ? 'Belum ada posisi terbuka dari EA mana pun, jadi belum ada benang emas yang menyala.'
-        : 'No EA has an open position yet, so no gold thread is lit.',
-    });
-  }
   for (const ea of open) {
     const detail = ea.positions
-      .map(
-        (p) =>
-          `${p.side} ${p.symbol} lot ${p.lot} di harga ${p.entryPrice}, floating ${p.floatingText}`,
-      )
+      .map((pos) => `${pos.side} ${pos.symbol} ${pos.lot}, floating ${pos.floatingText}`)
       .join('; ');
     segments.push({
       kind: 'open',
       gesture: point(ea),
       eaId: ea.id,
-      text: id
-        ? `Benang emas ini ${ea.name}, kategori ${ea.categoryLabel}. Ada ${ea.positions.length} posisi terbuka: ${detail}.${ea.status === 'open' && ea.deadlineRemainingLabel ? ` Sisa aktifnya ${ea.deadlineRemainingLabel}.` : ''}`
-        : `This gold thread is ${ea.name}, ${ea.categoryLabel} category. It has ${ea.positions.length} open position${ea.positions.length > 1 ? 's' : ''}: ${detail}.`,
+      text: `${shortName(ea.name)}: ${detail}.`,
     });
   }
   if (input.unmappedPositionCount > 0) {
@@ -121,44 +109,29 @@ export function buildOrbitTalkSegments(input: OrbitTalkInput): MiraTalkSegment[]
       kind: 'open',
       gesture: 'nod',
       text: id
-        ? `Ada juga ${input.unmappedPositionCount} posisi terbuka yang tidak terpetakan ke EA orbit; rinciannya tampil apa adanya di bawah orbit.`
-        : `There are also ${input.unmappedPositionCount} open positions not mapped to an orbit EA; their details are shown below the orbit.`,
+        ? `${input.unmappedPositionCount} posisi lain tidak terpetakan ke EA, rinciannya di bawah orbit.`
+        : `${input.unmappedPositionCount} other position(s) not mapped to an EA; details below the orbit.`,
     });
   }
 
-  for (const ea of active) {
-    segments.push({
-      kind: 'active',
-      gesture: point(ea),
-      eaId: ea.id,
-      text: id
-        ? `Benang cyan ini ${ea.name}, kategori ${ea.categoryLabel}. EA-nya aktif dan sedang menunggu sinyal, belum ada posisi terbuka.${ea.deadlineRemainingLabel ? ` Batas aktifnya ${ea.deadlineRemainingLabel}.` : ''}`
-        : `This cyan thread is ${ea.name}, ${ea.categoryLabel} category. The EA is active and waiting for a signal, with no open position yet.`,
-    });
-  }
-
-  for (const ea of off) {
-    segments.push({
-      kind: 'off',
-      gesture: point(ea),
-      eaId: ea.id,
-      text:
-        ea.status === 'deadline-passed'
-          ? id
-            ? `Kartu redup ini ${ea.name}, kategori ${ea.categoryLabel}. Batas aktifnya sudah lewat, jadi tidak entry baru dan tidak ada benang. Posisi terbuka tidak ditutup paksa kecuali pilihan tutup saat deadline aktif.`
-            : `This dim card is ${ea.name}, ${ea.categoryLabel} category. Its active-until deadline has passed, so it takes no new entries and has no thread.`
-          : id
-            ? `Kartu redup ini ${ea.name}, kategori ${ea.categoryLabel}. EA ini off, belum dijalankan, jadi tidak ada benang ke Mira.`
-            : `This dim card is ${ea.name}, ${ea.categoryLabel} category. This EA is off, not running yet, so there is no thread to Mira.`,
-    });
-  }
+  const activeNames = active.map((e) => shortName(e.name)).join(', ');
+  const offCount = off.length + passed.length;
+  const passedNames = passed.map((e) => shortName(e.name)).join(', ');
+  segments.push({
+    kind: active.length > 0 ? 'active' : 'off',
+    gesture: active.length > 0 ? point(active[0]) : 'nod',
+    eaId: active[0]?.id,
+    text: id
+      ? `${open.length === 0 ? 'Belum ada posisi terbuka. ' : ''}${active.length > 0 ? `${active.length} EA aktif menunggu: ${activeNames}. ` : 'Tidak ada EA aktif. '}${offCount} EA off${passed.length > 0 ? ` (${passedNames} lewat deadline)` : ''}.`
+      : `${open.length === 0 ? 'No open positions. ' : ''}${active.length > 0 ? `${active.length} EA(s) active and waiting: ${activeNames}. ` : 'No active EA. '}${offCount} EA(s) off${passed.length > 0 ? ` (${passedNames} past deadline)` : ''}.`,
+  });
 
   segments.push({
     kind: 'closing',
     gesture: 'smile',
     text: id
-      ? `Selesai. Total ${totalPositions} posisi terbuka dari ${open.length} EA. Scan pasar dulu sebelum mulai trading ya, dan ingat ini edukasi, bukan janji profit.`
-      : `Done. ${totalPositions} open positions from ${open.length} EAs in total. Scan the market before trading, and remember this is education, not a profit promise.`,
+      ? 'Scan pasar dulu sebelum trading ya, bukan janji profit.'
+      : 'Scan the market before trading; not a profit promise.',
   });
   return segments;
 }
@@ -218,132 +191,62 @@ export function findPresetByEaName<T extends { id: string; name: string }>(
 }
 
 /**
- * Urutan penjelasan Scan Pasar: rezim, ringkasan server apa adanya,
- * sesi/volatilitas, indikator tiap timeframe dengan nilai aslinya,
- * kategori cocok (tiap EA disebut sendiri supaya benangnya menyala),
- * kategori dihindari, rekomendasi deadline, lalu penutup.
+ * Penjelasan Scan Pasar — RINGKAS (1 Jan 2027): dua kalimat saja.
+ * Kalimat 1: rezim + kategori cocok (nama EA disebut, benang EA
+ * cocok pertama menyala) + peringatan penting bila ada.
+ * Kalimat 2: kategori dihindari + batas aktif rekomendasi + berlaku.
+ * Rincian indikator/sesi tetap tampil di panel Scan Pasar, tidak
+ * dibacakan. Skor keyakinan = kesepakatan indikator, bukan peluang
+ * profit; hasil scan bukan sinyal dan bukan janji profit.
  */
 export function buildScanTalkSegments(input: ScanTalkInput): MiraTalkSegment[] {
   const id = input.language === 'id';
   const { scan } = input;
-  const segments: MiraTalkSegment[] = [
+  const shortName = (name: string) => name.replace(/^Mira\s+/, '');
+
+  const suitable = scan.suitableCategories
+    .map((cat) =>
+      cat.eaNames.length > 0
+        ? `${cat.category} (${cat.eaNames.map(shortName).join(', ')})`
+        : cat.category,
+    )
+    .join('; ');
+  const firstSuitableEa = scan.suitableCategories
+    .flatMap((cat) => cat.eaNames)
+    .map((name) => findPresetByEaName(input.presets, name))
+    .find((preset) => preset !== null) || null;
+  const warning = scan.volatilityWarning
+    ? id
+      ? ` Hati-hati: ${scan.volatilityWarning}`
+      : ` Caution: ${scan.volatilityWarning}`
+    : scan.marketClosed || scan.dataStale
+      ? id
+        ? ' Catatan: data pasar tertutup/tertinggal, cek panel scan.'
+        : ' Note: market data closed/stale; check the scan panel.'
+      : '';
+
+  const avoid = scan.avoidCategories.map((cat) => cat.category).join(', ');
+  const rec = scan.deadlineRecommendation;
+
+  return [
     {
       kind: 'scan',
-      gesture: 'open-hands',
+      gesture: firstSuitableEa
+        ? firstSuitableEa.pointSide === 'left'
+          ? 'point-left'
+          : 'point-right'
+        : 'open-hands',
+      eaId: firstSuitableEa?.id,
       text: id
-        ? `Hasil Scan Pasar ${scan.symbol}: rezimnya ${scan.regimeLabel}, arah ${scan.direction}, harga ${scan.price}. Keyakinan ${scan.confidenceLabel}, skor ${scan.confidenceScore} dari 100. Skor ini kesepakatan indikator, bukan peluang profit. Discan ${input.formatWib(scan.scannedAtMs)}, berlaku sampai ${input.formatWib(scan.validUntilMs)}.`
-        : `Market Scan result for ${scan.symbol}: regime ${scan.regimeLabel}, direction ${scan.direction}, price ${scan.price}. Confidence ${scan.confidenceLabel}, score ${scan.confidenceScore} of 100. That score is indicator agreement, not a profit chance. Scanned ${input.formatWib(scan.scannedAtMs)}, valid until ${input.formatWib(scan.validUntilMs)}.`,
+        ? `${scan.symbol} ${scan.regimeLabel}, arah ${scan.direction}, keyakinan ${scan.confidenceLabel} ${scan.confidenceScore}/100 (kesepakatan indikator, bukan peluang profit). ${suitable ? `Kategori cocok: ${suitable}.` : 'Tidak ada kategori EA yang cocok, lebih aman menunggu.'}${warning}`
+        : `${scan.symbol} ${scan.regimeLabel}, direction ${scan.direction}, confidence ${scan.confidenceLabel} ${scan.confidenceScore}/100 (indicator agreement, not a profit chance). ${suitable ? `Suitable: ${suitable}.` : 'No suitable EA category; waiting is safer.'}${warning}`,
+    },
+    {
+      kind: 'closing',
+      gesture: 'smile',
+      text: id
+        ? `${avoid ? `Hindari ${avoid}. ` : ''}${rec ? `Batas aktif rekomendasi sampai ${input.formatWib(rec.activeUntilMs)}. ` : ''}Berlaku sampai ${input.formatWib(scan.validUntilMs)}, uji demo dulu; bukan sinyal, bukan janji profit.`
+        : `${avoid ? `Avoid ${avoid}. ` : ''}${rec ? `Recommended active-until ${input.formatWib(rec.activeUntilMs)}. ` : ''}Valid until ${input.formatWib(scan.validUntilMs)}; test on demo first, not a signal or profit promise.`,
     },
   ];
-
-  if (scan.dataNote) {
-    segments.push({
-      kind: 'scan',
-      gesture: 'nod',
-      text: id
-        ? `Catatan data: ${scan.dataNote}`
-        : `Data note: ${scan.dataNote}`,
-    });
-  }
-  if (scan.summary) {
-    segments.push({ kind: 'scan', gesture: 'nod', text: scan.summary });
-  }
-  if (scan.confluenceNote) {
-    segments.push({ kind: 'scan', gesture: 'open-hands', text: scan.confluenceNote });
-  }
-  segments.push({
-    kind: 'scan',
-    gesture: 'nod',
-    text: id
-      ? `Sesi sekarang: ${scan.session.label}. ${scan.session.note}`
-      : `Current session: ${scan.session.label}. ${scan.session.note}`,
-  });
-  if (scan.volatilityWarning) {
-    segments.push({
-      kind: 'scan',
-      gesture: 'nod',
-      text: id ? `Peringatan volatilitas: ${scan.volatilityWarning}` : `Volatility warning: ${scan.volatilityWarning}`,
-    });
-  }
-
-  for (const tf of scan.timeframes) {
-    const indicators = tf.indicators
-      .map((ind) => `${ind.label} ${ind.value}, ${ind.reading}`)
-      .join('; ');
-    segments.push({
-      kind: 'scan',
-      gesture: 'nod',
-      text: id
-        ? `Timeframe ${tf.timeframe}, ${tf.role}: ${tf.regimeLabel}, keyakinan ${tf.confidenceLabel} skor ${tf.confidenceScore} dari 100. Indikatornya: ${indicators}.`
-        : `Timeframe ${tf.timeframe}, ${tf.role}: ${tf.regimeLabel}, confidence ${tf.confidenceLabel} score ${tf.confidenceScore} of 100. Indicators: ${indicators}.`,
-    });
-  }
-
-  if (scan.suitableCategories.length === 0) {
-    segments.push({
-      kind: 'scan',
-      gesture: 'nod',
-      text: id
-        ? 'Scan kali ini tidak merekomendasikan kategori EA yang cocok. Lebih aman menunggu daripada memaksa entry.'
-        : 'This scan recommends no suitable EA category. Waiting is safer than forcing an entry.',
-    });
-  }
-  for (const cat of scan.suitableCategories) {
-    if (cat.eaNames.length === 0) {
-      segments.push({
-        kind: 'scan',
-        gesture: 'open-hands',
-        text: id
-          ? `Kategori yang cocok: ${cat.category}. Alasannya: ${cat.reason}`
-          : `Suitable category: ${cat.category}. Reason: ${cat.reason}`,
-      });
-      continue;
-    }
-    cat.eaNames.forEach((eaName, i) => {
-      const preset = findPresetByEaName(input.presets, eaName);
-      segments.push({
-        kind: 'scan',
-        gesture: preset ? (preset.pointSide === 'left' ? 'point-left' : 'point-right') : 'open-hands',
-        eaId: preset?.id,
-        text:
-          i === 0
-            ? id
-              ? `Kategori yang cocok: ${cat.category}. Alasannya: ${cat.reason} EA-nya antara lain ${eaName}, benangnya saya nyalakan.`
-              : `Suitable category: ${cat.category}. Reason: ${cat.reason} One of its EAs is ${eaName}; I am lighting its thread.`
-            : id
-              ? `Masih kategori ${cat.category}: ${eaName}.`
-              : `Also in the ${cat.category} category: ${eaName}.`,
-      });
-    });
-  }
-
-  for (const cat of scan.avoidCategories) {
-    segments.push({
-      kind: 'scan',
-      gesture: 'nod',
-      text: id
-        ? `Sebaiknya dihindari sekarang: kategori ${cat.category}. Alasannya: ${cat.reason}`
-        : `Better avoided now: the ${cat.category} category. Reason: ${cat.reason}`,
-    });
-  }
-
-  if (scan.deadlineRecommendation) {
-    const rec = scan.deadlineRecommendation;
-    segments.push({
-      kind: 'scan',
-      gesture: 'nod',
-      text: id
-        ? `Rekomendasi batas aktif EA kategori ${rec.categories.join(', ')}: sampai ${input.formatWib(rec.activeUntilMs)}. ${rec.reason} Lewat jam itu EA berhenti entry baru; posisi terbuka tidak ditutup paksa kecuali Anda memilih tutup posisi saat deadline di kartu bot. Ini batas waktu, bukan janji profit.`
-        : `Recommended active-until for the ${rec.categories.join(', ')} categories: ${input.formatWib(rec.activeUntilMs)}. ${rec.reason} After that time the EA stops new entries; open positions are not force-closed unless you chose close-at-deadline on the bot card. This is a time limit, not a profit promise.`,
-    });
-  }
-
-  segments.push({
-    kind: 'closing',
-    gesture: 'smile',
-    text: id
-      ? `Itu penjelasan scan ${scan.symbol} dari saya. Hasil ini berlaku sampai ${input.formatWib(scan.validUntilMs)}; lewat itu scan ulang dulu. Uji demo dulu ya, ini edukasi, bukan sinyal dan bukan janji profit.`
-      : `That is my explanation of the ${scan.symbol} scan. It is valid until ${input.formatWib(scan.validUntilMs)}; rescan after that. Test on demo first; this is education, not a signal and not a profit promise.`,
-  });
-  return segments;
 }

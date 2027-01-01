@@ -6,7 +6,8 @@ import {
   findPresetByEaName,
 } from './miraTalkSegments.ts';
 
-// Fixture angka asli contoh: 1 EA open BUY, 1 aktif, 1 off, 1 lewat deadline.
+// Ringkas (1 Jan 2027): akun 1 kalimat, EA open singkat per EA
+// (benang menyala), aktif/off diringkas jumlah + nama.
 const orbit = buildOrbitTalkSegments({
   language: 'id',
   balanceText: 'Rp500.000',
@@ -34,37 +35,34 @@ const orbit = buildOrbitTalkSegments({
     },
   ],
 });
-assert.equal(orbit[0].gesture, 'open-hands');
-assert.match(orbit[0].text, /Rp500\.000/);
-assert.match(orbit[0].text, /akun real/);
-// Tiap EA disebut dalam segmen sendiri dengan eaId + arah tunjuk benar.
-const byEa = Object.fromEntries(orbit.filter((s) => s.eaId).map((s) => [s.eaId, s]));
-assert.equal(Object.keys(byEa).length, 4);
-assert.equal(byEa.EMA_PULLBACK.gesture, 'point-left');
-assert.match(byEa.EMA_PULLBACK.text, /BUY XAUUSD lot 0\.01/);
-assert.match(byEa.EMA_PULLBACK.text, /floating \+Rp12\.500/);
-assert.equal(byEa.VWAP_REVERSION.gesture, 'point-right');
-assert.match(byEa.VWAP_REVERSION.text, /Benang cyan/);
-assert.match(byEa.GRID_MICRO.text, /off.*tidak ada benang/);
-assert.match(byEa.DONCHIAN_BREAKOUT.text, /sudah lewat/);
+assert.equal(orbit.length, 5);
+assert.match(orbit[0].text, /^Akun real: saldo Rp500\.000, ekuitas Rp512\.500, profit hari ini \+Rp12\.500\.$/);
+const openSeg = orbit.find((s) => s.eaId === 'EMA_PULLBACK');
+assert.equal(openSeg.gesture, 'point-left');
+assert.match(openSeg.text, /^EMA Pullback: BUY XAUUSD 0\.01, floating \+Rp12\.500\.$/);
+assert.ok(orbit.some((s) => /1 posisi lain tidak terpetakan/.test(s.text)));
+const summary = orbit.find((s) => /EA aktif menunggu/.test(s.text));
+assert.match(summary.text, /1 EA aktif menunggu: VWAP Reversion\. 2 EA off \(Donchian Breakout lewat deadline\)\./);
+assert.equal(summary.eaId, 'VWAP_REVERSION'); // benang EA aktif pertama disorot
 assert.equal(orbit.at(-1).gesture, 'smile');
 assert.match(orbit.at(-1).text, /bukan janji profit/);
-// Urutan: open dulu, lalu aktif, lalu off.
-const kinds = orbit.map((s) => s.kind);
-assert.ok(kinds.indexOf('open') < kinds.indexOf('active'));
-assert.ok(kinds.indexOf('active') < kinds.indexOf('off'));
+// Total bicara jauh lebih pendek dari versi lama (16 segmen utk 13 EA).
+assert.ok(orbit.reduce((n, s) => n + s.text.length, 0) < 450);
 
-// Tanpa posisi: jujur belum ada benang emas, tidak mengarang.
+// Kasus screenshot pengguna: 0 open, 0 aktif, 13 off -> 3 segmen saja.
 const empty = buildOrbitTalkSegments({
-  language: 'id', balanceText: '$100.00', equityText: '$100.00',
-  profitTodayText: '+$0.00', isReal: false, unmappedPositionCount: 0,
-  eas: [{ id: 'MACD_ZERO', name: 'Mira MACD Zero Momentum', categoryLabel: 'Penerusan Tren', status: 'off', pointSide: 'left', positions: [] }],
+  language: 'id', balanceText: 'Rp427.164', equityText: 'Rp427.164',
+  profitTodayText: '-Rp72.836', isReal: true, unmappedPositionCount: 0,
+  eas: Array.from({ length: 13 }, (_, i) => ({
+    id: `EA_${i}`, name: `Mira EA ${i}`, categoryLabel: 'Sideways',
+    status: 'off', pointSide: 'left', positions: [],
+  })),
 });
-assert.ok(empty.some((s) => /Belum ada posisi terbuka/.test(s.text)));
+assert.equal(empty.length, 3);
+assert.match(empty[1].text, /Belum ada posisi terbuka\. Tidak ada EA aktif\. 13 EA off\./);
 assert.ok(!empty.some((s) => /BUY|SELL/.test(s.text)));
 
-// Penjelasan scan: rezim, indikator nilai asli, kategori cocok per EA
-// (benang menyala per EA), deadline rekomendasi.
+// Scan ringkas: 2 segmen, rezim + kategori cocok + deadline.
 const presets = [
   { id: 'EMA_PULLBACK', name: 'Mira EMA Pullback', pointSide: 'left' },
   { id: 'MACD_ZERO', name: 'Mira MACD Zero Momentum', pointSide: 'right' },
@@ -79,7 +77,8 @@ const scanSegs = buildScanTalkSegments({
   scan: {
     symbol: 'XAUUSD', regimeLabel: 'Tren Naik Kuat', direction: 'BULLISH',
     confidenceScore: 78, confidenceLabel: 'Tinggi', price: 4321.5,
-    summary: 'Ringkasan server apa adanya.', confluenceNote: 'H1 M15 M5 searah.',
+    summary: 'Ringkasan panjang server yang tidak lagi dibacakan.',
+    confluenceNote: 'H1 M15 M5 searah.',
     session: { label: 'Sesi London', isOpen: true, note: 'Pasar buka.' },
     volatilityWarning: null,
     timeframes: [{
@@ -87,7 +86,6 @@ const scanSegs = buildScanTalkSegments({
       confidenceScore: 80, confidenceLabel: 'Tinggi',
       indicators: [
         { key: 'adx', label: 'ADX(14)', value: '34,2', reading: 'tren kuat' },
-        { key: 'rsi', label: 'RSI(14)', value: '61,5', reading: 'momentum naik' },
       ],
     }],
     suitableCategories: [{
@@ -102,20 +100,19 @@ const scanSegs = buildScanTalkSegments({
     scannedAtMs: 1_799_996_400_000, validUntilMs: 1_800_000_000_000,
   },
 });
+assert.equal(scanSegs.length, 2);
 const allText = scanSegs.map((s) => s.text).join('\n');
-assert.match(allText, /Tren Naik Kuat/);
-assert.match(allText, /ADX\(14\) 34,2, tren kuat/);
-assert.match(allText, /RSI\(14\) 61,5/);
+assert.match(allText, /XAUUSD Tren Naik Kuat, arah BULLISH, keyakinan Tinggi 78\/100/);
 assert.match(allText, /bukan peluang profit/);
-assert.match(allText, /Rekomendasi batas aktif EA kategori Penerusan Tren/);
-const scanEaSegs = scanSegs.filter((s) => s.eaId);
-assert.deepEqual(scanEaSegs.map((s) => s.eaId), ['EMA_PULLBACK', 'MACD_ZERO']);
-assert.equal(scanEaSegs[0].gesture, 'point-left');
-assert.equal(scanEaSegs[1].gesture, 'point-right');
+assert.match(allText, /Kategori cocok: Penerusan Tren \(EMA Pullback, MACD Zero Momentum\)/);
+assert.match(allText, /Hindari Sideways\. Batas aktif rekomendasi sampai/);
+assert.match(allText, /bukan sinyal, bukan janji profit/);
+assert.ok(!/ADX|Ringkasan panjang|Sesi London/.test(allText)); // rincian tidak dibacakan
+assert.equal(scanSegs[0].eaId, 'EMA_PULLBACK'); // benang EA cocok pertama
+assert.equal(scanSegs[0].gesture, 'point-left');
 assert.equal(scanSegs.at(-1).gesture, 'smile');
 
-// Estimasi durasi fallback terbatas.
 assert.ok(estimateSegmentMs('Halo.') >= 2600);
 assert.ok(estimateSegmentMs('x'.repeat(5000)) <= 25000);
 
-console.log('miraTalkSegments.test.mjs OK', orbit.length, scanSegs.length);
+console.log('miraTalkSegments.test.mjs OK', orbit.length, empty.length, scanSegs.length);
