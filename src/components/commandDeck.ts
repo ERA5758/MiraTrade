@@ -9,6 +9,8 @@
 // keputusan server menjadi tampilan akhir yang jujur; tidak ada sukses
 // palsu dan nama EA hanya muncul sesudah keputusan asli datang.
 
+import { formatPairPrice } from '../utils/priceFormat.ts';
+
 export type CommandDeckPhase = 'scan' | 'astra' | 'gate' | 'done' | 'error' | 'timeout';
 
 export type CommandDeckMode = 'copilot' | 'demo' | 'real' | 'scan';
@@ -159,8 +161,8 @@ export function commandDeckOutcome(
   const trig = decision.decision.nextScanTrigger;
   const triggerNote = trig
     ? id
-      ? ` Trigger scan berikutnya: ${trig.kind === 'time' ? `scan lagi pada jam yang dititipkan Mira (${trig.symbol})` : `menunggu harga ${trig.level} · ${trig.symbol}${trig.levelLabel ? ` (${trig.levelLabel})` : ''}`} — ${trig.reason}`
-      : ` Next scan trigger: ${trig.kind === 'time' ? `rescan at Mira's set time (${trig.symbol})` : `waiting for price ${trig.level} · ${trig.symbol}`} — ${trig.reason}`
+      ? ` Trigger scan berikutnya: ${trig.kind === 'time' ? `scan lagi pada jam yang dititipkan Mira (${trig.symbol})` : `menunggu harga ${formatPairPrice(trig.symbol, trig.level, 'id')} · ${trig.symbol}${trig.levelLabel ? ` (${trig.levelLabel})` : ''}`} — ${trig.reason}`
+      : ` Next scan trigger: ${trig.kind === 'time' ? `rescan at Mira's set time (${trig.symbol})` : `waiting for price ${formatPairPrice(trig.symbol, trig.level, 'en')} · ${trig.symbol}`} — ${trig.reason}`
     : '';
   const note = sourceNote(decision.source, id) + triggerNote;
 

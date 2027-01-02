@@ -19,6 +19,7 @@ import {
   type OrbitEaStatus,
 } from './miraTalkSegments';
 import type { ScanResult } from './MarketScanPanel';
+import { orbitActiveEaIds, orbitServerActiveEaIds, type OrbitServerThesis } from './orbitStatus';
 
 // Dashboard orbit MiraTrade (31 Des 2026): Mira setengah badan hidup di
 // tengah, 13 EA mengorbit. Template gerak Mira bicara: tunjuk
@@ -62,6 +63,7 @@ export interface MiraOrbitDashboardProps {
   positions: OpenPosition[];
   activeBots: ActiveBot[];
   isReal: boolean;
+  planId?: string;
   onOpenEaCatalog: () => void;
   scanExplain?: { scan: ScanResult; symbol: string } | null;
   onOpenPlans?: () => void;
@@ -76,6 +78,7 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
   positions,
   activeBots,
   isReal,
+  planId = '',
   onOpenEaCatalog,
   scanExplain = null,
   onOpenPlans,
@@ -90,6 +93,9 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
   const [voiceSource, setVoiceSource] = React.useState<MiraVoiceSource | null>(null);
   const [quota, setQuota] = React.useState<MiraVoiceQuotaInfo | null>(null);
   const [quotaPlan, setQuotaPlan] = React.useState('');
+  const [serverTheses, setServerTheses] = React.useState<OrbitServerThesis[]>([]);
+  const [serverRunningIds, setServerRunningIds] = React.useState<string[]>([]);
+  const [serverMode, setServerMode] = React.useState<string | null>(null);
   const [talkSegments, setTalkSegments] = React.useState<MiraTalkSegment[]>([]);
   const [talkIndex, setTalkIndex] = React.useState(0);
   const [talkKind, setTalkKind] = React.useState<'orbit' | 'scan' | null>(null);
@@ -142,6 +148,42 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
     };
   }, [getIdToken]);
 
+
+  // EA Autopilot aktif dibaca dari status server yang sama dengan
+  // panel Mira Insting Hidup di bawah Orbit (tesis berlaku/melemah +
+  // runningBots), bukan hanya bot lokal/posisi. Gagal baca = data
+  // server terakhir dipertahankan, tidak dikarang off.
+  React.useEffect(() => {
+    if (planId !== 'PRO') return;
+    let alive = true;
+    const load = async () => {
+      try {
+        const token = await getIdToken();
+        if (!token || !alive) return;
+        const res = await fetch('/api/autopilot/status', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json().catch(() => null);
+        if (!alive || !res.ok || !data?.ok) return;
+        setServerTheses(Array.isArray(data.eaHidup?.theses) ? data.eaHidup.theses : []);
+        setServerRunningIds(
+          Array.isArray(data.runningBots)
+            ? data.runningBots.map((b: { strategyId?: string | null }) => b.strategyId).filter(Boolean)
+            : [],
+        );
+        setServerMode(typeof data.mode === 'string' ? data.mode : null);
+      } catch {
+        // Status server belum terbaca: pertahankan data terakhir.
+      }
+    };
+    void load();
+    const t = window.setInterval(() => void load(), 20_000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, [planId, getIdToken]);
+
   const onQuotaChange = React.useCallback((info: MiraVoiceQuotaInfo) => setQuota(info), []);
   const onVoiceSourceChange = React.useCallback((source: MiraVoiceSource) => setVoiceSource(source), []);
 
@@ -177,6 +219,30 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
     return map;
   }, [activeBots]);
 
+  const serverActiveIds = React.useMemo(
+    () =>
+      orbitServerActiveEaIds({
+        presetIds: ACTIVE_SCALPING_PRESETS.map((x) => x.id),
+        isReal,
+        theses: serverTheses,
+        runningStrategyIds: serverRunningIds,
+        serverMode,
+      }),
+    [isReal, serverTheses, serverRunningIds, serverMode],
+  );
+  const activeEaIdSet = React.useMemo(
+    () =>
+      orbitActiveEaIds({
+        presetIds: ACTIVE_SCALPING_PRESETS.map((x) => x.id),
+        localActiveIds: [...botByEa.entries()]
+          .filter(([, b]) => !botDeadlinePassed(b.config, nowMs))
+          .map(([id]) => id),
+        serverActiveIds,
+        openEaIds: byEa.map.keys(),
+      }),
+    [botByEa, serverActiveIds, byEa, nowMs],
+  );
+
   const profitToday = profitTodayRealized + floatingPnl;
   const R = 122;
   const eaPoint = React.useCallback(
@@ -193,11 +259,11 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
       const pos = byEa.map.get(presetId) || [];
       const bot = botByEa.get(presetId);
       if (pos.length > 0) return 'open';
+      if (activeEaIdSet.has(presetId)) return 'active';
       if (bot && botDeadlinePassed(bot.config, nowMs)) return 'deadline-passed';
-      if (bot) return 'active';
       return 'off';
     },
-    [byEa, botByEa, nowMs],
+    [byEa, botByEa, nowMs, activeEaIdSet],
   );
 
   const lookAngle = React.useMemo(() => {
@@ -359,7 +425,7 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
           <p className="text-[11px] text-slate-400">
             {isReal ? (id ? 'AKUN REAL · uang asli' : 'REAL ACCOUNT · real money') : id ? 'AKUN DEMO' : 'DEMO ACCOUNT'}
             {' · '}
-            {positions.length} {id ? 'posisi terbuka' : 'open positions'} · {byEa.map.size}/13 EA
+            {positions.length} {id ? 'posisi terbuka' : 'open positions'} · {activeEaIdSet.size}/13 {id ? 'EA aktif' : 'active EAs'}
             {quota && (
               <>
                 {' · '}

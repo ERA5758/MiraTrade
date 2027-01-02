@@ -219,7 +219,7 @@ assert.match(panelSrc, /TERKUNCI/);
 assert.doesNotMatch(panelSrc, /<button|<input|onClick|kill-switch|autopilot\/settings/);
 
 // Pengetahuan chat Mira ikut konstanta.
-assert.match(buildFeatureKnowledge(), /EA HIDUP \/ PENJAGA TESIS/);
+assert.match(buildFeatureKnowledge(), /MIRA INSTING HIDUP/);
 assert.match(answerFeatureQuestion('ea hidup penjaga tesis itu apa'), /dua konfirmasi/);
 assert.match(answerFeatureQuestion('panel di bawah orbit'), /terkunci/);
 

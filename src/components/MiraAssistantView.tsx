@@ -21,6 +21,7 @@ import {
   parseAutopilotChatCommand,
   type AutopilotChatCommand,
 } from './autopilotChat';
+import { friendlyAutopilotError } from './autopilotError';
 
 /**
  * Asisten Mira AI — chat di dalam aplikasi (pola Asisten Mira di
@@ -403,6 +404,7 @@ export function MiraAssistantView({
         throw new Error(data?.error || `Server error (${res.status})`);
       }
       setApLocked(false);
+      setApError(null);
       setApState(data as AutopilotChatState);
       return data as AutopilotChatState;
     },
@@ -449,7 +451,7 @@ export function MiraAssistantView({
   useEffect(() => {
     let alive = true;
     apCall('/api/autopilot/status').catch((err) => {
-      if (alive) setApError(err instanceof Error ? err.message : 'Status autopilot belum bisa dibaca.');
+      if (alive) setApError(friendlyAutopilotError(err, id ? 'id' : 'en', id ? 'Status autopilot belum bisa dibaca.' : 'Autopilot status could not be read.'));
     });
     return () => {
       alive = false;
@@ -464,7 +466,7 @@ export function MiraAssistantView({
       try {
         return await fn();
       } catch (err) {
-        setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
+        setApError(friendlyAutopilotError(err, id ? 'id' : 'en'));
         return null;
       } finally {
         setApBusy(false);
@@ -541,14 +543,14 @@ export function MiraAssistantView({
                 scanPairs: deckScanPairs(latest, true),
               };
             } catch (err) {
-              setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
+              setApError(friendlyAutopilotError(err, id ? 'id' : 'en'));
               throw err;
             }
           },
         });
         return latest;
       } catch (err) {
-        setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
+        setApError(friendlyAutopilotError(err, id ? 'id' : 'en'));
         return latest;
       } finally {
         setApBusy(false);
@@ -576,14 +578,14 @@ export function MiraAssistantView({
               scanPairs: deckScanPairs(latest, true),
             };
           } catch (err) {
-            setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
+            setApError(friendlyAutopilotError(err, id ? 'id' : 'en'));
             throw err;
           }
         },
       });
       return latest;
     } catch (err) {
-      setApError(err instanceof Error ? err.message : 'Autopilot gagal. Coba lagi.');
+      setApError(friendlyAutopilotError(err, id ? 'id' : 'en'));
       return latest;
     } finally {
       setApBusy(false);

@@ -30,6 +30,7 @@ import {
   scalpingPreset,
 } from '../src/engine/scalping.ts';
 import { EA_CATEGORY_BY_STRATEGY, type EaCategoryId } from '../src/engine/eaCategories.ts';
+import { formatPairPrice } from '../src/utils/priceFormat.ts';
 import type { PlanId, ScalpingStrategyId } from '../src/types/trading.ts';
 import type {
   AutopilotJournalEntry,
@@ -910,7 +911,7 @@ export function autopilotTriggerText(
     }).format(new Date(trigger.atMs));
     return `Scan lagi ${clock} WIB · ${label}`;
   }
-  return `Menunggu harga ${trigger.level} · ${label}${trigger.levelLabel ? ` (${trigger.levelLabel})` : ''}`;
+  return `Menunggu harga ${formatPairPrice(trigger.symbol, trigger.level, 'id')} · ${label}${trigger.levelLabel ? ` (${trigger.levelLabel})` : ''}`;
 }
 
 /**

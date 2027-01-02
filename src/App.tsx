@@ -7429,6 +7429,7 @@ export default function App() {
                 positions={displayedOpenPositions}
                 activeBots={activeBots}
                 isReal={isRealMode}
+                planId={planId}
                 onOpenEaCatalog={() => setActiveTab('ea-catalog')}
                 scanExplain={lastMarketScan}
                 onOpenPlans={() => setActiveTab('plans')}
