@@ -4,7 +4,7 @@
 //
 // Keputusan pengguna: khusus Pro, GPT Astra 6 dipanggil backend tanpa MCP,
 // kuota terkunci 120 keputusan Astra/bulan. Real hanya preset kecil dengan
-// pagar keras server (lot maks 0,01, maks 2 posisi, preset terpisah dari
+// preset pengguna (lot 0,01-0,10 dan maks 1-10 posisi terbuka bersamaan pilihan pengguna dengan peringatan risiko di atas lot 0,01 / 2 posisi, preset terpisah dari
 // Demo, persetujuan risiko AKUN REAL tercatat) dan hanya sesudah risk gate
 // server deterministik lolos. Pengguna sendiri yang menyalakan dari HP.
 //
@@ -232,6 +232,8 @@ export interface AutopilotPreset {
    *  0 = mati (migrasi). Server menutup posisi bot autopilot saat
    *  floating mencapai target; GRID dihitung satu keranjang. */
   profitTargetPerPosition: number;
+  /** Konfirmasi peringatan risiko lot>0,01 / posisi>2 tercatat. */
+  riskWarningConfirmedAtMs?: number;
 }
 
 export const DEFAULT_AUTOPILOT_PRESET: AutopilotPreset = {
@@ -318,6 +320,7 @@ export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
       const v = Number(p.profitTargetPerPosition);
       return Number.isFinite(v) && v > 0 ? Math.min(1_000_000_000, Math.round(v * 100) / 100) : 0;
     })(),
+    riskWarningConfirmedAtMs: Number(p.riskWarningConfirmedAtMs) > 0 ? Number(p.riskWarningConfirmedAtMs) : undefined,
   };
 }
 
@@ -335,9 +338,10 @@ export function autopilotEffectiveScoreThreshold(preset: AutopilotPreset): numbe
 /** Maks posisi efektif: pola pilihan pengguna membatasi preset;
  *  preset migrasi memakai maks posisi lamanya persis. */
 export function autopilotEffectiveMaxPositions(preset: AutopilotPreset): number {
-  return preset.patternChosen
-    ? Math.min(preset.maxPositions, autopilotPatternDef(preset).maxPositions)
-    : preset.maxPositions;
+  // Pola hanya rekomendasi default (pengguna 2 Jan 2027): angka preset
+  // pengguna menang, tidak dikunci pola. Posisi = terbuka BERSAMAAN,
+  // bukan per hari; gabungan manual+bot tetap dihitung risk gate.
+  return Math.max(1, Math.min(10, Math.round(preset.maxPositions) || 1));
 }
 /** Lapisan GRID maks = maks posisi efektif pola/preset. */
 export function autopilotGridMaxLayers(preset: AutopilotPreset): number {
@@ -354,12 +358,22 @@ export function autopilotPresetSymbols(preset: AutopilotPreset): AutopilotSymbol
 /** Pagar keras Autopilot Real preset kecil (persetujuan pengguna
  *  1 Jan 2027): lot tidak pernah di atas 0,01 dan posisi terbuka
  *  tidak pernah di atas 2, apa pun isi formulir/AI. */
-export const AUTOPILOT_REAL_MAX_LOT = 0.01;
-export const AUTOPILOT_REAL_MAX_POSITIONS = 2;
+export const AUTOPILOT_REAL_MIN_LOT = 0.01;
+export const AUTOPILOT_REAL_MAX_LOT = 0.1;
+export const AUTOPILOT_REAL_DEFAULT_LOT = 0.01;
+export const AUTOPILOT_REAL_MIN_POSITIONS = 1;
+export const AUTOPILOT_REAL_MAX_POSITIONS = 10;
+export const AUTOPILOT_REAL_DEFAULT_POSITIONS = 2;
+/** Di atas ambang ini peringatan + konfirmasi eksplisit wajib. */
+export const AUTOPILOT_RISK_WARNING_LOT = 0.01;
+export const AUTOPILOT_RISK_WARNING_POSITIONS = 2;
+export function autopilotNeedsRiskWarning(maxLot: number, maxPositions: number): boolean {
+  return maxLot > AUTOPILOT_RISK_WARNING_LOT || maxPositions > AUTOPILOT_RISK_WARNING_POSITIONS;
+}
 export const DEFAULT_AUTOPILOT_REAL_PRESET: AutopilotPreset = {
   symbol: 'BTCUSD',
-  maxLot: AUTOPILOT_REAL_MAX_LOT,
-  maxPositions: AUTOPILOT_REAL_MAX_POSITIONS,
+  maxLot: AUTOPILOT_REAL_DEFAULT_LOT,
+  maxPositions: AUTOPILOT_REAL_DEFAULT_POSITIONS,
   startHourWib: 0,
   endHourWib: 23,
   categories: ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'],
@@ -381,12 +395,16 @@ export function validateAutopilotRealPreset(
 ): { ok: true; preset: AutopilotPreset } | { ok: false; error: string } {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const maxLot = Number(r.maxLot);
-  if (!Number.isFinite(maxLot) || maxLot <= 0 || maxLot > AUTOPILOT_REAL_MAX_LOT) {
-    return { ok: false, error: 'Lot maksimal Autopilot Real dikunci server di 0,01 (preset kecil).' };
+  if (!Number.isFinite(maxLot) || maxLot < AUTOPILOT_REAL_MIN_LOT || maxLot > AUTOPILOT_REAL_MAX_LOT) {
+    return { ok: false, error: 'Lot Autopilot Real pilihan pengguna 0,01-0,10.' };
   }
   const maxPositions = Number(r.maxPositions);
-  if (!Number.isFinite(maxPositions) || maxPositions < 1 || maxPositions > AUTOPILOT_REAL_MAX_POSITIONS) {
-    return { ok: false, error: 'Maksimal posisi Autopilot Real dikunci server di 2 (preset kecil).' };
+  if (!Number.isFinite(maxPositions) || maxPositions < AUTOPILOT_REAL_MIN_POSITIONS || maxPositions > AUTOPILOT_REAL_MAX_POSITIONS) {
+    return { ok: false, error: 'Maksimal posisi terbuka bersamaan Autopilot Real pilihan pengguna 1-10 (bukan per hari).' };
+  }
+  if (autopilotNeedsRiskWarning(maxLot, Math.round(maxPositions)) &&
+      r.riskWarningConfirmed !== true && !(Number(r.riskWarningConfirmedAtMs) > 0)) {
+    return { ok: false, error: 'Lot di atas 0,01 atau posisi bersamaan di atas 2 butuh konfirmasi peringatan risiko: centang "Saya paham risikonya" dulu sebelum Simpan.' };
   }
   if (r.activationScoreThreshold !== undefined) {
     const th = Number(r.activationScoreThreshold);
@@ -409,12 +427,15 @@ export function validateAutopilotRealPreset(
   }
   const preset = sanitizeAutopilotPreset({
     ...r,
-    maxLot: AUTOPILOT_REAL_MAX_LOT,
+    maxLot: Math.round(maxLot * 100) / 100,
     maxPositions: Math.round(maxPositions),
   });
-  // Sanitasi tidak boleh melonggarkan pagar keras.
-  preset.maxLot = AUTOPILOT_REAL_MAX_LOT;
-  preset.maxPositions = Math.min(AUTOPILOT_REAL_MAX_POSITIONS, preset.maxPositions);
+  preset.maxLot = Math.round(maxLot * 100) / 100;
+  preset.maxPositions = Math.round(maxPositions);
+  if (autopilotNeedsRiskWarning(preset.maxLot, preset.maxPositions)) {
+    preset.riskWarningConfirmedAtMs = Number(r.riskWarningConfirmedAtMs) > 0
+      ? Number(r.riskWarningConfirmedAtMs) : Date.now();
+  }
   preset.deadlineHours = Math.min(24, preset.deadlineHours);
   return { ok: true, preset };
 }
@@ -423,10 +444,11 @@ export function sanitizeAutopilotRealPreset(raw: unknown): AutopilotPreset {
   const checked = validateAutopilotRealPreset(raw);
   if (checked.ok) return checked.preset;
   const p = sanitizeAutopilotPreset(raw);
+  // Migrasi: preset tersimpan apa adanya dalam rentang wajar, tidak diubah.
   return {
     ...p,
-    maxLot: AUTOPILOT_REAL_MAX_LOT,
-    maxPositions: Math.min(AUTOPILOT_REAL_MAX_POSITIONS, Math.max(1, p.maxPositions)),
+    maxLot: Math.min(AUTOPILOT_REAL_MAX_LOT, Math.max(AUTOPILOT_REAL_MIN_LOT, p.maxLot)),
+    maxPositions: Math.min(AUTOPILOT_REAL_MAX_POSITIONS, Math.max(AUTOPILOT_REAL_MIN_POSITIONS, p.maxPositions)),
     deadlineHours: Math.min(24, p.deadlineHours),
   };
 }
@@ -1128,10 +1150,11 @@ export const AUTOPILOT_SL_DISTANCE_PRICE: Record<AutopilotSymbol, number> = {
  * Pagar keras lot efektif AKUN REAL per pair (perbaikan 2 Jan 2027:
  * ETH/XRP/LTC ditolak Astra hanya karena lot efektif > 0,01 padahal
  * volume minimum broker memang di atas itu dan risikonya masuk batas
- * rugi preset). Lot preset Real tetap dikunci 0,01; yang boleh naik
- * hanya lot efektif mengikuti volume minimum broker, dan hanya bila
+ * rugi preset). Lot preset Real pilihan pengguna 0,01-0,10 dengan
+ * peringatan di atas 0,01; lot efektif mengikuti lot preset/volume
+ * minimum broker, dan hanya bila
  * risiko rupiahnya masuk batas rugi harian preset DAN lot efektif
- * tidak melewati pagar per pair ini. BTC/XAU/forex tetap 0,01.
+ * tidak melewati pagar per pair ini (pagar naik mengikuti lot preset pengguna).
  */
 export const AUTOPILOT_REAL_MAX_EFFECTIVE_LOT: Record<AutopilotSymbol, number> = {
   BTCUSD: 0.01, ETHUSD: 0.5, SOLUSD: 5, XRPUSD: 50, LTCUSD: 0.5,
@@ -1204,7 +1227,8 @@ export function evaluateAutopilotSymbolSpec(input: {
   const riskUsd = slDistance * usdPerPriceUnitPerLot * effectiveLot;
   const rate = currency === 'IDR' ? (Number(input.usdIdrRate) > 1000 ? Number(input.usdIdrRate) : 18355) : 1;
   const riskAmount = riskUsd * rate;
-  const maxEffectiveLot = AUTOPILOT_REAL_MAX_EFFECTIVE_LOT[symbol as AutopilotSymbol];
+  const baseMaxEffectiveLot = AUTOPILOT_REAL_MAX_EFFECTIVE_LOT[symbol as AutopilotSymbol];
+  const maxEffectiveLot = baseMaxEffectiveLot ? Math.max(baseMaxEffectiveLot, input.presetLot) : baseMaxEffectiveLot;
   if (input.mode === 'real' && maxEffectiveLot && effectiveLot > maxEffectiveLot) {
     return {
       ok: false, symbol, brokerSymbol: spec.brokerSymbol, usdtFallback, effectiveLot, riskAmount, currency,
@@ -1297,11 +1321,11 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
     if (!input.realVerified) {
       reasons.push('Akun real Standard belum terhubung/terverifikasi server (bukan Trial/Cent); keputusan ditahan, tidak ada eksekusi buta.');
     }
-    if (preset.maxLot > AUTOPILOT_REAL_MAX_LOT) {
-      reasons.push('Lot preset melebihi pagar keras Real 0,01.');
+    if (preset.maxLot < AUTOPILOT_REAL_MIN_LOT || preset.maxLot > AUTOPILOT_REAL_MAX_LOT) {
+      reasons.push('Lot preset Real di luar rentang pilihan pengguna 0,01-0,10.');
     }
-    if (preset.maxPositions > AUTOPILOT_REAL_MAX_POSITIONS) {
-      reasons.push('Maksimal posisi preset melebihi pagar keras Real 2.');
+    if (preset.maxPositions < AUTOPILOT_REAL_MIN_POSITIONS || preset.maxPositions > AUTOPILOT_REAL_MAX_POSITIONS) {
+      reasons.push('Maksimal posisi terbuka bersamaan preset Real di luar rentang 1-10.');
     }
   } else if (!input.demoVerified) {
     reasons.push('Akun demo belum terverifikasi server.');
@@ -1373,11 +1397,11 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
         reasons.push('Posisi terbuka akun real belum terbaca; aktivasi ditahan sampai terbaca.');
       } else if (input.openRealPositions >= autopilotEffectiveMaxPositions(preset)) {
         reasons.push(
-          `Posisi terbuka gabungan akun real sudah ${input.openRealPositions} (termasuk EA manual), mencapai batas pola ${autopilotPatternDef(preset).label}/preset Real ${autopilotEffectiveMaxPositions(preset)}.`
+          `Posisi terbuka gabungan akun real sudah ${input.openRealPositions} (termasuk EA manual), mencapai batas preset Real ${autopilotEffectiveMaxPositions(preset)} posisi terbuka bersamaan.`
         );
       }
     } else if (input.openDemoPositions >= autopilotEffectiveMaxPositions(preset)) {
-      reasons.push(`Posisi demo terbuka sudah ${input.openDemoPositions}, mencapai batas pola ${autopilotPatternDef(preset).label}/preset ${autopilotEffectiveMaxPositions(preset)}.`);
+      reasons.push(`Posisi demo terbuka sudah ${input.openDemoPositions}, mencapai batas preset ${autopilotEffectiveMaxPositions(preset)} posisi terbuka bersamaan.`);
     }
     if (input.guardLocked) {
       reasons.push('Penjaga Maksimal Loss/Profit sedang mengunci hari ini.');
@@ -1636,12 +1660,12 @@ export function buildAutopilotPresetContext(
     `${loss}; ${profit}; mata uang akun ${currency}. ` +
     `Lot preset maksimal ${preset.maxLot} (lot efektif crypto boleh di atas itu mengikuti volume minimum broker HANYA bila ringkasan pair menyatakan spek LOLOS dan risiko SL-nya masuk batas rugi di atas). ` +
     `Pola ${autopilotPatternDef(preset).label} (skor >=${autopilotEffectiveScoreThreshold(preset)}, Astra ~${autopilotPatternDef(preset).decisionsPerDay} keputusan/hari). ` +
-    `Maksimal ${autopilotEffectiveMaxPositions(preset)} posisi terbuka. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (crypto 24 jam). ` +
+    `Maksimal ${autopilotEffectiveMaxPositions(preset)} posisi terbuka BERSAMAAN (bukan per hari, gabungan manual+bot). Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (crypto 24 jam). ` +
     `Kategori EA diizinkan: ${preset.categories.join(', ')}. ` +
     `Deadline EA maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${nowMs}). ` +
     `Ambang skor aktivasi preset ${autopilotEffectiveScoreThreshold(preset)}/100: JANGAN aktifkan EA di pair berskor di bawah ambang itu (risk gate server menolaknya); bila semua di bawah ambang, hold dan sebut skor tertinggi + kurangnya apa. ` +
     (preset.allowGrid
-      ? `GRID diizinkan pengguna: kamu BOLEH memilih Mira GRID Micro Scalping HANYA saat rezim sideways/range dan skor pair mencapai ambang; tren/volatil GRID ditolak risk gate. Lapisan grid maksimal ${autopilotGridMaxLayers(preset)} posisi satu arah bias, lot tetap pagar preset. `
+      ? `GRID diizinkan pengguna: kamu BOLEH memilih Mira GRID Micro Scalping HANYA saat rezim sideways/range dan skor pair mencapai ambang; tren/volatil GRID ditolak risk gate. Lapisan grid maksimal ${autopilotGridMaxLayers(preset)} posisi terbuka bersamaan satu arah bias, lot tetap pagar preset. `
       : 'GRID TIDAK diizinkan pengguna (centang GRID mati): jangan memilih Mira GRID Micro Scalping. ') +
     (preset.profitTargetPerPosition > 0
       ? `Target profit per open posisi preset ${fmt(preset.profitTargetPerPosition)}: server menutup posisi bot autopilot saat floating mencapai target itu (GRID satu keranjang total), di atas setting ATR EA; hasil tutup bisa tidak persis nominal karena spread/gerak harga. Target harian di atas tetap otoritas kunci hari itu. `
@@ -2444,7 +2468,7 @@ export function buildAutopilotSystemPrompt(
       ? 'Kamu Mira, autopilot MiraTrade khusus paket Pro, mode Autopilot Real preset kecil di AKUN REAL pengguna.'
       : 'Kamu Mira, autopilot MiraTrade khusus paket Pro, tahap Co-pilot + Autopilot Demo.',
     mode === 'real'
-      ? 'Kamu HANYA memilih satu tindakan untuk AKUN REAL lewat tool autopilot_decision. Lot preset dikunci server 0,01 dan maksimal 2 posisi gabungan; lot efektif pair crypto boleh di atas 0,01 mengikuti volume minimum broker HANYA bila konteks menyatakan spek LOLOS dan risiko rupiahnya masuk batas rugi preset — jangan menolak pair hanya karena lot efektif > 0,01. Uang asli bisa rugi, jadi lebih konservatif: ragu sedikit saja pilih hold.'
+      ? 'Kamu HANYA memilih satu tindakan untuk AKUN REAL lewat tool autopilot_decision. Lot preset pilihan pengguna (0,01-0,10) dan maksimal posisi terbuka bersamaan sesuai preset gabungan manual+bot; lot efektif pair crypto boleh di atas 0,01 mengikuti volume minimum broker HANYA bila konteks menyatakan spek LOLOS dan risiko rupiahnya masuk batas rugi preset — jangan menolak pair hanya karena lot efektif > 0,01. Uang asli bisa rugi, jadi lebih konservatif: ragu sedikit saja pilih hold.'
       : 'Kamu HANYA memilih satu tindakan untuk akun DEMO MiraTrade lewat tool autopilot_decision.',
     'Preset pengguna terkunci: kamu tidak bisa mengubah pair, lot, jam, kategori, atau deadline melebihi preset, tidak bisa withdraw, dan tidak bisa mematikan penjaga Maksimal Loss/Profit.',
     'Batas rugi dan batas keuntungan harian preset tercantum eksplisit di pesan pengguna (nominal mata uang akun); pakai angka itu apa adanya dan JANGAN menyatakan batas belum tercantum bila angkanya ada.',
@@ -2578,6 +2602,8 @@ export function buildAutopilotLiveView(
     patternLabel: autopilotPatternDef(preset).label,
     allowGrid: Boolean(preset.allowGrid),
     profitTargetPerPosition: preset.profitTargetPerPosition || 0,
+    maxLot: preset.maxLot,
+    maxPositions: preset.maxPositions, // posisi terbuka bersamaan, bukan per hari
     activationThreshold: autopilotEffectiveScoreThreshold(preset),
     activationScores: Object.entries(scan.activationScores || {})
       .map(([symbol, v]) => ({ symbol, score: v.score, missing: v.missing, atMs: v.atMs }))

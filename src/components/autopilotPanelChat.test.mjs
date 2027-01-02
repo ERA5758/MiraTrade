@@ -28,7 +28,7 @@ test('preset lengkap diatur sebelum autopilot menyala', () => {
   for (const term of [
     'Batas rugi harian',
     'Batas keuntungan harian',
-    'Maksimal open posisi',
+    'Maksimal posisi terbuka bersamaan (bukan per hari)',
     'Lot maksimal',
     'Jam aktif WIB',
     'Simpan & Nyalakan',

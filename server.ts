@@ -10160,7 +10160,7 @@ function autopilotPublicState(
     decisions: [...record.decisions].reverse().slice(0, 20),
     audit: [...record.audit].reverse().slice(0, 30),
     disclaimer:
-      'Mira Autopilot: Co-pilot dan Autopilot Demo di akun demo; Autopilot Real preset kecil (lot maks 0,01, maks 2 posisi) di AKUN REAL sesudah preset + persetujuan risiko kamu. Bukan janji profit, uang asli bisa rugi.',
+      'Mira Autopilot: Co-pilot dan Autopilot Demo di akun demo; Autopilot Real (lot pilihanmu 0,01-0,10, maks 1-10 posisi terbuka bersamaan, peringatan wajib di atas lot 0,01/2 posisi) di AKUN REAL sesudah preset + persetujuan risiko kamu. Bukan janji profit, uang asli bisa rugi.',
     serverTime: Date.now(),
   };
 }
@@ -11097,7 +11097,7 @@ app.post('/api/autopilot/settings', async (req, res) => {
       return res.status(409).json({
         ok: false,
         code: 'AUTOPILOT_REAL_PRESET_REQUIRED',
-        error: 'Atur preset Autopilot Real dulu (pair, batas rugi/keuntungan, maks 2 posisi, lot terkunci 0,01, jam aktif), lalu Simpan & Nyalakan.',
+        error: 'Atur preset Autopilot Real dulu (pair, batas rugi/keuntungan, maks posisi terbuka bersamaan, lot pilihanmu, jam aktif), lalu Simpan & Nyalakan.',
       });
     }
     if (!consentGiven) {

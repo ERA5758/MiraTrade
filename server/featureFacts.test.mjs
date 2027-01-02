@@ -14,8 +14,8 @@ const kb = buildFeatureKnowledge();
 for (const needle of [
   'Rp49.000', 'Rp309.000', 'Rp590.000', 'Rp990.000',
   '120 keputusan Astra', 'GPT Astra 6', 'tanpa MCP',
-  'Co-pilot', 'Autopilot Demo', 'Autopilot Real', 'lot maks 0,01',
-  'maks 2 posisi gabungan', 'persetujuan risiko AKUN REAL',
+  'Co-pilot', 'Autopilot Demo', 'Autopilot Real', 'lot pilihan pengguna 0,01-0,10',
+  'posisi terbuka BERSAMAAN (bukan per hari)', 'persetujuan risiko AKUN REAL',
   '60 menit (1 jam)', 'tiap 5 menit', 'sidik jari',
   'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
   'cek spesifikasi simbol', 'Mira Belajar', '24 jam',

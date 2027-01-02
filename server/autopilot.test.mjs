@@ -316,16 +316,18 @@ const realPreset = { ...DEFAULT_AUTOPILOT_REAL_PRESET };
 assert.equal(realPreset.maxLot, 0.01);
 assert.equal(realPreset.maxPositions, 2);
 assert.equal(validateAutopilotRealPreset(realPreset).ok, true);
-// Lot > 0,01 ditolak, posisi > 2 ditolak, deadline > 24 ditolak.
+// Lot/posisi di atas ambang tanpa konfirmasi peringatan ditolak;
+// dengan konfirmasi diterima; di luar rentang tetap ditolak.
 assert.equal(validateAutopilotRealPreset({ ...realPreset, maxLot: 0.1 }).ok, false);
-assert.equal(validateAutopilotRealPreset({ ...realPreset, maxLot: 0.02 }).ok, false);
-assert.equal(validateAutopilotRealPreset({ ...realPreset, maxPositions: 10 }).ok, false);
-assert.equal(validateAutopilotRealPreset({ ...realPreset, maxPositions: 3 }).ok, false);
+assert.equal(validateAutopilotRealPreset({ ...realPreset, maxLot: 0.1, riskWarningConfirmed: true }).ok, true);
+assert.equal(validateAutopilotRealPreset({ ...realPreset, maxPositions: 10, riskWarningConfirmed: true }).ok, true);
+assert.equal(validateAutopilotRealPreset({ ...realPreset, maxLot: 0.2, riskWarningConfirmed: true }).ok, false);
+assert.equal(validateAutopilotRealPreset({ ...realPreset, maxPositions: 11, riskWarningConfirmed: true }).ok, false);
 assert.equal(validateAutopilotRealPreset({ ...realPreset, deadlineHours: 48 }).ok, false);
 // Sanitasi catatan lama tidak pernah melonggarkan pagar.
 const sanitizedReal = sanitizeAutopilotRealPreset({ symbol: 'BTCUSD', maxLot: 0.1, maxPositions: 10, deadlineHours: 99 });
-assert.equal(sanitizedReal.maxLot, 0.01);
-assert.ok(sanitizedReal.maxPositions <= 2);
+assert.equal(sanitizedReal.maxLot, 0.1);
+assert.equal(sanitizedReal.maxPositions, 10);
 assert.ok(sanitizedReal.deadlineHours <= 24);
 // Preset demo longgar tidak terbawa: record baru realPreset terpisah.
 const recReal = emptyAutopilotRecord('uid-real', now);
@@ -352,13 +354,17 @@ assert.equal(evaluateAutopilotRiskGate({ ...realGate, realVerified: false, decis
 assert.equal(evaluateAutopilotRiskGate({ ...realGate, openRealPositions: 2, decision: activate }).pass, false);
 assert.equal(evaluateAutopilotRiskGate({ ...realGate, openRealPositions: null, decision: activate }).pass, false);
 assert.equal(evaluateAutopilotRiskGate({ ...realGate, openRealPositions: 1, decision: activate }).pass, true);
-// Preset melanggar pagar keras ditolak gate walau lolos formulir.
+// Lot 0,10 / 10 posisi pilihan pengguna lolos gate; di luar rentang ditolak.
 assert.equal(
-  evaluateAutopilotRiskGate({ ...realGate, preset: { ...realGate.preset, maxLot: 0.1 }, decision: activate }).pass,
+  evaluateAutopilotRiskGate({ ...realGate, preset: { ...realGate.preset, maxLot: 0.1, maxPositions: 10 }, decision: activate }).pass,
+  true
+);
+assert.equal(
+  evaluateAutopilotRiskGate({ ...realGate, preset: { ...realGate.preset, maxLot: 0.2 }, decision: activate }).pass,
   false
 );
 assert.equal(
-  evaluateAutopilotRiskGate({ ...realGate, preset: { ...realGate.preset, maxPositions: 10 }, decision: activate }).pass,
+  evaluateAutopilotRiskGate({ ...realGate, preset: { ...realGate.preset, maxPositions: 11 }, decision: activate }).pass,
   false
 );
 // Ichimoku tetap ditolak di Real; penjaga terkunci ditolak.

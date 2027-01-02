@@ -44,16 +44,16 @@ const konservatif = sanitizeAutopilotPreset({
   activationScoreThreshold: 80, allowGrid: true, profitTargetPerPosition: 13000,
 });
 assert.equal(autopilotEffectiveScoreThreshold(konservatif), 80);
-assert.equal(autopilotEffectiveMaxPositions(konservatif), 1);
-assert.equal(autopilotGridMaxLayers(konservatif), 1);
+assert.equal(autopilotEffectiveMaxPositions(konservatif), 2); // pola rekomendasi, preset pengguna menang
+assert.equal(autopilotGridMaxLayers(konservatif), 2);
 assert.equal(konservatif.profitTargetPerPosition, 13000);
 const agresif = sanitizeAutopilotPreset({
   symbol: 'BTCUSD', maxPositions: 10, pattern: 'agresif', patternChosen: true,
   activationScoreThreshold: 55,
 });
 assert.equal(autopilotEffectiveScoreThreshold(agresif), 55);
-assert.equal(autopilotEffectiveMaxPositions(agresif), 2);
-assert.equal(autopilotGridMaxLayers(agresif), 2);
+assert.equal(autopilotEffectiveMaxPositions(agresif), 10);
+assert.equal(autopilotGridMaxLayers(agresif), 10);
 
 // Pacing per pola + perkiraan habis; kuota termasuk tetap 120.
 const nowMs = Date.UTC(2027, 0, 2, 3, 0); // 2 Jan 10.00 WIB
@@ -118,13 +118,13 @@ gate = evaluateAutopilotRiskGate({
 });
 assert.equal(gate.pass, false);
 assert.match(gate.reasons.join(' '), /di bawah ambang presetmu 55/);
-// Konservatif maks 1: posisi terbuka 1 sudah menolak aktivasi.
+// Preset pengguna maks 1: posisi terbuka 1 sudah menolak aktivasi.
 gate = evaluateAutopilotRiskGate({
   ...gateBase, openRealPositions: 1, scanRegime: 'SIDEWAYS',
-  preset: realPreset({ pattern: 'konservatif', patternChosen: true, activationScoreThreshold: 80 }),
+  preset: realPreset({ maxPositions: 1, pattern: 'konservatif', patternChosen: true, activationScoreThreshold: 80 }),
 });
 assert.equal(gate.pass, false);
-assert.match(gate.reasons.join(' '), /Konservatif/);
+assert.match(gate.reasons.join(' '), /bersamaan/);
 
 // Engine cadangan tidak memilih GRID tanpa centang / di tren.
 const scanSideways = {

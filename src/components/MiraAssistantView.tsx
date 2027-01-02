@@ -128,6 +128,7 @@ interface AutopilotPresetView {
   patternChosen?: boolean;
   allowGrid?: boolean;
   profitTargetPerPosition?: number;
+  riskWarningConfirmedAtMs?: number;
 }
 
 // Status lengkap dari server (autopilotPublicState): panel Autopilot
@@ -346,6 +347,7 @@ export function MiraAssistantView({
   const [apPresetFormOpen, setApPresetFormOpen] = useState(false);
   const [apGuardDraft, setApGuardDraft] = useState<{ loss: string; profit: string }>({ loss: '', profit: '' });
   const [apRealConsent, setApRealConsent] = useState(false);
+  const [apRiskWarning, setApRiskWarning] = useState(false);
   const [apPairSpecs, setApPairSpecs] = useState<Record<string, { ok: boolean; reason: string; brokerSymbol?: string; usdtFallback?: boolean; effectiveLot?: number; riskAmount?: number; currency?: string }>>({});
   const apCurrency = (accountCurrency || 'USD').toUpperCase();
   const apMoney = apCurrency === 'IDR' ? 'Rp' : apCurrency === 'USD' ? '$' : `${apCurrency} `;
@@ -606,7 +608,7 @@ export function MiraAssistantView({
     pushMiraMessage(
       id
         ? apIsReal
-          ? 'Atur preset Autopilot AKUN REAL dulu: pair, batas rugi harian (awal Rp25.000), batas keuntungan (awal Rp50.000), maksimal 2 posisi, lot terkunci 0,01, jam aktif, kategori EA, lalu centang persetujuan risiko AKUN REAL dan tap Simpan & Nyalakan. Preset Real terpisah dari Demo.'
+          ? 'Atur preset Autopilot AKUN REAL dulu: pair, batas rugi harian (awal Rp25.000), batas keuntungan (awal Rp50.000), maksimal posisi terbuka bersamaan (bukan per hari) dan lot pilihanmu (peringatan wajib di atas lot 0,01 / 2 posisi), jam aktif, kategori EA, lalu centang persetujuan risiko AKUN REAL dan tap Simpan & Nyalakan. Preset Real terpisah dari Demo.'
           : 'Atur preset dulu sebelum autopilot menyala: batas rugi harian, batas keuntungan harian, maksimal open posisi, lot maks, jam aktif, pair, dan kategori EA. Isi di kartu panel di atas, lalu tap Simpan & Nyalakan. Batas rugi/keuntungan tersambung ke penjaga Maksimal Loss/Profit server yang sama dengan panel Target Harian.'
         : 'Set your preset first (daily loss limit, daily profit limit, max open positions, max lot, active hours, pair, EA categories), then tap Save & Turn On.'
     );
@@ -625,6 +627,10 @@ export function MiraAssistantView({
         );
         return;
       }
+      if (apIsReal && (apPresetDraft.maxLot > 0.01 || apPresetDraft.maxPositions > 2) && !apRiskWarning && !apPresetDraft.riskWarningConfirmedAtMs) {
+        setApError(id ? 'Centang "Saya paham risikonya" pada peringatan lot/posisi dulu sebelum Simpan.' : 'Tick "I understand the risk" on the lot/position warning first.');
+        return;
+      }
       if (apIsReal && !apRealConsent && !apState?.realConsentAtMs) {
         setApError(id ? 'Centang persetujuan risiko AKUN REAL dulu.' : 'Tick the REAL account risk consent first.');
         return;
@@ -632,7 +638,7 @@ export function MiraAssistantView({
       const saved = await apAct(() =>
         apCall('/api/autopilot/settings', apIsReal
           ? {
-              realPreset: { ...apPresetDraft, maxLot: 0.01, maxPositions: Math.min(2, apPresetDraft.maxPositions) },
+              realPreset: { ...apPresetDraft, riskWarningConfirmed: apRiskWarning || Boolean(apPresetDraft.riskWarningConfirmedAtMs) },
               realConsent: apRealConsent || Boolean(apState?.realConsentAtMs),
               dailyGuard: { lossLimit, profitLimit, currency: apCurrency },
             }
@@ -660,7 +666,7 @@ export function MiraAssistantView({
         );
       }
     },
-    [apAct, apCall, apCurrency, apGuardDraft, apMoney, apPresetDraft, apStartWithDeck, id, pushMiraMessage, apIsReal, apRealConsent, apState?.realConsentAtMs]
+    [apAct, apCall, apCurrency, apGuardDraft, apMoney, apPresetDraft, apStartWithDeck, id, pushMiraMessage, apIsReal, apRealConsent, apRiskWarning, apState?.realConsentAtMs]
   );
 
   const apStatusText = useCallback(
@@ -669,7 +675,7 @@ export function MiraAssistantView({
       const mode = s.mode === 'copilot' ? 'Co-pilot' : s.mode === 'real' ? 'Autopilot AKUN REAL' : 'Autopilot Demo';
       return s.enabled
         ? id
-          ? `${mode} aktif${s.mode === 'real' ? ' — uang asli, lot 0,01 maks 2 posisi' : ' di akun demo'}. Kuota Astra tersisa ${s.quotaRemaining}/${s.quota} keputusan bulan ini.`
+          ? `${mode} aktif${s.mode === 'real' ? ` — uang asli, lot maks ${(s.realPreset?.maxLot ?? 0.01).toFixed(2)} maks ${s.realPreset?.maxPositions ?? 2} posisi terbuka bersamaan` : ' di akun demo'}. Kuota Astra tersisa ${s.quotaRemaining}/${s.quota} keputusan bulan ini.`
           : `${mode} is on. Astra quota left: ${s.quotaRemaining}/${s.quota}.`
         : id
           ? `Autopilot mati (mode ${mode}). Kuota Astra tersisa ${s.quotaRemaining}/${s.quota} keputusan bulan ini.`
@@ -1029,7 +1035,7 @@ export function MiraAssistantView({
                       setApPanelOpen(true);
                       setApPresetFormOpen(true);
                       pushMiraMessage(id
-                        ? 'Mode Autopilot AKUN REAL dipilih, belum menyala. Atur preset Real (lot terkunci 0,01, maks 2 posisi) + centang persetujuan risiko, lalu Simpan & Nyalakan.'
+                        ? 'Mode Autopilot AKUN REAL dipilih, belum menyala. Atur preset Real (lot pilihanmu 0,01-0,10, maks 1-10 posisi terbuka bersamaan) + centang persetujuan risiko, lalu Simpan & Nyalakan.'
                         : 'REAL mode selected, not on yet. Set the Real preset and tick risk consent, then Save & Turn On.');
                     }
                     return switched;
@@ -1149,8 +1155,8 @@ export function MiraAssistantView({
                         : 'Co-pilot on'
                       : apState.mode === 'real'
                         ? id
-                          ? 'Autopilot AKUN REAL aktif — Mira jalan sendiri di uang asli, lot 0,01 maks 2 posisi'
-                          : 'REAL Autopilot on — real money, lot 0.01 max 2 positions'
+                          ? `Autopilot AKUN REAL aktif — Mira jalan sendiri di uang asli, lot maks ${(apState.realPreset?.maxLot ?? 0.01).toFixed(2)} maks ${apState.realPreset?.maxPositions ?? 2} posisi terbuka bersamaan`
+                          : `REAL Autopilot on — real money, max lot ${(apState.realPreset?.maxLot ?? 0.01).toFixed(2)}, max ${apState.realPreset?.maxPositions ?? 2} simultaneous open positions`
                         : id
                           ? 'Autopilot Demo aktif — Mira jalan sendiri di akun demo'
                           : 'Demo Autopilot on'
@@ -1220,21 +1226,21 @@ export function MiraAssistantView({
                                 onClick={() => setApPresetDraft({
                                   ...apPresetDraft, pattern: pat, patternChosen: true,
                                   activationScoreThreshold: score,
-                                  maxPositions: Math.min(apPresetDraft.maxPositions, maxPos) === apPresetDraft.maxPositions && pat !== 'konservatif' ? apPresetDraft.maxPositions : maxPos,
+                                  maxPositions: maxPos,
                                 })}
                                 className={`rounded-xl border px-1.5 py-2 text-center ${on ? 'border-amber-400 bg-amber-500/15 text-amber-100' : 'border-slate-700 text-slate-300'}`}
                               >
                                 <b className="block text-[11px]">{label}</b>
                                 <span className="block text-[9px] text-slate-400">{id ? 'Skor' : 'Score'} ≥{score}</span>
                                 <span className="block text-[9px] text-slate-400">Astra ~{perDay}/{id ? 'hari' : 'day'}</span>
-                                <span className="block text-[9px] text-slate-400">{id ? 'maks' : 'max'} {maxPos} {id ? 'posisi' : 'positions'}</span>
+                                <span className="block text-[9px] text-slate-400">{id ? 'rekomendasi maks' : 'recommended max'} {maxPos} {id ? 'posisi bersamaan' : 'simultaneous'}</span>
                               </button>
                             );
                           })}
                         </div>
                         <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
                           {id
-                            ? 'Optimal ★ rekomendasi: seimbang peluang dan risiko, kuota 120/bulan pas. Konservatif jarang jalan, peluang paling bersih. Agresif lebih sering jalan, kuota habis lebih cepat (top-up 60 keputusan Rp149.000, info). Pola tidak mengubah batas rugi/keuntungan harian, pair, lot, atau jam kamu. Pagar tetap: lot Real 0,01, batas presetmu, risk gate server.'
+                            ? 'Optimal ★ rekomendasi: seimbang peluang dan risiko, kuota 120/bulan pas. Konservatif jarang jalan, peluang paling bersih. Agresif lebih sering jalan, kuota habis lebih cepat (top-up 60 keputusan Rp149.000, info). Pola tidak mengubah batas rugi/keuntungan harian, pair, lot, atau jam kamu. Pola hanya rekomendasi posisi, kamu boleh menimpa di bawah. Pagar tetap: batas presetmu dan risk gate server.'
                             : 'Optimal ★ recommended. Pattern never changes your daily loss/profit limits, pairs, lot, or hours. Included quota stays 120/month; Aggressive uses it faster.'}
                         </p>
                       </div>
@@ -1371,13 +1377,13 @@ export function MiraAssistantView({
                           : 'These limits write to the same server Maksimal Loss/Profit guard as the Daily Target panel, in your active account currency.'}
                       </p>
                       <label className="flex items-center justify-between gap-2">
-                        {id ? 'Maksimal open posisi' : 'Max open positions'}
+                        {id ? 'Maksimal posisi terbuka bersamaan (bukan per hari)' : 'Max simultaneous open positions (not per day)'}
                         <select
                           value={apPresetDraft.maxPositions}
                           onChange={(e) => setApPresetDraft({ ...apPresetDraft, maxPositions: Number(e.target.value) })}
                           className="rounded bg-slate-800 px-2 py-1"
                         >
-                          {(apIsReal ? [1, 2] : [1, 2, 3, 5, 10]).map((v) => (
+                          {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => (
                             <option key={v} value={v}>{v}</option>
                           ))}
                         </select>
@@ -1389,11 +1395,25 @@ export function MiraAssistantView({
                           onChange={(e) => setApPresetDraft({ ...apPresetDraft, maxLot: Number(e.target.value) })}
                           className="rounded bg-slate-800 px-2 py-1"
                         >
-                          {(apIsReal ? [0.01] : [0.01, 0.02, 0.03, 0.05, 0.1]).map((v) => (
+                          {[0.01, 0.02, 0.03, 0.05, 0.1].map((v) => (
                             <option key={v} value={v}>{v.toFixed(2)}</option>
                           ))}
                         </select>
                       </label>
+                      {apIsReal && (apPresetDraft.maxLot > 0.01 || apPresetDraft.maxPositions > 2) && (
+                        <label className="flex items-start gap-2 rounded-lg border border-amber-400/60 bg-amber-500/10 px-2.5 py-2 text-amber-100">
+                          <input type="checkbox" checked={apRiskWarning || Boolean(apPresetDraft.riskWarningConfirmedAtMs)} onChange={(e) => setApRiskWarning(e.target.checked)} className="mt-0.5" />
+                          <span>
+                            <b>{id ? 'Peringatan risiko lot/posisi' : 'Lot/position risk warning'}</b>
+                            <span className="block text-[10px] leading-relaxed">
+                              {id
+                                ? `Lot ${apPresetDraft.maxLot.toFixed(2)} = ${(apPresetDraft.maxLot / 0.01).toFixed(0)}x risiko lot 0,01 per posisi, dan ${apPresetDraft.maxPositions} posisi terbuka bersamaan (bukan per hari, termasuk posisi manual) bisa rugi bersamaan. Estimasi risiko SL per pair tampil di daftar pair di atas. Batas rugi harian presetmu ${apMoney}${Number(apGuardDraft.loss || 0).toLocaleString(getDisplayLocale())} tetap otoritas yang mengunci bot hari itu; risk gate menolak aktivasi yang risiko lot efektifnya melewati batas itu.`
+                                : `Lot ${apPresetDraft.maxLot.toFixed(2)} multiplies per-position risk, and ${apPresetDraft.maxPositions} simultaneous positions can lose together. Your daily loss limit stays the hard guard.`}
+                            </span>
+                            <b className="block text-[11px]">{id ? 'Saya paham risikonya' : 'I understand the risk'}</b>
+                          </span>
+                        </label>
+                      )}
                       <div className="flex items-center justify-between gap-2">
                         <span>{id ? 'Jam aktif WIB' : 'Active hours WIB'}</span>
                         <span className="flex items-center gap-1">
@@ -1482,7 +1502,7 @@ export function MiraAssistantView({
                           <b>{id ? 'Izinkan Mira memilih GRID' : 'Allow Mira to pick GRID'}</b>
                           <span className="block text-[10px] text-slate-500">
                             {id
-                              ? 'Default mati. Bila nyala, Mira hanya boleh memilih GRID Micro saat rezim sideways/range dan skor mencapai ambang pola; tren/volatil ditolak risk gate. Lapisan grid maksimal maks posisi pola, satu arah bias, lot tetap pagar preset.'
+                              ? 'Default mati. Bila nyala, Mira hanya boleh memilih GRID Micro saat rezim sideways/range dan skor mencapai ambang pola; tren/volatil ditolak risk gate. Lapisan grid maksimal maks posisi presetmu, satu arah bias, lot mengikuti presetmu.'
                               : 'Off by default. GRID Micro only in sideways/range regimes at/above the pattern score; trend/volatile is rejected by the risk gate.'}
                           </span>
                         </span>
@@ -1515,8 +1535,8 @@ export function MiraAssistantView({
                           />
                           <span>
                             {id
-                              ? 'Saya paham ini AKUN REAL: Mira akan mengaktifkan/mematikan EA di uang asli saya (lot terkunci 0,01, maks 2 posisi gabungan). Trading bisa rugi, bukan janji profit. Posisi manual saya tidak disentuh, posisi terbuka tidak ditutup paksa oleh kill-switch.'
-                              : 'I understand this is a REAL account: Mira will start/stop EAs with my real money (lot locked 0.01, max 2 combined positions). Trading can lose money; no profit promise.'}
+                              ? 'Saya paham ini AKUN REAL: Mira akan mengaktifkan/mematikan EA di uang asli saya (lot dan maks posisi terbuka bersamaan sesuai preset pilihan saya). Trading bisa rugi, bukan janji profit. Posisi manual saya tidak disentuh, posisi terbuka tidak ditutup paksa oleh kill-switch.'
+                              : 'I understand this is a REAL account: Mira will start/stop EAs with my real money (lot and simultaneous position limit as in my preset). Trading can lose money; no profit promise.'}
                           </span>
                         </label>
                       )}
