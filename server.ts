@@ -223,6 +223,12 @@ import {
   computeActivationScore,
   autopilotQuotaPacing,
   autopilotQuotaUsedToday,
+  autopilotPatternDef,
+  autopilotEffectiveScoreThreshold,
+  autopilotEffectiveMaxPositions,
+  autopilotGridMaxLayers,
+  evaluateAutopilotProfitTargets,
+  AUTOPILOT_GRID_STRATEGY_ID,
   AUTOPILOT_DEFAULT_ACTIVATION_SCORE,
   diagnoseAutopilotRealSession,
   astraProviderErrorDetail,
@@ -10104,8 +10110,13 @@ function autopilotPublicState(
     quotaPacing: autopilotQuotaPacing({
       quotaRemaining: autopilotQuotaRemaining(record),
       usedToday: autopilotQuotaUsedToday(record.decisions),
+      pattern: apPreset(record).pattern,
     }),
-    activationThreshold: apPreset(record).activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE,
+    pattern: apPreset(record).pattern || 'optimal',
+    patternLabel: autopilotPatternDef(apPreset(record)).label,
+    allowGrid: Boolean(apPreset(record).allowGrid),
+    profitTargetPerPosition: apPreset(record).profitTargetPerPosition || 0,
+    activationThreshold: autopilotEffectiveScoreThreshold(apPreset(record)),
     activationScores: Object.entries(scanState.activationScores || {})
       .map(([symbol, v]) => ({ symbol, score: v.score, missing: v.missing, atMs: v.atMs }))
       .sort((a, b) => b.score - a.score),
@@ -10194,11 +10205,15 @@ async function autopilotGateFor(
     AUTOPILOT_SPEC_REQUIRED_SYMBOLS.includes(decision.symbol as never)
       ? await autopilotSymbolSpecCheck(record, decision.symbol)
       : null;
+  const scanRegime =
+    apScanState(record).radar?.pairs.find((x) => x.symbol === decision.symbol.toUpperCase())?.regime ||
+    apScanState(record).fingerprint?.regime || null;
   const storedScore = apScanState(record).activationScores?.[decision.symbol.toUpperCase()];
   const freshScore = storedScore && nowMs - storedScore.atMs < 2 * 3_600_000 ? storedScore : null;
   return evaluateAutopilotRiskGate({
     activationScore: scoreOverride?.score ?? freshScore?.score ?? null,
     activationScoreMissing: scoreOverride?.missing ?? freshScore?.missing ?? [],
+    scanRegime,
     symbolSpecCheck,
     planId: record.planId,
     planExpired,
@@ -10309,6 +10324,9 @@ async function executeAutopilotDecision(
         strategyId: decision.strategyId,
         symbol: decision.symbol,
         lot: effectiveLot,
+        ...(decision.strategyId === AUTOPILOT_GRID_STRATEGY_ID
+          ? { gridLevels: autopilotGridMaxLayers(preset) }
+          : {}),
         deadlineMs,
         accountLogin: session?.accountLogin || record.realAccountLogin || '',
         createdAtMs: nowMs,
@@ -10358,6 +10376,9 @@ async function executeAutopilotDecision(
     ...getDefaultPointsForSymbol(decision.symbol),
     baseVolumeLot: demoLot,
     orderPerLevelLot: demoLot,
+    ...(decision.strategyId === AUTOPILOT_GRID_STRATEGY_ID
+      ? { gridLevels: autopilotGridMaxLayers(preset) }
+      : {}),
     scannerEnabled: true,
     activeUntilMs: deadlineMs,
     closeOnDeadline: false,
@@ -10597,8 +10618,10 @@ async function runAutopilotAutoScan(
       quotaRemaining: autopilotQuotaRemaining(record, now),
       usedToday: autopilotQuotaUsedToday(record.decisions, now),
       nowMs: now,
+      pattern: apPreset(record).pattern,
     }),
     triggerKind: trigger,
+    cooldownMs: autopilotPatternDef(apPreset(record)).cooldownMs,
   });
 
   if (verdict.action === 'call_astra') {
@@ -10631,7 +10654,7 @@ async function runAutopilotAutoScan(
   apScanState(record).lastScanAtMs = now;
   apScanState(record).nextScanAtMs =
     verdict.action === 'skip_cooldown'
-      ? Math.min(validUntilMs, (record.lastAstraAtMs || now) + AUTOPILOT_ASTRA_COOLDOWN_MS)
+      ? Math.min(validUntilMs, (record.lastAstraAtMs || now) + autopilotPatternDef(apPreset(record)).cooldownMs)
       : validUntilMs;
   apScanState(record).lastTrigger = trigger;
   apScanState(record).astraCalled = false;
@@ -10835,7 +10858,7 @@ async function runAutopilotDecision(
   // Tahan wajib menyebut skor tertinggi + kurangnya apa (angka asli).
   const scoredSummaries = scanResult.summaries.filter((x) => x.activationScore !== undefined);
   const topScored = [...scoredSummaries].sort((a, b) => (b.activationScore || 0) - (a.activationScore || 0))[0];
-  const thresholdNow = presetNow.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE;
+  const thresholdNow = autopilotEffectiveScoreThreshold(presetNow);
   if (decision.action === 'hold' && topScored && !/skor aktivasi/i.test(decision.reason)) {
     decision = {
       ...decision,
@@ -10860,6 +10883,9 @@ async function runAutopilotDecision(
     activationScore: chosenForScore.activationScore,
     activationThreshold: thresholdNow,
     activationScoreMissing: chosenForScore.activationScoreMissing,
+    pattern: presetNow.pattern,
+    allowGrid: Boolean(presetNow.allowGrid),
+    profitTargetPerPosition: presetNow.profitTargetPerPosition || 0,
   };
   if (!gate.pass) {
     entry.status = 'rejected';
@@ -11105,7 +11131,7 @@ app.post('/api/autopilot/settings', async (req, res) => {
   }
   autopilotAudit(
     record, 'settings',
-    `${record.mode === 'real' ? '[AKUN REAL] ' : ''}Mode ${record.mode}, autopilot ${record.enabled ? 'nyala' : 'mati'}, preset ${apPreset(record).pairMode === 'auto' ? `Otomatis ${apPreset(record).symbols.join('/')}` : `Manual ${apPreset(record).symbol}`} lot maks ${apPreset(record).maxLot}, maks ${apPreset(record).maxPositions} posisi.`
+    `${record.mode === 'real' ? '[AKUN REAL] ' : ''}Mode ${record.mode}, autopilot ${record.enabled ? 'nyala' : 'mati'}, preset ${apPreset(record).pairMode === 'auto' ? `Otomatis ${apPreset(record).symbols.join('/')}` : `Manual ${apPreset(record).symbol}`} lot maks ${apPreset(record).maxLot}, maks ${apPreset(record).maxPositions} posisi, pola ${autopilotPatternDef(apPreset(record)).label}, GRID ${apPreset(record).allowGrid ? 'diizinkan' : 'mati'}, target per posisi ${apPreset(record).profitTargetPerPosition || 0}.`
   );
   autopilotStore.save(record);
   const justStarted = record.enabled && (!wasEnabled || wasMode !== record.mode);
@@ -11357,6 +11383,116 @@ async function runAutopilotCycle(): Promise<void> {
 }
 const autopilotTimer = setInterval(() => { void runAutopilotCycle(); }, AUTOPILOT_SCHEDULER_INTERVAL_MS);
 autopilotTimer.unref?.();
+
+/**
+ * Pemantau target profit per open posisi (preset pengguna, mis.
+ * Rp13.000): lapisan server di atas EA ATR. Tiap 20 detik floating
+ * posisi bot AUTOPILOT saja dinilai; mencapai target = posisi bot
+ * itu ditutup + pending bot itu dibatalkan (GRID satu keranjang
+ * total). Posisi manual/bot lain tidak disentuh, aplikasi tertutup
+ * tetap jalan. Penjaga harian Maksimal Loss/Profit tetap otoritas
+ * kunci hari itu: bila sedang mengunci, pemantau ini diam (penjaga
+ * yang menutup). Hasil tutup bisa tidak persis nominal target
+ * karena spread/gerak harga — dicatat apa adanya di audit/WA.
+ */
+let autopilotTargetCycleRunning = false;
+const autopilotTargetLastHit = new Map<string, number>();
+async function runAutopilotProfitTargetCycle(): Promise<void> {
+  if (autopilotTargetCycleRunning || !demoEngine.isLeader()) return;
+  autopilotTargetCycleRunning = true;
+  try {
+    for (const record of autopilotStore.listEnabled()) {
+      if (record.planId !== 'PRO') continue;
+      const preset = apPreset(record);
+      const target = Number(preset.profitTargetPerPosition) || 0;
+      if (target <= 0) continue;
+      try {
+        if (record.mode === 'real') {
+          if (autopilotGuardLocked(record.uid)) continue;
+          const bots = record.realBots.filter((b) => b.deadlineMs > Date.now() && b.serial);
+          if (!bots.length) continue;
+          const session = autopilotRealSession(record);
+          if (!session) continue;
+          const detail = await fetchTickerAllAccountDetail(
+            session.tickerAllAccountId, session.apiToken, 12000).catch(() => null);
+          if (!detail?.info?.online) continue;
+          const serialOf = (comment: unknown) =>
+            String(comment || '').trim().replace(/^MiraTrade-/, '');
+          const hits = evaluateAutopilotProfitTargets({
+            target,
+            autopilotBotKeys: bots.map((b) => b.serial as string),
+            gridBotKeys: bots.filter((b) => b.strategyId === AUTOPILOT_GRID_STRATEGY_ID).map((b) => b.serial as string),
+            positions: (detail.positions || []).map((pos: any) => ({
+              id: String(pos.id), botKey: serialOf(pos.comment),
+              symbol: pos.symbol, unrealizedProfit: Number(pos.unrealizedProfit || 0),
+            })),
+          });
+          for (const hit of hits) {
+            const bot = bots.find((b) => b.serial === hit.botKey);
+            const dedupe = `${record.uid}|${hit.botKey}|${hit.positionIds.join(',')}`;
+            if (Date.now() - (autopilotTargetLastHit.get(dedupe) || 0) < 60_000) continue;
+            autopilotTargetLastHit.set(dedupe, Date.now());
+            let closed = 0;
+            for (const posId of hit.positionIds) {
+              const r = await tickerAllFetchJson(
+                `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/positions/${encodeURIComponent(posId)}`,
+                session.apiToken, { method: 'DELETE' }, 15000).catch(() => null);
+              if (r?.ok || r?.status === 404) closed += 1;
+            }
+            for (const order of detail.orders || []) {
+              if (serialOf((order as any).comment) !== hit.botKey) continue;
+              await tickerAllFetchJson(
+                `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders/${encodeURIComponent(String((order as any).id))}`,
+                session.apiToken, { method: 'DELETE' }, 15000).catch(() => null);
+            }
+            const currency = detail.info.currency || 'IDR';
+            const line = `[AKUN REAL] Target profit per posisi tercapai: ${bot ? scalpingPreset(bot.strategyId as never).name : hit.botKey} ${bot?.symbol || ''}${hit.isGrid ? ' (keranjang GRID)' : ''} floating ${hit.floating} ${currency} mencapai target preset ${target} ${currency}; ${closed} posisi bot autopilot ditutup server dan pending bot itu dibatalkan. Hasil tutup bisa tidak persis nominal karena spread/gerak harga. Posisi manual tidak disentuh.`;
+            autopilotAudit(record, 'target_profit_posisi', line);
+            notifyAutopilotWa(record, `Mira Autopilot AKUN REAL: ${line}`, `autopilot-target-${dedupe}-${Math.floor(Date.now() / 60_000)}`);
+            autopilotStore.save(record);
+          }
+        } else {
+          const demoState = demoEngine.getState(record.uid);
+          const positions = (demoState?.openPositions || [])
+            .filter((pos) => pos.botId && record.autopilotBotIds.includes(pos.botId));
+          if (!positions.length) continue;
+          const hits = evaluateAutopilotProfitTargets({
+            target,
+            autopilotBotKeys: [...record.autopilotBotIds],
+            gridBotKeys: positions
+              .filter((pos) => pos.strategyId === AUTOPILOT_GRID_STRATEGY_ID)
+              .map((pos) => pos.botId as string),
+            positions: positions.map((pos) => ({
+              id: pos.id, botKey: pos.botId as string,
+              symbol: pos.symbol, unrealizedProfit: Number(pos.unrealizedPnl || 0),
+            })),
+          });
+          for (const hit of hits) {
+            const dedupe = `${record.uid}|${hit.botKey}|${hit.positionIds.join(',')}`;
+            if (Date.now() - (autopilotTargetLastHit.get(dedupe) || 0) < 60_000) continue;
+            autopilotTargetLastHit.set(dedupe, Date.now());
+            let closed = 0;
+            for (const posId of hit.positionIds) {
+              const r = await demoEngine.closePosition(record.uid, posId).catch(() => null);
+              if (r) closed += 1;
+            }
+            const line = `Target profit per posisi tercapai di demo${hit.isGrid ? ' (keranjang GRID)' : ''}: floating $${hit.floating} mencapai target preset $${target}; ${closed} posisi bot autopilot ditutup server. Hasil bisa tidak persis nominal karena spread/gerak harga. Posisi manual tidak disentuh.`;
+            autopilotAudit(record, 'target_profit_posisi', line);
+            notifyAutopilotWa(record, `Mira Autopilot Demo: ${line}`, `autopilot-target-${dedupe}-${Math.floor(Date.now() / 60_000)}`);
+            autopilotStore.save(record);
+          }
+        }
+      } catch (err) {
+        console.warn('[autopilot] pemantau target profit gagal', err instanceof Error ? err.message : err);
+      }
+    }
+  } finally {
+    autopilotTargetCycleRunning = false;
+  }
+}
+const autopilotTargetTimer = setInterval(() => { void runAutopilotProfitTargetCycle(); }, 20_000);
+autopilotTargetTimer.unref?.();
+
 
 /** Batalkan trigger menunggu (autopilot dimatikan/kill-switch). */
 function cancelWaitingAutopilotTriggers(record: AutopilotUserRecord, note: string): void {

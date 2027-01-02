@@ -46,6 +46,28 @@ export const AUTOPILOT_DAILY_QUOTA_MAX = 6;
 /** Skor aktivasi deterministik 0-100; EA hanya jalan bila skor pair
  *  mencapai ambang preset pengguna (default 70, AI tidak bisa ubah). */
 export const AUTOPILOT_DEFAULT_ACTIVATION_SCORE = 70;
+/** Tiga pola Autopilot (ide pengguna 2 Jan 2027, mockup disetujui):
+ *  pola mengubah ambang skor, pacing Astra, maks posisi efektif, dan
+ *  jeda antar keputusan otomatis. Pola TIDAK mengubah batas rugi/
+ *  keuntungan harian, pair, lot, atau jam preset pengguna. Kuota
+ *  termasuk tetap 120/bulan di semua pola; Agresif habis lebih cepat. */
+export type AutopilotPattern = 'konservatif' | 'optimal' | 'agresif';
+export interface AutopilotPatternDef {
+  id: AutopilotPattern; label: string; scoreThreshold: number;
+  decisionsPerDay: number; maxPositions: number; cooldownMs: number;
+}
+export const AUTOPILOT_PATTERNS: Record<AutopilotPattern, AutopilotPatternDef> = {
+  konservatif: { id: 'konservatif', label: 'Konservatif', scoreThreshold: 80, decisionsPerDay: 2, maxPositions: 1, cooldownMs: 30 * 60_000 },
+  optimal: { id: 'optimal', label: 'Optimal', scoreThreshold: 70, decisionsPerDay: 4, maxPositions: 2, cooldownMs: 30 * 60_000 },
+  agresif: { id: 'agresif', label: 'Agresif', scoreThreshold: 55, decisionsPerDay: 8, maxPositions: 2, cooldownMs: 15 * 60_000 },
+};
+export const AUTOPILOT_DEFAULT_PATTERN: AutopilotPattern = 'optimal';
+/** Top-up kuota Astra: label info saja sampai jalur pembayaran
+ *  top-up keputusan benar-benar ada (jangan karang checkout). */
+export const AUTOPILOT_TOPUP_DECISIONS = 60;
+export const AUTOPILOT_TOPUP_PRICE_IDR = 149_000;
+/** EA GRID existing yang boleh dipilih Mira bila centang GRID nyala. */
+export const AUTOPILOT_GRID_STRATEGY_ID = 'GRID_MICRO';
 export const AUTOPILOT_MIN_ACTIVATION_SCORE = 50;
 export const AUTOPILOT_MAX_ACTIVATION_SCORE = 90;
 /** Masa berlaku hasil auto scan: scan berikutnya saat ini habis. */
@@ -192,6 +214,19 @@ export interface AutopilotPreset {
   radarMode: boolean;
   /** Ambang skor aktivasi 0-100 pilihan pengguna (50-90, default 70). */
   activationScoreThreshold: number;
+  /** Pola Konservatif/Optimal/Agresif pilihan pengguna. Migrasi
+   *  preset lama = Optimal persis perilaku sebelumnya. */
+  pattern: AutopilotPattern;
+  /** True hanya bila pengguna sendiri memilih pola lewat formulir;
+   *  preset migrasi belum memilih, jadi ambang/maks posisi lamanya
+   *  tidak berubah diam-diam. */
+  patternChosen: boolean;
+  /** Centang "Izinkan Mira memilih GRID" (default mati). */
+  allowGrid: boolean;
+  /** Target profit per open posisi, nominal mata uang akun.
+   *  0 = mati (migrasi). Server menutup posisi bot autopilot saat
+   *  floating mencapai target; GRID dihitung satu keranjang. */
+  profitTargetPerPosition: number;
 }
 
 export const DEFAULT_AUTOPILOT_PRESET: AutopilotPreset = {
@@ -206,6 +241,10 @@ export const DEFAULT_AUTOPILOT_PRESET: AutopilotPreset = {
   symbols: ['XAUUSD'],
   radarMode: false,
   activationScoreThreshold: AUTOPILOT_DEFAULT_ACTIVATION_SCORE,
+  pattern: AUTOPILOT_DEFAULT_PATTERN,
+  patternChosen: false,
+  allowGrid: false,
+  profitTargetPerPosition: 0,
 };
 
 const CATEGORY_IDS: EaCategoryId[] = ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'];
@@ -265,7 +304,39 @@ export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
       AUTOPILOT_MAX_ACTIVATION_SCORE,
       AUTOPILOT_DEFAULT_ACTIVATION_SCORE
     )),
+    pattern: (['konservatif', 'optimal', 'agresif'] as const).includes(p.pattern as AutopilotPattern)
+      ? (p.pattern as AutopilotPattern)
+      : AUTOPILOT_DEFAULT_PATTERN,
+    patternChosen: p.patternChosen === true,
+    allowGrid: p.allowGrid === true,
+    profitTargetPerPosition: (() => {
+      const v = Number(p.profitTargetPerPosition);
+      return Number.isFinite(v) && v > 0 ? Math.min(1_000_000_000, Math.round(v * 100) / 100) : 0;
+    })(),
   };
+}
+
+/** Definisi pola preset (migrasi tanpa pola = Optimal). */
+export function autopilotPatternDef(preset: AutopilotPreset): AutopilotPatternDef {
+  return AUTOPILOT_PATTERNS[preset.pattern] || AUTOPILOT_PATTERNS.optimal;
+}
+/** Ambang skor efektif: pola pilihan pengguna menang; preset migrasi
+ *  memakai ambang lamanya persis. */
+export function autopilotEffectiveScoreThreshold(preset: AutopilotPreset): number {
+  return preset.patternChosen
+    ? autopilotPatternDef(preset).scoreThreshold
+    : preset.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE;
+}
+/** Maks posisi efektif: pola pilihan pengguna membatasi preset;
+ *  preset migrasi memakai maks posisi lamanya persis. */
+export function autopilotEffectiveMaxPositions(preset: AutopilotPreset): number {
+  return preset.patternChosen
+    ? Math.min(preset.maxPositions, autopilotPatternDef(preset).maxPositions)
+    : preset.maxPositions;
+}
+/** Lapisan GRID maks = maks posisi efektif pola/preset. */
+export function autopilotGridMaxLayers(preset: AutopilotPreset): number {
+  return Math.max(1, autopilotEffectiveMaxPositions(preset));
 }
 
 /** Pair yang boleh di-scan/dipilih Mira menurut preset pengguna. */
@@ -292,6 +363,10 @@ export const DEFAULT_AUTOPILOT_REAL_PRESET: AutopilotPreset = {
   symbols: ['BTCUSD'],
   radarMode: false,
   activationScoreThreshold: AUTOPILOT_DEFAULT_ACTIVATION_SCORE,
+  pattern: AUTOPILOT_DEFAULT_PATTERN,
+  patternChosen: false,
+  allowGrid: false,
+  profitTargetPerPosition: 0,
 };
 
 /** Validasi preset Real: melanggar pagar keras = DITOLAK (bukan
@@ -312,6 +387,15 @@ export function validateAutopilotRealPreset(
     const th = Number(r.activationScoreThreshold);
     if (!Number.isFinite(th) || th < AUTOPILOT_MIN_ACTIVATION_SCORE || th > AUTOPILOT_MAX_ACTIVATION_SCORE) {
       return { ok: false, error: `Ambang skor aktivasi harus ${AUTOPILOT_MIN_ACTIVATION_SCORE}-${AUTOPILOT_MAX_ACTIVATION_SCORE} (default ${AUTOPILOT_DEFAULT_ACTIVATION_SCORE}).` };
+    }
+  }
+  if (r.pattern !== undefined && !['konservatif', 'optimal', 'agresif'].includes(String(r.pattern))) {
+    return { ok: false, error: 'Pola Autopilot hanya Konservatif, Optimal, atau Agresif.' };
+  }
+  if (r.profitTargetPerPosition !== undefined) {
+    const t = Number(r.profitTargetPerPosition);
+    if (!Number.isFinite(t) || t < 0) {
+      return { ok: false, error: 'Target profit per open posisi harus 0 (mati) atau nominal positif mata uang akun.' };
     }
   }
   const deadlineHours = Number(r.deadlineHours);
@@ -1177,6 +1261,8 @@ export interface AutopilotGateInput {
    *  selalu mengisinya dari scan terakhir. */
   activationScore?: number | null;
   activationScoreMissing?: string[];
+  /** Rezim scan pair tujuan (untuk pagar GRID sideways saja). */
+  scanRegime?: string | null;
 }
 
 export interface AutopilotGateResult {
@@ -1254,8 +1340,15 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
       if (!preset.categories.includes(category)) {
         reasons.push(`Kategori EA ${category} tidak diizinkan preset kamu.`);
       }
+      if (decision.strategyId === AUTOPILOT_GRID_STRATEGY_ID) {
+        if (!preset.allowGrid) {
+          reasons.push('GRID belum diizinkan: centang "Izinkan Mira memilih GRID" di preset dulu (default mati).');
+        } else if (input.scanRegime && input.scanRegime !== 'SIDEWAYS') {
+          reasons.push(`GRID hanya boleh di rezim sideways/range; rezim scan ${decision.symbol} sekarang ${input.scanRegime}, GRID ditolak risk gate.`);
+        }
+      }
     }
-    const threshold = preset.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE;
+    const threshold = autopilotEffectiveScoreThreshold(preset);
     if (
       input.activationScore !== null && input.activationScore !== undefined &&
       Number.isFinite(input.activationScore) && input.activationScore < threshold
@@ -1273,13 +1366,13 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
     if (input.mode === 'real') {
       if (input.openRealPositions === null || input.openRealPositions === undefined) {
         reasons.push('Posisi terbuka akun real belum terbaca; aktivasi ditahan sampai terbaca.');
-      } else if (input.openRealPositions >= preset.maxPositions) {
+      } else if (input.openRealPositions >= autopilotEffectiveMaxPositions(preset)) {
         reasons.push(
-          `Posisi terbuka gabungan akun real sudah ${input.openRealPositions} (termasuk EA manual), mencapai batas preset Real ${preset.maxPositions}.`
+          `Posisi terbuka gabungan akun real sudah ${input.openRealPositions} (termasuk EA manual), mencapai batas pola ${autopilotPatternDef(preset).label}/preset Real ${autopilotEffectiveMaxPositions(preset)}.`
         );
       }
-    } else if (input.openDemoPositions >= preset.maxPositions) {
-      reasons.push(`Posisi demo terbuka sudah ${input.openDemoPositions}, mencapai batas preset ${preset.maxPositions}.`);
+    } else if (input.openDemoPositions >= autopilotEffectiveMaxPositions(preset)) {
+      reasons.push(`Posisi demo terbuka sudah ${input.openDemoPositions}, mencapai batas pola ${autopilotPatternDef(preset).label}/preset ${autopilotEffectiveMaxPositions(preset)}.`);
     }
     if (input.guardLocked) {
       reasons.push('Penjaga Maksimal Loss/Profit sedang mengunci hari ini.');
@@ -1455,7 +1548,7 @@ export function engineFallbackDecision(
   preset: AutopilotPreset,
   runningStrategyIds: string[]
 ): AutopilotDecisionInput {
-  const threshold = preset.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE;
+  const threshold = autopilotEffectiveScoreThreshold(preset);
   if (scan.activationScore !== undefined && scan.activationScore < threshold) {
     return {
       action: 'hold',
@@ -1474,6 +1567,9 @@ export function engineFallbackDecision(
         // Range Rejection backtest awal negatif: engine tidak memilihnya
         // sendiri; hanya Astra/pengguna yang boleh mengusulkannya.
         p.id !== 'RANGE_REJECTION_SIDEWAYS' &&
+        // GRID hanya bila pengguna mencentang izinkan GRID dan
+        // rezim scan sideways/range; tren/volatil tidak pernah.
+        (p.id !== AUTOPILOT_GRID_STRATEGY_ID || (preset.allowGrid && scan.regime === 'SIDEWAYS')) &&
         // EA baru forward-test saja (2 Jan 2027): Autopilot tidak boleh
         // mengaktifkannya, termasuk Real yang sedang menyala.
         !p.forwardTestOnly
@@ -1530,10 +1626,17 @@ export function buildAutopilotPresetContext(
     `Preset terkunci pengguna (kamu tidak bisa mengubahnya): ${pairText}. ` +
     `${loss}; ${profit}; mata uang akun ${currency}. ` +
     `Lot preset maksimal ${preset.maxLot} (lot efektif crypto boleh di atas itu mengikuti volume minimum broker HANYA bila ringkasan pair menyatakan spek LOLOS dan risiko SL-nya masuk batas rugi di atas). ` +
-    `Maksimal ${preset.maxPositions} posisi terbuka. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (crypto 24 jam). ` +
+    `Pola ${autopilotPatternDef(preset).label} (skor >=${autopilotEffectiveScoreThreshold(preset)}, Astra ~${autopilotPatternDef(preset).decisionsPerDay} keputusan/hari). ` +
+    `Maksimal ${autopilotEffectiveMaxPositions(preset)} posisi terbuka. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (crypto 24 jam). ` +
     `Kategori EA diizinkan: ${preset.categories.join(', ')}. ` +
     `Deadline EA maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${nowMs}). ` +
-    `Ambang skor aktivasi preset ${preset.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE}/100: JANGAN aktifkan EA di pair berskor di bawah ambang itu (risk gate server menolaknya); bila semua di bawah ambang, hold dan sebut skor tertinggi + kurangnya apa. ` +
+    `Ambang skor aktivasi preset ${autopilotEffectiveScoreThreshold(preset)}/100: JANGAN aktifkan EA di pair berskor di bawah ambang itu (risk gate server menolaknya); bila semua di bawah ambang, hold dan sebut skor tertinggi + kurangnya apa. ` +
+    (preset.allowGrid
+      ? `GRID diizinkan pengguna: kamu BOLEH memilih Mira GRID Micro Scalping HANYA saat rezim sideways/range dan skor pair mencapai ambang; tren/volatil GRID ditolak risk gate. Lapisan grid maksimal ${autopilotGridMaxLayers(preset)} posisi satu arah bias, lot tetap pagar preset. `
+      : 'GRID TIDAK diizinkan pengguna (centang GRID mati): jangan memilih Mira GRID Micro Scalping. ') +
+    (preset.profitTargetPerPosition > 0
+      ? `Target profit per open posisi preset ${fmt(preset.profitTargetPerPosition)}: server menutup posisi bot autopilot saat floating mencapai target itu (GRID satu keranjang total), di atas setting ATR EA; hasil tutup bisa tidak persis nominal karena spread/gerak harga. Target harian di atas tetap otoritas kunci hari itu. `
+      : 'Target profit per open posisi mati (0). ') +
     'Angka batas di atas SUDAH tercantum dan berlaku; jangan menyatakan batas rugi/keuntungan belum tercantum.'
   );
 }
@@ -1641,7 +1744,7 @@ export function engineFallbackDecisionAllPairs(
   }
   const first = ordered[0];
   const top = [...ordered].sort((a, b) => (b.activationScore ?? -1) - (a.activationScore ?? -1))[0];
-  const threshold = preset.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE;
+  const threshold = autopilotEffectiveScoreThreshold(preset);
   return {
     action: 'hold',
     symbol: (first?.symbol || preset.symbol).toUpperCase(),
@@ -1721,9 +1824,16 @@ export interface AutopilotQuotaPacing {
   allowancePerDay: number;
   /** Sisa jatah rutin hari ini (di luar cadangan). */
   routineLeftToday: number;
-  /** Kuota longgar: sisa melebihi target 4/hari untuk sisa bulan. */
+  /** Kuota longgar: sisa melebihi target pola/hari untuk sisa bulan. */
   loose: boolean;
   note: string;
+  pattern: AutopilotPattern;
+  patternLabel: string;
+  targetPerDay: number;
+  /** Perkiraan sisa kuota habis dalam sekian hari pada laju pola. */
+  estimatedDaysLeft: number;
+  topUpDecisions: number;
+  topUpPriceIdr: number;
 }
 
 /**
@@ -1739,7 +1849,9 @@ export function autopilotQuotaPacing(input: {
   quotaRemaining: number;
   usedToday: number;
   nowMs?: number;
+  pattern?: AutopilotPattern;
 }): AutopilotQuotaPacing {
+  const patternDef = AUTOPILOT_PATTERNS[input.pattern || 'optimal'] || AUTOPILOT_PATTERNS.optimal;
   const nowMs = input.nowMs ?? Date.now();
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -1751,16 +1863,24 @@ export function autopilotQuotaPacing(input: {
   const remaining = Math.max(0, Math.floor(input.quotaRemaining));
   const allowancePerDay = remaining / daysLeftInMonth;
   const dailyBudget = remaining === 0 ? 0
-    : Math.max(1, Math.min(AUTOPILOT_DAILY_QUOTA_MAX, Math.ceil(allowancePerDay)));
+    : patternDef.id === 'agresif'
+      ? Math.min(patternDef.decisionsPerDay, remaining)
+      : patternDef.id === 'konservatif'
+        ? Math.max(1, Math.min(patternDef.decisionsPerDay, Math.ceil(allowancePerDay)))
+        : Math.max(1, Math.min(AUTOPILOT_DAILY_QUOTA_MAX, Math.ceil(allowancePerDay)));
   const reserve = dailyBudget > 0 ? AUTOPILOT_DAILY_QUOTA_RESERVE : 0;
   const usedToday = Math.max(0, Math.floor(input.usedToday));
   const routineLeftToday = Math.max(0, dailyBudget - reserve - usedToday);
-  const loose = remaining > AUTOPILOT_DAILY_QUOTA_TARGET * daysLeftInMonth;
+  const loose = remaining > patternDef.decisionsPerDay * daysLeftInMonth;
   return {
     quotaRemaining: remaining, usedToday, dailyBudget, reserve,
     daysLeftInMonth, allowancePerDay: Math.round(allowancePerDay * 100) / 100,
     routineLeftToday, loose,
-    note: `Anggaran Astra hari ini ${usedToday}/${dailyBudget} terpakai (target ~${AUTOPILOT_DAILY_QUOTA_TARGET}/hari dari ${AUTOPILOT_QUOTA_PER_MONTH}/bulan, sisa ${remaining} untuk ${daysLeftInMonth} hari, cadangan ${reserve} momen penting).`,
+    pattern: patternDef.id, patternLabel: patternDef.label,
+    targetPerDay: patternDef.decisionsPerDay,
+    estimatedDaysLeft: remaining === 0 ? 0 : Math.ceil(remaining / patternDef.decisionsPerDay),
+    topUpDecisions: AUTOPILOT_TOPUP_DECISIONS, topUpPriceIdr: AUTOPILOT_TOPUP_PRICE_IDR,
+    note: `Anggaran Astra hari ini ${usedToday}/${dailyBudget} terpakai (pola ${patternDef.label} target ~${patternDef.decisionsPerDay}/hari dari ${AUTOPILOT_QUOTA_PER_MONTH}/bulan, sisa ${remaining} untuk ${daysLeftInMonth} hari, perkiraan habis ~${remaining === 0 ? 0 : Math.ceil(remaining / patternDef.decisionsPerDay)} hari pada laju pola ini, cadangan ${reserve} momen penting).`,
   };
 }
 
@@ -1814,6 +1934,8 @@ export function decideAutoScanAction(input: {
   /** Pemicu scan: trigger harga/jam yang terpicu = momen penting
    *  hanya bila hasil scan berubah bermakna. */
   triggerKind?: string;
+  /** Jeda antar Astra otomatis menurut pola (Agresif 15 menit). */
+  cooldownMs?: number;
 }): AutopilotAutoScanVerdict {
   const { prev, next } = input;
   if (!prev) {
@@ -1841,14 +1963,14 @@ export function decideAutoScanAction(input: {
   const sinceAstra = input.nowMs - input.lastAstraAtMs;
   if (
     input.lastAstraAtMs > 0 &&
-    sinceAstra < AUTOPILOT_ASTRA_COOLDOWN_MS &&
+    sinceAstra < (input.cooldownMs ?? AUTOPILOT_ASTRA_COOLDOWN_MS) &&
     !major &&
     !input.eaRemoved
   ) {
     return {
       action: 'skip_cooldown',
       major,
-      reason: `Hasil berubah (${prev.regimeLabel} → ${next.regimeLabel}) tetapi jeda Astra 30 menit belum lewat; panggilan ditahan, scan berikutnya menilai lagi.`,
+      reason: `Hasil berubah (${prev.regimeLabel} → ${next.regimeLabel}) tetapi jeda Astra ${Math.round((input.cooldownMs ?? AUTOPILOT_ASTRA_COOLDOWN_MS) / 60_000)} menit belum lewat; panggilan ditahan, scan berikutnya menilai lagi.`,
     };
   }
   // Pacing hemat kuota: rutin tidak boleh menghabiskan cadangan
@@ -1938,6 +2060,9 @@ export interface AutopilotDecisionRecord {
   activationScore?: number;
   activationThreshold?: number;
   activationScoreMissing?: string[];
+  pattern?: AutopilotPattern;
+  allowGrid?: boolean;
+  profitTargetPerPosition?: number;
 }
 
 export interface AutopilotAuditEntry {
@@ -1956,6 +2081,8 @@ export interface AutopilotRealBot {
   createdAtMs: number;
   /** Seri broker yang dilaporkan aplikasi (untuk hapus pending). */
   serial?: string;
+  /** Lapisan GRID maks menurut pola/preset (GRID saja). */
+  gridLevels?: number;
 }
 
 export interface AutopilotUserRecord {
@@ -2310,6 +2437,7 @@ export function buildAutopilotSystemPrompt(
     'Risk gate server deterministik adalah otoritas akhir; usulan yang melanggar preset akan ditolak.',
     'Pilih EA hanya dari katalog aktif ini: ' + eaList + '.',
     'Range Rejection Sideways backtest awalnya negatif; jangan jadikan pilihan utama.',
+    'Mira GRID Micro Scalping hanya boleh dipilih bila konteks preset menyatakan GRID diizinkan pengguna DAN rezim pair sideways/range; selain itu jangan memilihnya.',
     'Bila rezim tidak jelas, kategori cocok kosong, atau data scan basi, pilih hold.',
     'Skor aktivasi deterministik tiap pair (0-100) dan ambang preset tercantum di konteks: jangan aktifkan EA di pair berskor di bawah ambang; bila semua di bawah ambang pilih hold dan sebut skor tertinggi + kurangnya apa dengan angka.',
     'Kamu boleh menitipkan nextScanTrigger (scan lagi saat harga menyentuh level asli S/R/Fibonacci/trendline dari daftar level, atau pada jam tertentu dalam 24 jam) supaya Mira menunggu momen yang tepat seperti trader, bukan hanya jadwal 1 jam. Level karangan di luar daftar akan ditolak server.',
@@ -2328,6 +2456,57 @@ export function buildAutopilotSystemPrompt(
     'Jangan menyebut feed umum di luar broker; data keputusan adalah candle broker Exness via TickerAll.',
     'Jangan menulis frasa kabur seperti "waktu pembaruan data belum jelas". Candle broker segar tidak perlu disinggung; bila data memang basi, sebut umur candle apa adanya (mis. candle terakhir 35 menit lalu).',
   ].join('\n');
+}
+
+/** Posisi terbuka untuk pemantau target profit per posisi. */
+export interface AutopilotTargetPosition {
+  id: string;
+  /** Kunci bot pemilik posisi (botId demo / seri broker Real). */
+  botKey: string;
+  symbol?: string;
+  unrealizedProfit: number;
+}
+export interface AutopilotProfitTargetHit {
+  botKey: string;
+  positionIds: string[];
+  floating: number;
+  isGrid: boolean;
+}
+/**
+ * Target profit per open posisi (preset pengguna, mis. Rp13.000):
+ * posisi EA biasa dinilai satu per satu; posisi GRID satu bot
+ * dihitung satu keranjang total. Hanya botKey autopilot yang
+ * dinilai — posisi manual/bot lain tidak pernah masuk daftar ini
+ * karena pemanggil hanya mengirim posisi bot autopilot, dan helper
+ * ini menolak botKey di luar daftar autopilotBotKeys.
+ */
+export function evaluateAutopilotProfitTargets(input: {
+  positions: AutopilotTargetPosition[];
+  target: number;
+  autopilotBotKeys: string[];
+  gridBotKeys?: string[];
+}): AutopilotProfitTargetHit[] {
+  const target = Number(input.target) || 0;
+  if (target <= 0) return [];
+  const allowed = new Set(input.autopilotBotKeys);
+  const grid = new Set(input.gridBotKeys || []);
+  const hits: AutopilotProfitTargetHit[] = [];
+  const byBot = new Map<string, AutopilotTargetPosition[]>();
+  for (const pos of input.positions) {
+    if (!allowed.has(pos.botKey)) continue;
+    if (grid.has(pos.botKey)) {
+      byBot.set(pos.botKey, [...(byBot.get(pos.botKey) || []), pos]);
+    } else if (Number(pos.unrealizedProfit) >= target) {
+      hits.push({ botKey: pos.botKey, positionIds: [pos.id], floating: Number(pos.unrealizedProfit), isGrid: false });
+    }
+  }
+  for (const [botKey, list] of byBot) {
+    const floating = list.reduce((sum, x) => sum + Number(x.unrealizedProfit || 0), 0);
+    if (floating >= target) {
+      hits.push({ botKey, positionIds: list.map((x) => x.id), floating: Number(floating.toFixed(2)), isGrid: true });
+    }
+  }
+  return hits;
 }
 
 /**
@@ -2379,8 +2558,13 @@ export function buildAutopilotLiveView(
       quotaRemaining: autopilotQuotaRemaining(record, nowMs),
       usedToday: autopilotQuotaUsedToday(record.decisions, nowMs),
       nowMs,
+      pattern: preset.pattern,
     }),
-    activationThreshold: preset.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE,
+    pattern: preset.pattern || 'optimal',
+    patternLabel: autopilotPatternDef(preset).label,
+    allowGrid: Boolean(preset.allowGrid),
+    profitTargetPerPosition: preset.profitTargetPerPosition || 0,
+    activationThreshold: autopilotEffectiveScoreThreshold(preset),
     activationScores: Object.entries(scan.activationScores || {})
       .map(([symbol, v]) => ({ symbol, score: v.score, missing: v.missing, atMs: v.atMs }))
       .sort((a, b) => b.score - a.score)
@@ -2436,6 +2620,9 @@ export function buildAutopilotLiveView(
           scanRegime: last.scanRegime || null,
           activationScore: last.activationScore ?? null,
           activationThreshold: last.activationThreshold ?? null,
+          pattern: last.pattern ?? null,
+          allowGrid: last.allowGrid ?? null,
+          profitTargetPerPosition: last.profitTargetPerPosition ?? null,
         }
       : null,
     serverTime: nowMs,

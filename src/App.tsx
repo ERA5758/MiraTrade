@@ -2750,7 +2750,7 @@ export default function App() {
         if (!alive || !res.ok || !data?.ok) return;
         const desired: Array<{
           botId: string; strategyId: string; symbol: string; lot: number;
-          deadlineMs: number; accountLogin: string;
+          deadlineMs: number; accountLogin: string; gridLevels?: number;
         }> = Array.isArray(data.realDesiredBots) ? data.realDesiredBots : [];
         const desiredIds = new Set(desired.map((b) => b.botId));
         const local = activeBotsRef.current;
@@ -2812,6 +2812,7 @@ export default function App() {
                 ...getDefaultPointsForSymbol(want.symbol),
                 baseVolumeLot: want.lot || 0.01,
                 orderPerLevelLot: want.lot || 0.01,
+                ...(want.gridLevels ? { gridLevels: want.gridLevels } : {}),
                 scannerEnabled: true,
                 activeUntilMs: want.deadlineMs,
                 closeOnDeadline: false,

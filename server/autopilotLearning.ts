@@ -61,6 +61,9 @@ export interface AutopilotJournalEntry {
   activationScore?: number;
   activationThreshold?: number;
   activationScoreMissing?: string[];
+  pattern?: string;
+  allowGrid?: boolean;
+  profitTargetPerPosition?: number;
   verdict: AutopilotJournalVerdict;
   evaluatedAtMs?: number;
   /** Hasil bersih aktivasi EA, mata uang akun apa adanya. */
@@ -113,6 +116,9 @@ export function journalEntryFromDecision(
     activationScore: entry.activationScore,
     activationThreshold: entry.activationThreshold,
     activationScoreMissing: entry.activationScoreMissing,
+    pattern: entry.pattern,
+    allowGrid: entry.allowGrid,
+    profitTargetPerPosition: entry.profitTargetPerPosition,
     verdict: 'waiting',
     note: 'Menunggu penilaian 24 jam.',
   };

@@ -124,6 +124,10 @@ interface AutopilotPresetView {
   categories: string[];
   deadlineHours: number;
   activationScoreThreshold?: number;
+  pattern?: 'konservatif' | 'optimal' | 'agresif';
+  patternChosen?: boolean;
+  allowGrid?: boolean;
+  profitTargetPerPosition?: number;
 }
 
 // Status lengkap dari server (autopilotPublicState): panel Autopilot
@@ -144,7 +148,11 @@ interface AutopilotChatState {
   quotaPacing?: {
     usedToday: number; dailyBudget: number; reserve: number;
     daysLeftInMonth: number; routineLeftToday: number; loose: boolean; note: string;
+    pattern?: string; patternLabel?: string; targetPerDay?: number;
+    estimatedDaysLeft?: number; topUpDecisions?: number; topUpPriceIdr?: number;
   };
+  pattern?: string; patternLabel?: string;
+  allowGrid?: boolean; profitTargetPerPosition?: number;
   activationThreshold?: number;
   activationScores?: Array<{ symbol: string; score: number; missing: string[]; atMs: number }>;
   configured: boolean;
@@ -1155,8 +1163,8 @@ export function MiraAssistantView({
                     {apState.quotaPacing && (
                       <span className="block">
                         {id
-                          ? `Anggaran Astra hari ini ${apState.quotaPacing.usedToday}/${apState.quotaPacing.dailyBudget} terpakai (target ~4/hari, cadangan ${apState.quotaPacing.reserve} momen penting; rutin tersisa ${apState.quotaPacing.routineLeftToday}). Scan rutin beda kecil tidak memanggil Astra bila anggaran rutin habis.`
-                          : `Today's Astra budget ${apState.quotaPacing.usedToday}/${apState.quotaPacing.dailyBudget} used (~4/day, ${apState.quotaPacing.reserve} reserved for key moments).`}
+                          ? `Pola ${apState.quotaPacing.patternLabel || 'Optimal'} · Anggaran Astra hari ini ${apState.quotaPacing.usedToday}/${apState.quotaPacing.dailyBudget} terpakai (target ~${apState.quotaPacing.targetPerDay ?? 4}/hari, cadangan ${apState.quotaPacing.reserve} momen penting; rutin tersisa ${apState.quotaPacing.routineLeftToday}). Kuota termasuk tetap ${apState.quota}/bulan, perkiraan habis ~${apState.quotaPacing.estimatedDaysLeft ?? '-'} hari pada laju pola ini. Top-up ${apState.quotaPacing.topUpDecisions ?? 60} keputusan Rp${(apState.quotaPacing.topUpPriceIdr ?? 149000).toLocaleString(getDisplayLocale())} (info, jalur top-up menyusul).`
+                          : `Pattern ${apState.quotaPacing.patternLabel || 'Optimal'} · Today's Astra budget ${apState.quotaPacing.usedToday}/${apState.quotaPacing.dailyBudget} used (~${apState.quotaPacing.targetPerDay ?? 4}/day, ${apState.quotaPacing.reserve} reserved for key moments). Included quota stays ${apState.quota}/month, estimated ~${apState.quotaPacing.estimatedDaysLeft ?? '-'} days left at this pattern's pace.`}
                       </span>
                     )}
                     {!apState.configured &&
@@ -1192,10 +1200,44 @@ export function MiraAssistantView({
                       ? `${id ? 'Otomatis' : 'Auto'} ${(apPresetDraft.symbols || []).join(' · ')}`
                       : `${id ? 'Manual' : 'Manual'} ${apPresetDraft.symbol}`} · lot maks {apPresetDraft.maxLot} · maks {apPresetDraft.maxPositions}{' '}
                     {id ? 'posisi' : 'positions'} · {String(apPresetDraft.startHourWib).padStart(2, '0')}.00–
-                    {String(apPresetDraft.endHourWib).padStart(2, '0')}.00 WIB · deadline {apPresetDraft.deadlineHours} jam · {id ? 'ambang skor aktivasi' : 'activation score threshold'} {apPresetDraft.activationScoreThreshold ?? 70}/100
+                    {String(apPresetDraft.endHourWib).padStart(2, '0')}.00 WIB · deadline {apPresetDraft.deadlineHours} jam · {id ? 'pola' : 'pattern'} {apPresetDraft.pattern === 'konservatif' ? 'Konservatif' : apPresetDraft.pattern === 'agresif' ? 'Agresif' : 'Optimal'} · {id ? 'ambang skor aktivasi' : 'activation score threshold'} {apPresetDraft.activationScoreThreshold ?? 70}/100 · GRID {apPresetDraft.allowGrid ? (id ? 'diizinkan' : 'allowed') : (id ? 'mati' : 'off')} · {id ? 'target per posisi' : 'target per position'} {(apPresetDraft.profitTargetPerPosition || 0) > 0 ? `${apMoney}${(apPresetDraft.profitTargetPerPosition || 0).toLocaleString(getDisplayLocale())}` : (id ? 'mati' : 'off')}
                   </div>
                   {apPresetFormOpen && (
                     <div className="mt-2 space-y-2 text-[11px] text-slate-300">
+                      <div>
+                        <div className="mb-1 font-semibold text-slate-200">{id ? 'Pilih pola Mira' : 'Pick Mira pattern'}</div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {([
+                            ['konservatif', id ? 'Konservatif' : 'Conservative', 80, 2, 1],
+                            ['optimal', 'Optimal ★', 70, 4, 2],
+                            ['agresif', id ? 'Agresif' : 'Aggressive', 55, 8, 2],
+                          ] as const).map(([pat, label, score, perDay, maxPos]) => {
+                            const on = (apPresetDraft.pattern || 'optimal') === pat;
+                            return (
+                              <button
+                                key={pat}
+                                type="button"
+                                onClick={() => setApPresetDraft({
+                                  ...apPresetDraft, pattern: pat, patternChosen: true,
+                                  activationScoreThreshold: score,
+                                  maxPositions: Math.min(apPresetDraft.maxPositions, maxPos) === apPresetDraft.maxPositions && pat !== 'konservatif' ? apPresetDraft.maxPositions : maxPos,
+                                })}
+                                className={`rounded-xl border px-1.5 py-2 text-center ${on ? 'border-amber-400 bg-amber-500/15 text-amber-100' : 'border-slate-700 text-slate-300'}`}
+                              >
+                                <b className="block text-[11px]">{label}</b>
+                                <span className="block text-[9px] text-slate-400">{id ? 'Skor' : 'Score'} ≥{score}</span>
+                                <span className="block text-[9px] text-slate-400">Astra ~{perDay}/{id ? 'hari' : 'day'}</span>
+                                <span className="block text-[9px] text-slate-400">{id ? 'maks' : 'max'} {maxPos} {id ? 'posisi' : 'positions'}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+                          {id
+                            ? 'Optimal ★ rekomendasi: seimbang peluang dan risiko, kuota 120/bulan pas. Konservatif jarang jalan, peluang paling bersih. Agresif lebih sering jalan, kuota habis lebih cepat (top-up 60 keputusan Rp149.000, info). Pola tidak mengubah batas rugi/keuntungan harian, pair, lot, atau jam kamu. Pagar tetap: lot Real 0,01, batas presetmu, risk gate server.'
+                            : 'Optimal ★ recommended. Pattern never changes your daily loss/profit limits, pairs, lot, or hours. Included quota stays 120/month; Aggressive uses it faster.'}
+                        </p>
+                      </div>
                       <div>
                         <div className="flex rounded-xl bg-slate-800/80 p-1">
                           {(['manual', 'auto'] as const).map((m) => (
@@ -1428,6 +1470,40 @@ export function MiraAssistantView({
                             <option key={v} value={v}>{v}/100</option>
                           ))}
                         </select>
+                      </label>
+                      <label className="flex items-start gap-2 rounded-lg border border-slate-700 bg-slate-900/60 px-2.5 py-2">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(apPresetDraft.allowGrid)}
+                          onChange={(e) => setApPresetDraft({ ...apPresetDraft, allowGrid: e.target.checked })}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          <b>{id ? 'Izinkan Mira memilih GRID' : 'Allow Mira to pick GRID'}</b>
+                          <span className="block text-[10px] text-slate-500">
+                            {id
+                              ? 'Default mati. Bila nyala, Mira hanya boleh memilih GRID Micro saat rezim sideways/range dan skor mencapai ambang pola; tren/volatil ditolak risk gate. Lapisan grid maksimal maks posisi pola, satu arah bias, lot tetap pagar preset.'
+                              : 'Off by default. GRID Micro only in sideways/range regimes at/above the pattern score; trend/volatile is rejected by the risk gate.'}
+                          </span>
+                        </span>
+                      </label>
+                      <label className="flex items-center justify-between gap-2">
+                        <span>
+                          {id ? `Target profit per open posisi (${apMoney})` : `Profit target per open position (${apMoney})`}
+                          <span className="block text-[10px] text-slate-500">
+                            {id
+                              ? '0 = mati. Contoh 13000: posisi bot autopilot menyentuh floating +Rp13.000, server menutupnya (GRID satu keranjang total), di atas setting ATR EA. Hasil bisa tidak persis nominal karena spread/gerak harga. Target/loss harian tetap mengunci hari itu.'
+                              : '0 = off. Server closes the autopilot bot position at this floating profit (GRID as one basket), above the EA ATR settings. Fill may differ slightly due to spread/price moves.'}
+                          </span>
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          value={apPresetDraft.profitTargetPerPosition ?? 0}
+                          onChange={(e) => setApPresetDraft({ ...apPresetDraft, profitTargetPerPosition: Number(e.target.value) })}
+                          className="w-32 rounded bg-slate-800 px-2 py-1 text-right"
+                        />
                       </label>
                       {apIsReal && (
                         <label className="flex items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-500/10 px-2.5 py-2 text-rose-100">
