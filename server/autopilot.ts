@@ -36,6 +36,17 @@ import type {
 } from './autopilotLearning.ts';
 
 export const AUTOPILOT_QUOTA_PER_MONTH = 120;
+/** Paket hemat kuota (persetujuan pengguna 2 Jan 2027): 120/bulan
+ *  dipacing ~4 keputusan/hari; 1 cadangan harian hanya untuk momen
+ *  penting (trigger berubah bermakna / rezim besar / EA hilang). */
+export const AUTOPILOT_DAILY_QUOTA_TARGET = 4;
+export const AUTOPILOT_DAILY_QUOTA_RESERVE = 1;
+export const AUTOPILOT_DAILY_QUOTA_MAX = 6;
+/** Skor aktivasi deterministik 0-100; EA hanya jalan bila skor pair
+ *  mencapai ambang preset pengguna (default 70, AI tidak bisa ubah). */
+export const AUTOPILOT_DEFAULT_ACTIVATION_SCORE = 70;
+export const AUTOPILOT_MIN_ACTIVATION_SCORE = 50;
+export const AUTOPILOT_MAX_ACTIVATION_SCORE = 90;
 /** Masa berlaku hasil auto scan: scan berikutnya saat ini habis. */
 export const AUTOPILOT_SCAN_VALIDITY_MS = 60 * 60_000;
 /** Scheduler server memeriksa auto scan jatuh tempo tiap interval ini. */
@@ -178,6 +189,8 @@ export interface AutopilotPreset {
   symbols: AutopilotSymbol[];
   /** Turunan pairMode==='auto', dipertahankan untuk catatan lama/UI lama. */
   radarMode: boolean;
+  /** Ambang skor aktivasi 0-100 pilihan pengguna (50-90, default 70). */
+  activationScoreThreshold: number;
 }
 
 export const DEFAULT_AUTOPILOT_PRESET: AutopilotPreset = {
@@ -191,6 +204,7 @@ export const DEFAULT_AUTOPILOT_PRESET: AutopilotPreset = {
   pairMode: 'manual',
   symbols: ['XAUUSD'],
   radarMode: false,
+  activationScoreThreshold: AUTOPILOT_DEFAULT_ACTIVATION_SCORE,
 };
 
 const CATEGORY_IDS: EaCategoryId[] = ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'];
@@ -244,6 +258,12 @@ export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
     pairMode,
     symbols,
     radarMode: pairMode === 'auto',
+    activationScoreThreshold: Math.round(clamp(
+      p.activationScoreThreshold,
+      AUTOPILOT_MIN_ACTIVATION_SCORE,
+      AUTOPILOT_MAX_ACTIVATION_SCORE,
+      AUTOPILOT_DEFAULT_ACTIVATION_SCORE
+    )),
   };
 }
 
@@ -270,6 +290,7 @@ export const DEFAULT_AUTOPILOT_REAL_PRESET: AutopilotPreset = {
   pairMode: 'manual',
   symbols: ['BTCUSD'],
   radarMode: false,
+  activationScoreThreshold: AUTOPILOT_DEFAULT_ACTIVATION_SCORE,
 };
 
 /** Validasi preset Real: melanggar pagar keras = DITOLAK (bukan
@@ -285,6 +306,12 @@ export function validateAutopilotRealPreset(
   const maxPositions = Number(r.maxPositions);
   if (!Number.isFinite(maxPositions) || maxPositions < 1 || maxPositions > AUTOPILOT_REAL_MAX_POSITIONS) {
     return { ok: false, error: 'Maksimal posisi Autopilot Real dikunci server di 2 (preset kecil).' };
+  }
+  if (r.activationScoreThreshold !== undefined) {
+    const th = Number(r.activationScoreThreshold);
+    if (!Number.isFinite(th) || th < AUTOPILOT_MIN_ACTIVATION_SCORE || th > AUTOPILOT_MAX_ACTIVATION_SCORE) {
+      return { ok: false, error: `Ambang skor aktivasi harus ${AUTOPILOT_MIN_ACTIVATION_SCORE}-${AUTOPILOT_MAX_ACTIVATION_SCORE} (default ${AUTOPILOT_DEFAULT_ACTIVATION_SCORE}).` };
+    }
   }
   const deadlineHours = Number(r.deadlineHours);
   if (!Number.isFinite(deadlineHours) || deadlineHours < 1 || deadlineHours > 24) {
@@ -988,6 +1015,8 @@ export interface AutopilotSymbolSpecCheck {
   maxEffectiveLot?: number;
   /** Risiko nominal mata uang akun bila SL EA kena pada lot efektif. */
   riskAmount?: number;
+  /** Spread harga broker saat cek (ask-bid), untuk skor aktivasi. */
+  spreadPrice?: number | null;
   currency?: string;
   reason: string;
 }
@@ -1089,20 +1118,20 @@ export function evaluateAutopilotSymbolSpec(input: {
   if (input.mode === 'real' && maxEffectiveLot && effectiveLot > maxEffectiveLot) {
     return {
       ok: false, symbol, brokerSymbol: spec.brokerSymbol, usdtFallback, effectiveLot, riskAmount, currency,
-      volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot,
+      volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot, spreadPrice: spec.spreadPrice ?? null,
       reason: `Lot efektif minimum ${symbol} ${effectiveLot} lot melewati pagar keras Real per pair ${maxEffectiveLot} lot; pair ini terkunci untuk Autopilot Real.` + fallbackNote,
     };
   }
   if (input.lossLimit > 0 && riskAmount > input.lossLimit) {
     return {
       ok: false, symbol, brokerSymbol: spec.brokerSymbol, usdtFallback, effectiveLot, riskAmount, currency,
-      volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot,
+      volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot, spreadPrice: spec.spreadPrice ?? null,
       reason: `Risiko lot minimum ${symbol} (${effectiveLot} lot, SL acuan) sekitar ${fmt(riskAmount)}, melewati batas rugi harian presetmu ${fmt(input.lossLimit)}; pair ini ditolak risk gate. Naikkan batas rugi preset bila memang mau memakai pair ini.` + fallbackNote,
     };
   }
   return {
     ok: true, symbol, brokerSymbol: spec.brokerSymbol, usdtFallback, effectiveLot, riskAmount, currency,
-    volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot,
+    volumeMin: spec.volumeMin, volumeStep: spec.volumeStep, maxEffectiveLot, spreadPrice: spec.spreadPrice ?? null,
     reason:
       `Spek ${spec.brokerSymbol} terbaca: lot efektif ${effectiveLot}` +
       (effectiveLot > input.presetLot
@@ -1142,6 +1171,11 @@ export interface AutopilotGateInput {
   /** Cek spesifikasi simbol akun broker untuk pair baru (ETH/SOL/
    *  XRP/LTC/BNB): wajib lolos sebelum aktivasi. Null = belum dicek. */
   symbolSpecCheck?: AutopilotSymbolSpecCheck | null;
+  /** Skor aktivasi deterministik pair tujuan dari scan broker terakhir.
+   *  Null/tidak diisi = jalur lama tanpa skor (tes); server produksi
+   *  selalu mengisinya dari scan terakhir. */
+  activationScore?: number | null;
+  activationScoreMissing?: string[];
 }
 
 export interface AutopilotGateResult {
@@ -1217,6 +1251,16 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
         reasons.push(`Kategori EA ${category} tidak diizinkan preset kamu.`);
       }
     }
+    const threshold = preset.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE;
+    if (
+      input.activationScore !== null && input.activationScore !== undefined &&
+      Number.isFinite(input.activationScore) && input.activationScore < threshold
+    ) {
+      reasons.push(
+        `Skor aktivasi ${decision.symbol} ${Math.round(input.activationScore)}/100 di bawah ambang presetmu ${threshold}; EA tidak diaktifkan.` +
+        (input.activationScoreMissing?.length ? ` Kurang: ${input.activationScoreMissing.join('; ')}.` : '')
+      );
+    }
     if (!withinPresetHours(preset, input.nowMs, decision.symbol)) {
       reasons.push(
         `Di luar jam aktif preset ${String(preset.startHourWib).padStart(2, '0')}.00–${String(preset.endHourWib).padStart(2, '0')}.00 WIB.`
@@ -1258,6 +1302,136 @@ export interface AutopilotScanSummary {
   sourceLabel: string;
   /** Level asli S/R/Fibonacci/trendline/swing per timeframe. */
   levels?: AutopilotScanLevel[];
+  price?: number;
+  adx?: number | null;
+  atrRatio?: number | null;
+  rangePositionPct?: number | null;
+  timeframeDirections?: string[];
+  timeframeRegimes?: string[];
+  /** Skor aktivasi deterministik 0-100 + komponen yang kurang. */
+  activationScore?: number;
+  activationScoreMissing?: string[];
+  activationScoreParts?: Record<string, number>;
+}
+
+export interface AutopilotActivationScore {
+  score: number;
+  parts: { regimeFit: number; position: number; m5Confirm: number; adxVol: number; specRisk: number };
+  missing: string[];
+}
+
+/**
+ * Skor aktivasi deterministik 0-100 dari data scan candle broker asli
+ * (paket hemat kuota + skor aktivasi, persetujuan pengguna 2 Jan 2027).
+ * Bukan peluang menang: hanya kelayakan aktivasi menurut rezim,
+ * posisi harga, konfirmasi timeframe, ADX/volatilitas, spek/spread/
+ * risiko lot efektif. Komponen: rezim-kategori 30, posisi thd tepi
+ * range/S/R/Fibonacci 25, konfirmasi M5/timeframe 20, ADX/vol 15,
+ * spek/spread/risiko 10.
+ */
+export function computeActivationScore(input: {
+  regime: string;
+  direction?: string;
+  confidenceScore?: number;
+  suitableCategories: string[];
+  allowedCategories?: string[];
+  price?: number | null;
+  levels?: AutopilotScanLevel[];
+  rangePositionPct?: number | null;
+  timeframeDirections?: string[];
+  timeframeRegimes?: string[];
+  adx?: number | null;
+  atrRatio?: number | null;
+  specOk?: boolean | null;
+  riskAmount?: number | null;
+  lossLimit?: number | null;
+  spreadPrice?: number | null;
+}): AutopilotActivationScore {
+  const labelToId: Record<string, string> = {
+    Breakout: 'BREAKOUT', Sideways: 'SIDEWAYS', Reversal: 'REVERSAL', 'Penerusan Tren': 'PENERUSAN',
+  };
+  const allowed = input.allowedCategories?.length ? input.allowedCategories : null;
+  const suitableAllowed = input.suitableCategories.filter(
+    (c) => !allowed || allowed.includes(labelToId[c] || c)
+  );
+  let regimeFit = 0;
+  if (suitableAllowed.length) {
+    regimeFit =
+      input.regime === 'SIDEWAYS' || input.regime.startsWith('TRENDING') ? 30
+      : input.regime === 'SQUEEZE_BREAKOUT_WATCH' ? 22
+      : input.regime === 'TRANSISI' ? 12 : 0;
+    if (suitableAllowed.length >= 2 && regimeFit > 0) regimeFit = Math.min(30, regimeFit + 2);
+  }
+  // Posisi harga terhadap level asli terdekat / tepi range.
+  let position = 4;
+  const price = Number(input.price) || 0;
+  const dists = price > 0
+    ? (input.levels || []).map((l) => Math.abs(l.price - price) / price * 100).filter(Number.isFinite)
+    : [];
+  if (dists.length) {
+    const d = Math.min(...dists);
+    position = d <= 0.15 ? 25 : d <= 0.35 ? 20 : d <= 0.7 ? 14 : d <= 1.2 ? 8 : 3;
+  }
+  const rp = input.rangePositionPct;
+  if (rp !== null && rp !== undefined && Number.isFinite(rp)) {
+    const edge = rp <= 15 || rp >= 85 ? 21 : rp <= 25 || rp >= 75 ? 15 : rp <= 35 || rp >= 65 ? 9 : 4;
+    // Tren/breakout: posisi searah tepi bukan syarat; ambil yang lebih baik.
+    position = Math.max(position, input.regime.startsWith('TRENDING') ? Math.min(edge + 4, 22) : edge);
+  }
+  // Konfirmasi M5 + kesepakatan timeframe.
+  const dirs = input.timeframeDirections || [];
+  const tfRegimes = input.timeframeRegimes || [];
+  let m5Confirm = 6;
+  if (input.regime === 'SIDEWAYS' || input.regime === 'SQUEEZE_BREAKOUT_WATCH') {
+    const sameRegime = tfRegimes.filter((r) => r === input.regime).length;
+    m5Confirm = tfRegimes.length ? (sameRegime >= 3 ? 20 : sameRegime === 2 ? 15 : sameRegime === 1 ? 9 : 5) : 10;
+  } else if (dirs.length) {
+    const dir = input.direction || 'NETRAL';
+    const agree = dirs.filter((d) => d === dir && d !== 'NETRAL').length;
+    const oppose = dirs.filter((d) => d !== 'NETRAL' && d !== dir).length;
+    m5Confirm = Math.max(0, (agree >= 3 ? 20 : agree === 2 ? 15 : agree === 1 ? 8 : 3) - oppose * 5);
+  } else if (input.confidenceScore !== undefined) {
+    m5Confirm = Math.round(Math.min(20, Math.max(0, input.confidenceScore) / 5));
+  }
+  // ADX/volatilitas sesuai rezim.
+  const adx = input.adx;
+  let adxVol = 7;
+  if (adx !== null && adx !== undefined && Number.isFinite(adx)) {
+    if (input.regime === 'SIDEWAYS' || input.regime === 'SQUEEZE_BREAKOUT_WATCH') {
+      adxVol = adx < 20 ? 15 : adx < 25 ? 9 : 4;
+    } else if (input.regime.startsWith('TRENDING')) {
+      adxVol = adx >= 25 ? 15 : adx >= 20 ? 10 : 5;
+    } else if (input.regime === 'VOLATIL') adxVol = 0;
+    else adxVol = adx >= 20 && adx < 30 ? 9 : 6;
+  }
+  const atr = input.atrRatio;
+  if (atr !== null && atr !== undefined && Number.isFinite(atr)) {
+    if (atr >= 1.8) adxVol = 0;
+    else if (atr >= 1.3) adxVol = Math.floor(adxVol / 2);
+  }
+  // Spek/spread/risiko lot efektif.
+  let specRisk = input.specOk === false ? 0 : input.specOk === true ? 10 : 6;
+  if (input.riskAmount != null && input.lossLimit != null && input.lossLimit > 0) {
+    const ratio = input.riskAmount / input.lossLimit;
+    if (ratio > 1) specRisk = 0;
+    else if (ratio > 0.75) specRisk = Math.min(specRisk, 5);
+    else if (ratio > 0.5) specRisk = Math.min(specRisk, 7);
+  }
+  if (price > 0 && input.spreadPrice != null && Number.isFinite(input.spreadPrice)) {
+    const spreadPct = input.spreadPrice / price * 100;
+    if (spreadPct > 0.2) specRisk = Math.min(specRisk, 2);
+    else if (spreadPct > 0.1) specRisk = Math.min(specRisk, 5);
+    else if (spreadPct > 0.05) specRisk = Math.min(specRisk, 8);
+  }
+  const parts = { regimeFit, position, m5Confirm, adxVol, specRisk };
+  const score = Math.max(0, Math.min(100, regimeFit + position + m5Confirm + adxVol + specRisk));
+  const missing: string[] = [];
+  if (regimeFit < 20) missing.push(`rezim-kategori belum cocok kuat (${regimeFit}/30)`);
+  if (position < 14) missing.push(`posisi harga belum di tepi range/level asli (${position}/25)`);
+  if (m5Confirm < 12) missing.push(`konfirmasi M5/timeframe belum sepakat (${m5Confirm}/20)`);
+  if (adxVol < 9) missing.push(`ADX/volatilitas belum mendukung (${adxVol}/15)`);
+  if (specRisk < 7) missing.push(`spek/spread/risiko lot efektif belum aman (${specRisk}/10)`);
+  return { score, parts, missing };
 }
 
 const CATEGORY_LABEL_TO_ID: Record<string, EaCategoryId> = {
@@ -1277,6 +1451,14 @@ export function engineFallbackDecision(
   preset: AutopilotPreset,
   runningStrategyIds: string[]
 ): AutopilotDecisionInput {
+  const threshold = preset.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE;
+  if (scan.activationScore !== undefined && scan.activationScore < threshold) {
+    return {
+      action: 'hold',
+      symbol: scan.symbol.toUpperCase(),
+      reason: `Engine: skor aktivasi ${scan.symbol.toUpperCase()} ${Math.round(scan.activationScore)}/100 di bawah ambang preset ${threshold}; tahan. Kurang: ${(scan.activationScoreMissing || []).join('; ') || 'kelayakan belum cukup'}. Ini keputusan engine, bukan Astra.`,
+    };
+  }
   for (const suitable of scan.suitableCategories) {
     const catId = CATEGORY_LABEL_TO_ID[suitable.category];
     if (!catId || !preset.categories.includes(catId)) continue;
@@ -1344,6 +1526,7 @@ export function buildAutopilotPresetContext(
     `Maksimal ${preset.maxPositions} posisi terbuka. Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (crypto 24 jam). ` +
     `Kategori EA diizinkan: ${preset.categories.join(', ')}. ` +
     `Deadline EA maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${nowMs}). ` +
+    `Ambang skor aktivasi preset ${preset.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE}/100: JANGAN aktifkan EA di pair berskor di bawah ambang itu (risk gate server menolaknya); bila semua di bawah ambang, hold dan sebut skor tertinggi + kurangnya apa. ` +
     'Angka batas di atas SUDAH tercantum dan berlaku; jangan menyatakan batas rugi/keuntungan belum tercantum.'
   );
 }
@@ -1375,6 +1558,8 @@ export function buildAutopilotAllPairsContext(
     effectiveLot?: number | null;
     riskAmount?: number | null;
     currency?: string | null;
+    activationScore?: number | null;
+    activationScoreMissing?: string[];
   }>
 ): string {
   const lines = pairs.map((x) => {
@@ -1392,7 +1577,10 @@ export function buildAutopilotAllPairsContext(
       `- ${x.symbol}${x.best ? ' (terbaik menurut engine, bukan wajib dipilih)' : ''}: ` +
       `${x.regimeLabel || x.regime || 'rezim tidak terbaca'}, bias ${x.direction || 'NETRAL'}, ` +
       `skor indikator ${x.confidenceScore ?? '-'}/100, cocok ${(x.suitableCategories || []).join('/') || 'tidak ada'}, ` +
-      `hindari ${(x.avoidCategories || []).join('/') || 'tidak ada'}, ${spec}`
+      `hindari ${(x.avoidCategories || []).join('/') || 'tidak ada'}, ${spec}` +
+      (x.activationScore !== null && x.activationScore !== undefined
+        ? `, SKOR AKTIVASI ${Math.round(x.activationScore)}/100${x.activationScoreMissing?.length ? ` (kurang: ${x.activationScoreMissing.join('; ')})` : ''}`
+        : '')
     );
   });
   return (
@@ -1445,12 +1633,17 @@ export function engineFallbackDecisionAllPairs(
     }
   }
   const first = ordered[0];
+  const top = [...ordered].sort((a, b) => (b.activationScore ?? -1) - (a.activationScore ?? -1))[0];
+  const threshold = preset.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE;
   return {
     action: 'hold',
     symbol: (first?.symbol || preset.symbol).toUpperCase(),
     reason:
       `Engine menilai semua pair centang (${ordered.map((x) => x.symbol).join(', ') || preset.symbol}) ` +
-      'dan belum ada kategori EA yang cocok dengan preset. Tahan dulu. Ini keputusan engine, bukan Astra.',
+      (top?.activationScore !== undefined
+        ? `dan skor aktivasi tertinggi ${top.symbol.toUpperCase()} ${Math.round(top.activationScore)}/100 (ambang preset ${threshold}); kurang: ${(top.activationScoreMissing || []).join('; ') || 'kelayakan belum cukup'}. Tahan dulu. `
+        : 'dan belum ada kategori EA yang cocok dengan preset. Tahan dulu. ') +
+      'Ini keputusan engine, bukan Astra.',
   };
 }
 
@@ -1510,12 +1703,81 @@ export function isMajorRegimeChange(
   return false;
 }
 
-export type AutopilotAutoScanAction = 'call_astra' | 'skip_same' | 'skip_cooldown' | 'baseline';
+export interface AutopilotQuotaPacing {
+  quotaRemaining: number;
+  usedToday: number;
+  /** Anggaran keputusan Astra hari ini (WIB), turunan sisa/sisa hari. */
+  dailyBudget: number;
+  /** Cadangan momen penting di dalam anggaran harian. */
+  reserve: number;
+  daysLeftInMonth: number;
+  allowancePerDay: number;
+  /** Sisa jatah rutin hari ini (di luar cadangan). */
+  routineLeftToday: number;
+  /** Kuota longgar: sisa melebihi target 4/hari untuk sisa bulan. */
+  loose: boolean;
+  note: string;
+}
+
+/**
+ * Pacing kuota Astra: 120/bulan dipacing ~4/hari. Anggaran hari ini =
+ * ceil(sisa kuota / sisa hari bulan WIB) dibatasi 1-6, dengan 1
+ * cadangan momen penting. Rutin (scan berkala/sidik jari beda kecil)
+ * hanya boleh memakai anggaran di luar cadangan; momen penting
+ * (trigger berubah bermakna, rezim besar, EA hilang tanpa pengganti)
+ * boleh memakai cadangan. Kuota longgar (sisa > 4 x sisa hari)
+ * rutin tetap boleh. Manual Minta Keputusan tidak dipacing.
+ */
+export function autopilotQuotaPacing(input: {
+  quotaRemaining: number;
+  usedToday: number;
+  nowMs?: number;
+}): AutopilotQuotaPacing {
+  const nowMs = input.nowMs ?? Date.now();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date(nowMs));
+  const get = (t: string) => Number(parts.find((x) => x.type === t)?.value || 0);
+  const year = get('year'); const month = get('month'); const day = get('day');
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const daysLeftInMonth = Math.max(1, daysInMonth - day + 1);
+  const remaining = Math.max(0, Math.floor(input.quotaRemaining));
+  const allowancePerDay = remaining / daysLeftInMonth;
+  const dailyBudget = remaining === 0 ? 0
+    : Math.max(1, Math.min(AUTOPILOT_DAILY_QUOTA_MAX, Math.ceil(allowancePerDay)));
+  const reserve = dailyBudget > 0 ? AUTOPILOT_DAILY_QUOTA_RESERVE : 0;
+  const usedToday = Math.max(0, Math.floor(input.usedToday));
+  const routineLeftToday = Math.max(0, dailyBudget - reserve - usedToday);
+  const loose = remaining > AUTOPILOT_DAILY_QUOTA_TARGET * daysLeftInMonth;
+  return {
+    quotaRemaining: remaining, usedToday, dailyBudget, reserve,
+    daysLeftInMonth, allowancePerDay: Math.round(allowancePerDay * 100) / 100,
+    routineLeftToday, loose,
+    note: `Anggaran Astra hari ini ${usedToday}/${dailyBudget} terpakai (target ~${AUTOPILOT_DAILY_QUOTA_TARGET}/hari dari ${AUTOPILOT_QUOTA_PER_MONTH}/bulan, sisa ${remaining} untuk ${daysLeftInMonth} hari, cadangan ${reserve} momen penting).`,
+  };
+}
+
+/** Keputusan Astra terpakai hari ini (WIB) dari catatan keputusan. */
+export function autopilotQuotaUsedToday(
+  decisions: Array<{ atMs: number; quotaCharged?: boolean }>,
+  nowMs = Date.now()
+): number {
+  const dayKey = (ms: number) => new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date(ms));
+  const today = dayKey(nowMs);
+  return decisions.filter((d) => d.quotaCharged && dayKey(d.atMs) === today).length;
+}
+
+export type AutopilotAutoScanAction = 'call_astra' | 'skip_same' | 'skip_cooldown' | 'skip_pacing' | 'baseline';
 
 export interface AutopilotAutoScanVerdict {
   action: AutopilotAutoScanAction;
   major: boolean;
   reason: string;
+  /** Momen penting yang boleh memakai cadangan anggaran harian. */
+  important?: boolean;
+  pacing?: AutopilotQuotaPacing;
 }
 
 /**
@@ -1540,6 +1802,11 @@ export function decideAutoScanAction(input: {
   hasDecisions: boolean;
   eaRemoved: boolean;
   autopilotEaRunning: boolean;
+  /** Pacing kuota harian; tanpa ini perilaku lama (tanpa pacing). */
+  pacing?: AutopilotQuotaPacing;
+  /** Pemicu scan: trigger harga/jam yang terpicu = momen penting
+   *  hanya bila hasil scan berubah bermakna. */
+  triggerKind?: string;
 }): AutopilotAutoScanVerdict {
   const { prev, next } = input;
   if (!prev) {
@@ -1577,9 +1844,33 @@ export function decideAutoScanAction(input: {
       reason: `Hasil berubah (${prev.regimeLabel} → ${next.regimeLabel}) tetapi jeda Astra 30 menit belum lewat; panggilan ditahan, scan berikutnya menilai lagi.`,
     };
   }
+  // Pacing hemat kuota: rutin tidak boleh menghabiskan cadangan
+  // momen penting. Penting = perubahan rezim besar, EA hilang tanpa
+  // pengganti, atau trigger harga/jam terpicu + berubah bermakna
+  // (rezim/kategori/arah berubah, bukan beda kecil sidik jari).
+  const meaningful =
+    major ||
+    prev.regime !== next.regime ||
+    prev.direction !== next.direction ||
+    prev.suitableCategories.join('+') !== next.suitableCategories.join('+');
+  const important =
+    major ||
+    (input.eaRemoved && !input.autopilotEaRunning) ||
+    ((input.triggerKind === 'price_trigger' || input.triggerKind === 'time_trigger') && meaningful && !same);
+  if (input.pacing && !important && !input.pacing.loose && input.pacing.routineLeftToday <= 0) {
+    return {
+      action: 'skip_pacing',
+      major,
+      important,
+      pacing: input.pacing,
+      reason: `Hasil berubah (${prev.regimeLabel} → ${next.regimeLabel}) tetapi anggaran Astra rutin hari ini habis (${input.pacing.usedToday}/${input.pacing.dailyBudget}, cadangan ${input.pacing.reserve} disimpan untuk momen penting; sisa kuota ${input.pacing.quotaRemaining} untuk ${input.pacing.daysLeftInMonth} hari). Astra tidak dipanggil, kuota hemat; scan berikutnya menilai lagi dan momen penting tetap boleh memakai cadangan.`,
+    };
+  }
   return {
     action: 'call_astra',
     major,
+    important,
+    pacing: input.pacing,
     reason: input.eaRemoved && same
       ? 'EA autopilot hilang dan tidak ada EA autopilot berjalan; Astra dipanggil menilai pengganti.'
       : major
@@ -1603,6 +1894,8 @@ export interface AutopilotAutoScanState {
   knownBotIds: string[];
   /** Radar multi-pair terakhir (Tahap 4), null bila mode satu pair. */
   radar: AutopilotRadarState | null;
+  /** Skor aktivasi terakhir per pair dari scan broker. */
+  activationScores?: Record<string, { score: number; missing: string[]; atMs: number }>;
 }
 
 export function emptyAutoScanState(): AutopilotAutoScanState {
@@ -1616,6 +1909,7 @@ export function emptyAutoScanState(): AutopilotAutoScanState {
     sourceLabel: '',
     knownBotIds: [],
     radar: null,
+    activationScores: {},
   };
 }
 
@@ -1633,6 +1927,10 @@ export interface AutopilotDecisionRecord {
   scanRegime?: string;
   scanSourceLabel?: string;
   quotaCharged: boolean;
+  /** Skor aktivasi pair keputusan + ambang preset saat itu. */
+  activationScore?: number;
+  activationThreshold?: number;
+  activationScoreMissing?: string[];
 }
 
 export interface AutopilotAuditEntry {
@@ -2001,6 +2299,7 @@ export function buildAutopilotSystemPrompt(
     'Pilih EA hanya dari katalog aktif ini: ' + eaList + '.',
     'Range Rejection Sideways backtest awalnya negatif; jangan jadikan pilihan utama.',
     'Bila rezim tidak jelas, kategori cocok kosong, atau data scan basi, pilih hold.',
+    'Skor aktivasi deterministik tiap pair (0-100) dan ambang preset tercantum di konteks: jangan aktifkan EA di pair berskor di bawah ambang; bila semua di bawah ambang pilih hold dan sebut skor tertinggi + kurangnya apa dengan angka.',
     'Kamu boleh menitipkan nextScanTrigger (scan lagi saat harga menyentuh level asli S/R/Fibonacci/trendline dari daftar level, atau pada jam tertentu dalam 24 jam) supaya Mira menunggu momen yang tepat seperti trader, bukan hanya jadwal 1 jam. Level karangan di luar daftar akan ditolak server.',
     ...(pairMode === 'auto'
       ? [
@@ -2062,6 +2361,16 @@ export function buildAutopilotLiveView(
     symbols: autopilotPresetSymbols(preset),
     quotaRemaining: autopilotQuotaRemaining(record, nowMs),
     quotaTotal: AUTOPILOT_QUOTA_PER_MONTH,
+    quotaPacing: autopilotQuotaPacing({
+      quotaRemaining: autopilotQuotaRemaining(record, nowMs),
+      usedToday: autopilotQuotaUsedToday(record.decisions, nowMs),
+      nowMs,
+    }),
+    activationThreshold: preset.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE,
+    activationScores: Object.entries(scan.activationScores || {})
+      .map(([symbol, v]) => ({ symbol, score: v.score, missing: v.missing, atMs: v.atMs }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 11),
     autoScan: {
       lastScanAtMs: scan.lastScanAtMs || null,
       nextScanAtMs: scan.nextScanAtMs || null,
@@ -2111,6 +2420,8 @@ export function buildAutopilotLiveView(
           gateReasons: (last.gateReasons || []).slice(0, 4).map((r) => String(r).slice(0, 200)),
           status: last.status,
           scanRegime: last.scanRegime || null,
+          activationScore: last.activationScore ?? null,
+          activationThreshold: last.activationThreshold ?? null,
         }
       : null,
     serverTime: nowMs,

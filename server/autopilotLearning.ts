@@ -57,6 +57,10 @@ export interface AutopilotJournalEntry {
     status: 'waiting' | 'triggered' | 'expired' | 'cancelled';
     outcomeNote?: string;
   };
+  /** Skor aktivasi pair + ambang preset saat keputusan. */
+  activationScore?: number;
+  activationThreshold?: number;
+  activationScoreMissing?: string[];
   verdict: AutopilotJournalVerdict;
   evaluatedAtMs?: number;
   /** Hasil bersih aktivasi EA, mata uang akun apa adanya. */
@@ -106,6 +110,9 @@ export function journalEntryFromDecision(
       ? String(opts.pairAssessmentSummary).slice(0, 1200)
       : undefined,
     scanTrigger: opts.scanTrigger,
+    activationScore: entry.activationScore,
+    activationThreshold: entry.activationThreshold,
+    activationScoreMissing: entry.activationScoreMissing,
     verdict: 'waiting',
     note: 'Menunggu penilaian 24 jam.',
   };
@@ -177,6 +184,9 @@ export function sanitizeJournal(raw: unknown): AutopilotJournalEntry[] {
           outcomeNote: typeof t.outcomeNote === 'string' ? t.outcomeNote.slice(0, 300) : undefined,
         };
       })(),
+      activationScore: Number.isFinite(Number(j.activationScore)) && j.activationScore !== undefined ? Number(j.activationScore) : undefined,
+      activationThreshold: Number.isFinite(Number(j.activationThreshold)) && j.activationThreshold !== undefined ? Number(j.activationThreshold) : undefined,
+      activationScoreMissing: Array.isArray(j.activationScoreMissing) ? j.activationScoreMissing.map(String).slice(0, 6) : undefined,
       verdict,
       evaluatedAtMs: Number(j.evaluatedAtMs) > 0 ? Number(j.evaluatedAtMs) : undefined,
       netResult: Number.isFinite(Number(j.netResult)) && j.netResult !== undefined ? Number(j.netResult) : undefined,
@@ -370,6 +380,9 @@ export interface AutopilotRadarPair {
   effectiveLot?: number | null;
   riskAmount?: number | null;
   currency?: string | null;
+  /** Skor aktivasi deterministik 0-100 pair ini. */
+  activationScore?: number | null;
+  activationScoreMissing?: string[];
 }
 
 export interface AutopilotRadarState {
@@ -398,7 +411,7 @@ export function pickBestRadarPair(
       allowedCategories.includes(labelToId[c.category] || c.category)
     );
     if (!suitable.length) continue;
-    let score = scan.confidenceScore + suitable.length * 10;
+    let score = (scan.activationScore ?? scan.confidenceScore) + suitable.length * 10;
     if (scan.regime === 'VOLATIL') score -= 40;
     if (!best || score > best.score) best = { symbol: scan.symbol.toUpperCase(), score };
   }

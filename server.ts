@@ -220,6 +220,10 @@ import {
   autopilotScanFingerprint,
   autopilotSessionKey,
   decideAutoScanAction,
+  computeActivationScore,
+  autopilotQuotaPacing,
+  autopilotQuotaUsedToday,
+  AUTOPILOT_DEFAULT_ACTIVATION_SCORE,
   diagnoseAutopilotRealSession,
   astraProviderErrorDetail,
   buildAstraResponsesPayload,
@@ -9410,6 +9414,55 @@ async function autopilotSymbolSpecCheck(
   });
 }
 
+/** Skor aktivasi deterministik per pair dari scan broker + spek asli;
+ *  disimpan di state auto scan supaya risk gate/panel/live-feed
+ *  membaca angka yang sama. */
+function attachActivationScore(
+  record: AutopilotUserRecord,
+  scan: AutopilotScanSummary & { price?: number; marketClosed?: boolean },
+  specCheck: AutopilotSymbolSpecCheck | null
+): void {
+  const preset = apPreset(record);
+  const session = record.mode === 'real' ? autopilotRealSession(record) : null;
+  const guard = autopilotDailyGuardView(
+    record,
+    record.mode === 'real' ? record.realAccountLogin || '' : '',
+    session?.currency || (record.mode === 'real' ? 'IDR' : 'USD')
+  );
+  const scored = computeActivationScore({
+    regime: scan.regime,
+    direction: scan.direction,
+    confidenceScore: scan.confidenceScore,
+    suitableCategories: scan.suitableCategories.map((c) => c.category),
+    allowedCategories: preset.categories,
+    price: scan.price ?? null,
+    levels: scan.levels,
+    rangePositionPct: scan.rangePositionPct ?? null,
+    timeframeDirections: scan.timeframeDirections,
+    timeframeRegimes: scan.timeframeRegimes,
+    adx: scan.adx ?? null,
+    atrRatio: scan.atrRatio ?? null,
+    specOk: specCheck ? specCheck.ok : null,
+    riskAmount: specCheck?.riskAmount ?? null,
+    lossLimit: guard.lossLimit || null,
+    spreadPrice: specCheck?.spreadPrice ?? null,
+  });
+  scan.activationScore = scan.marketClosed ? 0 : scored.score;
+  scan.activationScoreMissing = scan.marketClosed
+    ? ['pasar tutup/sepi, skor aktivasi 0']
+    : scored.missing;
+  scan.activationScoreParts = { ...scored.parts };
+  const state = apScanState(record);
+  state.activationScores = {
+    ...(state.activationScores || {}),
+    [scan.symbol.toUpperCase()]: {
+      score: scan.activationScore,
+      missing: scan.activationScoreMissing,
+      atMs: Date.now(),
+    },
+  };
+}
+
 /**
  * Scan pasar autopilot: default satu pair preset (perilaku lama persis).
  * Radar multi-pair hanya bila pengguna menyalakannya di preset: keenam
@@ -9428,14 +9481,22 @@ async function scanAutopilotMarket(
   ): (AutopilotScanSummary & { price?: number; marketClosed?: boolean; validUntilMs: number }) | null => {
     if ('error' in result || !result.scan.ok) return null;
     const raw = result.scan as typeof result.scan & {
-      price?: number; marketClosed?: boolean;
-      timeframes?: Array<{ timeframe: string; mini?: {
+      price?: number; marketClosed?: boolean; atrRatio?: number;
+      indicators?: Array<{ key: string; value: string }>;
+      timeframes?: Array<{ timeframe: string; regime?: string; direction?: string; mini?: {
         support: number | null; resistance: number | null;
         trendline: { y1: number; y2: number } | null;
         fibonacci: { levels: Array<{ ratio: number; price: number }> } | null;
         swings: Array<{ price: number; kind: string }>;
       } }>;
     };
+    const indNum = (key: string) => {
+      const v = (raw.indicators || []).find((x) => x.key === key)?.value || '';
+      const n = Number(String(v).replace(/\./g, '').replace(',', '.').match(/-?[0-9]+(?:\.[0-9]+)?/)?.[0]);
+      return Number.isFinite(n) ? n : null;
+    };
+    const atrInd = (raw.indicators || []).find((x) => x.key === 'atr')?.value || '';
+    const atrRatioParsed = Number(String(atrInd).match(/\(([0-9]+(?:[.,][0-9]+)?)/)?.[1]?.replace(',', '.'));
     // Level asli analisis mini per timeframe: sumber sah trigger harga.
     const levels = (raw.timeframes || []).flatMap((tf) => {
       const mini = tf.mini;
@@ -9466,6 +9527,11 @@ async function scanAutopilotMarket(
       sourceLabel: result.sourceLabel,
       price: raw.price,
       levels,
+      adx: indNum('adx'),
+      atrRatio: Number.isFinite(atrRatioParsed) && atrRatioParsed > 0 ? atrRatioParsed : (raw.atrRatio ?? null),
+      rangePositionPct: indNum('range'),
+      timeframeDirections: (raw.timeframes || []).map((tf) => tf.direction || 'NETRAL'),
+      timeframeRegimes: (raw.timeframes || []).map((tf) => tf.regime || ''),
       marketClosed: raw.marketClosed,
       validUntilMs: raw.validUntilMs || Date.now() + AUTOPILOT_SCAN_VALIDITY_MS,
     };
@@ -9474,6 +9540,7 @@ async function scanAutopilotMarket(
     const result = await runMarketScanForUid(record.uid, preset.symbol, prefer, opts);
     const scan = toSummary(preset.symbol, result);
     if (!scan) return { error: 'error' in result ? result.error : 'data scan tidak lengkap', radar: null };
+    attachActivationScore(record, scan, await autopilotSymbolSpecCheck(record, preset.symbol).catch(() => null));
     return { scan, summaries: [scan], validUntilMs: scan.validUntilMs, radar: null, fingerprint: autopilotScanFingerprint(scan) };
   }
   // Otomatis: scan HANYA pair centang pengguna. Pair baru yang spek
@@ -9497,6 +9564,9 @@ async function scanAutopilotMarket(
   const summaries = results
     .map(({ symbol, result }) => toSummary(symbol, result))
     .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  for (const scan of summaries) {
+    attachActivationScore(record, scan, specChecks.get(scan.symbol) || null);
+  }
   const bestSymbol = pickBestRadarPair(
     summaries
       .filter((scan) => {
@@ -9532,6 +9602,8 @@ async function scanAutopilotMarket(
       effectiveLot: specCheck?.effectiveLot ?? null,
       riskAmount: specCheck?.riskAmount ?? null,
       currency: specCheck?.currency ?? null,
+      activationScore: scan.activationScore ?? null,
+      activationScoreMissing: scan.activationScoreMissing || [],
     };
   });
   const radar: AutopilotRadarState = {
@@ -10016,6 +10088,14 @@ function autopilotPublicState(
     quotaUsed: record.quotaUsed,
     quotaRemaining: autopilotQuotaRemaining(record),
     quotaMonth: record.quotaMonth,
+    quotaPacing: autopilotQuotaPacing({
+      quotaRemaining: autopilotQuotaRemaining(record),
+      usedToday: autopilotQuotaUsedToday(record.decisions),
+    }),
+    activationThreshold: apPreset(record).activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE,
+    activationScores: Object.entries(scanState.activationScores || {})
+      .map(([symbol, v]) => ({ symbol, score: v.score, missing: v.missing, atMs: v.atMs }))
+      .sort((a, b) => b.score - a.score),
     configured: Boolean((process.env.OPENAI_API_KEY || '').trim()),
     runningAutopilotBots: record.mode === 'real' ? runningRealBots : runningDemoBots,
     autoScan: {
@@ -10084,7 +10164,8 @@ function autopilotGuardLocked(uid: string): boolean {
 async function autopilotGateFor(
   record: AutopilotUserRecord,
   decision: AutopilotDecisionInput,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  scoreOverride?: { score?: number; missing?: string[] }
 ) {
   const demoState = demoEngine.getState(record.uid);
   const botId = decision.strategyId ? autopilotBotId(decision.strategyId, decision.symbol) : '';
@@ -10100,7 +10181,11 @@ async function autopilotGateFor(
     AUTOPILOT_SPEC_REQUIRED_SYMBOLS.includes(decision.symbol as never)
       ? await autopilotSymbolSpecCheck(record, decision.symbol)
       : null;
+  const storedScore = apScanState(record).activationScores?.[decision.symbol.toUpperCase()];
+  const freshScore = storedScore && nowMs - storedScore.atMs < 2 * 3_600_000 ? storedScore : null;
   return evaluateAutopilotRiskGate({
+    activationScore: scoreOverride?.score ?? freshScore?.score ?? null,
+    activationScoreMissing: scoreOverride?.missing ?? freshScore?.missing ?? [],
     symbolSpecCheck,
     planId: record.planId,
     planExpired,
@@ -10495,6 +10580,12 @@ async function runAutopilotAutoScan(
     hasDecisions: record.decisions.some((d) => (record.mode === 'real' ? d.mode === 'real' : d.mode !== 'real')),
     eaRemoved,
     autopilotEaRunning: activeBefore.length > 0,
+    pacing: autopilotQuotaPacing({
+      quotaRemaining: autopilotQuotaRemaining(record, now),
+      usedToday: autopilotQuotaUsedToday(record.decisions, now),
+      nowMs: now,
+    }),
+    triggerKind: trigger,
   });
 
   if (verdict.action === 'call_astra') {
@@ -10518,10 +10609,10 @@ async function runAutopilotAutoScan(
     return;
   }
 
-  // Sama / baseline / jeda: Astra tidak dipanggil. Sidik jari hanya
-  // diperbarui bila bukan skip_cooldown — hasil beda yang ditahan
-  // jeda harus tetap terdeteksi beda pada scan berikutnya.
-  if (verdict.action !== 'skip_cooldown') {
+  // Sama / baseline / jeda / pacing: Astra tidak dipanggil. Sidik jari
+  // hanya diperbarui bila bukan skip_cooldown/skip_pacing — hasil beda
+  // yang ditahan harus tetap terdeteksi beda pada scan berikutnya.
+  if (verdict.action !== 'skip_cooldown' && verdict.action !== 'skip_pacing') {
     apScanState(record).fingerprint = fingerprint;
   }
   apScanState(record).lastScanAtMs = now;
@@ -10536,7 +10627,11 @@ async function runAutopilotAutoScan(
   apScanState(record).note =
     `Scan ${autopilotWibClock(now)} WIB · ${verdict.reason} ` +
     `Scan berikutnya ${autopilotWibClock(apScanState(record).nextScanAtMs)} WIB.`;
-  autopilotAudit(record, 'auto_scan', `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${apScanState(record).note}`);
+  autopilotAudit(
+    record,
+    verdict.action === 'skip_pacing' ? 'auto_scan_hemat_kuota' : 'auto_scan',
+    `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${apScanState(record).note}`
+  );
   autopilotStore.save(record);
 }
 
@@ -10724,7 +10819,22 @@ async function runAutopilotDecision(
     }
   }
 
-  const gate = await autopilotGateFor(record, decision, now);
+  // Tahan wajib menyebut skor tertinggi + kurangnya apa (angka asli).
+  const scoredSummaries = scanResult.summaries.filter((x) => x.activationScore !== undefined);
+  const topScored = [...scoredSummaries].sort((a, b) => (b.activationScore || 0) - (a.activationScore || 0))[0];
+  const thresholdNow = presetNow.activationScoreThreshold ?? AUTOPILOT_DEFAULT_ACTIVATION_SCORE;
+  if (decision.action === 'hold' && topScored && !/skor aktivasi/i.test(decision.reason)) {
+    decision = {
+      ...decision,
+      reason: `${decision.reason} Skor aktivasi tertinggi ${topScored.symbol} ${Math.round(topScored.activationScore || 0)}/100 (ambang preset ${thresholdNow})${topScored.activationScoreMissing?.length ? `; kurang: ${topScored.activationScoreMissing.join('; ')}` : ''}.`,
+    };
+  }
+  const chosenForScore =
+    scanResult.summaries.find((x) => x.symbol === decision.symbol) || topScored || scan;
+  const gate = await autopilotGateFor(record, decision, now, {
+    score: chosenForScore.activationScore,
+    missing: chosenForScore.activationScoreMissing,
+  });
   // Pair keputusan bisa bukan pair terbaik (mode Otomatis menilai
   // semuanya): rezim/harga jurnal mengikuti pair yang dipilih Astra.
   const chosenScan =
@@ -10734,6 +10844,9 @@ async function runAutopilotDecision(
     mode: record.mode, decision, gatePass: gate.pass, gateReasons: gate.reasons,
     status: 'held', quotaCharged,
     scanRegime: chosenScan.regime, scanSourceLabel: chosenScan.sourceLabel,
+    activationScore: chosenForScore.activationScore,
+    activationThreshold: thresholdNow,
+    activationScoreMissing: chosenForScore.activationScoreMissing,
   };
   if (!gate.pass) {
     entry.status = 'rejected';
@@ -11069,7 +11182,7 @@ app.post('/api/autopilot/approve', async (req, res) => {
     return res.status(410).json({ ok: false, error: 'Rekomendasi sudah kedaluwarsa (lebih dari 1 jam). Minta keputusan baru.' });
   }
   // Risk gate diperiksa ulang saat Setujui: preset/jam/posisi bisa berubah.
-  const gate = await autopilotGateFor(record, entry.decision);
+  const gate = await autopilotGateFor(record, entry.decision, Date.now(), { score: entry.activationScore, missing: entry.activationScoreMissing });
   entry.gatePass = gate.pass;
   entry.gateReasons = gate.reasons;
   if (!gate.pass) {

@@ -80,6 +80,9 @@ interface AutopilotDecisionView {
   gatePass: boolean;
   gateReasons: string[];
   status: string;
+  activationScore?: number;
+  activationThreshold?: number;
+  activationScoreMissing?: string[];
 }
 
 const AUTOPILOT_PAIRS = [
@@ -119,6 +122,7 @@ interface AutopilotPresetView {
   endHourWib: number;
   categories: string[];
   deadlineHours: number;
+  activationScoreThreshold?: number;
 }
 
 // Status lengkap dari server (autopilotPublicState): panel Autopilot
@@ -136,6 +140,12 @@ interface AutopilotChatState {
   quota: number;
   quotaUsed?: number;
   quotaRemaining: number;
+  quotaPacing?: {
+    usedToday: number; dailyBudget: number; reserve: number;
+    daysLeftInMonth: number; routineLeftToday: number; loose: boolean; note: string;
+  };
+  activationThreshold?: number;
+  activationScores?: Array<{ symbol: string; score: number; missing: string[]; atMs: number }>;
   configured: boolean;
   presetConfigured?: boolean;
   dailyGuard?: { currency: string; lossLimit: number; profitLimit: number; source: string };
@@ -165,6 +175,7 @@ interface AutopilotChatState {
     journal: Array<{
       id: string; atMs: number; mode: string; action: string; strategyId?: string;
       symbol: string; verdict: string; netResult?: number; netCurrency?: string; note: string;
+      activationScore?: number; activationThreshold?: number;
     }>;
     lessons: Array<{ key: string; text: string; wins: number; losses: number }>;
     weeklyReportEnabled: boolean;
@@ -176,6 +187,7 @@ interface AutopilotChatState {
       pairs: Array<{
         symbol: string; regime: string | null; regimeLabel: string | null;
         suitableCategories: string[]; marketClosed: boolean; best: boolean; error: string | null;
+        activationScore?: number | null; activationScoreMissing?: string[];
       }>;
     } | null;
   } | null;
@@ -1139,6 +1151,13 @@ export function MiraAssistantView({
                   <div className="text-[10px] text-slate-400">
                     {id ? 'Kuota Astra bulan ini' : 'Astra quota'}: {apState.quotaRemaining}/{apState.quota}{' '}
                     {id ? 'keputusan tersisa' : 'decisions left'}
+                    {apState.quotaPacing && (
+                      <span className="block">
+                        {id
+                          ? `Anggaran Astra hari ini ${apState.quotaPacing.usedToday}/${apState.quotaPacing.dailyBudget} terpakai (target ~4/hari, cadangan ${apState.quotaPacing.reserve} momen penting; rutin tersisa ${apState.quotaPacing.routineLeftToday}). Scan rutin beda kecil tidak memanggil Astra bila anggaran rutin habis.`
+                          : `Today's Astra budget ${apState.quotaPacing.usedToday}/${apState.quotaPacing.dailyBudget} used (~4/day, ${apState.quotaPacing.reserve} reserved for key moments).`}
+                      </span>
+                    )}
                     {!apState.configured &&
                       (id
                         ? ' · Astra belum terkonfigurasi di server, engine berlabel dipakai'
@@ -1172,7 +1191,7 @@ export function MiraAssistantView({
                       ? `${id ? 'Otomatis' : 'Auto'} ${(apPresetDraft.symbols || []).join(' · ')}`
                       : `${id ? 'Manual' : 'Manual'} ${apPresetDraft.symbol}`} · lot maks {apPresetDraft.maxLot} · maks {apPresetDraft.maxPositions}{' '}
                     {id ? 'posisi' : 'positions'} · {String(apPresetDraft.startHourWib).padStart(2, '0')}.00–
-                    {String(apPresetDraft.endHourWib).padStart(2, '0')}.00 WIB · deadline {apPresetDraft.deadlineHours} jam
+                    {String(apPresetDraft.endHourWib).padStart(2, '0')}.00 WIB · deadline {apPresetDraft.deadlineHours} jam · {id ? 'ambang skor aktivasi' : 'activation score threshold'} {apPresetDraft.activationScoreThreshold ?? 70}/100
                   </div>
                   {apPresetFormOpen && (
                     <div className="mt-2 space-y-2 text-[11px] text-slate-300">
@@ -1390,6 +1409,25 @@ export function MiraAssistantView({
                           ))}
                         </select>
                       </label>
+                      <label className="flex items-center justify-between gap-2">
+                        <span>
+                          {id ? 'Ambang skor aktivasi EA' : 'EA activation score threshold'}
+                          <span className="block text-[10px] text-slate-500">
+                            {id
+                              ? 'EA hanya jalan bila skor pair (rezim, posisi harga, konfirmasi M5, ADX, spek/risiko) mencapai ambang ini. Default 70; lebih tinggi = lebih selektif.'
+                              : 'EAs only run when the pair score reaches this threshold. Default 70.'}
+                          </span>
+                        </span>
+                        <select
+                          value={apPresetDraft.activationScoreThreshold ?? 70}
+                          onChange={(e) => setApPresetDraft({ ...apPresetDraft, activationScoreThreshold: Number(e.target.value) })}
+                          className="rounded bg-slate-800 px-2 py-1"
+                        >
+                          {[50, 55, 60, 65, 70, 75, 80, 85, 90].map((v) => (
+                            <option key={v} value={v}>{v}/100</option>
+                          ))}
+                        </select>
+                      </label>
                       {apIsReal && (
                         <label className="flex items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-500/10 px-2.5 py-2 text-rose-100">
                           <input
@@ -1479,6 +1517,12 @@ export function MiraAssistantView({
                               {AUTOPILOT_ACTION_LABEL[j.action] || j.action}
                               {j.strategyId ? ` ${j.strategyId}` : ''} {j.symbol}
                               {j.mode === 'real' ? ' · AKUN REAL' : ''}
+                              {typeof j.activationScore === 'number' && (
+                                <span className="block text-[10px] text-cyan-300">
+                                  {id ? 'Skor aktivasi' : 'Activation score'} {Math.round(j.activationScore)}/100
+                                  {j.activationThreshold ? ` (${id ? 'ambang' : 'threshold'} ${j.activationThreshold})` : ''}
+                                </span>
+                              )}
                               <span className="block text-[10px] text-slate-500">{j.note}</span>
                             </span>
                             <span className={`flex-none font-semibold ${
@@ -1534,6 +1578,7 @@ export function MiraAssistantView({
                                 {p.error ? (id ? 'dilewati' : 'skipped')
                                   : p.marketClosed ? (id ? 'pasar tutup' : 'market closed')
                                     : p.regimeLabel || p.regime || ''}
+                                {typeof p.activationScore === 'number' ? ` · skor ${Math.round(p.activationScore)}` : ''}
                                 {p.best ? ' ★' : ''}
                               </span>
                             ))}
@@ -1585,6 +1630,12 @@ export function MiraAssistantView({
                         : ''}
                     </div>
                     {apState.autoScan.note && <div className="text-slate-300">{apState.autoScan.note}</div>}
+                    {(apState.activationScores?.length || 0) > 0 && (
+                      <div className="text-cyan-200">
+                        {id ? 'Skor aktivasi' : 'Activation scores'} ({id ? 'ambang' : 'threshold'} {apState.activationThreshold ?? 70}):{' '}
+                        {apState.activationScores!.map((x) => `${x.symbol} ${Math.round(x.score)}`).join(' · ')}
+                      </div>
+                    )}
                     <div className="text-slate-400">
                       {apState.autoScan.astraCalled
                         ? id
@@ -1632,6 +1683,18 @@ export function MiraAssistantView({
                         : ''}{' '}
                       · {apState.lastDecision.decision.symbol}
                     </div>
+                    {typeof apState.lastDecision.activationScore === 'number' && (
+                      <div className="text-cyan-200">
+                        {id ? 'Skor aktivasi' : 'Activation score'} {apState.lastDecision.decision.symbol}{' '}
+                        {Math.round(apState.lastDecision.activationScore)}/100
+                        {apState.lastDecision.activationThreshold
+                          ? ` (${id ? 'ambang preset' : 'preset threshold'} ${apState.lastDecision.activationThreshold})`
+                          : ''}
+                        {apState.lastDecision.activationScoreMissing?.length
+                          ? ` · ${id ? 'kurang' : 'missing'}: ${apState.lastDecision.activationScoreMissing.join('; ')}`
+                          : ''}
+                      </div>
+                    )}
                     <div className="text-slate-300">{apState.lastDecision.decision.reason}</div>
                     <div className={apState.lastDecision.gatePass ? 'text-emerald-300' : 'text-rose-300'}>
                       Risk gate:{' '}
