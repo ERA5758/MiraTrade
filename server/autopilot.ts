@@ -2639,6 +2639,8 @@ export function buildAutopilotLiveView(
     ? record.decisions[record.decisions.length - 1]
     : null;
   return {
+    methodName: 'Mira Insting Hidup',
+    methodTagline: 'Mira memilih, EA menunggu, tesis menjaga.',
     enabled: Boolean(record.enabled),
     mode: record.mode,
     accountLabel: record.mode === 'real' ? 'AKUN REAL' : 'AKUN DEMO',

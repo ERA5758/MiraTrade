@@ -136,6 +136,12 @@ export function useMiraAutopilotSplash(
       <div className="mas-fadeup mt-2 text-[12px] font-extrabold tracking-[0.34em] text-cyan-300" style={{ animationDelay: '.75s' }}>
         POWERED BY GPT ASTRA 6
       </div>
+      <div className="mas-fadeup mt-2 text-[13px] font-bold tracking-wide text-amber-200" style={{ animationDelay: '.9s' }}>
+        Mira Insting Hidup
+      </div>
+      <div className="mas-fadeup mt-1 text-[11.5px] text-slate-300" style={{ animationDelay: '.95s' }}>
+        Mira memilih, EA menunggu, tesis menjaga.
+      </div>
       <div
         aria-live="polite"
         className="mas-fadeup mt-5 rounded-full border border-amber-300/50 bg-amber-400/10 px-4 py-1.5 text-[12.5px] font-bold text-amber-100"

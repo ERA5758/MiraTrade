@@ -106,16 +106,16 @@ export const EaHidupPanel: React.FC<{
 
   return (
     <section
-      aria-label={id ? 'Panel EA Hidup terkunci' : 'Locked Living EA panel'}
+      aria-label={id ? 'Panel Mira Insting Hidup terkunci' : 'Locked Mira Insting Hidup panel'}
       className="rounded-2xl border border-amber-500/50 bg-[#0B0F17] p-3.5 text-slate-100 shadow-[0_0_24px_rgba(212,175,55,0.08)]"
     >
       <div className="flex items-start justify-between gap-2">
         <div>
           <div className="font-display text-sm font-bold tracking-wide text-amber-300">
-            EA HIDUP
+            MIRA INSTING HIDUP
           </div>
           <div className="text-[11px] uppercase tracking-wider text-slate-400">
-            {id ? 'Penjaga tesis · data asli' : 'Thesis guard · live data'}
+            {id ? 'Penjaga Tesis · Data Asli' : 'Thesis Guard · Live Data'}
           </div>
         </div>
         <span className="flex-none rounded-full border border-slate-600 px-2.5 py-1 text-[11px] font-semibold text-slate-200">
@@ -126,8 +126,8 @@ export const EaHidupPanel: React.FC<{
       {planId !== 'PRO' ? (
         <p className="mt-3 text-xs leading-relaxed text-slate-300">
           {id
-            ? 'EA Hidup adalah bagian Mira Autopilot khusus paket Pro. Panel ini terkunci dan hanya membaca; tidak ada yang bisa diubah dari sini.'
-            : 'Living EA is part of Mira Autopilot for the Pro plan. This panel is locked and read-only.'}
+            ? 'Mira Insting Hidup — Mira memilih, EA menunggu, tesis menjaga — adalah metode Mira Autopilot khusus paket Pro. Panel ini terkunci dan hanya membaca; tidak ada yang bisa diubah dari sini.'
+            : 'Mira Insting Hidup is the Mira Autopilot method for the Pro plan. This panel is locked and read-only.'}
         </p>
       ) : loadError && theses === null ? (
         <p className="mt-3 text-xs leading-relaxed text-rose-300">{loadError}</p>

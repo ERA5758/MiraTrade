@@ -1128,7 +1128,7 @@ export function MiraAssistantView({
               aria-expanded={apPanelOpen}
               className="flex w-full items-center gap-2 px-3 py-2 text-left"
             >
-              <span className="text-xs font-bold text-amber-200">🤖 Mira Autopilot</span>
+              <span className="text-xs font-bold text-amber-200">🤖 Mira Autopilot · <span className="text-cyan-300">Insting Hidup</span></span>
               <span className="min-w-0 flex-1 truncate text-[11px] text-slate-400">
                 {apState
                   ? apState.enabled
