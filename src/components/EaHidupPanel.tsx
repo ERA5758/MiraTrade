@@ -176,7 +176,9 @@ export const EaHidupPanel: React.FC<{
                     ? 'text-rose-300'
                     : 'text-slate-300';
             const statusText =
-              t.status === 'berlaku'
+              t.status === 'berlaku' && t.openPositions === 0
+                ? id ? 'EA aktif menunggu sinyal' : 'EA active, waiting for its signal'
+                : t.status === 'berlaku'
                 ? id ? 'Tesis masih berlaku' : 'Thesis still valid'
                 : t.status === 'melemah'
                   ? id ? 'Tesis melemah' : 'Thesis weakening'

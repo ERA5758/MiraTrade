@@ -659,7 +659,10 @@ export function scanMarketMultiTimeframe(
   const dataStale = dataAgeMinutes > 20;
   // Candle broker tertinggal BUKAN bukti pasar tutup bila quote broker
   // masih segar (harga bergerak): pasar tidak dinyatakan tutup.
-  const marketClosed = dataStale && !opts?.brokerQuoteFresh;
+  const isCrypto24 = /^(BTC|ETH|SOL|XRP|LTC|BNB|DOGE)USD/.test(symbol.toUpperCase());
+  // Crypto 24/7 tidak pernah dinyatakan pasar tutup hanya karena
+  // candle tertinggal (SOL/BNB 2 Jan 2027): labelnya candle tertinggal.
+  const marketClosed = !isCrypto24 && dataStale && !opts?.brokerQuoteFresh;
   const dataSource = opts?.dataSource || 'broker Exness via TickerAll';
   const lastWib = new Intl.DateTimeFormat('id-ID', {
     timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
@@ -667,7 +670,7 @@ export function scanMarketMultiTimeframe(
   const dataNote = marketClosed
     ? `Pasar tutup/sepi: ini kondisi terakhir dari candle tertutup ${lastWib} WIB (${dataAgeMinutes} menit lalu), bukan harga berjalan. Scan ulang saat pasar buka sebelum trading.`
     : dataStale
-      ? `Data candle ${dataSource} tertinggal: candle tertutup terakhir ${lastWib} WIB (${dataAgeMinutes} menit lalu), tetapi harga broker Exness masih bergerak — pasar tidak dinyatakan tutup. Hasil scan dari candle terakhir itu, hati-hati sebelum trading.`
+      ? `Candle broker tertinggal${isCrypto24 ? ' (crypto 24/7, bukan pasar tutup)' : ''}: data candle ${dataSource} tertinggal: candle tertutup terakhir ${lastWib} WIB (${dataAgeMinutes} menit lalu), tetapi harga broker Exness masih bergerak — pasar tidak dinyatakan tutup. Hasil scan dari candle terakhir itu, hati-hati sebelum trading.`
       : `Candle tertutup terakhir ${lastWib} WIB (${dataSource}).`;
 
   return {

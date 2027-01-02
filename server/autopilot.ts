@@ -939,6 +939,10 @@ export function sanitizeAutopilotReason(
   const falseMissingLimit =
     /batas (rugi|keuntungan|profit)[^.;]*belum tercantum|belum tercantum[^.;]*batas (rugi|keuntungan)/i;
   const cleaned = String(reason || '')
+    // Crypto jalan 24/7: candle tertinggal bukan pasar tutup (bug
+    // SOL/BNB disebut pasar tutup 2 Jan 2027).
+    .replace(/\b(BTC|ETH|SOL|XRP|LTC|BNB)USD(T)?\b([^.;]*?)\bpasar tutup\b/gi, '$1USD$3candle broker tertinggal')
+    .replace(/\bpasar tutup\b([^.;]*?)\b(BTC|ETH|SOL|XRP|LTC|BNB)USD(T)?\b/gi, 'candle broker tertinggal$1$2USD')
     .replace(/\s*(dan|serta)?\s*waktu pembaruan data belum jelas/gi, '')
     .replace(/\s*(dan|serta)?\s*pembaruan data belum jelas/gi, '');
   const segments = cleaned
@@ -1440,6 +1444,8 @@ export interface AutopilotScanSummary {
   activationScoreParts?: Record<string, number>;
   /** Epoch detik candle M5 tertutup terakhir (penjaga tesis EA Hidup). */
   lastCandleTime?: number;
+  marketClosed?: boolean;
+  dataAgeMinutes?: number;
   /** Close M5 terakhir untuk chart mini panel EA Hidup. */
   closes?: number[];
 }
@@ -1663,7 +1669,7 @@ export function buildAutopilotPresetContext(
     `Maksimal ${autopilotEffectiveMaxPositions(preset)} posisi terbuka BERSAMAAN (bukan per hari, gabungan manual+bot). Jam aktif ${preset.startHourWib}.00-${preset.endHourWib}.00 WIB (crypto 24 jam). ` +
     `Kategori EA diizinkan: ${preset.categories.join(', ')}. ` +
     `Deadline EA maksimal ${preset.deadlineHours} jam dari sekarang (epoch ms sekarang ${nowMs}). ` +
-    `Ambang skor aktivasi preset ${autopilotEffectiveScoreThreshold(preset)}/100: JANGAN aktifkan EA di pair berskor di bawah ambang itu (risk gate server menolaknya); bila semua di bawah ambang, hold dan sebut skor tertinggi + kurangnya apa. ` +
+    `Ambang skor aktivasi preset ${autopilotEffectiveScoreThreshold(preset)}/100: JANGAN aktifkan EA di pair berskor di bawah ambang itu (risk gate server menolaknya); bila semua di bawah ambang, hold dan sebut skor tertinggi + kurangnya apa. AKTIVASI EA BUKAN OPEN POSISI: skor mencapai ambang + kategori cocok rezim = aktifkan EA-nya, EA menunggu sinyal entry/pending sendiri di tepi range; harga di tengah range atau belum konfirmasi entry BUKAN alasan hold. Hold hanya bila semua skor di bawah ambang, kategori tidak cocok, spek/risiko melewati preset, jam/sesi, posisi maks tercapai, atau candle tidak terbaca. ` +
     (preset.allowGrid
       ? `GRID diizinkan pengguna: kamu BOLEH memilih Mira GRID Micro Scalping HANYA saat rezim sideways/range dan skor pair mencapai ambang; tren/volatil GRID ditolak risk gate. Lapisan grid maksimal ${autopilotGridMaxLayers(preset)} posisi terbuka bersamaan satu arah bias, lot tetap pagar preset. `
       : 'GRID TIDAK diizinkan pengguna (centang GRID mati): jangan memilih Mira GRID Micro Scalping. ') +
@@ -1703,11 +1709,14 @@ export function buildAutopilotAllPairsContext(
     currency?: string | null;
     activationScore?: number | null;
     activationScoreMissing?: string[];
+    dataAgeMinutes?: number | null;
   }>
 ): string {
   const lines = pairs.map((x) => {
     if (x.error && !x.regime) return `- ${x.symbol}: DILEWATI (${x.error})`;
-    if (x.marketClosed) return `- ${x.symbol}: pasar tutup, dilewati`;
+    if (x.marketClosed) return isAutopilotCryptoSymbol(x.symbol)
+      ? `- ${x.symbol}: candle broker tertinggal/belum terbaca${x.dataAgeMinutes != null ? ` (candle terakhir ${Math.round(x.dataAgeMinutes)} menit lalu)` : ''}, crypto 24/7 bukan pasar tutup, dilewati`
+      : `- ${x.symbol}: pasar tutup, dilewati`;
     const spec =
       x.specOk === true
         ? `spek LOLOS${x.effectiveLot ? ` lot efektif ${x.effectiveLot}${x.effectiveLot > 0.01 ? ' (boleh dipakai walau di atas lot preset 0,01 selama risiko ini masuk batas rugi preset; jangan tolak hanya karena lot>0,01)' : ''}` : ''}${
@@ -1788,6 +1797,51 @@ export function engineFallbackDecisionAllPairs(
         : 'dan belum ada kategori EA yang cocok dengan preset. Tahan dulu. ') +
       'Ini keputusan engine, bukan Astra.',
   };
+}
+
+
+/**
+ * Koreksi deterministik aktivasi (perintah pengguna 2 Jan 2027):
+ * aktivasi EA != open posisi. Skor >= ambang + kategori cocok rezim =
+ * EA wajib aktif menunggu sinyal entry-nya sendiri di tepi range;
+ * harga di tengah range / belum konfirmasi entry BUKAN alasan hold.
+ * Bila Astra/engine tetap hold padahal kandidat lolos, server
+ * mengoreksi ke aktivasi EA kategori cocok skor tertinggi yang
+ * spek/risikonya tidak nol; risk gate tetap otoritas akhir sesudahnya
+ * (posisi maks, jam, batas harian, spek). Co-pilot: hasil koreksi
+ * menjadi rekomendasi pending persetujuan, sama seperti aktivasi lain.
+ */
+export function correctAutopilotHoldWhenCandidateQualifies(
+  decision: AutopilotDecisionInput,
+  scans: AutopilotScanSummary[],
+  preset: AutopilotPreset,
+  runningStrategyIds: string[]
+): { decision: AutopilotDecisionInput; corrected: boolean } {
+  if (decision.action !== 'hold') return { decision, corrected: false };
+  const threshold = autopilotEffectiveScoreThreshold(preset);
+  const qualified = scans
+    .filter((x) => !x.marketClosed && (x.activationScore ?? -1) >= threshold)
+    .filter((x) => (x.activationScoreParts?.specRisk ?? 1) > 0)
+    .sort((a, b) => (b.activationScore || 0) - (a.activationScore || 0));
+  for (const scan of qualified) {
+    const engine = engineFallbackDecision(scan, preset, runningStrategyIds);
+    if (engine.action !== 'activate' || !engine.strategyId) continue;
+    const ea = ACTIVE_SCALPING_PRESETS.find((x) => x.id === engine.strategyId);
+    return {
+      corrected: true,
+      decision: {
+        action: 'activate',
+        strategyId: engine.strategyId,
+        symbol: scan.symbol.toUpperCase(),
+        nextScanTrigger: decision.nextScanTrigger,
+        reason:
+          `${scan.symbol.toUpperCase()} skor aktivasi ${Math.round(scan.activationScore || 0)}/100 melewati ambang ${threshold} dan kategori ${EA_CATEGORY_BY_STRATEGY[engine.strategyId]} cocok rezim ${scan.regimeLabel}; ` +
+          `${ea?.name || engine.strategyId} diaktifkan menunggu sinyal entry-nya sendiri (aktivasi EA bukan open posisi, harga belum di tepi range bukan alasan menahan EA). ` +
+          'Penjaga tesis mengawasi; risk gate dan batas preset tetap berlaku.',
+      },
+    };
+  }
+  return { decision, corrected: false };
 }
 
 export const AUTOPILOT_ASTRA_COOLDOWN_MS = 30 * 60_000;
@@ -2468,7 +2522,7 @@ export function buildAutopilotSystemPrompt(
       ? 'Kamu Mira, autopilot MiraTrade khusus paket Pro, mode Autopilot Real preset kecil di AKUN REAL pengguna.'
       : 'Kamu Mira, autopilot MiraTrade khusus paket Pro, tahap Co-pilot + Autopilot Demo.',
     mode === 'real'
-      ? 'Kamu HANYA memilih satu tindakan untuk AKUN REAL lewat tool autopilot_decision. Lot preset pilihan pengguna (0,01-0,10) dan maksimal posisi terbuka bersamaan sesuai preset gabungan manual+bot; lot efektif pair crypto boleh di atas 0,01 mengikuti volume minimum broker HANYA bila konteks menyatakan spek LOLOS dan risiko rupiahnya masuk batas rugi preset — jangan menolak pair hanya karena lot efektif > 0,01. Uang asli bisa rugi, jadi lebih konservatif: ragu sedikit saja pilih hold.'
+      ? 'Kamu HANYA memilih satu tindakan untuk AKUN REAL lewat tool autopilot_decision. Lot preset pilihan pengguna (0,01-0,10) dan maksimal posisi terbuka bersamaan sesuai preset gabungan manual+bot; lot efektif pair crypto boleh di atas 0,01 mengikuti volume minimum broker HANYA bila konteks menyatakan spek LOLOS dan risiko rupiahnya masuk batas rugi preset — jangan menolak pair hanya karena lot efektif > 0,01. Uang asli bisa rugi; pagar preset + risk gate yang menjaga, bukan menahan aktivasi yang sudah lolos skor.'
       : 'Kamu HANYA memilih satu tindakan untuk akun DEMO MiraTrade lewat tool autopilot_decision.',
     'Preset pengguna terkunci: kamu tidak bisa mengubah pair, lot, jam, kategori, atau deadline melebihi preset, tidak bisa withdraw, dan tidak bisa mematikan penjaga Maksimal Loss/Profit.',
     'Batas rugi dan batas keuntungan harian preset tercantum eksplisit di pesan pengguna (nominal mata uang akun); pakai angka itu apa adanya dan JANGAN menyatakan batas belum tercantum bila angkanya ada.',
@@ -2476,7 +2530,8 @@ export function buildAutopilotSystemPrompt(
     'Pilih EA hanya dari katalog aktif ini: ' + eaList + '.',
     'Range Rejection Sideways backtest awalnya negatif; jangan jadikan pilihan utama.',
     'Mira GRID Micro Scalping hanya boleh dipilih bila konteks preset menyatakan GRID diizinkan pengguna DAN rezim pair sideways/range; selain itu jangan memilihnya.',
-    'Bila rezim tidak jelas, kategori cocok kosong, atau data scan basi, pilih hold.',
+    'AKTIVASI EA BUKAN OPEN POSISI: EA yang diaktifkan menunggu sinyal entry/pending-nya sendiri. Skor pair mencapai ambang + kategori cocok rezim = WAJIB aktifkan EA kategori itu di pair tersebut; harga di tengah range, belum di tepi, atau belum konfirmasi entry BUKAN alasan hold.',
+    'Hold HANYA bila semua pair skor di bawah ambang, kategori cocok kosong/tidak cocok rezim, spek/risiko melewati preset, jam/sesi tidak jalan, posisi maks tercapai, atau candle tidak terbaca. Crypto jalan 24/7: candle tertinggal sebut candle broker tertinggal berumur menit, JANGAN sebut pasar tutup.',
     'Skor aktivasi deterministik tiap pair (0-100) dan ambang preset tercantum di konteks: jangan aktifkan EA di pair berskor di bawah ambang; bila semua di bawah ambang pilih hold dan sebut skor tertinggi + kurangnya apa dengan angka.',
     'Kamu boleh menitipkan nextScanTrigger (scan lagi saat harga menyentuh level asli S/R/Fibonacci/trendline dari daftar level, atau pada jam tertentu dalam 24 jam) supaya Mira menunggu momen yang tepat seperti trader, bukan hanya jadwal 1 jam. Level karangan di luar daftar akan ditolak server.',
     ...(pairMode === 'auto'

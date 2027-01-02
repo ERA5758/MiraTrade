@@ -239,6 +239,7 @@ import {
   buildAutopilotSystemPrompt,
   engineFallbackDecision,
   engineFallbackDecisionAllPairs,
+  correctAutopilotHoldWhenCandidateQualifies,
   sanitizeAutopilotReason,
   estimateAstraCostUsd,
   evaluateAutopilotRiskGate,
@@ -9477,7 +9478,9 @@ function attachActivationScore(
   });
   scan.activationScore = scan.marketClosed ? 0 : scored.score;
   scan.activationScoreMissing = scan.marketClosed
-    ? ['pasar tutup/sepi, skor aktivasi 0']
+    ? [/^(BTC|ETH|SOL|XRP|LTC|BNB)USD/.test(scan.symbol.toUpperCase())
+        ? `candle broker tertinggal/belum terbaca${scan.dataAgeMinutes != null ? ` (candle terakhir ${Math.round(scan.dataAgeMinutes)} menit lalu)` : ''}, crypto 24/7 bukan pasar tutup, skor aktivasi 0`
+        : 'pasar tutup/sepi, skor aktivasi 0']
     : scored.missing;
   scan.activationScoreParts = { ...scored.parts };
   const state = apScanState(record);
@@ -9561,6 +9564,7 @@ async function scanAutopilotMarket(
       timeframeDirections: (raw.timeframes || []).map((tf) => tf.direction || 'NETRAL'),
       timeframeRegimes: (raw.timeframes || []).map((tf) => tf.regime || ''),
       marketClosed: raw.marketClosed,
+      dataAgeMinutes: (raw as { dataAgeMinutes?: number }).dataAgeMinutes,
       lastCandleTime: (raw as { lastCandleTime?: number }).lastCandleTime,
       closes: ((raw.timeframes || []).find((tf) => tf.timeframe === 'M5')?.mini as { closes?: number[] } | undefined)?.closes || [],
       validUntilMs: raw.validUntilMs || Date.now() + AUTOPILOT_SCAN_VALIDITY_MS,
@@ -9634,6 +9638,7 @@ async function scanAutopilotMarket(
       currency: specCheck?.currency ?? null,
       activationScore: scan.activationScore ?? null,
       activationScoreMissing: scan.activationScoreMissing || [],
+      dataAgeMinutes: scan.dataAgeMinutes ?? null,
     };
   });
   const radar: AutopilotRadarState = {
@@ -9642,7 +9647,7 @@ async function scanAutopilotMarket(
     bestSymbol,
     note: bestSymbol
       ? `Otomatis ${checkedSymbols.length} pair centangmu: ${bestSymbol} terbaik saat ini.`
-      : `Otomatis ${checkedSymbols.length} pair centangmu: belum ada pair layak (pasar tutup / tidak ada kategori cocok / spek belum lolos); Mira tahan.`,
+      : `Otomatis ${checkedSymbols.length} pair centangmu: belum ada pair layak (candle belum terbaca / tidak ada kategori cocok / spek belum lolos); Mira tahan.`,
   };
   apScanState(record).radar = radar;
   const best = summaries.find((x) => x.symbol === bestSymbol) || null;
@@ -10854,6 +10859,21 @@ async function runAutopilotDecision(
         : engineFallbackDecision(scan, apPreset(record), runningStrategyIds);
     source = 'engine';
     autopilotAudit(record, 'kuota_habis', 'Kuota 120 keputusan Astra bulan ini habis; keputusan engine berlabel dipakai.');
+  }
+
+  // Koreksi aktivasi (pengguna 2 Jan 2027): skor lolos + kategori
+  // cocok = EA aktif menunggu sinyal; hold karena harga belum di
+  // tepi range dikoreksi deterministik, risk gate tetap sesudah ini.
+  const correctedHold = correctAutopilotHoldWhenCandidateQualifies(
+    decision,
+    scanResult.summaries,
+    presetNow,
+    [...runningStrategyIds, ...record.realBots.map((b) => b.strategyId)]
+  );
+  if (correctedHold.corrected) {
+    autopilotAudit(record, 'koreksi_aktivasi',
+      `${record.mode === 'real' ? '[AKUN REAL] ' : ''}Hold dikoreksi server: ${correctedHold.decision.reason}`);
+    decision = correctedHold.decision;
   }
 
   // Guard alasan: konteks lintas mode (mis. "uji demo" di keputusan

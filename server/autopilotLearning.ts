@@ -389,6 +389,7 @@ export interface AutopilotRadarPair {
   /** Skor aktivasi deterministik 0-100 pair ini. */
   activationScore?: number | null;
   activationScoreMissing?: string[];
+  dataAgeMinutes?: number | null;
 }
 
 export interface AutopilotRadarState {
