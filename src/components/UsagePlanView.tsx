@@ -13,6 +13,7 @@ import {
   Copy,
 } from 'lucide-react';
 import {
+  AUTOPILOT_TOPUP_PACKAGES,
   EXNESS_PARTNER_REGISTER_URL,
   PLAN_QUOTAS,
   USDT_PLAN_PRICING_USD,
@@ -56,6 +57,10 @@ interface UsagePlanViewProps {
   onSelectPlanUsdt: (id: PlanId, network: UsdtNetwork) => void;
   onVerifyUsdtInvoice: (transactionId: string) => void;
   onClearUsdtInvoice: () => void;
+  /** Top Up Mira Autopilot dari panel Paket (ID QRIS / EN USDT). */
+  topupCheckoutLoading: number | null;
+  onTopupQris: (decisions: number) => void;
+  onTopupUsdt: (decisions: number, network: UsdtNetwork) => void;
   onOpenLiveConnect?: () => void;
 }
 
@@ -114,9 +119,13 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
   onSelectPlanUsdt,
   onVerifyUsdtInvoice,
   onClearUsdtInvoice,
+  topupCheckoutLoading,
+  onTopupQris,
+  onTopupUsdt,
   onOpenLiveConnect,
 }) => {
   const [usdtNetworkPlan, setUsdtNetworkPlan] = useState<PlanId | null>(null);
+  const [topupNetworkDecisions, setTopupNetworkDecisions] = useState<number | null>(null);
   const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
   const copyText = async (label: string, text: string) => {
     try {
@@ -332,8 +341,11 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                 <HelpTip topic={HELP_TOPICS.usagePlanPayment} />
               </div>
               <div className="font-display font-bold text-base text-slate-900 dark:text-white">
-                {PLAN_QUOTAS[activeInvoice.planId].name} Plan ·{' '}
-                {activeInvoice.billingCycle === '12M' ? t(language, 'months12') : t(language, 'month1')}
+                {activeInvoice.kind === 'autopilot_topup'
+                  ? isId
+                    ? `Top Up Mira Autopilot · ${activeInvoice.topupDecisions ?? ''} keputusan Astra`
+                    : `Mira Autopilot Top-Up · ${activeInvoice.topupDecisions ?? ''} Astra decisions`
+                  : `${PLAN_QUOTAS[activeInvoice.planId].name} Plan · ${activeInvoice.billingCycle === '12M' ? t(language, 'months12') : t(language, 'month1')}`}
               </div>
               <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
                 ID: {activeInvoice.transactionId} · Ref: {activeInvoice.externalId}
@@ -435,7 +447,9 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
               <div className="font-display font-bold text-base text-slate-900 dark:text-white">
                 {activeUsdtInvoice.kind === 'test'
                   ? 'Test invoice (no plan activation)'
-                  : `${PLAN_QUOTAS[activeUsdtInvoice.planId].name} Plan · ${activeUsdtInvoice.billingCycle === '12M' ? '12 months' : '1 month'}`}
+                  : activeUsdtInvoice.kind === 'autopilot_topup'
+                    ? `Mira Autopilot Top-Up · ${activeUsdtInvoice.topupDecisions ?? ''} Astra decisions`
+                    : `${PLAN_QUOTAS[activeUsdtInvoice.planId].name} Plan · ${activeUsdtInvoice.billingCycle === '12M' ? '12 months' : '1 month'}`}
               </div>
               <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
                 ID: {activeUsdtInvoice.transactionId}
@@ -678,138 +692,119 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                   )}
                 </p>
 
-                {/* Feature & Limit Rows */}
-                <ul className="space-y-3 text-xs">
-                  <li className="flex items-center gap-3">
-                    <span className="w-6 font-mono-num font-bold text-slate-900 dark:text-white text-right">
-                      {plan.maxTraderAccounts}
-                    </span>
-                    <span className="text-slate-700 dark:text-slate-200">
-                      {t(language, 'traderAccountsLabel')} — {plan.maxDemoAccounts} demo + {plan.maxRealAccounts} real
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-3">
-                    <span className="w-6 font-mono-num font-bold text-slate-900 dark:text-white text-right">
-                      {plan.maxActiveBots}
-                    </span>
-                    <span className="text-slate-700 dark:text-slate-200">
-                      {t(language, 'activeBotsLabel')}
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-3">
-                    <span className="w-6 flex justify-end">
-                      <Check className="w-4 h-4 text-emerald-500" />
-                    </span>
-                    <span className="text-slate-700 dark:text-slate-200">
-                      <strong className="font-mono-num">{plan.maxAiAgentUses}x</strong>{' '}
-                      {t(language, 'aiAgentUsageLabel')}
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-3">
-                    <span className="w-6 font-mono-num font-bold text-slate-900 dark:text-white text-right">
-                      {plan.maxEntryConfirmations}
-                    </span>
-                    <span className="text-slate-700 dark:text-slate-200">
-                      {language === 'id'
-                        ? 'konfirmasi entry bot kustom'
-                        : 'custom bot entry confirmations'}
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-3">
-                    <span className="w-6 font-mono-num font-bold text-slate-900 dark:text-white text-right">
-                      {plan.maxSavedStrategies}
-                    </span>
-                    <span className="text-slate-700 dark:text-slate-200">
-                      {language === 'id'
-                        ? 'strategi kustom tersimpan + riwayat win rate'
-                        : 'saved custom strategies + win-rate history'}
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-3">
-                    <span className="w-6 flex justify-end">
-                      {plan.canCreateGridBot ? (
-                        <Check className="w-4 h-4 text-emerald-500" />
-                      ) : (
-                        <X className="w-4 h-4 text-slate-400" />
-                      )}
-                    </span>
-                    <span
-                      className={
-                        plan.canCreateGridBot
-                          ? 'text-slate-700 dark:text-slate-200'
-                          : 'text-slate-400 dark:text-slate-500'
-                      }
-                    >
-                      {t(language, 'createGridBotLabel')}
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-3">
-                    <span className="w-6 flex justify-end">
-                      <Check className="w-4 h-4 text-emerald-500" />
-                    </span>
-                    <span className="text-slate-700 dark:text-slate-200">
-                      {language === 'id'
-                        ? 'Mira DayTrade: Analisis Live 3 chart + jurnal'
-                        : 'Mira DayTrade: 3-chart Live Analysis + journal'}
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-3">
-                    <span className="w-6 flex justify-end">
-                      {id !== 'BASIC' ? (
-                        <Check className="w-4 h-4 text-emerald-500" />
-                      ) : (
-                        <X className="w-4 h-4 text-slate-400" />
-                      )}
-                    </span>
-                    <span
-                      className={
-                        id !== 'BASIC'
-                          ? 'text-slate-700 dark:text-slate-200'
-                          : 'text-slate-400 dark:text-slate-500'
-                      }
-                    >
-                      {language === 'id'
-                        ? 'Time Machine + eksekusi demo/real per approval + snapshot WA'
-                        : 'Time Machine + demo/real execution per approval + WA snapshot'}
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-3">
-                    <span className="w-6 flex justify-end">
-                      {id === 'PRO' ? (
-                        <Check className="w-4 h-4 text-emerald-500" />
-                      ) : (
-                        <X className="w-4 h-4 text-slate-400" />
-                      )}
-                    </span>
-                    <span
-                      className={
+                {/* Fitur terbaru per paket (cocok batas kode/featureFacts) */}
+                {(() => {
+                  const voiceQuota = id === 'BASIC' ? 20 : id === 'ADVANCED' ? 200 : 1000;
+                  const waQuota = id === 'BASIC' ? '500' : id === 'ADVANCED' ? '2.000' : '10.000';
+                  const waQuotaEn = id === 'BASIC' ? '500' : id === 'ADVANCED' ? '2,000' : '10,000';
+                  type Row = { ok: boolean; badge?: boolean; text: string };
+                  const rows: Row[] = [
+                    { ok: true, text: isId
+                      ? `${plan.maxTraderAccounts} akun trader — ${plan.maxDemoAccounts} demo + ${plan.maxRealAccounts} real (Exness Standard)`
+                      : `${plan.maxTraderAccounts} trader accounts — ${plan.maxDemoAccounts} demo + ${plan.maxRealAccounts} real (Exness Standard)` },
+                    { ok: true, text: isId
+                      ? `${plan.maxActiveBots} bot aktif · 13 EA scalping bebas dipilih (termasuk GRID Micro)`
+                      : `${plan.maxActiveBots} active bots · all 13 scalping EAs included (incl. GRID Micro)` },
+                    id === 'PRO'
+                      ? { ok: true, badge: true, text: isId
+                          ? 'Mira Autopilot — Powered by GPT Astra 6: 120 keputusan/bulan, pola Konservatif/Optimal/Agresif, GRID opsional, target profit per posisi, trigger scan harga/jam, Mira Belajar'
+                          : 'Mira Autopilot — Powered by GPT Astra 6: 120 decisions/month, Conservative/Optimal/Aggressive patterns, optional GRID, per-position profit target, price/time scan triggers, Mira Belajar' }
+                      : id === 'ADVANCED'
+                        ? { ok: true, badge: true, text: isId
+                            ? 'Trial Mira Autopilot Powered by GPT Astra 6: klaim 7 hari + 30 keputusan termasuk Real maks 2 posisi (50 slot/bulan, sekali per akun)'
+                            : 'Mira Autopilot trial Powered by GPT Astra 6: claim 7 days + 30 decisions incl. REAL max 2 positions (50 slots/month, once per account)' }
+                        : { ok: false, badge: true, text: isId
+                            ? 'Mira Autopilot Powered by GPT Astra 6 — mulai Advanced (trial) / Pro'
+                            : 'Mira Autopilot Powered by GPT Astra 6 — from Advanced (trial) / Pro' },
+                    id === 'BASIC'
+                      ? { ok: false, badge: true, text: isId
+                          ? 'Mira Insting Hidup (penjaga tesis + skor aktivasi 0–100) — Advanced trial / Pro'
+                          : 'Mira Insting Hidup (thesis guard + 0–100 activation score) — Advanced trial / Pro' }
+                      : { ok: true, badge: true, text: isId
+                          ? 'Mira Insting Hidup: penjaga tesis menutup posisi saat rezim berubah sebelum TP/SL, skor aktivasi 0–100 per pair'
+                          : 'Mira Insting Hidup: thesis guard closes positions when the regime flips before TP/SL, 0–100 activation score per pair' },
+                    id === 'BASIC'
+                      ? { ok: false, text: isId
+                          ? 'Top Up keputusan Autopilot — untuk Pro & trial Advanced'
+                          : 'Autopilot decision top-up — for Pro & Advanced trial' }
+                      : { ok: true, badge: true, text: isId
+                          ? 'Top Up keputusan Autopilot 30/60/120 (Rp79rb/Rp149rb/Rp249rb), tidak hangus akhir bulan'
+                          : 'Autopilot decision top-up 30/60/120 ($5/$9/$15 USDT), never expires at month end' },
+                    { ok: id === 'PRO', text: isId
+                      ? 'Mira AI Scanner khusus Pro: posting edukasi + hasil ke saluran WA publik'
+                      : 'Pro-only Mira AI Scanner: education + outcome posts to the public WA channel' },
+                    { ok: true, text: id === 'BASIC'
+                      ? (isId
+                          ? 'Mira DayTrade: rencana 1–3/sesi, Analisis Live H1/M15/M5, approve manusia per rencana (demo)'
+                          : 'Mira DayTrade: 1–3 plans/session, H1/M15/M5 Live Analysis, human approval per plan (demo)')
+                      : (isId
+                          ? 'Mira DayTrade lengkap: rencana 1–3/sesi, Time Machine replay, eksekusi real per approval (label AKUN REAL)'
+                          : 'Full Mira DayTrade: 1–3 plans/session, Time Machine replay, real execution per approval (REAL ACCOUNT label)') },
+                    { ok: true, text: isId
+                      ? 'Scan Pasar 7 pair (BTC/ETH 24/7, emas, forex): rezim H1/M15/M5, rekomendasi kategori 1 jam, bukan sinyal buy/sell'
+                      : 'Market Scan 7 pairs (BTC/ETH 24/7, gold, forex): H1/M15/M5 regime, 1-hour category guidance, not buy/sell signals' },
+                    id === 'BASIC'
+                      ? { ok: false, text: isId
+                          ? 'Asisten Mira AI terkunci di Basic (chip tanya fitur tetap bisa)'
+                          : 'Mira AI Assistant locked on Basic (feature question chips still work)' }
+                      : { ok: true, text: isId
+                          ? `Asisten Mira AI ${plan.miraAssistantMonthlyQuota.toLocaleString('id-ID')} balasan/bulan`
+                          : `Mira AI Assistant ${plan.miraAssistantMonthlyQuota.toLocaleString('en-US')} replies/month` },
+                    { ok: true, text: isId
+                      ? `Suara Mira ${voiceQuota.toLocaleString('id-ID')} penjelasan/bulan`
+                      : `Mira voice ${voiceQuota.toLocaleString('en-US')} explanations/month` },
+                    { ok: true, text: isId
+                      ? `Notifikasi + kendali EA WhatsApp dari nomor sendiri (status/saldo/posisi/scan, matikan EA, hapus pending) · kuota WA ${waQuota}/bulan`
+                      : `WhatsApp EA notifications + control from your own number (status/balance/positions/scan, stop EA, delete pending) · WA quota ${waQuotaEn}/month` },
+                    id === 'BASIC'
+                      ? { ok: false, text: isId
+                          ? 'Bot CUSTOM + perpustakaan strategi — mulai Advanced'
+                          : 'CUSTOM bot + strategy library — from Advanced' }
+                      : { ok: true, text: isId
+                          ? `Bot CUSTOM + perpustakaan strategi (${plan.maxEntryConfirmations} konfirmasi entry, ${plan.maxSavedStrategies} strategi tersimpan)`
+                          : `CUSTOM bot + strategy library (${plan.maxEntryConfirmations} entry confirmations, ${plan.maxSavedStrategies} saved strategies)` },
+                    { ok: true, text: isId
+                      ? 'Penjaga server Maksimal Loss + Profit harian akun real, jalan tanpa aplikasi terbuka; kedaluwarsa EA membatalkan pending broker terverifikasi'
+                      : 'Server daily Max Loss + Profit guard for real accounts, runs with the app closed; EA expiry cancels broker pendings, verified gone' },
+                    { ok: true, text: isId
+                      ? 'Dashboard Orbit · bot GRID semua kategori (Breakout/Sideways/Reversal/Penerusan Tren) · bahasa Indonesia + Inggris'
+                      : 'Orbit Dashboard · GRID bot, all categories (Breakout/Sideways/Reversal/Trend) · Indonesian + English' },
+                  ];
+                  return (
+                    <>
+                      <div className={`rounded-lg border px-3 py-2 text-xs font-semibold leading-relaxed ${
                         id === 'PRO'
-                          ? 'text-slate-700 dark:text-slate-200'
-                          : 'text-slate-400 dark:text-slate-500'
-                      }
-                    >
-                      Mira AI Scanner Pro
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-3">
-                    <span className="w-6 flex justify-end">
-                      {plan.canConnectAnyBroker ? (
-                        <Check className="w-4 h-4 text-emerald-500" />
-                      ) : (
-                        <X className="w-4 h-4 text-slate-400" />
-                      )}
-                    </span>
-                    <span
-                      className={
-                        plan.canConnectAnyBroker
-                          ? 'text-slate-700 dark:text-slate-200'
-                          : 'text-slate-400 dark:text-slate-500'
-                      }
-                    >
-                      {t(language, 'connectAnyBrokerLabel')}
-                    </span>
-                  </li>
-                </ul>
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                          : 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+                      }`}>
+                        {id === 'PRO'
+                          ? (isId ? 'Terbaru: Mira Autopilot Powered by GPT Astra 6 + Mira Insting Hidup' : 'New: Mira Autopilot Powered by GPT Astra 6 + Mira Insting Hidup')
+                          : id === 'ADVANCED'
+                            ? (isId ? 'Terbaru: trial Autopilot GPT Astra 6 termasuk Real + DayTrade real' : 'New: GPT Astra 6 Autopilot trial incl. REAL + real DayTrade')
+                            : (isId ? '13 EA + GRID + demo dulu, paham dulu, baru real' : '13 EAs + GRID + demo first, understand first, then real')}
+                      </div>
+                      <ul className="space-y-2.5 text-xs">
+                        {rows.map((row) => (
+                          <li key={row.text} className="flex items-start gap-2.5">
+                            <span className="w-5 shrink-0 flex justify-end pt-0.5">
+                              {row.ok
+                                ? <Check className="w-4 h-4 text-emerald-500" />
+                                : <X className="w-4 h-4 text-slate-400" />}
+                            </span>
+                            <span className={row.ok ? 'text-slate-700 dark:text-slate-200 leading-relaxed' : 'text-slate-400 dark:text-slate-500 leading-relaxed'}>
+                              {row.badge && (
+                                <span className="mr-1.5 inline-block rounded bg-amber-500/15 border border-amber-500/40 px-1 py-px text-[9px] font-bold uppercase tracking-wide text-amber-600 dark:text-amber-400 align-middle">
+                                  {isId ? 'Terbaru' : 'New'}
+                                </span>
+                              )}
+                              {row.text}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  );
+                })()}
               </div>
 
               {!isId ? (
@@ -902,6 +897,102 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
             </div>
           );
         })}
+      </div>
+
+
+      {/* Top Up Mira Autopilot — tampil jelas di panel Paket */}
+      <div className="rounded-xl border border-amber-500/40 bg-white dark:bg-[#111827] p-5 space-y-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-display font-bold text-base text-slate-900 dark:text-white">
+              {isId ? 'Top Up Mira Autopilot' : 'Mira Autopilot Top-Up'}
+            </h2>
+            <span className="rounded bg-amber-500/15 border border-amber-500/40 px-1.5 py-px text-[9px] font-bold uppercase tracking-wide text-amber-600 dark:text-amber-400">
+              {isId ? 'Terbaru' : 'New'}
+            </span>
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Powered by GPT Astra 6
+            </span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            {isId
+              ? 'Paket keputusan Astra tambahan untuk paket Pro dan pengguna trial Advanced yang kuotanya habis. Kuota top up tidak hangus akhir bulan, dipakai sesudah kuota termasuk habis, hanya keputusan berhasil yang memotong. Bayar QRIS, kuota masuk otomatis sesudah terverifikasi.'
+              : 'Extra Astra decision packs for Pro and Advanced trial users who run out of quota. Top-up quota never expires at month end, is used after your included quota, and only successful decisions count. Pay with USDT (BEP20/TRC20), credited automatically after network confirmation.'}
+          </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {AUTOPILOT_TOPUP_PACKAGES.map((pack) => (
+            <div key={pack.decisions} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B0F17] p-4 space-y-3">
+              <div>
+                <div className="font-display font-bold text-lg text-slate-900 dark:text-white">
+                  {pack.decisions} {isId ? 'keputusan' : 'decisions'}
+                </div>
+                <div className="font-mono-num font-semibold text-sm text-amber-600 dark:text-amber-400">
+                  {isId ? formatIdr(pack.priceIdr) : `$${pack.priceUsd} USDT`}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isId ? 'Tidak hangus akhir bulan' : 'Never expires at month end'}
+                </div>
+              </div>
+              {isId ? (
+                <button
+                  type="button"
+                  disabled={topupCheckoutLoading !== null}
+                  onClick={() => onTopupQris(pack.decisions)}
+                  className="w-full min-h-[44px] py-2.5 px-3 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  {topupCheckoutLoading === pack.decisions && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                  {topupCheckoutLoading === pack.decisions ? 'Membuat Tagihan...' : 'Bayar via QRIS GoPay'}
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={topupCheckoutLoading !== null}
+                    onClick={() => setTopupNetworkDecisions(topupNetworkDecisions === pack.decisions ? null : pack.decisions)}
+                    className="w-full min-h-[44px] py-2.5 px-3 rounded-lg text-xs font-medium bg-amber-500 hover:bg-amber-400 text-slate-900 inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  >
+                    {topupCheckoutLoading === pack.decisions && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                    {topupCheckoutLoading === pack.decisions ? 'Creating invoice...' : 'Pay with USDT'}
+                  </button>
+                  {topupNetworkDecisions === pack.decisions && (
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                        Choose the network you will send from. It must match exactly.
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={topupCheckoutLoading !== null}
+                          onClick={() => onTopupUsdt(pack.decisions, 'BEP20')}
+                          className="min-h-[44px] px-2 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                        >
+                          BNB Smart Chain (BEP20)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={topupCheckoutLoading !== null}
+                          onClick={() => onTopupUsdt(pack.decisions, 'TRC20')}
+                          className="min-h-[44px] px-2 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                        >
+                          Tron (TRC20)
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        ${pack.priceUsd} plus a small unique code. Crypto payments are final and non-refundable.
+                      </p>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+          {isId
+            ? 'Basic belum bisa top up: upgrade ke Advanced untuk klaim trial Autopilot, atau langsung Pro. Bukan janji profit.'
+            : 'Basic cannot top up yet: upgrade to Advanced to claim the Autopilot trial, or go straight to Pro. Not a profit promise.'}
+        </p>
       </div>
 
       {/* Riwayat tagihan langganan */}
@@ -999,7 +1090,7 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
               <div key={inv.transactionId} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div className="space-y-0.5 min-w-0">
                   <div className="font-medium text-slate-900 dark:text-slate-100">
-                    {inv.kind === 'test' ? 'Test invoice' : `${PLAN_QUOTAS[inv.planId].name} · ${inv.billingCycle === '12M' ? '12 months' : '1 month'}`}{' '}
+                    {inv.kind === 'test' ? 'Test invoice' : inv.kind === 'autopilot_topup' ? `Autopilot Top-Up · ${inv.topupDecisions ?? ''} decisions` : `${PLAN_QUOTAS[inv.planId].name} · ${inv.billingCycle === '12M' ? '12 months' : '1 month'}`}{' '}
                     · USDT {inv.network}
                   </div>
                   <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 break-all">

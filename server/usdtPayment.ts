@@ -78,7 +78,9 @@ export interface UsdtInvoiceRecord {
   userEmail: string;
   planId: UsdtPlanId;
   billingCycle: UsdtBillingCycle;
-  kind: 'subscription' | 'test';
+  kind: 'subscription' | 'test' | 'autopilot_topup';
+  /** Kind autopilot_topup: jumlah keputusan Astra yang dikreditkan saat lunas. */
+  topupDecisions?: number;
   network: UsdtNetwork;
   /** Harga paket USD sebelum kode unik. */
   baseAmountUsd: number;

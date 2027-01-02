@@ -60,6 +60,8 @@ for (const s of ["app.post('/api/challenge/recheck'", "app.post('/api/challenge/
 // --- Top Up: paket + harga ---
 assert.deepEqual(AUTOPILOT_TOPUP_PACKAGES.map((p) => [p.decisions, p.priceIdr]),
   [[30, 79000], [60, 149000], [120, 249000]]);
+assert.deepEqual(AUTOPILOT_TOPUP_PACKAGES.map((p) => [p.decisions, p.priceUsd]),
+  [[30, 5], [60, 9], [120, 15]], 'harga top up USD dikunci pengguna $5/$9/$15');
 assert.equal(autopilotTopupPackage(60).priceIdr, 149000);
 assert.equal(autopilotTopupPackage(45), null);
 
@@ -70,6 +72,15 @@ assert.equal(rec.topupBalance, 60);
 assert.equal(creditAutopilotTopup(rec, { invoiceId: 'inv-1', decisions: 60, amountIdr: 149000, paidAtMs: jan2 }), false);
 assert.equal(rec.topupBalance, 60);
 assert.equal(rec.topupHistory.length, 1);
+
+// Kredit top up USDT: idempoten per invoice, riwayat mencatat USD.
+const urec = emptyAutopilotRecord('pro-usdt', jan2);
+assert.equal(creditAutopilotTopup(urec, { invoiceId: 'usdt-topup-1', decisions: 60, amountIdr: 0, amountUsd: 9, paymentMethod: 'USDT_BEP20', paidAtMs: jan2 }), true);
+assert.equal(urec.topupBalance, 60);
+assert.equal(creditAutopilotTopup(urec, { invoiceId: 'usdt-topup-1', decisions: 60, amountIdr: 0, amountUsd: 9, paymentMethod: 'USDT_BEP20', paidAtMs: jan2 }), false);
+assert.equal(urec.topupBalance, 60);
+assert.equal(urec.topupHistory[0].amountUsd, 9);
+assert.equal(urec.topupHistory[0].paymentMethod, 'USDT_BEP20');
 
 // Urutan potong Pro: termasuk 120 dulu, top-up sesudahnya.
 rec.quotaUsed = 119;

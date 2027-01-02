@@ -162,8 +162,8 @@ interface AutopilotChatState {
   quotaRemaining: number;
   includedQuotaRemaining?: number;
   topupBalance?: number;
-  topupPackages?: Array<{ decisions: number; priceIdr: number }>;
-  topupHistory?: Array<{ invoiceId: string; decisions: number; amountIdr: number; paidAtMs: number }>;
+  topupPackages?: Array<{ decisions: number; priceIdr: number; priceUsd?: number }>;
+  topupHistory?: Array<{ invoiceId: string; decisions: number; amountIdr: number; amountUsd?: number; paidAtMs: number }>;
   quotaPacing?: {
     usedToday: number; dailyBudget: number; reserve: number;
     daysLeftInMonth: number; routineLeftToday: number; loose: boolean; note: string;
@@ -1242,7 +1242,7 @@ export function MiraAssistantView({
                 : `Top-up balance: ${apState?.topupBalance ?? 0} decisions. Top-up quota never expires at month end and is used after included quota.`}
             </p>
             <div className="mt-2 grid grid-cols-3 gap-1.5">
-              {(apState?.topupPackages || [{ decisions: 30, priceIdr: 79000 }, { decisions: 60, priceIdr: 149000 }, { decisions: 120, priceIdr: 249000 }]).map((pack) => (
+              {(apState?.topupPackages || [{ decisions: 30, priceIdr: 79000, priceUsd: 5 }, { decisions: 60, priceIdr: 149000, priceUsd: 9 }, { decisions: 120, priceIdr: 249000, priceUsd: 15 }]).map((pack) => (
                 <button key={pack.decisions} type="button" disabled={topupBusy} onClick={() => void buyAutopilotTopup(pack.decisions)} className="rounded-xl border border-amber-400/45 bg-amber-500/10 px-1.5 py-2 text-center disabled:opacity-50">
                   <b className="block text-[13px] text-amber-100">{pack.decisions} {id ? 'keputusan' : 'decisions'}</b>
                   <span className="block text-[11px] text-slate-300">Rp{pack.priceIdr.toLocaleString(getDisplayLocale())}</span>
@@ -1268,7 +1268,7 @@ export function MiraAssistantView({
               <div className="mt-2 text-[11px] text-slate-400">
                 <p className="font-semibold text-slate-300">{id ? 'Riwayat top-up' : 'Top-up history'}</p>
                 {apState!.topupHistory!.slice(0, 5).map((h) => (
-                  <p key={h.invoiceId}>+{h.decisions} {id ? 'keputusan' : 'decisions'} · Rp{h.amountIdr.toLocaleString(getDisplayLocale())} · {wibDateTime(h.paidAtMs)}</p>
+                  <p key={h.invoiceId}>+{h.decisions} {id ? 'keputusan' : 'decisions'} · {h.amountUsd ? `$${h.amountUsd} USDT` : `Rp${h.amountIdr.toLocaleString(getDisplayLocale())}`} · {wibDateTime(h.paidAtMs)}</p>
                 ))}
               </div>
             )}

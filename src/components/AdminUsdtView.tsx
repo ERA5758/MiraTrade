@@ -405,7 +405,9 @@ export const AdminUsdtView: React.FC<{
                   <div className="space-y-0.5 min-w-0">
                     <div className="font-medium text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                       {statusIcon(inv.status)}
-                      {inv.kind === 'test'
+                      {inv.kind === 'autopilot_topup'
+                        ? `Top Up Autopilot · ${inv.topupDecisions ?? ''} keputusan`
+                        : inv.kind === 'test'
                         ? isId
                           ? 'Invoice tes'
                           : 'Test invoice'

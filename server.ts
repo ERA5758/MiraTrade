@@ -15506,6 +15506,30 @@ app.post('/api/billing/qris/cancel/:transactionId', async (req, res) => {
 // ---------------------------------------------------------------------------
 
 const usdtInvoiceStore = new UsdtInvoiceStore(demoDataDir);
+
+/** Kredit Top Up Autopilot dari invoice USDT lunas, tepat sekali per
+ *  invoice (idempoten polling/status/admin; tx hash juga anti-dobel di
+ *  store USDT). Jalur kredit sama dengan top up QRIS. */
+function applyAutopilotTopupUsdtInvoice(inv: UsdtInvoiceRecord | null): boolean {
+  if (!inv || inv.kind !== 'autopilot_topup' || inv.status !== 'PAID') return false;
+  const record = autopilotStore.get(inv.uid);
+  const credited = creditAutopilotTopup(record, {
+    invoiceId: inv.transactionId,
+    decisions: inv.topupDecisions || 0,
+    amountIdr: 0,
+    amountUsd: inv.baseAmountUsd,
+    paymentMethod: inv.paidVia === 'ADMIN_MANUAL' ? 'ADMIN_MANUAL'
+      : inv.network === 'BEP20' ? 'USDT_BEP20' : 'USDT_TRC20',
+    paidAtMs: inv.paidAtMs || Date.now(),
+  });
+  if (credited) {
+    autopilotAudit(record, 'topup_kuota',
+      `Top Up Mira Autopilot via USDT ${inv.network} lunas: +${inv.topupDecisions} keputusan Astra (saldo top-up ${record.topupBalance}). Kuota top-up tidak kedaluwarsa, dipakai sesudah kuota termasuk habis.`);
+    autopilotStore.save(record);
+    console.log(`[autopilot-topup-usdt] uid=${inv.uid.slice(0, 6)}… +${inv.topupDecisions} keputusan saldo=${record.topupBalance}`);
+  }
+  return credited;
+}
 let usdtPollInFlight: Promise<void> | null = null;
 let usdtLastPollStartedMs = 0;
 let usdtNextPollAfterMs = 0;
@@ -15520,6 +15544,7 @@ function usdtInvoiceResponse(inv: UsdtInvoiceRecord, qrSvg = '') {
     planId: inv.planId,
     billingCycle: inv.billingCycle,
     kind: inv.kind,
+    topupDecisions: inv.topupDecisions ?? null,
     network: inv.network,
     baseAmountUsd: inv.baseAmountUsd,
     uniqueCode: inv.uniqueCode,
@@ -15548,7 +15573,7 @@ async function usdtQrSvg(address: string): Promise<string> {
 }
 
 function usdtActiveUntilFor(inv: UsdtInvoiceRecord, paidAtMs: number): number | null {
-  if (inv.kind === 'test') return null;
+  if (inv.kind === 'test' || inv.kind === 'autopilot_topup') return null;
   return inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, paidAtMs);
 }
 
@@ -15719,7 +15744,8 @@ async function pollUsdtPayments(force = false): Promise<void> {
         continue;
       }
       for (const transfer of batch.value) {
-        usdtInvoiceStore.applyTransfer(transfer, usdtActiveUntilFor);
+        const applied = usdtInvoiceStore.applyTransfer(transfer, usdtActiveUntilFor);
+        if (applied) applyAutopilotTopupUsdtInvoice(applied);
       }
     }
     usdtLastPollAtMs = Date.now();
@@ -15750,6 +15776,7 @@ app.get('/api/billing/usdt/config', (_req, res) => {
   res.json({
     configured: true,
     pricingUsd: USDT_PLAN_PRICING_USD,
+    topupPackages: AUTOPILOT_TOPUP_PACKAGES,
     networks: [
       { id: 'BEP20', label: 'BNB Smart Chain (BEP20)', address: addresses.bep20 },
       { id: 'TRC20', label: 'Tron (TRC20)', address: addresses.trc20 },
@@ -15851,6 +15878,7 @@ app.get('/api/billing/usdt/status/:transactionId', async (req, res) => {
     usdtInvoiceStore.expireStale();
     inv = usdtInvoiceStore.get(transactionId) || inv;
   }
+  applyAutopilotTopupUsdtInvoice(inv);
   const qrSvg = inv.status === 'PENDING' ? await usdtQrSvg(inv.address) : '';
   return res.json(usdtInvoiceResponse(inv, qrSvg));
 });
@@ -15906,6 +15934,7 @@ app.post('/api/admin/billing/usdt/invoices/:transactionId/approve', async (req, 
   const inv = usdtInvoiceStore.get(String(req.params.transactionId || '').trim());
   if (!inv) return res.status(404).json({ error: 'Invoice tidak ditemukan' });
   if (inv.status === 'PAID') {
+    applyAutopilotTopupUsdtInvoice(inv);
     return res.json({ ...usdtInvoiceResponse(inv), alreadyPaid: true });
   }
   const note = String(req.body?.note || '').trim();
@@ -15920,6 +15949,7 @@ app.post('/api/admin/billing/usdt/invoices/:transactionId/approve', async (req, 
     activeUntilMs
   );
   if (!updated) return res.status(409).json({ error: 'Invoice sudah tidak bisa disetujui.' });
+  applyAutopilotTopupUsdtInvoice(updated);
   return res.json(usdtInvoiceResponse(updated));
 });
 
@@ -16009,6 +16039,11 @@ app.get('/api/autopilot/topup', async (req, res) => {
   for (const inv of qrisInvoiceStore.list(200)) {
     if (inv.uid === caller.uid) applyAutopilotTopupInvoice(inv);
   }
+  for (const inv of usdtInvoiceStore.listForUid(caller.uid, 50)) {
+    applyAutopilotTopupUsdtInvoice(inv);
+  }
+  const pendingUsdt = usdtInvoiceStore.listForUid(caller.uid, 50)
+    .find((inv) => inv.kind === 'autopilot_topup' && inv.status === 'PENDING') || null;
   const pending = qrisInvoiceStore.pendingInvoices()
     .find((inv) => inv.uid === caller.uid && inv.kind === 'autopilot_topup') || null;
   return res.json({
@@ -16022,6 +16057,7 @@ app.get('/api/autopilot/topup', async (req, res) => {
     quotaRemaining: access.quotaRemaining,
     history: [...(record.topupHistory || [])].reverse().slice(0, 20),
     pendingInvoice: pending ? qrisInvoiceResponse(pending, await qrisQrSvg(pending.qrisPayload)) : null,
+    pendingUsdtInvoice: pendingUsdt ? usdtInvoiceResponse(pendingUsdt, await usdtQrSvg(pendingUsdt.address)) : null,
     note: 'Kuota top-up tidak kedaluwarsa akhir bulan dan dipakai sesudah kuota termasuk habis. Hanya keputusan Astra berhasil yang memotong kuota.',
   });
 });
@@ -16107,6 +16143,64 @@ app.post('/api/autopilot/topup/checkout', async (req, res) => {
   return res.status(201).json({ ok: true, ...qrisInvoiceResponse(invoice, await qrisQrSvg(qrisPayload)) });
 });
 
+
+// Top Up Mira Autopilot via USDT (harga USD dikunci pengguna 2 Jan
+// 2027: 30 keputusan $5, 60 $9, 120 $15). Kelayakan sama dengan top up
+// QRIS: Pro aktif atau trial Advanced berjalan/kuota habis masa trial
+// belum lewat. Invoice nominal unik BEP20/TRC20, deteksi server yang
+// sama, lunas mengkreditkan kuota tepat sekali per invoice/tx hash.
+app.post('/api/autopilot/topup/checkout-usdt', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'AUTH_REQUIRED', message: AUTH_REQUIRED_MESSAGE });
+  const pack = autopilotTopupPackage(req.body?.decisions);
+  if (!pack) {
+    return res.status(400).json({ ok: false, error: 'Unknown top-up package. Options: 30 decisions $5, 60 decisions $9, 120 decisions $15.' });
+  }
+  const rawNetwork = String(req.body?.network || '').toUpperCase();
+  if (rawNetwork !== 'BEP20' && rawNetwork !== 'TRC20') {
+    return res.status(400).json({ ok: false, error: 'Invalid network. Choose BEP20 or TRC20.' });
+  }
+  const network = rawNetwork as UsdtNetwork;
+  const { sub, eligible } = await autopilotTopupEligibility(caller);
+  if (!eligible) {
+    return res.status(403).json({
+      ok: false, code: 'TOPUP_NOT_ELIGIBLE',
+      error: sub.planId === 'ADVANCED'
+        ? 'Autopilot top-up is for an active Pro plan or a running Advanced trial. Claim the Advanced trial first, or continue to Pro.'
+        : 'Autopilot top-up is for an active Pro plan or an Advanced trial. Upgrade to Advanced to claim the trial, or go straight to Pro.',
+    });
+  }
+  usdtInvoiceStore.expireStale();
+  const picked = pickUsdtUniqueCode(pack.priceUsd, usdtInvoiceStore.activeAmountTexts(network));
+  if (!picked) {
+    return res.status(503).json({ ok: false, error: 'USDT_AMOUNT_EXHAUSTED', message: 'Too many pending invoices. Please try again in a few minutes.' });
+  }
+  const addresses = usdtInvoiceStore.receiveAddresses();
+  const nowMs = Date.now();
+  const uidTag = computeUidTag(caller.uid);
+  const invoice: UsdtInvoiceRecord = {
+    transactionId: newUsdtTransactionId(),
+    externalId: `MIRA-${uidTag}-TOPUP${pack.decisions}-USDT-${nowMs.toString(36).toUpperCase()}`,
+    uid: caller.uid,
+    uidTag,
+    userEmail: caller.email,
+    planId: sub.planId === 'PRO' ? 'PRO' : 'ADVANCED',
+    billingCycle: '1M',
+    kind: 'autopilot_topup',
+    topupDecisions: pack.decisions,
+    network,
+    baseAmountUsd: pack.priceUsd,
+    uniqueCode: picked.uniqueCode,
+    amountUsdt: picked.amountUsdt,
+    amountBaseUnits: usdtAmountBaseUnits(picked.amountUsdt, network).toString(),
+    address: network === 'BEP20' ? addresses.bep20 : addresses.trc20,
+    status: 'PENDING',
+    createdAtMs: nowMs,
+    expiresAtMs: nowMs + USDT_INVOICE_TTL_MS,
+  };
+  usdtInvoiceStore.create(invoice);
+  return res.status(201).json({ ok: true, ...usdtInvoiceResponse(invoice, await usdtQrSvg(invoice.address)) });
+});
 
 // --- Panel admin AI Scanner -> saluran WhatsApp -------------------------
 // Prosesor antrean: satu kiriman per jeda detik, gambar+caption satu

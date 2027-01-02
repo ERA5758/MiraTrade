@@ -553,6 +553,8 @@ export interface SubscriptionInvoice {
   promoApplied?: boolean;
   expiresAtMs?: number;
   qrSvg?: string;
+  kind?: 'subscription' | 'autopilot_topup';
+  topupDecisions?: number | null;
 }
 
 /** Harga internasional USD (checkout USDT), dikunci pengguna 2 Jan 2027. */
@@ -564,12 +566,20 @@ export const USDT_PLAN_PRICING_USD: Record<PlanId, Record<BillingCycle, number>>
 
 export type UsdtNetwork = 'BEP20' | 'TRC20';
 
+/** Top Up Mira Autopilot: QRIS rupiah (ID) / USDT USD (EN), dikunci pengguna 2 Jan 2027. */
+export const AUTOPILOT_TOPUP_PACKAGES = [
+  { decisions: 30, priceIdr: 79_000, priceUsd: 5 },
+  { decisions: 60, priceIdr: 149_000, priceUsd: 9 },
+  { decisions: 120, priceIdr: 249_000, priceUsd: 15 },
+] as const;
+
 export interface UsdtInvoice {
   transactionId: string;
   externalId: string;
   planId: PlanId;
   billingCycle: BillingCycle;
-  kind: 'subscription' | 'test';
+  kind: 'subscription' | 'test' | 'autopilot_topup';
+  topupDecisions?: number | null;
   network: UsdtNetwork;
   baseAmountUsd: number;
   uniqueCode: number;

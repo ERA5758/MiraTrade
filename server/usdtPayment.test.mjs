@@ -241,7 +241,7 @@ assert.equal(store.receiveAddresses().bep20, USDT_DEFAULT_BEP20_ADDRESS);
 assert.equal(store.receiveAddresses().trc20, USDT_DEFAULT_TRC20_ADDRESS);
 
 const activeUntilFor = (inv, paidAtMs) =>
-  inv.kind === 'test'
+  inv.kind === 'test' || inv.kind === 'autopilot_topup'
     ? null
     : inv.activeUntilMs || paidAtMs + (inv.billingCycle === '12M' ? 365 : 30) * 86_400_000;
 
@@ -385,6 +385,63 @@ const testPaid = store.applyTransfer(
 assert.equal(testPaid.status, 'PAID');
 assert.equal(testPaid.activeUntilMs, undefined);
 
+// --- Top Up Autopilot via USDT ($5/$9/$15 dikunci pengguna) ---
+store.create(
+  makeInvoice({
+    transactionId: 'usdt-topup-1',
+    kind: 'autopilot_topup',
+    topupDecisions: 60,
+    planId: 'PRO',
+    baseAmountUsd: 9,
+    uniqueCode: 456,
+    amountUsdt: '9.00456',
+    amountBaseUnits: usdtAmountBaseUnits('9.00456', 'BEP20').toString(),
+  })
+);
+const topupPaid = store.applyTransfer(
+  makeTransfer({
+    txHash: '0xtopup1',
+    valueBaseUnits: usdtAmountBaseUnits('9.00456', 'BEP20'),
+    timeMs: t0 + 13 * 60_000,
+  }),
+  activeUntilFor,
+  t0 + 14 * 60_000
+);
+assert.equal(topupPaid.status, 'PAID');
+assert.equal(topupPaid.kind, 'autopilot_topup');
+assert.equal(topupPaid.topupDecisions, 60);
+assert.equal(topupPaid.activeUntilMs, undefined, 'top up tidak mengubah masa paket');
+// Tx yang sama tidak melunaskan top up kedua (idempoten per tx hash).
+store.create(
+  makeInvoice({
+    transactionId: 'usdt-topup-2',
+    kind: 'autopilot_topup',
+    topupDecisions: 60,
+    planId: 'PRO',
+    baseAmountUsd: 9,
+    uniqueCode: 456,
+    amountUsdt: '9.00456',
+    amountBaseUnits: usdtAmountBaseUnits('9.00456', 'BEP20').toString(),
+  })
+);
+assert.equal(
+  store.applyTransfer(
+    makeTransfer({ txHash: '0xtopup1', valueBaseUnits: usdtAmountBaseUnits('9.00456', 'BEP20'), timeMs: t0 + 15 * 60_000 }),
+    activeUntilFor,
+    t0 + 16 * 60_000
+  ),
+  null
+);
+assert.equal(store.get('usdt-topup-2').status, 'PENDING');
+// Top up kurang bayar masuk review, bukan lunas.
+const topupShort = store.applyTransfer(
+  makeTransfer({ txHash: '0xtopup2', valueBaseUnits: usdtAmountBaseUnits('9.00000', 'BEP20'), timeMs: t0 + 17 * 60_000 }),
+  activeUntilFor,
+  t0 + 18 * 60_000
+);
+assert.equal(topupShort.status, 'REVIEW');
+
+
 // Persistensi: store baru dari direktori sama membaca invoice + klaim tx.
 const reloaded = new UsdtInvoiceStore(tmpDir);
 assert.equal(reloaded.get('usdt-test-1').status, 'PAID');
@@ -396,6 +453,8 @@ for (const s of [
   '/api/billing/usdt/checkout',
   '/api/billing/usdt/status/:transactionId',
   '/api/admin/billing/usdt/test-invoice',
+  '/api/autopilot/topup/checkout-usdt',
+  'applyAutopilotTopupUsdtInvoice',
   'pollUsdtPayments',
   'only_confirmed',
 ]) {
@@ -405,7 +464,7 @@ const usagePlan = fs.readFileSync(
   new URL('../src/components/UsagePlanView.tsx', import.meta.url),
   'utf8'
 );
-for (const s of ['Pay with USDT', 'BNB Smart Chain (BEP20)', 'Tron (TRC20)']) {
+for (const s of ['Pay with USDT', 'BNB Smart Chain (BEP20)', 'Tron (TRC20)', 'Mira Autopilot — Powered by GPT Astra 6', 'Top Up Mira Autopilot', 'Mira Insting Hidup']) {
   assert.ok(usagePlan.includes(s), `UsagePlanView memuat ${s}`);
 }
 

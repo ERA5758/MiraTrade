@@ -83,13 +83,13 @@ export const AUTOPILOT_PATTERNS: Record<AutopilotPattern, AutopilotPatternDef> =
 };
 export const AUTOPILOT_DEFAULT_PATTERN: AutopilotPattern = 'optimal';
 /** Top Up Mira Autopilot (perintah pengguna 2 Jan 2027): paket
- *  keputusan Astra dibayar QRIS GoPay existing. Kuota top-up
+ *  keputusan Astra dibayar QRIS GoPay existing (Indonesia) atau USDT BEP20/TRC20 harga USD dikunci pengguna 2 Jan 2027 ($5/$9/$15). Kuota top-up
  *  TERPISAH, tidak kedaluwarsa akhir bulan, dipakai sesudah kuota
  *  termasuk (Pro 120/bulan / trial 30) habis. */
 export const AUTOPILOT_TOPUP_PACKAGES = [
-  { decisions: 30, priceIdr: 79_000 },
-  { decisions: 60, priceIdr: 149_000 },
-  { decisions: 120, priceIdr: 249_000 },
+  { decisions: 30, priceIdr: 79_000, priceUsd: 5 },
+  { decisions: 60, priceIdr: 149_000, priceUsd: 9 },
+  { decisions: 120, priceIdr: 249_000, priceUsd: 15 },
 ] as const;
 export const AUTOPILOT_TOPUP_DECISIONS = 60;
 export const AUTOPILOT_TOPUP_PRICE_IDR = 149_000;
@@ -98,6 +98,9 @@ export function autopilotTopupPackage(decisions: unknown) {
 }
 export interface AutopilotTopupHistoryEntry {
   invoiceId: string; decisions: number; amountIdr: number; paidAtMs: number;
+  /** Top up via USDT: nominal USD dasar (amountIdr 0). */
+  amountUsd?: number;
+  paymentMethod?: 'QRIS' | 'USDT_BEP20' | 'USDT_TRC20' | 'ADMIN_MANUAL';
 }
 export function sanitizeAutopilotTopups(raw: unknown): AutopilotTopupHistoryEntry[] {
   if (!Array.isArray(raw)) return [];
@@ -107,6 +110,8 @@ export function sanitizeAutopilotTopups(raw: unknown): AutopilotTopupHistoryEntr
       invoiceId: String(r.invoiceId || ''),
       decisions: Math.max(0, Math.floor(Number(r.decisions) || 0)),
       amountIdr: Math.max(0, Math.floor(Number(r.amountIdr) || 0)),
+      ...(Number(r.amountUsd) > 0 ? { amountUsd: Number(r.amountUsd) } : {}),
+      ...(r.paymentMethod ? { paymentMethod: r.paymentMethod } : {}),
       paidAtMs: Number(r.paidAtMs) || 0,
     };
   }).filter((e) => e.invoiceId && e.decisions > 0).slice(-50);

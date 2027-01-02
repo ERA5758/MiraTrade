@@ -496,6 +496,7 @@ export default function App() {
   const [usdtInvoices, setUsdtInvoices] = useState<UsdtInvoice[]>([]);
   const [usdtCheckoutLoadingPlan, setUsdtCheckoutLoadingPlan] = useState<PlanId | null>(null);
   const [checkoutLoadingPlan, setCheckoutLoadingPlan] = useState<PlanId | null>(null);
+  const [topupCheckoutLoading, setTopupCheckoutLoading] = useState<number | null>(null);
   const [verifyingTransactionId, setVerifyingTransactionId] = useState<string | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [hasStartedFirstBot, setHasStartedFirstBot] = useState<boolean>(
@@ -5856,6 +5857,8 @@ export default function App() {
           paidAtMs?: number | null;
           activeUntilMs?: number | null;
           promoApplied?: boolean;
+          kind?: 'subscription' | 'autopilot_topup';
+          topupDecisions?: number | null;
           error?: string;
           message?: string;
         } | null;
@@ -5889,6 +5892,8 @@ export default function App() {
           ...(typeof data.paidAtMs === 'number' ? { paidAtMs: data.paidAtMs } : {}),
           ...(typeof data.activeUntilMs === 'number' ? { activeUntilMs: data.activeUntilMs } : {}),
           ...(data.promoApplied ? { promoApplied: true } : {}),
+          ...(data.kind ? { kind: data.kind } : {}),
+          ...(typeof data.topupDecisions === 'number' ? { topupDecisions: data.topupDecisions } : {}),
         };
 
         setActiveInvoice((prev) =>
@@ -5908,7 +5913,15 @@ export default function App() {
         const alreadyApplied =
           activeInvoice?.transactionId === updatedInvoice.transactionId &&
           activeInvoice?.status === 'PAID';
-        if (data.paid && data.planId && !alreadyApplied) {
+        if (data.paid && data.kind === 'autopilot_topup' && !alreadyApplied) {
+          // Top up lunas hanya menambah kuota keputusan Astra di server,
+          // paket langganan tidak berubah.
+          showToast(
+            language === 'id'
+              ? `Top Up lunas! +${data.topupDecisions ?? ''} keputusan Astra masuk saldo top-up, tidak hangus akhir bulan.`
+              : `Top-up paid! +${data.topupDecisions ?? ''} Astra decisions credited, they do not expire at month end.`
+          );
+        } else if (data.paid && data.planId && !alreadyApplied) {
           const nextPlan = data.planId;
           const promoUsedAtMs =
             data.promoApplied && nextPlan === 'BASIC' ? Date.now() : undefined;
@@ -6125,7 +6138,15 @@ export default function App() {
   // jalur yang sama dengan QRIS (profil langganan diperbarui di sini).
   const applyPaidUsdtInvoice = useCallback(
     (inv: UsdtInvoice) => {
-      if (inv.kind === 'test' || inv.status !== 'PAID') return;
+      if (inv.status !== 'PAID') return;
+      if (inv.kind === 'autopilot_topup') {
+        // Kuota dikreditkan server tepat sekali; paket tidak berubah.
+        showToast(
+          `USDT top-up confirmed! +${inv.topupDecisions ?? ''} Astra decisions credited, they do not expire at month end.`
+        );
+        return;
+      }
+      if (inv.kind === 'test') return;
       const nextPlan = inv.planId;
       const nextCycle = inv.billingCycle;
       const regularPaidAtMs = nextPlan === 'BASIC' ? Date.now() : undefined;
@@ -6273,6 +6294,79 @@ export default function App() {
       showToast(msg);
     } finally {
       setUsdtCheckoutLoadingPlan(null);
+    }
+  };
+
+  // Top Up Mira Autopilot dari panel Paket: ID via QRIS rupiah,
+  // EN via USDT USD. Kelayakan (Pro/trial Advanced) ditegakkan server.
+  const handleTopupQris = async (decisions: number) => {
+    setPaymentError(null);
+    if (!auth.currentUser) {
+      showToast(language === 'id' ? 'Masuk dulu ke akun MiraTrade untuk top up.' : 'Sign in to your MiraTrade account first to top up.');
+      return;
+    }
+    setTopupCheckoutLoading(decisions);
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const res = await fetch('/api/autopilot/topup/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ decisions }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | (SubscriptionInvoice & { ok?: boolean; error?: string; message?: string })
+        | null;
+      if (!res.ok || !data?.transactionId) {
+        const msg = data?.error || data?.message || 'Gagal membuat tagihan top up QRIS.';
+        setPaymentError(msg);
+        showToast(msg);
+        return;
+      }
+      setActiveInvoice(data);
+      showToast(language === 'id'
+        ? 'Tagihan top up QRIS dibuat — scan dan bayar nominal persisnya.'
+        : 'Top-up QRIS invoice ready — scan and pay the exact amount.');
+    } catch {
+      const msg = language === 'id' ? 'Gagal menghubungi server top up.' : 'Unable to contact top-up server.';
+      setPaymentError(msg);
+      showToast(msg);
+    } finally {
+      setTopupCheckoutLoading(null);
+    }
+  };
+
+  const handleTopupUsdt = async (decisions: number, network: UsdtNetwork) => {
+    setPaymentError(null);
+    if (!auth.currentUser) {
+      showToast('Sign in to your MiraTrade account first to top up.');
+      return;
+    }
+    setTopupCheckoutLoading(decisions);
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const res = await fetch('/api/autopilot/topup/checkout-usdt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ decisions, network }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | (UsdtInvoice & { ok?: boolean; error?: string; message?: string })
+        | null;
+      if (!res.ok || !data?.transactionId) {
+        const msg = data?.error || data?.message || 'Failed to create USDT top-up invoice.';
+        setPaymentError(msg);
+        showToast(msg);
+        return;
+      }
+      setActiveUsdtInvoice(data);
+      setUsdtInvoices((prev) => [data, ...prev].slice(0, 25));
+      showToast(`USDT top-up invoice ready — send exactly ${data.amountUsdt} USDT on ${network === 'BEP20' ? 'BNB Smart Chain (BEP20)' : 'Tron (TRC20)'}.`);
+    } catch {
+      const msg = 'Unable to contact USDT top-up server.';
+      setPaymentError(msg);
+      showToast(msg);
+    } finally {
+      setTopupCheckoutLoading(null);
     }
   };
 
@@ -8173,6 +8267,9 @@ export default function App() {
                 void handleVerifyUsdtInvoice(txId);
               }}
               onClearUsdtInvoice={() => setActiveUsdtInvoice(null)}
+              topupCheckoutLoading={topupCheckoutLoading}
+              onTopupQris={(decisions) => { void handleTopupQris(decisions); }}
+              onTopupUsdt={(decisions, network) => { void handleTopupUsdt(decisions, network); }}
               basicPromoEligible={
                 !basicPromoUsedAtMs &&
                 !subscriptionExpiresAtMs &&
