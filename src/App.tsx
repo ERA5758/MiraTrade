@@ -193,6 +193,7 @@ import { TradingViewSymbolPicker } from './components/TradingViewSymbolPicker';
 import { GridConfigPanel } from './components/GridConfigPanel';
 import { EaCatalogView } from './components/EaCatalogView';
 import { MiraOrbitDashboard } from './components/MiraOrbitDashboard';
+import { EaHidupPanel } from './components/EaHidupPanel';
 import { MarketScanPanel, type ScanResult } from './components/MarketScanPanel';
 import { botDeadlinePassed, deadlineReminderDue, formatWibDateTime } from './engine/botDeadline';
 import { PositionsLedger } from './components/PositionsLedger';
@@ -7431,6 +7432,16 @@ export default function App() {
                 onOpenEaCatalog={() => setActiveTab('ea-catalog')}
                 scanExplain={lastMarketScan}
                 onOpenPlans={() => setActiveTab('plans')}
+              />
+
+              {/* Panel EA HIDUP terkunci tepat di bawah Orbit
+                  (mockup disetujui pengguna 2 Jan 2027): hanya
+                  membaca status penjaga tesis asli, tanpa switch/
+                  tombol ubah/close. Ubah preset tetap di chat Mira. */}
+              <EaHidupPanel
+                language={language}
+                planId={planId}
+                positions={displayedOpenPositions}
               />
 
               <MarketScanPanel

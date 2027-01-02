@@ -282,6 +282,15 @@ import {
   type AutopilotRadarState,
 } from './server/autopilotLearning.ts';
 import {
+  AUTOPILOT_THESIS_CHECK_MS,
+  buildAutopilotThesis,
+  buildThesisPanelView,
+  evaluateAutopilotThesis,
+  evaluateThesisBreakeven,
+  sanitizeAutopilotTheses,
+  type AutopilotThesis,
+} from './server/autopilotThesis.ts';
+import {
   WaMergeQueue,
   WaNotificationStore,
   dailySummaryDedupeKey,
@@ -9552,6 +9561,8 @@ async function scanAutopilotMarket(
       timeframeDirections: (raw.timeframes || []).map((tf) => tf.direction || 'NETRAL'),
       timeframeRegimes: (raw.timeframes || []).map((tf) => tf.regime || ''),
       marketClosed: raw.marketClosed,
+      lastCandleTime: (raw as { lastCandleTime?: number }).lastCandleTime,
+      closes: ((raw.timeframes || []).find((tf) => tf.timeframe === 'M5')?.mini as { closes?: number[] } | undefined)?.closes || [],
       validUntilMs: raw.validUntilMs || Date.now() + AUTOPILOT_SCAN_VALIDITY_MS,
     };
   };
@@ -10135,6 +10146,9 @@ function autopilotPublicState(
       symbol: scanState.fingerprint?.symbol || null,
       sourceLabel: scanState.sourceLabel || null,
     },
+    eaHidup: buildThesisPanelView(
+      sanitizeAutopilotTheses(record.theses).filter((t) => t.mode === record.mode)
+    ),
     scanTriggers: sanitizeScanTriggers(record.scanTriggers)
       .filter((t) => t.mode === record.mode)
       .slice(-10)
@@ -10267,13 +10281,54 @@ async function cancelAutopilotRealPending(
   return notes.join('; ');
 }
 
+/** Tandai tesis bot selesai (dimatikan/dihapus/kill-switch). */
+function finishAutopilotThesis(record: AutopilotUserRecord, botId: string, note: string): void {
+  record.theses = sanitizeAutopilotTheses(record.theses);
+  for (const t of record.theses) {
+    if (t.botId === botId && (t.status === 'berlaku' || t.status === 'melemah')) {
+      t.status = 'selesai';
+      t.statusNote = note;
+      t.closedAtMs = Date.now();
+    }
+  }
+}
+
+/** Catat tesis EA Hidup saat aktivasi (alasan masuk EA ini). */
+function recordAutopilotThesis(
+  record: AutopilotUserRecord,
+  botId: string,
+  decision: AutopilotDecisionInput,
+  deadlineMs: number,
+  scan?: (AutopilotScanSummary & { price?: number; lastCandleTime?: number; closes?: number[] }) | null,
+  backfilled = false
+): void {
+  if (!decision.strategyId) return;
+  const preset = apPreset(record);
+  record.theses = sanitizeAutopilotTheses(record.theses).filter(
+    (t) => !(t.botId === botId && (t.status === 'berlaku' || t.status === 'melemah'))
+  );
+  record.theses.push(buildAutopilotThesis({
+    botId,
+    mode: record.mode,
+    strategyId: decision.strategyId,
+    symbol: decision.symbol,
+    preset,
+    threshold: autopilotEffectiveScoreThreshold(preset),
+    patternLabel: autopilotPatternDef(preset).label,
+    scan: scan || null,
+    deadlineMs,
+    backfilled,
+  }));
+}
+
 /** Jalankan keputusan yang sudah lolos gate. Demo ke demoEngine;
  *  Real menjadi desired bot yang dijalankan aplikasi pengguna di
  *  akun real terhubung (jalur bot existing), lot dikunci 0,01. */
 async function executeAutopilotDecision(
   record: AutopilotUserRecord,
   decision: AutopilotDecisionInput,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  scan?: (AutopilotScanSummary & { price?: number; lastCandleTime?: number; closes?: number[] }) | null
 ): Promise<{ executedBotId?: string; detail: string }> {
   const preset = apPreset(record);
   if (decision.action === 'hold') {
@@ -10290,6 +10345,7 @@ async function executeAutopilotDecision(
       const existing = record.realBots.filter((b) => b.botId === botId);
       if (!existing.length) return { detail: 'EA Autopilot AKUN REAL itu tidak sedang berjalan.' };
       record.realBots = record.realBots.filter((b) => b.botId !== botId);
+      finishAutopilotThesis(record, botId, 'EA dimatikan keputusan Autopilot; tesis selesai, posisi terbuka tidak ditutup paksa.');
       const note = await cancelAutopilotRealPending(record, existing);
       return {
         executedBotId: botId,
@@ -10332,6 +10388,7 @@ async function executeAutopilotDecision(
         createdAtMs: nowMs,
       },
     ];
+    recordAutopilotThesis(record, botId, decision, deadlineMs, scan);
     return {
       executedBotId: botId,
       detail: `${scalpingPreset(decision.strategyId).name} ${decision.symbol} diaktifkan di AKUN REAL, lot ${effectiveLot}, deadline ${new Date(deadlineMs).toISOString()}.${brokerLabel} Aplikasi menjalankan EA-nya di akun real terhubung.`,
@@ -10347,6 +10404,7 @@ async function executeAutopilotDecision(
     const existing = (demoState?.bots || []).find((b) => b.id === botId);
     if (!existing) return { detail: 'EA autopilot itu tidak sedang berjalan.' };
     demoEngine.removeBot(record.uid, botId);
+    finishAutopilotThesis(record, botId, 'EA dimatikan keputusan Autopilot; tesis selesai, posisi demo terbuka tidak ditutup paksa.');
     record.autopilotBotIds = record.autopilotBotIds.filter((id) => id !== botId);
     return {
       executedBotId: botId,
@@ -10390,6 +10448,7 @@ async function executeAutopilotDecision(
     config.timeframe
   );
   if (!record.autopilotBotIds.includes(botId)) record.autopilotBotIds.push(botId);
+  recordAutopilotThesis(record, botId, decision, deadlineMs, scan);
   return {
     executedBotId: botId,
     detail: `${scalpingPreset(decision.strategyId).name} ${decision.symbol} aktif di akun demo MiraTrade, lot ${preset.maxLot}, deadline ${new Date(deadlineMs).toISOString()}.`,
@@ -10895,7 +10954,7 @@ async function runAutopilotDecision(
   } else if (record.mode === 'copilot') {
     entry.status = 'pending_approval';
   } else {
-    const outcome = await executeAutopilotDecision(record, decision, now);
+    const outcome = await executeAutopilotDecision(record, decision, now, chosenScan);
     entry.status = 'executed';
     entry.executedBotId = outcome.executedBotId;
     autopilotAudit(record, record.mode === 'real' ? 'eksekusi_real' : 'eksekusi_demo',
@@ -11174,6 +11233,7 @@ app.post('/api/autopilot/real-sync', async (req, res) => {
   const removedExisting = record.realBots.filter((b) => removed.includes(b.botId));
   if (removedExisting.length) {
     record.realBots = record.realBots.filter((b) => !removed.includes(b.botId));
+    for (const b of removedExisting) finishAutopilotThesis(record, b.botId, 'EA dihapus manual pengguna; tesis selesai.');
     autopilotAudit(record, 'real_ea_removed',
       `[AKUN REAL] EA autopilot dihapus manual pengguna: ${removedExisting.map((b) => b.botId).join(', ')}.`);
   }
@@ -11297,6 +11357,7 @@ app.post('/api/autopilot/kill-switch', async (req, res) => {
     ? await cancelAutopilotRealPending(record, realBots)
     : '';
   for (const bot of realBots) stopped.push(bot.botId);
+  for (const botId of stopped) finishAutopilotThesis(record, botId, 'Autopilot dimatikan (kill-switch); tesis selesai, posisi terbuka tidak ditutup paksa.');
   for (const entry of record.decisions) {
     if (entry.status === 'pending_approval') entry.status = 'expired';
   }
@@ -11492,6 +11553,335 @@ async function runAutopilotProfitTargetCycle(): Promise<void> {
 }
 const autopilotTargetTimer = setInterval(() => { void runAutopilotProfitTargetCycle(); }, 20_000);
 autopilotTargetTimer.unref?.();
+
+/**
+ * Penjaga tesis EA Hidup (ide pengguna 2 Jan 2027): engine server
+ * gratis tanpa kuota Astra memeriksa tesis tiap bot autopilot saat
+ * candle M5 tertutup baru, dari candle broker Exness H1/M15/M5.
+ * Dua konfirmasi = tesis gugur: posisi bot itu ditutup sebelum TP/SL,
+ * pending bot dibatalkan, bot dimatikan, lalu auto scan (Astra hanya
+ * memilih pengganti sesuai pacing/pola/kuota/risk gate). Satu
+ * konfirmasi/sumbu saja = melemah, tidak tutup (anti-noise). Posisi
+ * manual/EA manual tidak pernah disentuh; bot lama tanpa tesis
+ * dicatat tesisnya dari scan pertama, tidak ditutup buta.
+ */
+async function thesisScanForSymbol(
+  record: AutopilotUserRecord,
+  symbol: string
+): Promise<
+  | { summary: AutopilotScanSummary & { price?: number; lastCandleTime?: number; closes?: number[] }; m5Close: number | null; m5High: number | null; m5Low: number | null }
+  | { error: string }
+> {
+  const prefer = record.mode === 'real' ? 'any' : 'demo';
+  const result = await runMarketScanForUid(record.uid, symbol, prefer, { forceFresh: true });
+  if ('error' in result || !result.scan.ok) {
+    return { error: 'error' in result ? result.error : 'data scan tidak lengkap' };
+  }
+  const raw = result.scan as typeof result.scan & {
+    price?: number; lastCandleTime?: number;
+    indicators?: Array<{ key: string; value: string }>;
+    timeframes?: Array<{ timeframe: string; regime?: string; direction?: string; mini?: {
+      closes?: number[]; support: number | null; resistance: number | null;
+      trendline: { y1: number; y2: number } | null;
+      fibonacci: { levels: Array<{ ratio: number; price: number }> } | null;
+      swings: Array<{ price: number; kind: string }>;
+    } }>;
+  };
+  const levels = (raw.timeframes || []).flatMap((tf) => {
+    const mini = tf.mini;
+    if (!mini) return [];
+    const out: Array<{ price: number; kind: 'support' | 'resistance' | 'fibonacci' | 'trendline' | 'swing'; label: string; timeframe: string }> = [];
+    if (mini.support) out.push({ price: mini.support, kind: 'support', label: 'Support', timeframe: tf.timeframe });
+    if (mini.resistance) out.push({ price: mini.resistance, kind: 'resistance', label: 'Resistance', timeframe: tf.timeframe });
+    for (const l of mini.fibonacci?.levels || []) {
+      out.push({ price: l.price, kind: 'fibonacci', label: `Fibonacci ${String(l.ratio).replace('.', ',')}`, timeframe: tf.timeframe });
+    }
+    if (mini.trendline) out.push({ price: mini.trendline.y2, kind: 'trendline', label: 'Trendline', timeframe: tf.timeframe });
+    for (const sw of mini.swings || []) {
+      out.push({ price: sw.price, kind: 'swing', label: sw.kind === 'high' ? 'Swing high' : 'Swing low', timeframe: tf.timeframe });
+    }
+    return out.filter((l) => Number.isFinite(l.price) && l.price > 0);
+  });
+  const m5Mini = (raw.timeframes || []).find((tf) => tf.timeframe === 'M5')?.mini;
+  const closes = (m5Mini?.closes || []).filter((c) => Number.isFinite(c) && c > 0);
+  const summary: AutopilotScanSummary & { price?: number; lastCandleTime?: number; closes?: number[] } = {
+    symbol,
+    regime: raw.regime,
+    regimeLabel: raw.regimeLabel,
+    direction: raw.direction,
+    confidenceScore: raw.confidenceScore,
+    summary: raw.summary,
+    suitableCategories: raw.suitableCategories,
+    avoidCategories: raw.avoidCategories,
+    sourceLabel: result.sourceLabel,
+    price: raw.price,
+    levels,
+    timeframeDirections: (raw.timeframes || []).map((tf) => tf.direction || 'NETRAL'),
+    timeframeRegimes: (raw.timeframes || []).map((tf) => tf.regime || ''),
+    lastCandleTime: raw.lastCandleTime,
+    closes,
+  };
+  attachActivationScore(record, summary, null);
+  // Candle M5 tertutup terakhir dari sesi broker yang sama untuk
+  // membedakan tutup di luar range vs sumbu saja.
+  let m5Close: number | null = closes.length ? closes[closes.length - 1] : null;
+  let m5High: number | null = null;
+  let m5Low: number | null = null;
+  const session = brokerSessionForUid(record.uid, prefer);
+  if (session) {
+    const brokerSymbol = await resolveTickerAllBrokerSymbol(session, symbol).catch(() => result.brokerSymbol);
+    const candles = await fetchTickerAllBrokerCandles(session, brokerSymbol, 'M5', 5).catch(() => []);
+    const closed = candles.filter((c) => (c.time + 300) * 1000 <= Date.now());
+    const last = closed[closed.length - 1];
+    if (last) {
+      m5Close = last.close;
+      m5High = last.high;
+      m5Low = last.low;
+      summary.lastCandleTime = last.time;
+    }
+  }
+  return { summary, m5Close, m5High, m5Low };
+}
+
+async function closeThesisBotPositions(
+  record: AutopilotUserRecord,
+  thesis: AutopilotThesis,
+  opts: { stopBot: boolean }
+): Promise<number> {
+  let closed = 0;
+  if (record.mode === 'real') {
+    const bot = record.realBots.find((b) => b.botId === thesis.botId);
+    const session = autopilotRealSession(record);
+    if (bot?.serial && session) {
+      const detail = await fetchTickerAllAccountDetail(
+        session.tickerAllAccountId, session.apiToken, 12000).catch(() => null);
+      const serialOf = (comment: unknown) => String(comment || '').trim().replace(/^MiraTrade-/, '');
+      for (const pos of detail?.positions || []) {
+        if (serialOf((pos as any).comment) !== bot.serial) continue;
+        const r = await tickerAllFetchJson(
+          `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/positions/${encodeURIComponent(String((pos as any).id))}`,
+          session.apiToken, { method: 'DELETE' }, 15000).catch(() => null);
+        if (r?.ok || r?.status === 404) closed += 1;
+      }
+      for (const order of detail?.orders || []) {
+        if (serialOf((order as any).comment) !== bot.serial) continue;
+        await tickerAllFetchJson(
+          `/v1/accounts/${encodeURIComponent(session.tickerAllAccountId)}/orders/${encodeURIComponent(String((order as any).id))}`,
+          session.apiToken, { method: 'DELETE' }, 15000).catch(() => null);
+      }
+    }
+    if (opts.stopBot && bot) {
+      record.realBots = record.realBots.filter((b) => b.botId !== thesis.botId);
+      await cancelAutopilotRealPending(record, [bot]);
+    }
+    return closed;
+  }
+  const demoState = demoEngine.getState(record.uid);
+  const positions = (demoState?.openPositions || []).filter((pos) => pos.botId === thesis.botId);
+  for (const pos of positions) {
+    const r = await demoEngine.closePosition(record.uid, pos.id).catch(() => null);
+    if (r) closed += 1;
+  }
+  if (opts.stopBot) {
+    demoEngine.removeBot(record.uid, thesis.botId);
+    record.autopilotBotIds = record.autopilotBotIds.filter((id) => id !== thesis.botId);
+  }
+  return closed;
+}
+
+let autopilotThesisCycleRunning = false;
+async function runAutopilotThesisCycle(): Promise<void> {
+  if (autopilotThesisCycleRunning || !demoEngine.isLeader()) return;
+  autopilotThesisCycleRunning = true;
+  try {
+    for (const record of autopilotStore.listEnabled()) {
+      if (record.planId !== 'PRO') continue;
+      if (record.planExpiresAtMs && Date.now() > record.planExpiresAtMs) continue;
+      if (autopilotInFlight.has(record.uid)) continue;
+      try {
+        const now = Date.now();
+        record.theses = sanitizeAutopilotTheses(record.theses);
+        const activeBotIds = autopilotActiveBotIds(record, now);
+        let changed = false;
+        // Tesis bot yang sudah tidak aktif = selesai, bukan ditutup.
+        for (const t of record.theses) {
+          if ((t.status === 'berlaku' || t.status === 'melemah') && t.mode === record.mode &&
+              !activeBotIds.includes(t.botId)) {
+            t.status = 'selesai';
+            t.statusNote = 'Bot autopilot sudah tidak aktif (deadline/dihapus/dimatikan); tesis selesai.';
+            t.closedAtMs = now;
+            changed = true;
+          }
+        }
+        if (!activeBotIds.length) {
+          if (changed) autopilotStore.save(record);
+          continue;
+        }
+        if (record.mode === 'real' && autopilotGuardLocked(record.uid)) continue;
+        // Floating asli per bot (Real dari deals/posisi broker seri bot,
+        // Demo dari demoEngine) untuk panel + kunci impas.
+        const floatingByBot = new Map<string, { floating: number; count: number; currency: string }>();
+        if (record.mode === 'real') {
+          const session = autopilotRealSession(record);
+          const detail = session
+            ? await fetchTickerAllAccountDetail(session.tickerAllAccountId, session.apiToken, 12000).catch(() => null)
+            : null;
+          const serialOf = (comment: unknown) => String(comment || '').trim().replace(/^MiraTrade-/, '');
+          for (const bot of record.realBots) {
+            if (!bot.serial) continue;
+            const mine = (detail?.positions || []).filter((pos: any) => serialOf(pos.comment) === bot.serial);
+            floatingByBot.set(bot.botId, {
+              floating: mine.reduce((sum: number, pos: any) => sum + Number(pos.unrealizedProfit || 0), 0),
+              count: mine.length,
+              currency: detail?.info?.currency || 'IDR',
+            });
+          }
+        } else {
+          const demoState = demoEngine.getState(record.uid);
+          for (const botId of activeBotIds) {
+            const mine = (demoState?.openPositions || []).filter((pos) => pos.botId === botId);
+            floatingByBot.set(botId, {
+              floating: mine.reduce((sum, pos) => sum + Number(pos.unrealizedPnl || 0), 0),
+              count: mine.length,
+              currency: 'USD',
+            });
+          }
+        }
+        const scanCache = new Map<string, Awaited<ReturnType<typeof thesisScanForSymbol>>>();
+        let thesisGugur = false;
+        // Floating + kunci impas dinilai tiap menit; scan candle hanya
+        // saat candle M5 tertutup baru jatuh tempo (hemat TickerAll).
+        const applyFloatingBreakeven = async (thesis: AutopilotThesis, botId: string): Promise<boolean> => {
+          const fl = floatingByBot.get(botId);
+          thesis.floating = fl ? Number(fl.floating.toFixed(2)) : null;
+          thesis.currency = fl?.currency || thesis.currency;
+          thesis.openPositions = fl?.count || 0;
+          const breakeven = evaluateThesisBreakeven({
+            thesis, floating: thesis.floating, openPositions: thesis.openPositions,
+          });
+          if (breakeven.arm) {
+            thesis.breakevenArmedAtMs = now;
+            thesis.statusNote = breakeven.reason;
+            autopilotAudit(record, 'tesis_kunci_impas', `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${breakeven.reason}`);
+            return true;
+          }
+          if (breakeven.triggerClose) {
+            const closed = await closeThesisBotPositions(record, thesis, { stopBot: false });
+            thesis.breakevenArmedAtMs = undefined;
+            thesis.statusNote = `${breakeven.reason} ${closed} posisi bot ditutup; EA tetap jalan mencari peluang berikutnya.`;
+            autopilotAudit(record, 'tesis_kunci_impas', `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${thesis.statusNote}`);
+            notifyAutopilotWa(record,
+              `Mira Autopilot ${record.mode === 'real' ? 'AKUN REAL' : 'Demo'}: ${thesis.statusNote}`,
+              `autopilot-tesis-impas-${botId}-${Math.floor(now / 60_000)}`);
+            return true;
+          }
+          return false;
+        };
+        for (const botId of activeBotIds) {
+          let thesis = record.theses.find(
+            (t) => t.botId === botId && t.mode === record.mode &&
+              (t.status === 'berlaku' || t.status === 'melemah')
+          );
+          const botInfo = record.mode === 'real'
+            ? record.realBots.find((b) => b.botId === botId)
+            : (() => {
+                const b = (demoEngine.getState(record.uid)?.bots || []).find((x) => x.id === botId);
+                return b ? {
+                  botId, strategyId: String(b.config.scalpingStrategyId || ''),
+                  symbol: b.config.symbol, deadlineMs: b.config.activeUntilMs || now + 3_600_000,
+                } : undefined;
+              })();
+          if (!botInfo?.strategyId) continue;
+          const symbol = String(botInfo.symbol).toUpperCase();
+          if (thesis?.lastM5CloseTime && now < (thesis.lastM5CloseTime + 300) * 1000) {
+            if (await applyFloatingBreakeven(thesis, botId)) changed = true;
+            continue; // candle M5 tertutup berikutnya belum jatuh tempo
+          }
+          if (!scanCache.has(symbol)) {
+            scanCache.set(symbol, await thesisScanForSymbol(record, symbol));
+          }
+          const scanned = scanCache.get(symbol)!;
+          if ('error' in scanned) {
+            // Candle broker belum terbaca: tahan jujur, tidak tutup buta.
+            if (thesis && !thesis.statusNote.includes('belum terbaca')) {
+              thesis.statusNote = `Penjaga tesis belum bisa menilai: ${scanned.error} Posisi tidak ditutup buta.`;
+              changed = true;
+            }
+            continue;
+          }
+          if (!thesis) {
+            // Bot lama tanpa tesis: catat dari scan ini, nilai mulai
+            // candle M5 berikutnya. Tidak ditutup dari scan pertama.
+            recordAutopilotThesis(
+              record, botId,
+              { action: 'activate', strategyId: botInfo.strategyId as never, symbol, reason: 'tesis bot lama' },
+              botInfo.deadlineMs, scanned.summary, true
+            );
+            thesis = record.theses.find((t) => t.botId === botId && t.status === 'berlaku');
+            changed = true;
+            if (!thesis) continue;
+          }
+          if (await applyFloatingBreakeven(thesis, botId)) changed = true;
+          const lastM5 = Number(scanned.summary.lastCandleTime) || 0;
+          if (lastM5 && thesis.lastM5CloseTime && lastM5 <= thesis.lastM5CloseTime) {
+            if (changed) autopilotStore.save(record);
+            continue; // belum ada candle M5 tertutup baru
+          }
+          const verdict = evaluateAutopilotThesis({
+            thesis, scan: scanned.summary,
+            m5Close: scanned.m5Close, m5High: scanned.m5High, m5Low: scanned.m5Low,
+          });
+          thesis.lastScore = verdict.score;
+          thesis.lastRegime = scanned.summary.regime;
+          thesis.lastRegimeLabel = scanned.summary.regimeLabel;
+          thesis.lastPrice = scanned.summary.price ?? scanned.m5Close;
+          thesis.lastCheckedAtMs = now;
+          thesis.lastM5CloseTime = lastM5 || thesis.lastM5CloseTime;
+          thesis.closes = (scanned.summary.closes || thesis.closes).slice(-40);
+          if (verdict.status === 'gugur') {
+            const closed = await closeThesisBotPositions(record, thesis, { stopBot: true });
+            thesis.status = 'gugur';
+            thesis.closedAtMs = now;
+            thesis.closeReason = verdict.reason;
+            thesis.statusNote = `${verdict.reason} ${closed} posisi bot ditutup server.`;
+            autopilotAudit(record, 'tesis_gugur',
+              `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${thesis.statusNote}`);
+            notifyAutopilotWa(record,
+              `Mira Autopilot ${record.mode === 'real' ? 'AKUN REAL' : 'Demo'}: ${thesis.statusNote} Mira auto scan menilai pengganti; Astra hanya dipanggil sesuai pacing/pola/kuota.`,
+              `autopilot-tesis-gugur-${botId}-${now}`);
+            ensureAutopilotJournal(record);
+            const journalEntry = [...record.journal].reverse().find((j) => j.executedBotId === botId);
+            if (journalEntry && !journalEntry.note.includes('Tesis gugur')) {
+              journalEntry.note = `${journalEntry.note} Tesis gugur: ${verdict.confirmations.join('; ')}. Posisi bot ditutup penjaga tesis sebelum TP/SL.`.slice(0, 600);
+            }
+            thesisGugur = true;
+          } else {
+            thesis.status = verdict.status;
+            thesis.statusNote = verdict.reason;
+          }
+          changed = true;
+        }
+        if (changed) autopilotStore.save(record);
+        if (thesisGugur && record.enabled && !autopilotInFlight.has(record.uid)) {
+          autopilotInFlight.add(record.uid);
+          try {
+            await runAutopilotAutoScan(record, 'ea_removed');
+          } finally {
+            autopilotInFlight.delete(record.uid);
+          }
+        }
+      } catch (err) {
+        console.warn('[autopilot] penjaga tesis gagal', err instanceof Error ? err.message : err);
+      }
+    }
+  } finally {
+    autopilotThesisCycleRunning = false;
+  }
+}
+const autopilotThesisTimer = setInterval(() => { void runAutopilotThesisCycle(); }, AUTOPILOT_THESIS_CHECK_MS);
+autopilotThesisTimer.unref?.();
+const autopilotThesisBootTimer = setTimeout(() => { void runAutopilotThesisCycle(); }, 15_000);
+autopilotThesisBootTimer.unref?.();
 
 
 /** Batalkan trigger menunggu (autopilot dimatikan/kill-switch). */

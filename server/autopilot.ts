@@ -35,6 +35,11 @@ import type {
   AutopilotJournalEntry,
   AutopilotRadarState,
 } from './autopilotLearning.ts';
+import {
+  buildThesisPanelView,
+  sanitizeAutopilotTheses,
+  type AutopilotThesis,
+} from './autopilotThesis.ts';
 
 export const AUTOPILOT_QUOTA_PER_MONTH = 120;
 /** Paket hemat kuota (persetujuan pengguna 2 Jan 2027): 120/bulan
@@ -1409,6 +1414,10 @@ export interface AutopilotScanSummary {
   activationScore?: number;
   activationScoreMissing?: string[];
   activationScoreParts?: Record<string, number>;
+  /** Epoch detik candle M5 tertutup terakhir (penjaga tesis EA Hidup). */
+  lastCandleTime?: number;
+  /** Close M5 terakhir untuk chart mini panel EA Hidup. */
+  closes?: number[];
 }
 
 export interface AutopilotActivationScore {
@@ -2135,6 +2144,8 @@ export interface AutopilotUserRecord {
   scanTriggers: AutopilotScanTrigger[];
   /** Jurnal keputusan Mira Belajar (Tahap 4), dinilai sesudah 24 jam. */
   journal: AutopilotJournalEntry[];
+  /** Tesis EA Hidup per bot autopilot (penjaga tesis, 2 Jan 2027). */
+  theses: AutopilotThesis[];
   /** Laporan WA mingguan Senin 08.00 WIB; master WA tetap gerbangnya. */
   weeklyReportEnabled: boolean;
   /** Bahasa tampilan pilihan pengguna; alasan Astra mengikuti ini. */
@@ -2171,6 +2182,7 @@ export function emptyAutopilotRecord(uid: string, nowMs = Date.now()): Autopilot
     autoScan: emptyAutoScanState(),
     scanTriggers: [],
     journal: [],
+    theses: [],
     weeklyReportEnabled: true,
     uiLanguage: 'id',
     updatedAtMs: nowMs,
@@ -2291,6 +2303,7 @@ export class AutopilotStore {
     };
     record.scanTriggers = sanitizeScanTriggers(record.scanTriggers);
     record.journal = Array.isArray(record.journal) ? record.journal : [];
+    record.theses = sanitizeAutopilotTheses(record.theses);
     record.weeklyReportEnabled = record.weeklyReportEnabled !== false;
     record.uiLanguage = record.uiLanguage === 'en' ? 'en' : 'id';
     return record;
@@ -2302,6 +2315,7 @@ export class AutopilotStore {
     record.audit = record.audit.slice(-200);
     record.scanTriggers = sanitizeScanTriggers(record.scanTriggers);
     record.journal = (record.journal || []).slice(-200);
+    record.theses = sanitizeAutopilotTheses(record.theses);
     this.data.users[record.uid] = record;
     this.persist();
   }
@@ -2605,6 +2619,10 @@ export function buildAutopilotLiveView(
       strategyId: b.strategyId || null,
       activeUntilMs: b.activeUntilMs || null,
     })),
+    eaHidup: buildThesisPanelView(
+      sanitizeAutopilotTheses(record.theses).filter((t) => t.mode === record.mode),
+      nowMs
+    ),
     lastDecision: last
       ? {
           atMs: last.atMs,
