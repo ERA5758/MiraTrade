@@ -211,6 +211,7 @@ import {
   autopilotTriggerText,
   buildAutopilotLevelsContext,
   isScanTriggerTouched,
+  scanTriggerCandleTouch,
   sanitizeScanTriggers,
   validateNextScanTrigger,
   autopilotBotId,
@@ -11267,67 +11268,119 @@ async function runAutopilotTriggerCycle(): Promise<void> {
       );
       if (!waiting.length) continue;
       let changed = false;
-      let fired: (typeof waiting)[number] | null = null;
+      const firedList: typeof waiting = [];
+      const auditCheckFailure = (t: (typeof waiting)[number], message: string) => {
+        // Gagal baca tidak lagi diam (bug 2 Jan 2027): audit pertama
+        // kali dan paling sering tiap 15 menit per trigger.
+        if (t.lastCheckError === message && now - (t.lastCheckErrorAtMs || 0) < 15 * 60_000) return;
+        t.lastCheckError = message;
+        t.lastCheckErrorAtMs = now;
+        changed = true;
+        autopilotAudit(record, 'trigger_scan_cek_gagal',
+          `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${autopilotTriggerText(t)} belum bisa dicek: ${message} Trigger tetap menunggu dan dicek lagi; sentuhan candle sejak trigger dibuat tetap di-catch-up.`);
+      };
       for (const t of waiting) {
+        if (t.kind === 'time') {
+          if (isScanTriggerTouched(t, null, now)) firedList.push(t);
+          else if (now > t.expiresAtMs) {
+            t.status = 'expired';
+            t.outcomeNote = 'Trigger kedaluwarsa tanpa tersentuh; auto scan jadwal 1 jam tetap jadi pengaman.';
+            const j = record.journal.find((x) => x.id === t.decisionId);
+            if (j?.scanTrigger) { j.scanTrigger.status = 'expired'; j.scanTrigger.outcomeNote = t.outcomeNote; }
+            autopilotAudit(record, 'trigger_scan_kedaluwarsa',
+              `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${autopilotTriggerText(t)} kedaluwarsa tanpa tersentuh.`);
+            changed = true;
+          }
+          continue;
+        }
+        // Catch-up candle (perbaikan 2 Jan 2027): quote mid sesaat
+        // tiap 60 detik bisa melewatkan sentuhan antar sampling,
+        // jadi high/low candle M1 broker sejak trigger dibuat
+        // diperiksa juga (M5 cadangan bila M1 kosong). Sesi real
+        // yang hilang sesudah restart dipasang lagi dari roster.
+        let session = brokerSessionForUid(record.uid, record.mode === 'real' ? 'any' : 'demo');
+        if (!session && record.mode === 'real') {
+          session = (await ensureAutopilotRealSession(record).catch(() => ({ session: null }))).session;
+        }
+        if (!session) {
+          auditCheckFailure(t, 'sesi broker akun terhubung tidak ada di server.');
+          continue;
+        }
+        const brokerSymbol = await resolveTickerAllBrokerSymbol(session, t.symbol).catch(() => t.symbol);
+        const ageMinutes = Math.max(1, Math.ceil((now - t.createdAtMs) / 60_000));
+        const m1Limit = Math.min(1500, Math.max(60, Math.ceil((ageMinutes + 10) / 60) * 60));
+        const [quote, m1] = await Promise.all([
+          fetchTickerAllBrokerQuote(session, t.symbol, brokerSymbol, null).catch(() => null),
+          fetchTickerAllBrokerCandles(session, brokerSymbol, 'M1', m1Limit).catch(() => [] as ServerCandle[]),
+        ]);
+        let candles = m1;
+        let candleMs = 60_000;
+        if (!candles.length) {
+          candles = await fetchTickerAllBrokerCandles(session, brokerSymbol, 'M5', 320).catch(() => [] as ServerCandle[]);
+          candleMs = 5 * 60_000;
+        }
+        t.lastCheckedAtMs = now;
+        changed = true;
+        if (!quote && !candles.length) {
+          auditCheckFailure(t, `quote dan candle broker ${brokerSymbol} tidak terbaca dari TickerAll.`);
+          continue;
+        }
+        if (t.lastCheckError) { t.lastCheckError = undefined; t.lastCheckErrorAtMs = undefined; }
+        if (quote) t.lastPrice = quote.mid;
+        const candleTouch = scanTriggerCandleTouch(t, candles, candleMs, now);
+        const quoteTouched = quote ? isScanTriggerTouched(t, quote.mid, now) && now <= t.expiresAtMs : false;
+        if (candleTouch.touched || quoteTouched) {
+          t.touchedPrice = candleTouch.extreme ?? quote?.mid;
+          t.touchedAtMs = candleTouch.candleStartMs ?? now;
+          firedList.push(t);
+          continue;
+        }
         if (now > t.expiresAtMs) {
           t.status = 'expired';
           t.outcomeNote = 'Trigger kedaluwarsa tanpa tersentuh; auto scan jadwal 1 jam tetap jadi pengaman.';
           const j = record.journal.find((x) => x.id === t.decisionId);
-          if (j?.scanTrigger) {
-            j.scanTrigger.status = 'expired';
-            j.scanTrigger.outcomeNote = t.outcomeNote;
-          }
+          if (j?.scanTrigger) { j.scanTrigger.status = 'expired'; j.scanTrigger.outcomeNote = t.outcomeNote; }
           autopilotAudit(record, 'trigger_scan_kedaluwarsa',
-            `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${autopilotTriggerText(t)} kedaluwarsa tanpa tersentuh.`);
+            `${record.mode === 'real' ? '[AKUN REAL] ' : ''}${autopilotTriggerText(t)} kedaluwarsa tanpa tersentuh (high/low candle sejak dibuat sudah dicek).`);
           changed = true;
-          continue;
         }
-        if (t.kind === 'time') {
-          if (isScanTriggerTouched(t, null, now)) fired = t;
-          continue;
-        }
-        // Quote broker asli akun terhubung pengguna (crypto USDT
-        // diprioritaskan resolver existing). Tidak terbaca = tunggu
-        // cek berikutnya, tidak dikarang tersentuh.
-        const session = brokerSessionForUid(record.uid, record.mode === 'real' ? 'any' : 'demo');
-        if (!session) continue;
-        const brokerSymbol = await resolveTickerAllBrokerSymbol(session, t.symbol).catch(() => t.symbol);
-        const quote = await fetchTickerAllBrokerQuote(session, t.symbol, brokerSymbol, null).catch(() => null);
-        if (!quote) continue;
-        t.lastPrice = quote.mid;
-        changed = true;
-        if (isScanTriggerTouched(t, quote.mid, now)) fired = t;
       }
-      if (!fired) {
+      if (!firedList.length) {
         if (changed) autopilotStore.save(record);
         continue;
       }
-      fired.status = 'triggered';
-      fired.triggeredAtMs = now;
-      fired.outcomeNote = 'Trigger terpicu; auto scan segar langsung jalan.';
-      const journal = record.journal.find((x) => x.id === fired.decisionId);
-      if (journal?.scanTrigger) {
-        journal.scanTrigger.status = 'triggered';
-        journal.scanTrigger.outcomeNote = fired.outcomeNote;
+      // Semua trigger yang tersentuh ditandai sekali (idempoten,
+      // tidak dobel picu siklus berikut), auto scan cukup sekali.
+      for (const fired of firedList) {
+        fired.status = 'triggered';
+        fired.triggeredAtMs = now;
+        fired.outcomeNote = 'Trigger terpicu; auto scan segar langsung jalan.';
+        const journal = record.journal.find((x) => x.id === fired.decisionId);
+        if (journal?.scanTrigger) {
+          journal.scanTrigger.status = 'triggered';
+          journal.scanTrigger.outcomeNote = fired.outcomeNote;
+        }
+        const label = record.mode === 'real' ? '[AKUN REAL] ' : '';
+        autopilotAudit(record, 'trigger_scan_terpicu',
+          `${label}${autopilotTriggerText(fired)} terpicu${fired.touchedPrice ? `, ekstrem candle broker ${fired.touchedPrice}` : ''}${fired.touchedAtMs && fired.touchedAtMs < now - 60_000 ? ' (catch-up sentuhan antar sampling)' : ''} — ${fired.reason} Auto scan segar langsung.`);
+        notifyAutopilotWa(
+          record,
+          record.mode === 'real'
+            ? `Mira Autopilot AKUN REAL: trigger scan terpicu — ${autopilotTriggerText(fired)}. ${fired.reason} Mira auto scan sekarang; Astra hanya dipanggil bila hasil scan berubah.`
+            : `Mira Autopilot Demo: trigger scan terpicu — ${autopilotTriggerText(fired)}. ${fired.reason} Mira auto scan sekarang; Astra hanya dipanggil bila hasil scan berubah.`,
+          `autopilot-trigger-${fired.id}`
+        );
       }
-      const label = record.mode === 'real' ? '[AKUN REAL] ' : '';
-      autopilotAudit(record, 'trigger_scan_terpicu',
-        `${label}${autopilotTriggerText(fired)} terpicu${fired.lastPrice ? ` di harga broker ${fired.lastPrice}` : ''} — ${fired.reason} Auto scan segar langsung.`);
-      notifyAutopilotWa(
-        record,
-        record.mode === 'real'
-          ? `Mira Autopilot AKUN REAL: trigger scan terpicu — ${autopilotTriggerText(fired)}. ${fired.reason} Mira auto scan sekarang; Astra hanya dipanggil bila hasil scan berubah.`
-          : `Mira Autopilot Demo: trigger scan terpicu — ${autopilotTriggerText(fired)}. ${fired.reason} Mira auto scan sekarang; Astra hanya dipanggil bila hasil scan berubah.`,
-        `autopilot-trigger-${fired.id}`
-      );
       autopilotStore.save(record);
       autopilotInFlight.add(record.uid);
       try {
-        await runAutopilotAutoScan(record, fired.kind === 'time' ? 'time_trigger' : 'price_trigger');
-        // Hasil sesudah trigger dicatat ke jurnal titipannya.
+        await runAutopilotAutoScan(record, firedList[0].kind === 'time' ? 'time_trigger' : 'price_trigger');
         const note = apScanState(record).note || '';
-        fired.outcomeNote = `Trigger terpicu, auto scan jalan. ${note}`.slice(0, 300);
-        if (journal?.scanTrigger) journal.scanTrigger.outcomeNote = fired.outcomeNote;
+        for (const fired of firedList) {
+          fired.outcomeNote = `Trigger terpicu, auto scan jalan. ${note}`.slice(0, 300);
+          const journal = record.journal.find((x) => x.id === fired.decisionId);
+          if (journal?.scanTrigger) journal.scanTrigger.outcomeNote = fired.outcomeNote;
+        }
         autopilotStore.save(record);
       } catch (err) {
         console.warn('[autopilot] auto scan trigger gagal', err instanceof Error ? err.message : err);
@@ -11344,6 +11397,10 @@ const autopilotTriggerTimer = setInterval(
   AUTOPILOT_TRIGGER_CHECK_MS
 );
 autopilotTriggerTimer.unref?.();
+// Catch-up sesudah deploy/restart: trigger yang levelnya sudah
+// tersentuh candle sebelum server hidup terpicu pada cek pertama.
+const autopilotTriggerBootTimer = setTimeout(() => { void runAutopilotTriggerCycle(); }, 5_000);
+autopilotTriggerBootTimer.unref?.();
 
 app.get('/api/challenge/status', async (req, res) => {
   const caller = await verifyFirebaseCaller(req);

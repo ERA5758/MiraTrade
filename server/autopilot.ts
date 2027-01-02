@@ -148,6 +148,14 @@ export interface AutopilotScanTrigger extends AutopilotNextScanTriggerInput {
   lastPrice?: number;
   triggeredAtMs?: number;
   outcomeNote?: string;
+  /** Pemeriksaan trigger terakhir (quote/candle broker). */
+  lastCheckedAtMs?: number;
+  /** Kegagalan baca quote/candle terakhir, diaudit tidak diam. */
+  lastCheckError?: string;
+  lastCheckErrorAtMs?: number;
+  /** Ekstrem candle broker yang menyentuh level (catch-up). */
+  touchedPrice?: number;
+  touchedAtMs?: number;
 }
 
 export interface AutopilotPreset {
@@ -667,6 +675,50 @@ export function isScanTriggerTouched(
   return trigger.direction === 'from_below' ? price >= trigger.level : price <= trigger.level;
 }
 
+export interface ScanTriggerCandle {
+  /** Waktu mulai candle, detik epoch (format candle broker server). */
+  time: number;
+  high: number;
+  low: number;
+}
+
+/**
+ * Catch-up sentuhan antar sampling (bug 2 Jan 2027 01.25 WIB: trigger
+ * BTCUSDT 49074,91 from_below, high M5 49077,41 lalu 49078,44, tetapi
+ * pemeriksa quote mid sesaat tiap 60 detik melewatkannya). Candle
+ * broker sejak trigger dibuat diperiksa high/low-nya: from_below
+ * high >= level, from_above low <= level. Candle yang tumpang tindih
+ * jendela trigger [createdAtMs, min(now, expiresAtMs)] ikut dinilai,
+ * jadi sentuhan sebelum kedaluwarsa tetap terpicu sesudah deploy/
+ * restart. Idempoten: pemanggil hanya menilai status waiting dan
+ * mengubahnya sekali menjadi triggered.
+ */
+export function scanTriggerCandleTouch(
+  trigger: Pick<AutopilotScanTrigger, 'kind' | 'level' | 'direction' | 'createdAtMs' | 'expiresAtMs'>,
+  candles: ScanTriggerCandle[],
+  candleMs: number,
+  nowMs = Date.now()
+): { touched: boolean; extreme?: number; candleStartMs?: number } {
+  if (trigger.kind !== 'price' || !trigger.level || !(candleMs > 0)) return { touched: false };
+  const windowEnd = Math.min(nowMs, trigger.expiresAtMs || nowMs);
+  const sorted = [...(candles || [])]
+    .filter((c) => c && Number.isFinite(c.time) && c.time > 0 &&
+      Number.isFinite(c.high) && c.high > 0 && Number.isFinite(c.low) && c.low > 0)
+    .sort((a, b) => a.time - b.time);
+  for (const c of sorted) {
+    const startMs = c.time < 10_000_000_000 ? c.time * 1000 : c.time;
+    if (startMs >= windowEnd) continue;
+    if (startMs + candleMs <= trigger.createdAtMs) continue;
+    if (trigger.direction === 'from_below' && c.high >= trigger.level) {
+      return { touched: true, extreme: c.high, candleStartMs: startMs };
+    }
+    if (trigger.direction !== 'from_below' && c.low <= trigger.level) {
+      return { touched: true, extreme: c.low, candleStartMs: startMs };
+    }
+  }
+  return { touched: false };
+}
+
 export function sanitizeScanTriggers(raw: unknown): AutopilotScanTrigger[] {
   if (!Array.isArray(raw)) return [];
   const out: AutopilotScanTrigger[] = [];
@@ -696,6 +748,11 @@ export function sanitizeScanTriggers(raw: unknown): AutopilotScanTrigger[] {
       lastPrice: Number(t.lastPrice) > 0 ? Number(t.lastPrice) : undefined,
       triggeredAtMs: Number(t.triggeredAtMs) > 0 ? Number(t.triggeredAtMs) : undefined,
       outcomeNote: typeof t.outcomeNote === 'string' ? t.outcomeNote.slice(0, 300) : undefined,
+      lastCheckedAtMs: Number(t.lastCheckedAtMs) > 0 ? Number(t.lastCheckedAtMs) : undefined,
+      lastCheckError: typeof t.lastCheckError === 'string' ? t.lastCheckError.slice(0, 240) : undefined,
+      lastCheckErrorAtMs: Number(t.lastCheckErrorAtMs) > 0 ? Number(t.lastCheckErrorAtMs) : undefined,
+      touchedPrice: Number(t.touchedPrice) > 0 ? Number(t.touchedPrice) : undefined,
+      touchedAtMs: Number(t.touchedAtMs) > 0 ? Number(t.touchedAtMs) : undefined,
     });
   }
   return out.slice(-30);
