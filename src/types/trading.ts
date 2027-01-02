@@ -72,7 +72,7 @@ export type TradeDirection = 'REVERSAL' | 'TREND' | 'NEUTRAL';
 export type StrategyMode = 'CUSTOM' | 'CONSERVATIVE' | 'OPTIMAL' | 'AGGRESSIVE';
 export type BotType = 'GRID' | 'CUSTOM' | 'SCALPING';
 
-/** 14 EA scalping preset (27 Des 2026, EA ke-14 31 Des 2026). Terbuka untuk semua paket. */
+/** 17 EA scalping preset (27 Des 2026; ke-14 31 Des 2026; 3 EA pola publik 2 Jan 2027). Terbuka untuk semua paket. */
 export type ScalpingStrategyId =
   | 'EMA_PULLBACK'
   | 'SUPERTREND_MOMENTUM'
@@ -87,7 +87,10 @@ export type ScalpingStrategyId =
   | 'CCI_EXTREME'
   | 'NY_OPENING_RANGE'
   | 'GRID_MICRO'
-  | 'RANGE_REJECTION_SIDEWAYS';
+  | 'RANGE_REJECTION_SIDEWAYS'
+  | 'GOLD_BREAKOUT_SR'
+  | 'NIGHT_SCALPER'
+  | 'GOLD_SINGLE_SCALPER';
 
 /** Mode Mira AI Scanner Pro (khusus paket Pro). */
 export type ScannerMode = 'FILTER' | 'INFO' | 'APPROVAL';

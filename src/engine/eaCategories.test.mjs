@@ -28,11 +28,14 @@ const byCategory = (id) =>
 assert.deepEqual(byCategory('BREAKOUT'), [
   'BOLLINGER_SQUEEZE',
   'DONCHIAN_BREAKOUT',
+  'GOLD_BREAKOUT_SR',
+  'GOLD_SINGLE_SCALPER',
   'LONDON_BREAKOUT',
   'NY_OPENING_RANGE',
 ]);
 assert.deepEqual(byCategory('SIDEWAYS'), [
   'GRID_MICRO',
+  'NIGHT_SCALPER',
   'RANGE_REJECTION_SIDEWAYS',
   'RANGE_STOCHASTIC',
   'VWAP_REVERSION',

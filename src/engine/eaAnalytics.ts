@@ -120,12 +120,19 @@ function summarizeTrades(trades: ForwardTradeRecord[]): {
   };
 }
 
-/** Performa 14 EA dari riwayat forward test; EA tanpa order tetap tampil. */
+/**
+ * Performa EA katalog aktif dari riwayat forward test; EA aktif tanpa
+ * order tetap tampil. EA nonaktif hanya tampil bila punya riwayat
+ * trade (mis. Ichimoku), prototipe gagal gerbang tidak tampil seolah
+ * katalog.
+ */
 export function aggregateEaPerformance(
   trades: ForwardTradeRecord[],
   nowMs: number
 ): EaPerformance[] {
-  return SCALPING_PRESETS.map((preset) => {
+  return SCALPING_PRESETS.filter(
+    (preset) => !preset.disabled || trades.some((t) => t.strategyId === preset.id)
+  ).map((preset) => {
     const own = trades.filter((t) => t.strategyId === preset.id);
     const s = summarizeTrades(own);
     const inWindow = (days: number) =>

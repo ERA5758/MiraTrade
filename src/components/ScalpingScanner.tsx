@@ -203,6 +203,11 @@ export const ScalpingCatalog: React.FC<{
                 <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
                   {preset.defaultSymbol} {preset.defaultTimeframe} · {preset.sessionLabel}
                 </div>
+                {preset.backtestLabel ? (
+                  <div className="text-[9px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                    {preset.backtestLabel}
+                  </div>
+                ) : null}
                 <div
                   className={`text-[10px] font-medium mt-1 ${
                     preset.riskLevel === 3

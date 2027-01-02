@@ -428,7 +428,7 @@ console.log('scalping.test: semua lolos');
 // Ichimoku dinonaktifkan 31 Des 2026 (backtest negatif): hilang dari
 // katalog aktif, sinyal selalu null, guardrail menolak entry baru.
 assert.equal(isScalpingStrategyDisabled('ICHIMOKU_KUMO'), true);
-assert.equal(ACTIVE_SCALPING_PRESETS.length, SCALPING_PRESETS.length - 1);
+assert.equal(ACTIVE_SCALPING_PRESETS.length, SCALPING_PRESETS.length - 4);
 assert.ok(!ACTIVE_SCALPING_PRESETS.some((p) => p.id === 'ICHIMOKU_KUMO'));
 {
   const candles = trendSeries(42, 0.8, 1.2);
@@ -510,3 +510,48 @@ console.log('ichimoku disabled ok');
   assert.ok(ann.indicatorSeries.some((s) => /Donchian/.test(s.label)), 'anotasi Donchian EA14');
 }
 console.log('range rejection sideways ok');
+
+// 3 EA pola publik versi Mira (2 Jan 2027): dibangun + backtest setahun,
+// TIDAK ada yang lolos gerbang katalog (PF>1,15, avgR>0, DD<25%, n>=100),
+// jadi ketiganya nonaktif, katalog tetap 13, sinyal selalu null, dan
+// Autopilot tidak boleh mengaktifkannya (forwardTestOnly).
+{
+  const { isForwardTestOnlyStrategy } = await import('./scalping.ts');
+  const expected = {
+    GOLD_BREAKOUT_SR: /PF 1,107/,
+    NIGHT_SCALPER: /hanya 1 trade/,
+    GOLD_SINGLE_SCALPER: /PF 0,79/,
+  };
+  for (const [id, labelRe] of Object.entries(expected)) {
+    const preset = scalpingPreset(id);
+    assert.equal(preset.disabled, true, `${id} nonaktif sesudah gagal gerbang`);
+    assert.equal(isScalpingStrategyDisabled(id), true);
+    assert.equal(isForwardTestOnlyStrategy(id), true, `${id} forward-test-only`);
+    assert.ok(!ACTIVE_SCALPING_PRESETS.some((p) => p.id === id), `${id} tidak di katalog`);
+    assert.match(preset.backtestLabel, labelRe, `${id} label backtest jujur`);
+    assert.match(preset.disabledReason, /Tidak masuk katalog 2 Jan 2027/);
+    assert.equal(maxOpenPositionsForStrategy(id), 1, `${id} maks 1 posisi`);
+    const guard = evaluateScalpingGuardrails({
+      strategyId: id, nowMs: Date.UTC(2026, 11, 28, 15, 0),
+      openPositionsForBot: 0, tradesTodayForBot: 0, dailyPnlUsd: 0,
+      balanceUsd: 1000, maxDailyDrawdownPct: 5,
+    });
+    assert.equal(guard.allowed, false, `${id} guardrail menolak entry`);
+  }
+  assert.equal(ACTIVE_SCALPING_PRESETS.length, 13, 'katalog tetap 13 EA aktif');
+  assert.equal(scalpingPreset('GOLD_BREAKOUT_SR').defaultTimeframe, 'H1');
+  assert.equal(scalpingPreset('NIGHT_SCALPER').defaultSymbol, 'EURUSD');
+  assert.deepEqual(scalpingPreset('NIGHT_SCALPER').sessions, ['NIGHT']);
+  assert.equal(scalpingPreset('NIGHT_SCALPER').maxSpreadPointsCap, 15, 'cap spread malam ketat');
+  // Sesi malam: 17.00-20.00 New York. 28 Des 2026 22.30 UTC = 17.30 EST.
+  assert.equal(isScalpingSessionOpen('NIGHT', Date.UTC(2026, 11, 28, 22, 30)), true);
+  assert.equal(isScalpingSessionOpen('NIGHT', Date.UTC(2026, 11, 28, 15, 0)), false);
+  // Cap spread preset mengalahkan batas bot yang longgar.
+  const spreadGuard = evaluateScalpingGuardrails({
+    strategyId: 'RANGE_STOCHASTIC', nowMs: Date.UTC(2026, 11, 28, 15, 0),
+    openPositionsForBot: 0, tradesTodayForBot: 0, dailyPnlUsd: 0,
+    balanceUsd: 1000, maxDailyDrawdownPct: 5, spreadPoints: 20, maxSpreadPoints: 60,
+  });
+  assert.equal(spreadGuard.allowed, true, 'EA tanpa cap tetap batas bot');
+}
+console.log('ea3 pola publik gate ok');

@@ -46,7 +46,7 @@ import {
 } from './indicators.ts';
 import { doesNewsAffectSymbol } from './gridEngine.ts';
 
-export type ScalpingSession = 'ASIA' | 'LONDON' | 'NEW_YORK' | 'NY_OPEN';
+export type ScalpingSession = 'ASIA' | 'LONDON' | 'NEW_YORK' | 'NY_OPEN' | 'NIGHT';
 
 export interface ScalpingPreset {
   id: ScalpingStrategyId;
@@ -69,6 +69,16 @@ export interface ScalpingPreset {
   indicatorLabel: string;
   /** 'TREND' mati saat sideways, 'REVERSION' mati saat tren kuat. */
   regime: 'TREND' | 'BREAKOUT' | 'REVERSION';
+  /** Batas spread keras preset (poin); guardrail memakai yang lebih ketat dari batas bot. */
+  maxSpreadPointsCap?: number;
+  /** Label backtest jujur (periode, PF, DD, jumlah trade) untuk kartu katalog. */
+  backtestLabel?: string;
+  /**
+   * EA baru yang baru lolos backtest: katalog + forward test demo saja.
+   * Autopilot (termasuk Real yang sedang menyala) tidak boleh
+   * mengaktifkannya sampai bukti forward test cukup.
+   */
+  forwardTestOnly?: boolean;
   /** EA dinonaktifkan: hilang dari katalog, engine menolak entry baru. */
   disabled?: boolean;
   disabledReason?: string;
@@ -217,7 +227,50 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     sessions: ['ASIA', 'LONDON', 'NEW_YORK'], maxTradesPerDay: 3, cooldownAfterLossMs: 30 * 60_000,
     slAtrMult: 0.3, tpR: 1, indicatorLabel: 'Range 48 candle + rejection + ADX(14)', regime: 'REVERSION',
   },
+  {
+    id: 'GOLD_BREAKOUT_SR', name: 'Mira Gold Breakout SR', category: 'Breakout',
+    riskLabel: 'Sedang', riskLevel: 2,
+    description: 'Breakout support/resistance swing emas di H1: hanya entry sesudah candle H1 ditutup menembus level 24 candle sebelumnya dengan badan kuat, bukan mengejar sumbu. Uji demo/forward dulu, bukan janji profit.',
+    howItWorks: 'Resistance/support dari high/low 24 candle H1 sebelum candle sinyal. BUY bila candle ditutup di atas resistance + 0,1 ATR, body minimal 50% range candle, ADX minimal 18, dan harga di atas EMA 200. SELL cerminannya. SL di balik level yang ditembus (0,6–1,5 ATR), TP 1,5R, maks 2 trade/hari, 1 posisi, tanpa grid/martingale.',
+    weakness: 'Breakout emas sering palsu di sekitar berita besar; konfirmasi close membuat entry lebih terlambat dari pending order. Label backtest ada di kartu; hasil masa lalu bukan janji.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'H1', sessionLabel: 'London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 2, cooldownAfterLossMs: 30 * 60_000,
+    slAtrMult: 1.2, tpR: 1.5, indicatorLabel: 'Swing S/R 24 H1 + EMA 200 + ADX(14)', regime: 'BREAKOUT',
+    maxSpreadPointsCap: 35, forwardTestOnly: true,
+    backtestLabel: 'Backtest Dukascopy XAUUSD H1 10 Des 2025–9 Des 2026: 118 trade, WR 41,5%, PF 1,107, avgR +0,062, maxDD 15,6% (risiko 1%/trade); out-of-sample PF 0,63. Tidak lolos gerbang katalog (PF>1,15), bukan janji profit.',
+    disabled: true,
+    disabledReason: 'Tidak masuk katalog 2 Jan 2027: backtest setahun PF 1,107 di bawah gerbang 1,15 dan out-of-sample negatif (33 trade, PF 0,63, avgR −0,263). Prototipe disimpan untuk diuji ulang di data baru; tidak ada entry baru.',
+  },
+  {
+    id: 'NIGHT_SCALPER', name: 'Mira Night Scalper', category: 'Sideways',
+    riskLabel: 'Sedang', riskLevel: 2,
+    description: 'Mean-reversion sesi tenang sesudah rollover Amerika (sekitar 04.00–07.00 WIB): membeli kejenuhan jual / menjual kejenuhan beli di EURUSD saat pasar mendatar. Uji demo/forward dulu, bukan janji profit.',
+    howItWorks: 'Hanya sesi malam tenang, ADX di bawah 20. BUY bila candle sebelumnya ditutup di bawah Bollinger bawah lalu candle ini ditutup kembali ke dalam band dengan RSI di bawah 35 dan berbalik naik. SELL cerminannya di band atas. TP 1R menuju arah garis tengah Bollinger, SL 1–2 ATR di luar ekstrem (skala M15 supaya target tidak dimakan spread malam), maks 3 trade/hari, 1 posisi, tanpa grid/martingale. Spread dibatasi keras 15 poin karena spread malam bisa melebar.',
+    weakness: 'Risiko utama spread malam Exness Standard yang melebar dan gerakan tren Asia yang tiba-tiba; target kecil mudah dimakan spread. Label backtest ada di kartu; hasil masa lalu bukan janji.',
+    defaultSymbol: 'EURUSD', defaultTimeframe: 'M15', sessionLabel: 'Malam tenang sesudah rollover (±04.00–07.00 WIB)',
+    sessions: ['NIGHT'], maxTradesPerDay: 3, cooldownAfterLossMs: 30 * 60_000,
+    slAtrMult: 1.5, tpR: 1, indicatorLabel: 'Bollinger(20,2) + RSI(14) + ADX(14)', regime: 'REVERSION',
+    maxSpreadPointsCap: 15, forwardTestOnly: true,
+    backtestLabel: 'Backtest Dukascopy EURUSD 10 Des 2025–9 Des 2026: versi M15 hanya 1 trade setahun (sinyal terlalu jarang), versi M5 awal 9 trade PF 0. Data/frekuensi tidak cukup, tidak lolos gerbang katalog, bukan janji profit.',
+    disabled: true,
+    disabledReason: 'Tidak masuk katalog 2 Jan 2027: sinyal terlalu jarang di satu pair (EURUSD M15 hanya 1 trade setahun; M5 awal 9 trade, PF 0, avgR −1,78 karena SL sekecil biaya spread malam). Perlu desain multi-pair/data baru sebelum diuji lagi; tidak ada entry baru.',
+  },
+  {
+    id: 'GOLD_SINGLE_SCALPER', name: 'Mira Gold Single Scalper', category: 'Breakout',
+    riskLabel: 'Sedang-tinggi', riskLevel: 3,
+    description: 'Scalper emas M15 satu posisi saja: mengikuti penembusan range mikro 12 candle searah EMA 20/50 dengan momentum terkonfirmasi, jeda jam rollover karena hanya sesi London/New York. Uji demo/forward dulu, bukan janji profit.',
+    howItWorks: 'BUY bila candle M15 ditutup menembus high 12 candle sebelumnya, EMA 20 di atas EMA 50, ADX minimal 20, body minimal 55% range, RSI 55–75. SELL cerminannya. SL di balik level mikro (0,5–1,1 ATR), TP 1,2R, maks 4 trade/hari, 1 posisi, tanpa grid/martingale/hedging.',
+    weakness: 'M15 emas berisik: penembusan mikro sering berbalik, dan spread/slippage memakan target 1,2R. Label backtest ada di kartu; hasil masa lalu bukan janji.',
+    defaultSymbol: 'XAUUSD', defaultTimeframe: 'M15', sessionLabel: 'London & New York',
+    sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 4, cooldownAfterLossMs: 20 * 60_000,
+    slAtrMult: 0.9, tpR: 1.2, indicatorLabel: 'Range mikro 12 M15 + EMA 20/50 + RSI/ADX', regime: 'BREAKOUT',
+    maxSpreadPointsCap: 35, forwardTestOnly: true,
+    backtestLabel: 'Backtest Dukascopy XAUUSD M15 10 Des 2025–9 Des 2026: 332 trade, WR 39,2%, PF 0,79, avgR −0,136, maxDD 46,1% (risiko 1%/trade). Tidak lolos gerbang katalog, bukan janji profit.',
+    disabled: true,
+    disabledReason: 'Tidak masuk katalog 2 Jan 2027: backtest setahun negatif (332 trade, PF 0,79, avgR −0,136, maxDD 46,1% pada risiko 1%/trade). Prototipe disimpan; tidak ada entry baru.',
+  },
 ];
+
 
 export const SCALPING_STRATEGY_IDS = SCALPING_PRESETS.map((p) => p.id);
 
@@ -226,6 +279,11 @@ export const ACTIVE_SCALPING_PRESETS = SCALPING_PRESETS.filter((p) => !p.disable
 
 export function isScalpingStrategyDisabled(id: unknown): boolean {
   return SCALPING_PRESETS.some((p) => p.id === id && p.disabled);
+}
+
+/** EA baru forward-test saja: Autopilot tidak boleh mengaktifkannya. */
+export function isForwardTestOnlyStrategy(id: unknown): boolean {
+  return SCALPING_PRESETS.some((p) => p.id === id && p.forwardTestOnly);
 }
 
 export function isScalpingStrategyId(raw: unknown): raw is ScalpingStrategyId {
@@ -357,6 +415,12 @@ export function isScalpingSessionOpen(session: ScalpingSession, nowMs: number): 
     case 'NY_OPEN': {
       const m = zonedParts('America/New_York', nowMs).minutes;
       return m >= 9 * 60 + 30 && m < 12 * 60;
+    }
+    case 'NIGHT': {
+      // Sesi tenang sesudah rollover Amerika 17.00-20.00 New York
+      // (sekitar 04.00-07.00 WIB, mengikuti DST Amerika).
+      const m = zonedParts('America/New_York', nowMs).minutes;
+      return m >= 17 * 60 && m < 20 * 60;
     }
   }
 }
@@ -778,6 +842,87 @@ function evaluateRawScalpingSignalAtBar(
       }
       break;
     }
+    case 'GOLD_BREAKOUT_SR': {
+      // Pola breakout S/R emas H1 (2 Jan 2027): level swing 24 candle
+      // sebelum bar sinyal, konfirmasi close + buffer 0,1 ATR + body
+      // kuat sebagai filter fake breakout, searah EMA 200, ADX>=18.
+      if (!fin(adx) || adx < 18 || barIndex < 24) return null;
+      const e200 = prep.ema200[barIndex];
+      if (!fin(e200)) return null;
+      let resistance = -Infinity;
+      let support = Infinity;
+      for (let i = barIndex - 24; i < barIndex; i++) {
+        resistance = Math.max(resistance, candles[i].high);
+        support = Math.min(support, candles[i].low);
+      }
+      const range = bar.high - bar.low;
+      if (!(range > 0) || Math.abs(bar.close - bar.open) < 0.5 * range) return null;
+      if (close > resistance + 0.1 * atr && prev.close <= resistance && close > e200 && bar.close > bar.open) {
+        side = 'BUY'; breakoutLevel = resistance;
+        slDistance = Math.min(Math.max(close - resistance + 0.25 * atr, 0.6 * atr), 1.5 * atr);
+        reason = `Candle H1 ditutup menembus resistance swing 24 candle ${resistance.toFixed(2)} dengan body kuat, di atas EMA 200, ADX ${adx.toFixed(0)}.`;
+      } else if (close < support - 0.1 * atr && prev.close >= support && close < e200 && bar.close < bar.open) {
+        side = 'SELL'; breakoutLevel = support;
+        slDistance = Math.min(Math.max(support - close + 0.25 * atr, 0.6 * atr), 1.5 * atr);
+        reason = `Candle H1 ditutup menembus support swing 24 candle ${support.toFixed(2)} dengan body kuat, di bawah EMA 200, ADX ${adx.toFixed(0)}.`;
+      }
+      tpDistance = slDistance * preset.tpR;
+      break;
+    }
+    case 'NIGHT_SCALPER': {
+      // Mean-reversion sesi malam tenang: ekstrem Bollinger yang
+      // ditutup kembali ke dalam band + RSI jenuh berbalik, ADX<20.
+      if (!fin(adx) || adx >= 20) return null;
+      const upper = prep.bb.upper[barIndex];
+      const lower = prep.bb.lower[barIndex];
+      const middle = prep.bb.middle[barIndex];
+      const upperPrev = prep.bb.upper[barIndex - 1];
+      const lowerPrev = prep.bb.lower[barIndex - 1];
+      const rsi = prep.rsi[barIndex];
+      const rsiPrev = prep.rsi[barIndex - 1];
+      if (![upper, lower, middle, upperPrev, lowerPrev, rsi, rsiPrev].every(fin)) return null;
+      if (prev.close < lowerPrev && close >= lower && rsi < 35 && rsi > rsiPrev && bar.close > bar.open) {
+        side = 'BUY';
+        slDistance = Math.min(Math.max(close - Math.min(prev.low, bar.low) + 0.3 * atr, atr), 2 * atr);
+        tpDistance = slDistance * preset.tpR;
+        reason = `Sesi malam tenang: harga ditutup kembali ke dalam Bollinger bawah, RSI ${rsi.toFixed(0)} berbalik naik, ADX ${adx.toFixed(0)}<20, TP 1R ke arah tengah Bollinger.`;
+      } else if (prev.close > upperPrev && close <= upper && rsi > 65 && rsi < rsiPrev && bar.close < bar.open) {
+        side = 'SELL';
+        slDistance = Math.min(Math.max(Math.max(prev.high, bar.high) - close + 0.3 * atr, atr), 2 * atr);
+        tpDistance = slDistance * preset.tpR;
+        reason = `Sesi malam tenang: harga ditutup kembali ke dalam Bollinger atas, RSI ${rsi.toFixed(0)} berbalik turun, ADX ${adx.toFixed(0)}<20, TP 1R ke arah tengah Bollinger.`;
+      }
+      void middle;
+      break;
+    }
+    case 'GOLD_SINGLE_SCALPER': {
+      // Scalper emas M15 satu posisi: penembusan range mikro 12
+      // candle searah EMA 20/50, body kuat, RSI momentum tidak jenuh.
+      if (!fin(adx) || adx < 20 || barIndex < 12) return null;
+      const e20 = prep.ema20[barIndex];
+      const e50 = prep.ema50[barIndex];
+      const rsi = prep.rsi[barIndex];
+      if (![e20, e50, rsi].every(fin)) return null;
+      let microHigh = -Infinity;
+      let microLow = Infinity;
+      for (let i = barIndex - 12; i < barIndex; i++) {
+        microHigh = Math.max(microHigh, candles[i].high);
+        microLow = Math.min(microLow, candles[i].low);
+      }
+      const range = bar.high - bar.low;
+      if (!(range > 0) || Math.abs(bar.close - bar.open) < 0.55 * range) return null;
+      if (close > microHigh && prev.close <= microHigh && e20 > e50 && rsi >= 55 && rsi <= 75 && bar.close > bar.open) {
+        side = 'BUY'; breakoutLevel = microHigh;
+        slDistance = Math.min(Math.max(close - microHigh + 0.25 * atr, 0.5 * atr), 1.1 * atr);
+        reason = `Candle M15 ditutup menembus high mikro 12 candle ${microHigh.toFixed(2)}, EMA 20 di atas EMA 50, RSI ${rsi.toFixed(0)}, ADX ${adx.toFixed(0)}. Satu posisi saja.`;
+      } else if (close < microLow && prev.close >= microLow && e20 < e50 && rsi <= 45 && rsi >= 25 && bar.close < bar.open) {
+        side = 'SELL'; breakoutLevel = microLow;
+        slDistance = Math.min(Math.max(microLow - close + 0.25 * atr, 0.5 * atr), 1.1 * atr);
+        reason = `Candle M15 ditutup menembus low mikro 12 candle ${microLow.toFixed(2)}, EMA 20 di bawah EMA 50, RSI ${rsi.toFixed(0)}, ADX ${adx.toFixed(0)}. Satu posisi saja.`;
+      }
+      tpDistance = slDistance * preset.tpR;
+      break;
+    }
   }
 
   if (!side || slDistance <= 0 || tpDistance <= 0) return null;
@@ -1008,11 +1153,13 @@ export function evaluateScalpingGuardrails(input: ScalpingGuardInput): {
   if (input.lastLossAtMs && input.nowMs - input.lastLossAtMs < cooldown) {
     reasons.push('Masih masa cooldown setelah loss.');
   }
-  if (
-    fin(input.spreadPoints) && fin(input.maxSpreadPoints) &&
-    input.maxSpreadPoints > 0 && input.spreadPoints > input.maxSpreadPoints
-  ) {
-    reasons.push(`Spread ${Math.round(input.spreadPoints)} poin melewati batas ${Math.round(input.maxSpreadPoints)} poin.`);
+  const spreadCap = preset.maxSpreadPointsCap;
+  const effectiveMaxSpread = Math.min(
+    fin(input.maxSpreadPoints) && input.maxSpreadPoints > 0 ? input.maxSpreadPoints : Infinity,
+    fin(spreadCap) && spreadCap > 0 ? spreadCap : Infinity
+  );
+  if (fin(input.spreadPoints) && Number.isFinite(effectiveMaxSpread) && input.spreadPoints > effectiveMaxSpread) {
+    reasons.push(`Spread ${Math.round(input.spreadPoints)} poin melewati batas ${Math.round(effectiveMaxSpread)} poin.`);
   }
   const delayedFilter =
     isBreakoutStrategyId(preset.id) &&
@@ -1335,6 +1482,15 @@ export function buildChartAnnotation(
       break;
     case 'VWAP_REVERSION':
       push('VWAP', '#f5c542', prep.vwap);
+      break;
+    case 'GOLD_BREAKOUT_SR':
+      push('EMA 200', '#c084fc', prep.ema200);
+      break;
+    case 'NIGHT_SCALPER':
+      push('BB atas', '#38bdf8', prep.bb.upper); push('BB tengah', '#f5c542', prep.bb.middle); push('BB bawah', '#38bdf8', prep.bb.lower);
+      break;
+    case 'GOLD_SINGLE_SCALPER':
+      push('EMA 20', '#f5c542', prep.ema20); push('EMA 50', '#38bdf8', prep.ema50);
       break;
     case 'GRID_MICRO':
       push('VWAP', '#f5c542', prep.vwap);

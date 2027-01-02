@@ -523,3 +523,32 @@ console.log('autopilot all-pairs tests ok');
   assert.match(cleaned, /sideways/);
 }
 console.log('autopilot preset-context tests ok');
+
+// 3 EA pola publik 2 Jan 2027 gagal gerbang katalog + forwardTestOnly:
+// risk gate menolak aktivasi Autopilot (termasuk Real yang menyala),
+// engine fallback tidak memilihnya, enum tool Astra tidak memuatnya.
+{
+  const { AUTOPILOT_DECISION_TOOL } = await import('./autopilot.ts');
+  const enumIds = AUTOPILOT_DECISION_TOOL.function.parameters.properties.strategyId.enum;
+  for (const id of ['GOLD_BREAKOUT_SR', 'NIGHT_SCALPER', 'GOLD_SINGLE_SCALPER']) {
+    assert.ok(!enumIds.includes(id), `${id} tidak ditawarkan ke Astra`);
+    const gate = evaluateAutopilotRiskGate({
+      ...baseGate,
+      preset: { ...preset, categories: ['BREAKOUT', 'SIDEWAYS'] },
+      decision: { action: 'activate', strategyId: id, symbol: 'XAUUSD', reason: 'Coba EA baru.' },
+    });
+    assert.equal(gate.pass, false, `${id} ditolak risk gate`);
+    assert.ok(gate.reasons.some((r) => /forward test demo|dinonaktifkan/.test(r)), `${id} alasan jelas`);
+  }
+  const breakoutScan = {
+    ...scan, regime: 'BREAKOUT', regimeLabel: 'Breakout',
+    suitableCategories: [{ category: 'Breakout', eaNames: [], reason: '' }],
+  };
+  const onlyNewLeft = engineFallbackDecision(
+    breakoutScan, { ...preset, categories: ['BREAKOUT'] },
+    ['BOLLINGER_SQUEEZE', 'DONCHIAN_BREAKOUT', 'LONDON_BREAKOUT', 'NY_OPENING_RANGE']
+  );
+  assert.equal(onlyNewLeft.action, 'hold', 'engine tidak memilih EA forward-test-only');
+  assert.ok(!buildAutopilotSystemPrompt('real', 'auto').includes('GOLD_BREAKOUT_SR'));
+}
+console.log('autopilot ea3 forward-test-only tests ok');

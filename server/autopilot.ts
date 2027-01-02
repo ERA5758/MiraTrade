@@ -24,6 +24,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   ACTIVE_SCALPING_PRESETS,
+  isForwardTestOnlyStrategy,
   isScalpingStrategyDisabled,
   isScalpingStrategyId,
   scalpingPreset,
@@ -1241,6 +1242,9 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
       if (isScalpingStrategyDisabled(decision.strategyId)) {
         reasons.push(`${scalpingPreset(decision.strategyId).name} sedang dinonaktifkan di katalog.`);
       }
+      if (isForwardTestOnlyStrategy(decision.strategyId)) {
+        reasons.push(`${scalpingPreset(decision.strategyId).name} EA baru tahap forward test demo; Autopilot tidak boleh mengaktifkannya sampai bukti forward cukup.`);
+      }
       if (!autopilotEaSupportsSymbol(decision.strategyId, decision.symbol)) {
         reasons.push(
           `${scalpingPreset(decision.strategyId).name} adalah EA range sesi forex/emas dan tidak mendukung ${decision.symbol} yang jalan 24 jam.`
@@ -1469,7 +1473,10 @@ export function engineFallbackDecision(
         !runningStrategyIds.includes(p.id) &&
         // Range Rejection backtest awal negatif: engine tidak memilihnya
         // sendiri; hanya Astra/pengguna yang boleh mengusulkannya.
-        p.id !== 'RANGE_REJECTION_SIDEWAYS'
+        p.id !== 'RANGE_REJECTION_SIDEWAYS' &&
+        // EA baru forward-test saja (2 Jan 2027): Autopilot tidak boleh
+        // mengaktifkannya, termasuk Real yang sedang menyala.
+        !p.forwardTestOnly
     );
     if (candidate) {
       return {
@@ -2245,7 +2252,7 @@ export const AUTOPILOT_DECISION_TOOL = {
         action: { type: 'string', enum: ['activate', 'deactivate', 'hold', 'delete_pending'] },
         strategyId: {
           type: 'string',
-          enum: ACTIVE_SCALPING_PRESETS.map((p) => p.id),
+          enum: ACTIVE_SCALPING_PRESETS.filter((p) => !p.forwardTestOnly).map((p) => p.id),
           description: 'Wajib untuk activate/deactivate. Hanya EA katalog aktif.',
         },
         symbol: { type: 'string', enum: [...AUTOPILOT_SYMBOLS] },
@@ -2283,7 +2290,7 @@ export function buildAutopilotSystemPrompt(
   mode: AutopilotMode = 'demo',
   pairMode: AutopilotPairMode = 'manual'
 ): string {
-  const eaList = ACTIVE_SCALPING_PRESETS.map(
+  const eaList = ACTIVE_SCALPING_PRESETS.filter((p) => !p.forwardTestOnly).map(
     (p) => `${p.id} (${p.name}, kategori ${EA_CATEGORY_BY_STRATEGY[p.id]}, risiko ${p.riskLabel})`
   ).join('; ');
   return [

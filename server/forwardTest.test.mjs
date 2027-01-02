@@ -90,7 +90,7 @@ engine.start();
 await new Promise((r) => setTimeout(r, 50));
 await engine.tickOnce();
 let dash = engine.getDashboard(nowMs);
-assert.equal(dash.performance.length, 14);
+assert.equal(dash.performance.length, 13); // hanya EA aktif (+ nonaktif berriwayat)
 assert.equal(dash.status.activeEaCount, 13); // Ichimoku nonaktif, Range Rejection EA ke-14 aktif
 assert.equal(dash.status.running, true);
 assert.ok(dash.status.lastEvaluatedAt, 'status kesehatan evaluasi terbaca');

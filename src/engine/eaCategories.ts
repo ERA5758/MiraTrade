@@ -89,11 +89,14 @@ export const EA_CATEGORY_BY_STRATEGY: Record<ScalpingStrategyId, EaCategoryId> =
   DONCHIAN_BREAKOUT: 'BREAKOUT',
   LONDON_BREAKOUT: 'BREAKOUT',
   NY_OPENING_RANGE: 'BREAKOUT',
+  GOLD_BREAKOUT_SR: 'BREAKOUT',
+  GOLD_SINGLE_SCALPER: 'BREAKOUT',
   // Sideways: reversion/range/grid saat pasar mendatar (ADX rendah).
   VWAP_REVERSION: 'SIDEWAYS',
   RANGE_STOCHASTIC: 'SIDEWAYS',
   GRID_MICRO: 'SIDEWAYS',
   RANGE_REJECTION_SIDEWAYS: 'SIDEWAYS',
+  NIGHT_SCALPER: 'SIDEWAYS',
   // Reversal: melawan gerakan ekstrem yang kelelahan.
   CCI_EXTREME: 'REVERSAL',
 };

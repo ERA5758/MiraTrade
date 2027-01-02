@@ -13,8 +13,8 @@ import {
   shouldAddGridMicroLevel,
 } from './scalping.ts';
 
-// 14 preset (13 aktif, Ichimoku nonaktif), GRID Micro ke-13, Range Rejection Sideways ke-14 bebas paket.
-assert.equal(SCALPING_PRESETS.length, 14);
+// 17 preset (13 aktif; Ichimoku + 3 EA pola publik nonaktif), GRID Micro ke-13, Range Rejection Sideways ke-14 bebas paket.
+assert.equal(SCALPING_PRESETS.length, 17);
 assert.equal(SCALPING_PRESETS[12].id, 'GRID_MICRO');
 assert.equal(SCALPING_PRESETS[13].id, 'RANGE_REJECTION_SIDEWAYS');
 assert.equal(maxOpenPositionsForStrategy('GRID_MICRO'), 4);
