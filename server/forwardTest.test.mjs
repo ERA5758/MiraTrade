@@ -90,8 +90,22 @@ engine.start();
 await new Promise((r) => setTimeout(r, 50));
 await engine.tickOnce();
 let dash = engine.getDashboard(nowMs);
-assert.equal(dash.performance.length, 13); // hanya EA aktif (+ nonaktif berriwayat)
-assert.equal(dash.status.activeEaCount, 13); // Ichimoku nonaktif, Range Rejection EA ke-14 aktif
+assert.equal(dash.performance.length, 14); // 13 katalog + 1 shadow Gold Breakout
+assert.equal(dash.status.activeEaCount, 13); // katalog tetap 13, shadow bukan EA ke-14
+assert.equal(dash.status.shadowEaCount, 1);
+assert.equal(dash.status.forwardEaCount, 14);
+const shadowRow = dash.performance.find((r) => r.strategyId === 'GOLD_BREAKOUT_SR');
+assert.ok(shadowRow, 'shadow ikut forward test demo');
+assert.equal(shadowRow.shadow, true);
+assert.equal(shadowRow.closedOrders, 0, 'shadow mulai dari nol');
+assert.equal(shadowRow.shadowStartedAt, END_MS, 'hitungan shadow mulai tick pertama');
+assert.ok(shadowRow.lastEvaluatedAt, 'server benar-benar mengevaluasi shadow');
+assert.equal(dash.status.shadow.strategyId, 'GOLD_BREAKOUT_SR');
+assert.equal(dash.status.shadow.startedAt, END_MS);
+assert.ok(dash.status.shadow.lastTickAt, 'tick shadow tercatat');
+assert.equal(dash.status.shadow.evaluation.due, false, 'belum due evaluasi');
+assert.ok(!dash.performance.some((r) => r.strategyId === 'NIGHT_SCALPER'), 'Night Scalper tetap mati');
+assert.ok(!dash.performance.some((r) => r.strategyId === 'GOLD_SINGLE_SCALPER'), 'Gold Single tetap mati');
 assert.equal(dash.status.running, true);
 assert.ok(dash.status.lastEvaluatedAt, 'status kesehatan evaluasi terbaca');
 const emaRow = dash.performance.find((r) => r.strategyId === 'EMA_PULLBACK');

@@ -47,7 +47,25 @@ Night Scalper butuh desain multi-pair sebelum layak diuji lagi.
 
 ## Kesimpulan
 
-Ketiganya belum terbukti. Tidak masuk katalog, tidak ikut forward
-test, tidak diaktifkan di akun real mana pun. Bukti live: belum ada.
-Uji ulang hanya dengan data sesudah 9 Des 2026 dan hipotesis yang
-dinyatakan sebelum hasil dilihat.
+Ketiganya belum terbukti. Tidak masuk katalog dan tidak diaktifkan
+di akun real mana pun. Bukti live: belum ada.
+
+## Shadow forward demo Gold Breakout (2 Jan 2027)
+
+Persetujuan pengguna: "Jalankan Gold Breakout shadow forward demo
+saja". Mira Gold Breakout SR ikut forward test demo SISTEM server
+(saldo demo $10.000, lot 0,01, 1 posisi, parameter persis backtest:
+XAUUSD H1, SL struktur, TP 1,5R, maks 2 trade/hari, cooldown 30
+menit, batas rugi harian 3%, time-stop 12 jam, cap spread 35 poin),
+mulai dari nol sejak tick pertama sesudah deploy. Tetap BUKAN
+katalog: tidak bisa dipilih/diaktifkan pengguna, katalog tetap 13
+EA, website/featureFacts tetap 13, Autopilot (Demo/Co-pilot/Real)
+tetap dilarang mengaktifkannya. Night Scalper dan Gold Single
+Scalper tetap nonaktif penuh, tidak ikut forward. Hasil tampil di
+Dashboard Performa EA berlabel "Shadow — belum lolos katalog".
+
+Kriteria evaluasi yang dinyatakan di muka: dinilai ulang hanya
+sesudah minimal 30 trade tertutup shadow ATAU 60 hari sejak shadow
+mulai, mana yang lebih dulu. Lolos katalog hanya bila PF shadow
+> 1,15, avgR positif, dan drawdown kurva R < 25R (setara 25% pada
+risiko 1%/trade). Sebelum itu tidak ada promosi katalog.

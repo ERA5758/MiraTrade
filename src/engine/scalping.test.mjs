@@ -539,6 +539,33 @@ console.log('range rejection sideways ok');
     assert.equal(guard.allowed, false, `${id} guardrail menolak entry`);
   }
   assert.equal(ACTIVE_SCALPING_PRESETS.length, 13, 'katalog tetap 13 EA aktif');
+  // Shadow forward demo (2 Jan 2027): hanya Gold Breakout, tetap
+  // disabled untuk pengguna/Autopilot; guardrail hanya lolos bila
+  // dipanggil eksplisit jalur shadow demo sistem.
+  const { SHADOW_FORWARD_PRESETS, FORWARD_TEST_PRESETS, SHADOW_EVALUATION_CRITERIA } =
+    await import('./scalping.ts');
+  assert.deepEqual(SHADOW_FORWARD_PRESETS.map((p) => p.id), ['GOLD_BREAKOUT_SR']);
+  assert.equal(FORWARD_TEST_PRESETS.length, 14, 'forward demo = 13 katalog + 1 shadow');
+  assert.equal(SHADOW_EVALUATION_CRITERIA.minClosedTrades, 30);
+  assert.equal(SHADOW_EVALUATION_CRITERIA.maxDays, 60);
+  assert.equal(SHADOW_EVALUATION_CRITERIA.minProfitFactor, 1.15);
+  assert.equal(SHADOW_EVALUATION_CRITERIA.maxDrawdownR, 25);
+  const shadowGuard = evaluateScalpingGuardrails({
+    strategyId: 'GOLD_BREAKOUT_SR', nowMs: Date.UTC(2026, 11, 28, 15, 0),
+    openPositionsForBot: 0, tradesTodayForBot: 0, dailyPnlUsd: 0,
+    balanceUsd: 10000, maxDailyDrawdownPct: 3, spreadPoints: 30, maxSpreadPoints: 60,
+    shadowForwardDemo: true,
+  });
+  assert.equal(shadowGuard.allowed, true, 'jalur shadow demo sistem boleh entry');
+  for (const id of ['NIGHT_SCALPER', 'GOLD_SINGLE_SCALPER']) {
+    const g = evaluateScalpingGuardrails({
+      strategyId: id, nowMs: Date.UTC(2026, 11, 28, 15, 0),
+      openPositionsForBot: 0, tradesTodayForBot: 0, dailyPnlUsd: 0,
+      balanceUsd: 10000, maxDailyDrawdownPct: 3, shadowForwardDemo: true,
+    });
+    assert.equal(g.allowed, false, `${id} tetap mati walau flag shadow`);
+    assert.equal(scalpingPreset(id).shadowForward, undefined, `${id} bukan shadow`);
+  }
   assert.equal(scalpingPreset('GOLD_BREAKOUT_SR').defaultTimeframe, 'H1');
   assert.equal(scalpingPreset('NIGHT_SCALPER').defaultSymbol, 'EURUSD');
   assert.deepEqual(scalpingPreset('NIGHT_SCALPER').sessions, ['NIGHT']);

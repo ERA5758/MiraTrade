@@ -18,7 +18,7 @@ import type {
   ScannerJournalEntry,
   ScalpingStrategyId,
 } from '../types/trading.ts';
-import { SCALPING_PRESETS } from './scalping.ts';
+import { SCALPING_PRESETS, SHADOW_EVALUATION_CRITERIA } from './scalping.ts';
 
 /** Di bawah jumlah ini, statistik dianggap data belum cukup. */
 export const EA_MIN_SAMPLE = 20;
@@ -57,9 +57,15 @@ export interface EaPerformance {
   profitFactor: number | null;
   netPnlUsd: number;
   netR: number;
+  /** Rata-rata R per order tertutup; null bila belum ada order. */
+  avgR: number | null;
+  /** Shadow forward demo: belum lolos katalog, bukan EA yang dijual. */
+  shadow: boolean;
   /** Drawdown terbesar kurva ekuitas demo (USD, positif = besarnya turun). */
   maxDrawdownUsd: number;
   maxDrawdownPct: number;
+  /** Drawdown terbesar kurva R (peak-to-trough); 25R = 25% pada risiko 1%/trade. */
+  maxDrawdownR: number;
   pnl7dUsd: number;
   orders7d: number;
   pnl30dUsd: number;
@@ -81,6 +87,7 @@ function summarizeTrades(trades: ForwardTradeRecord[]): {
   netR: number;
   maxDrawdownUsd: number;
   maxDrawdownPct: number;
+  maxDrawdownR: number;
 } {
   const sorted = [...trades].sort((a, b) => a.closedAt - b.closedAt);
   let wins = 0;
@@ -91,6 +98,9 @@ function summarizeTrades(trades: ForwardTradeRecord[]): {
   let peak = 0;
   let maxDd = 0;
   let maxDdPct = 0;
+  let equityR = 0;
+  let peakR = 0;
+  let maxDdR = 0;
   for (const t of sorted) {
     if (t.pnl > 0) {
       wins += 1;
@@ -100,6 +110,9 @@ function summarizeTrades(trades: ForwardTradeRecord[]): {
       grossLoss += -t.pnl;
     }
     equity += t.pnl;
+    equityR += Number.isFinite(t.rMultiple) ? t.rMultiple : 0;
+    if (equityR > peakR) peakR = equityR;
+    if (peakR - equityR > maxDdR) maxDdR = peakR - equityR;
     if (equity > peak) peak = equity;
     const dd = peak - equity;
     if (dd > maxDd) {
@@ -117,21 +130,26 @@ function summarizeTrades(trades: ForwardTradeRecord[]): {
     netR: sorted.reduce((acc, t) => acc + (Number.isFinite(t.rMultiple) ? t.rMultiple : 0), 0),
     maxDrawdownUsd: maxDd,
     maxDrawdownPct: maxDdPct,
+    maxDrawdownR: maxDdR,
   };
 }
 
 /**
  * Performa EA katalog aktif dari riwayat forward test; EA aktif tanpa
- * order tetap tampil. EA nonaktif hanya tampil bila punya riwayat
- * trade (mis. Ichimoku), prototipe gagal gerbang tidak tampil seolah
- * katalog.
+ * order tetap tampil. EA shadow forward demo tampil berlabel shadow
+ * walau belum ada order. EA nonaktif lain hanya tampil bila punya
+ * riwayat trade (mis. Ichimoku); prototipe gagal gerbang selain
+ * shadow tidak tampil seolah katalog.
  */
 export function aggregateEaPerformance(
   trades: ForwardTradeRecord[],
   nowMs: number
 ): EaPerformance[] {
   return SCALPING_PRESETS.filter(
-    (preset) => !preset.disabled || trades.some((t) => t.strategyId === preset.id)
+    (preset) =>
+      !preset.disabled ||
+      preset.shadowForward ||
+      trades.some((t) => t.strategyId === preset.id)
   ).map((preset) => {
     const own = trades.filter((t) => t.strategyId === preset.id);
     const s = summarizeTrades(own);
@@ -156,8 +174,11 @@ export function aggregateEaPerformance(
         own.length && s.grossLoss > 0 ? round2(s.grossProfit / s.grossLoss) : null,
       netPnlUsd: round2(s.netPnl),
       netR: round2(s.netR),
+      avgR: own.length ? Number((s.netR / own.length).toFixed(3)) : null,
+      shadow: Boolean(preset.shadowForward),
       maxDrawdownUsd: round2(s.maxDrawdownUsd),
       maxDrawdownPct: round2(s.maxDrawdownPct),
+      maxDrawdownR: round2(s.maxDrawdownR),
       pnl7dUsd: round2(w7.reduce((acc, t) => acc + t.pnl, 0)),
       orders7d: w7.length,
       pnl30dUsd: round2(w30.reduce((acc, t) => acc + t.pnl, 0)),
@@ -188,9 +209,58 @@ export function sortEaPerformance(
     }
   };
   return [...rows].sort((a, b) => {
+    // Shadow belum lolos katalog: selalu di bawah EA katalog, tidak
+    // pernah tampil sebagai unggulan walau angkanya sedang bagus.
+    if (a.shadow !== b.shadow) return a.shadow ? 1 : -1;
     if (a.enoughData !== b.enoughData) return a.enoughData ? -1 : 1;
     return value(b) - value(a);
   });
+}
+
+export interface ShadowEvaluation {
+  /** Kriteria penilaian ulang sudah tercapai (30 trade atau 60 hari). */
+  due: boolean;
+  dueReason: 'trades' | 'days' | null;
+  closedTrades: number;
+  daysRunning: number;
+  /** Hanya bermakna bila due; null sebelum due. */
+  passesCatalogGate: boolean | null;
+  criteria: typeof SHADOW_EVALUATION_CRITERIA;
+}
+
+/**
+ * Nilai shadow terhadap kriteria yang dinyatakan di muka. Sebelum due
+ * tidak ada vonis lolos/gagal dan tidak ada promosi katalog.
+ */
+export function evaluateShadowForward(input: {
+  closedTrades: number;
+  startedAt: number | null;
+  nowMs: number;
+  profitFactor: number | null;
+  avgR: number | null;
+  maxDrawdownR: number;
+}): ShadowEvaluation {
+  const c = SHADOW_EVALUATION_CRITERIA;
+  const daysRunning = input.startedAt
+    ? Math.max(0, Math.floor((input.nowMs - input.startedAt) / DAY_MS))
+    : 0;
+  const dueByTrades = input.closedTrades >= c.minClosedTrades;
+  const dueByDays = Boolean(input.startedAt) && daysRunning >= c.maxDays;
+  const due = dueByTrades || dueByDays;
+  return {
+    due,
+    dueReason: dueByTrades ? 'trades' : dueByDays ? 'days' : null,
+    closedTrades: input.closedTrades,
+    daysRunning,
+    passesCatalogGate: due
+      ? input.profitFactor !== null &&
+        input.profitFactor > c.minProfitFactor &&
+        input.avgR !== null &&
+        input.avgR > 0 &&
+        input.maxDrawdownR < c.maxDrawdownR
+      : null,
+    criteria: c,
+  };
 }
 
 // --- Analitik jurnal Scanner Pro ---------------------------------------------

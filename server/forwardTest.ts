@@ -1,7 +1,9 @@
 // ---------------------------------------------------------------------------
-// Forward test demo otomatis EA scalping aktif (27 Des 2026).
+// Forward test demo otomatis EA scalping aktif (27 Des 2026) + shadow
+// forward demo Mira Gold Breakout SR (persetujuan pengguna 2 Jan 2027).
 //
-// Server menjalankan EA scalping aktif dalam mode demo terus-menerus pada
+// Server menjalankan EA scalping aktif + EA shadow dalam mode demo
+// terus-menerus pada
 // pair/timeframe/sesi bawaan katalog, memakai engine scalping yang sama
 // dengan demo pengguna/backtest. Ini akun demo SISTEM untuk data riwayat
 // publik dashboard performa — bukan akun/saldo pengguna, tidak ada order
@@ -25,6 +27,8 @@ import {
   GRID_MICRO_SL_ATR_MULT,
   GRID_MICRO_STEP_ATR_MULT,
   ACTIVE_SCALPING_PRESETS,
+  FORWARD_TEST_PRESETS,
+  SHADOW_FORWARD_PRESETS,
   SCALPING_PRESETS,
   evaluateScalpingGuardrails,
   latestScalpingSignal,
@@ -33,8 +37,10 @@ import {
 } from '../src/engine/scalping.ts';
 import {
   aggregateEaPerformance,
+  evaluateShadowForward,
   type EaPerformance,
   type ForwardTradeRecord,
+  type ShadowEvaluation,
 } from '../src/engine/eaAnalytics.ts';
 import { getMarketSessionStatus } from '../src/utils/marketHours.ts';
 import {
@@ -85,6 +91,10 @@ interface ForwardEaState {
   openPositions?: ForwardOpenPosition[];
   lastEvaluatedAt?: number;
   lastError?: string;
+  /** Shadow: kapan hitungan dari nol mulai (tick pertama sesudah deploy). */
+  shadowStartedAt?: number;
+  /** Shadow: tick server terakhir yang mengevaluasi EA ini. */
+  lastShadowTickAt?: number;
 }
 
 interface ForwardStoreFile {
@@ -115,6 +125,17 @@ export interface ForwardTestStatus {
   lastTickAt: number | null;
   lastEvaluatedAt: number | null;
   activeEaCount: number;
+  shadowEaCount: number;
+  forwardEaCount: number;
+  shadow: {
+    strategyId: ScalpingStrategyId;
+    name: string;
+    startedAt: number | null;
+    lastTickAt: number | null;
+    lastEvaluatedAt: number | null;
+    closedTrades: number;
+    evaluation: ShadowEvaluation;
+  } | null;
   openPositionCount: number;
   closedTradeCount: number;
   tickMs: number;
@@ -331,6 +352,9 @@ export class ForwardTestEngine {
       lastTickAt: this.store.lastTickAt ?? null,
       lastEvaluatedAt: this.store.lastEvaluatedAt ?? null,
       activeEaCount: ACTIVE_SCALPING_PRESETS.length,
+      shadowEaCount: SHADOW_FORWARD_PRESETS.length,
+      forwardEaCount: FORWARD_TEST_PRESETS.length,
+      shadow: this.shadowStatus(),
       openPositionCount,
       closedTradeCount: this.store.trades.length,
       tickMs: this.tickMs,
@@ -339,18 +363,54 @@ export class ForwardTestEngine {
     };
   }
 
+  /** Status shadow forward demo (dari nol sejak tick pertama deploy). */
+  shadowStatus(nowMs = this.now()): ForwardTestStatus['shadow'] {
+    const preset = SHADOW_FORWARD_PRESETS[0];
+    if (!preset) return null;
+    const state = this.store.eas[preset.id];
+    const row = aggregateEaPerformance(this.store.trades, nowMs).find(
+      (r) => r.strategyId === preset.id
+    );
+    return {
+      strategyId: preset.id,
+      name: preset.name,
+      startedAt: state?.shadowStartedAt ?? null,
+      lastTickAt: state?.lastShadowTickAt ?? null,
+      lastEvaluatedAt: state?.lastEvaluatedAt ?? null,
+      closedTrades: row?.closedOrders ?? 0,
+      evaluation: evaluateShadowForward({
+        closedTrades: row?.closedOrders ?? 0,
+        startedAt: state?.shadowStartedAt ?? null,
+        nowMs,
+        profitFactor: row?.profitFactor ?? null,
+        avgR: row?.avgR ?? null,
+        maxDrawdownR: row?.maxDrawdownR ?? 0,
+      }),
+    };
+  }
+
   /** Dashboard performa + posisi terbuka per EA (riwayat demo sistem). */
   getDashboard(nowMs = this.now()): {
     status: ForwardTestStatus;
-    performance: Array<EaPerformance & { openPosition: ForwardOpenPosition | null; lastEvaluatedAt: number | null }>;
+    performance: Array<
+      EaPerformance & {
+        openPosition: ForwardOpenPosition | null;
+        lastEvaluatedAt: number | null;
+        shadowStartedAt: number | null;
+        evaluation: ShadowEvaluation | null;
+      }
+    >;
     recentTrades: ForwardTradeRecord[];
   } {
     if (!this.leader) this.loadStore(false);
+    const shadow = this.shadowStatus(nowMs);
     const performance = aggregateEaPerformance(this.store.trades, nowMs).map((row) => ({
       ...row,
       openPosition: this.openPositionsOf(row.strategyId)[0] ?? null,
       openPositions: this.openPositionsOf(row.strategyId),
       lastEvaluatedAt: this.store.eas[row.strategyId]?.lastEvaluatedAt ?? null,
+      shadowStartedAt: row.shadow ? (shadow?.startedAt ?? null) : null,
+      evaluation: row.shadow ? (shadow?.evaluation ?? null) : null,
     }));
     return {
       status: this.getStatus(),
@@ -474,7 +534,7 @@ export class ForwardTestEngine {
     try {
       const now = this.now();
       this.store.lastTickAt = now;
-      const symbols = [...new Set(ACTIVE_SCALPING_PRESETS.map((p) => p.defaultSymbol))];
+      const symbols = [...new Set(FORWARD_TEST_PRESETS.map((p) => p.defaultSymbol))];
       const [quotesRaw, newsEvents] = await Promise.all([
         this.deps.getQuotes(symbols).catch(() => [] as MarketQuote[]),
         this.deps.getNewsEvents().catch(() => [] as NewsEvent[]),
@@ -486,8 +546,19 @@ export class ForwardTestEngine {
       const dayKey = new Date(todayStartMs).toISOString();
       let evaluated = false;
 
-      for (const preset of ACTIVE_SCALPING_PRESETS) {
+      for (const preset of FORWARD_TEST_PRESETS) {
         const state = this.eaState(preset.id);
+        if (preset.shadowForward) {
+          // Hitungan shadow mulai dari nol pada tick pertama sesudah
+          // deploy ini; state lama tidak punya entri EA ini.
+          if (!state.shadowStartedAt) {
+            state.shadowStartedAt = now;
+            this.log(
+              `shadow ${preset.id} mulai dari nol (demo sistem, bukan katalog, Autopilot dilarang)`
+            );
+          }
+          state.lastShadowTickAt = now;
+        }
         try {
           const symbol = preset.defaultSymbol;
           const q = quotes.get(normalizeSymbolCode(symbol));
@@ -590,7 +661,9 @@ export class ForwardTestEngine {
             ...candles.slice(0, -1),
             { ...lastC, close: mid, high: Math.max(lastC.high, mid), low: Math.min(lastC.low, mid) },
           ];
-          const signal = latestScalpingSignal(preset.id, liveCandles);
+          const signal = latestScalpingSignal(preset.id, liveCandles, 'none', {
+            shadowForwardDemo: Boolean(preset.shadowForward),
+          });
           state.lastEvaluatedAt = now;
           evaluated = true;
           if (!signal) continue;
@@ -614,6 +687,7 @@ export class ForwardTestEngine {
             consecutiveLosses: state.consecutiveLosses,
             spreadPoints: spread,
             maxSpreadPoints: FORWARD_TEST_MAX_SPREAD_POINTS,
+            shadowForwardDemo: Boolean(preset.shadowForward),
           });
           if (!guard.allowed) continue;
           // Pengaman berita/spread/drawdown yang sama dengan bot demo.

@@ -30,6 +30,7 @@ interface ForwardStatus {
   lastTickAt: number | null;
   lastEvaluatedAt: number | null;
   activeEaCount: number;
+  shadowEaCount?: number;
   openPositionCount: number;
   closedTradeCount: number;
   tickMs: number;
@@ -39,6 +40,13 @@ interface ForwardStatus {
 type PerformanceRow = EaPerformance & {
   openPosition: { side: 'BUY' | 'SELL'; symbol: string; entryPrice: number } | null;
   lastEvaluatedAt: number | null;
+  shadowStartedAt?: number | null;
+  evaluation?: {
+    due: boolean;
+    closedTrades: number;
+    daysRunning: number;
+    passesCatalogGate: boolean | null;
+  } | null;
 };
 
 interface DashboardResponse {
@@ -164,7 +172,12 @@ export const EaPerformanceDashboard: React.FC<{
                   : id ? 'menunggu instance leader' : 'waiting for leader instance'}
               </strong>
             </span>
-            <span>{data.status.activeEaCount} EA</span>
+            <span>
+              {data.status.activeEaCount} EA
+              {data.status.shadowEaCount
+                ? ` + ${data.status.shadowEaCount} shadow`
+                : ''}
+            </span>
             <span>
               {id ? 'Posisi demo' : 'Demo positions'}: {data.status.openPositionCount}
             </span>
@@ -206,12 +219,31 @@ export const EaPerformanceDashboard: React.FC<{
                           ? ` · ${id ? 'posisi demo' : 'demo position'} ${r.openPosition.side} @ ${r.openPosition.entryPrice}`
                           : ''}
                       </div>
+                      {r.shadow && (
+                        <span className="inline-block mt-0.5 mr-1 rounded bg-sky-500/15 text-sky-300 px-1.5 py-0.5">
+                          {id
+                            ? 'Shadow — belum lolos katalog'
+                            : 'Shadow — not in catalog yet'}
+                        </span>
+                      )}
                       {!r.enoughData && (
                         <span className="inline-block mt-0.5 rounded bg-amber-500/15 text-amber-300 px-1.5 py-0.5">
                           {id
                             ? `data belum cukup (<${EA_MIN_SAMPLE} order)`
                             : `not enough data (<${EA_MIN_SAMPLE} orders)`}
                         </span>
+                      )}
+                      {r.shadow && (
+                        <div className="text-slate-500 mt-0.5">
+                          {id
+                            ? `Shadow demo sistem sejak ${fmtWhen(r.shadowStartedAt ?? null)} · dinilai ulang sesudah 30 trade tertutup atau 60 hari · lolos katalog hanya bila PF >1,15, avgR positif, DD <25R`
+                            : `System demo shadow since ${fmtWhen(r.shadowStartedAt ?? null)} · re-evaluated after 30 closed trades or 60 days · catalog only if PF >1.15, avgR positive, DD <25R`}
+                          {r.evaluation
+                            ? id
+                              ? ` · berjalan ${r.evaluation.daysRunning} hari, ${r.evaluation.closedTrades} trade tertutup`
+                              : ` · running ${r.evaluation.daysRunning} days, ${r.evaluation.closedTrades} closed trades`
+                            : ''}
+                        </div>
                       )}
                     </td>
                     <td className="py-1.5 pr-2">{r.closedOrders}</td>
@@ -222,8 +254,18 @@ export const EaPerformanceDashboard: React.FC<{
                     <td className={`py-1.5 pr-2 ${r.netPnlUsd >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
                       {fmtUsd(r.netPnlUsd)}
                     </td>
-                    <td className="py-1.5 pr-2">{r.netR >= 0 ? '+' : ''}{r.netR.toFixed(2)}R</td>
-                    <td className="py-1.5 pr-2">{formatMoney(r.maxDrawdownUsd, { currency: 'USD' })}</td>
+                    <td className="py-1.5 pr-2">
+                      {r.netR >= 0 ? '+' : ''}{r.netR.toFixed(2)}R
+                      {r.avgR !== null && r.avgR !== undefined
+                        ? ` (avg ${r.avgR >= 0 ? '+' : ''}${r.avgR.toFixed(3)}R)`
+                        : ''}
+                    </td>
+                    <td className="py-1.5 pr-2">
+                      {formatMoney(r.maxDrawdownUsd, { currency: 'USD' })}
+                      {r.maxDrawdownR !== undefined
+                        ? ` (${r.maxDrawdownR.toFixed(2)}R)`
+                        : ''}
+                    </td>
                     <td className="py-1.5 pr-2">{fmtUsd(r.pnl7dUsd)} ({r.orders7d})</td>
                     <td className="py-1.5 pr-2">{fmtUsd(r.pnl30dUsd)} ({r.orders30d})</td>
                     <td className="py-1.5">{fmtWhen(r.lastTradeAt)}</td>

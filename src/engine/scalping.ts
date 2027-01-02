@@ -79,6 +79,13 @@ export interface ScalpingPreset {
    * mengaktifkannya sampai bukti forward test cukup.
    */
   forwardTestOnly?: boolean;
+  /**
+   * Shadow forward demo (persetujuan pengguna 2 Jan 2027 khusus
+   * Mira Gold Breakout SR): hanya forward test demo SISTEM server yang
+   * boleh mengevaluasi/entry. Tetap disabled untuk katalog pengguna,
+   * bot demo/real pengguna, dan Autopilot (termasuk Real).
+   */
+  shadowForward?: boolean;
   /** EA dinonaktifkan: hilang dari katalog, engine menolak entry baru. */
   disabled?: boolean;
   disabledReason?: string;
@@ -236,10 +243,10 @@ export const SCALPING_PRESETS: ScalpingPreset[] = [
     defaultSymbol: 'XAUUSD', defaultTimeframe: 'H1', sessionLabel: 'London & New York',
     sessions: ['LONDON', 'NEW_YORK'], maxTradesPerDay: 2, cooldownAfterLossMs: 30 * 60_000,
     slAtrMult: 1.2, tpR: 1.5, indicatorLabel: 'Swing S/R 24 H1 + EMA 200 + ADX(14)', regime: 'BREAKOUT',
-    maxSpreadPointsCap: 35, forwardTestOnly: true,
+    maxSpreadPointsCap: 35, forwardTestOnly: true, shadowForward: true,
     backtestLabel: 'Backtest Dukascopy XAUUSD H1 10 Des 2025–9 Des 2026: 118 trade, WR 41,5%, PF 1,107, avgR +0,062, maxDD 15,6% (risiko 1%/trade); out-of-sample PF 0,63. Tidak lolos gerbang katalog (PF>1,15), bukan janji profit.',
     disabled: true,
-    disabledReason: 'Tidak masuk katalog 2 Jan 2027: backtest setahun PF 1,107 di bawah gerbang 1,15 dan out-of-sample negatif (33 trade, PF 0,63, avgR −0,263). Prototipe disimpan untuk diuji ulang di data baru; tidak ada entry baru.',
+    disabledReason: 'Tidak masuk katalog 2 Jan 2027: backtest setahun PF 1,107 di bawah gerbang 1,15 dan out-of-sample negatif (33 trade, PF 0,63, avgR −0,263). Sejak 2 Jan 2027 hanya shadow forward demo sistem server untuk mengumpulkan bukti data baru; pengguna dan Autopilot tidak bisa mengaktifkannya.',
   },
   {
     id: 'NIGHT_SCALPER', name: 'Mira Night Scalper', category: 'Sideways',
@@ -285,6 +292,36 @@ export function isScalpingStrategyDisabled(id: unknown): boolean {
 export function isForwardTestOnlyStrategy(id: unknown): boolean {
   return SCALPING_PRESETS.some((p) => p.id === id && p.forwardTestOnly);
 }
+
+/** EA shadow forward demo sistem (bukan katalog, bukan untuk pengguna). */
+export const SHADOW_FORWARD_PRESETS = SCALPING_PRESETS.filter(
+  (p) => p.shadowForward
+);
+
+/** Semua EA yang dievaluasi forward test demo sistem: katalog + shadow. */
+export const FORWARD_TEST_PRESETS = [
+  ...ACTIVE_SCALPING_PRESETS,
+  ...SHADOW_FORWARD_PRESETS,
+];
+
+export function isShadowForwardStrategy(id: unknown): boolean {
+  return SCALPING_PRESETS.some((p) => p.id === id && p.shadowForward);
+}
+
+/**
+ * Kriteria evaluasi shadow yang dinyatakan di muka (2 Jan 2027):
+ * dinilai ulang hanya sesudah 30 trade tertutup shadow ATAU 60 hari
+ * sejak shadow mulai, mana yang lebih dulu. Lolos katalog hanya bila
+ * PF shadow > 1,15, avgR positif, dan drawdown kurva R < 25R
+ * (setara 25% pada risiko 1%/trade seperti sizing backtest).
+ * Sebelum kriteria tercapai tidak ada promosi katalog.
+ */
+export const SHADOW_EVALUATION_CRITERIA = {
+  minClosedTrades: 30,
+  maxDays: 60,
+  minProfitFactor: 1.15,
+  maxDrawdownR: 25,
+} as const;
 
 export function isScalpingStrategyId(raw: unknown): raw is ScalpingStrategyId {
   return typeof raw === 'string' && (SCALPING_STRATEGY_IDS as string[]).includes(raw);
@@ -1030,9 +1067,17 @@ export function evaluateScalpingSignalAtBar(
   strategyId: ScalpingStrategyId,
   prep: PreparedScalping,
   barIndex: number,
-  entryFilter: EntryFilter | string | null | undefined = 'none'
+  entryFilter: EntryFilter | string | null | undefined = 'none',
+  opts?: { shadowForwardDemo?: boolean }
 ): ScalpingSignal | null {
-  if (isScalpingStrategyDisabled(strategyId)) return null;
+  // EA disabled tidak pernah sinyal, kecuali shadow forward demo sistem
+  // yang eksplisit meminta (hanya server/forwardTest.ts).
+  if (
+    isScalpingStrategyDisabled(strategyId) &&
+    !(opts?.shadowForwardDemo && isShadowForwardStrategy(strategyId))
+  ) {
+    return null;
+  }
   const filter = normalizeEntryFilter(entryFilter);
   if (filter === 'none' || !isBreakoutStrategyId(strategyId)) {
     return evaluateRawScalpingSignalAtBar(strategyId, prep, barIndex);
@@ -1091,11 +1136,12 @@ export function evaluateScalpingSignalAtBar(
 export function latestScalpingSignal(
   strategyId: ScalpingStrategyId,
   candles: Candle[],
-  entryFilter: EntryFilter | string | null | undefined = 'none'
+  entryFilter: EntryFilter | string | null | undefined = 'none',
+  opts?: { shadowForwardDemo?: boolean }
 ): ScalpingSignal | null {
   if (candles.length < 40) return null;
   const prep = prepareScalpingSeries(candles);
-  return evaluateScalpingSignalAtBar(strategyId, prep, candles.length - 2, entryFilter);
+  return evaluateScalpingSignalAtBar(strategyId, prep, candles.length - 2, entryFilter, opts);
 }
 
 // --- Guardrail umum semua EA ------------------------------------------------
@@ -1120,6 +1166,12 @@ export interface ScalpingGuardInput {
    * boleh entry.
    */
   entryFilter?: EntryFilter | string | null;
+  /**
+   * Hanya forward test demo SISTEM server yang boleh mengisi true, dan
+   * hanya berlaku untuk preset shadowForward. Jalur pengguna/Autopilot
+   * tidak mengisinya sehingga EA shadow tetap ditolak.
+   */
+  shadowForwardDemo?: boolean;
 }
 
 export function evaluateScalpingGuardrails(input: ScalpingGuardInput): {
@@ -1128,7 +1180,7 @@ export function evaluateScalpingGuardrails(input: ScalpingGuardInput): {
 } {
   const preset = scalpingPreset(input.strategyId);
   const reasons: string[] = [];
-  if (preset.disabled) {
+  if (preset.disabled && !(input.shadowForwardDemo && preset.shadowForward)) {
     reasons.push(`${preset.name} sudah dinonaktifkan, tidak ada entry baru. Posisi terbuka tidak ditutup paksa.`);
   }
   const maxOpen = maxOpenPositionsForStrategy(preset.id);
