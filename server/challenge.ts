@@ -97,6 +97,12 @@ export interface ChallengeRecord {
   wdAmount?: number;
   lastEquity?: number;
   lastDailyPnl?: number;
+  /** Ekuitas + floating terakhir terbaca (dibedakan dari saldo). */
+  lastFloating?: number;
+  /** Waktu cek saldo terakhir ke broker (ms). */
+  lastCheckedAtMs?: number;
+  /** Saldo belum terbaca pada cek terakhir (akun putus dll). */
+  balanceUnreadable?: boolean;
   report?: ChallengeReport;
 }
 

@@ -76,10 +76,35 @@ export const AUTOPILOT_PATTERNS: Record<AutopilotPattern, AutopilotPatternDef> =
   agresif: { id: 'agresif', label: 'Agresif', scoreThreshold: 55, decisionsPerDay: 8, maxPositions: 2, cooldownMs: 15 * 60_000 },
 };
 export const AUTOPILOT_DEFAULT_PATTERN: AutopilotPattern = 'optimal';
-/** Top-up kuota Astra: label info saja sampai jalur pembayaran
- *  top-up keputusan benar-benar ada (jangan karang checkout). */
+/** Top Up Mira Autopilot (perintah pengguna 2 Jan 2027): paket
+ *  keputusan Astra dibayar QRIS GoPay existing. Kuota top-up
+ *  TERPISAH, tidak kedaluwarsa akhir bulan, dipakai sesudah kuota
+ *  termasuk (Pro 120/bulan / trial 30) habis. */
+export const AUTOPILOT_TOPUP_PACKAGES = [
+  { decisions: 30, priceIdr: 79_000 },
+  { decisions: 60, priceIdr: 149_000 },
+  { decisions: 120, priceIdr: 249_000 },
+] as const;
 export const AUTOPILOT_TOPUP_DECISIONS = 60;
 export const AUTOPILOT_TOPUP_PRICE_IDR = 149_000;
+export function autopilotTopupPackage(decisions: unknown) {
+  return AUTOPILOT_TOPUP_PACKAGES.find((p) => p.decisions === Number(decisions)) || null;
+}
+export interface AutopilotTopupHistoryEntry {
+  invoiceId: string; decisions: number; amountIdr: number; paidAtMs: number;
+}
+export function sanitizeAutopilotTopups(raw: unknown): AutopilotTopupHistoryEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((e) => e && typeof e === 'object').map((e) => {
+    const r = e as Partial<AutopilotTopupHistoryEntry>;
+    return {
+      invoiceId: String(r.invoiceId || ''),
+      decisions: Math.max(0, Math.floor(Number(r.decisions) || 0)),
+      amountIdr: Math.max(0, Math.floor(Number(r.amountIdr) || 0)),
+      paidAtMs: Number(r.paidAtMs) || 0,
+    };
+  }).filter((e) => e.invoiceId && e.decisions > 0).slice(-50);
+}
 /** EA GRID existing yang boleh dipilih Mira bila centang GRID nyala. */
 export const AUTOPILOT_GRID_STRATEGY_ID = 'GRID_MICRO';
 export const AUTOPILOT_MIN_ACTIVATION_SCORE = 50;
@@ -2258,6 +2283,9 @@ export interface AutopilotUserRecord {
   uiLanguage?: 'id' | 'en';
   /** Trial Advanced sekali seumur akun (klaim slot bulanan). */
   trial?: AutopilotTrialState;
+  /** Saldo kuota top-up keputusan Astra (tidak kedaluwarsa). */
+  topupBalance?: number;
+  topupHistory?: AutopilotTopupHistoryEntry[];
   /** Kunci Senin terakhir laporan mingguan diproses (idempoten). */
   lastWeeklyReportKey?: string;
   updatedAtMs: number;
@@ -2297,7 +2325,10 @@ export interface AutopilotAccess {
   trialClaimed: boolean;
   trialEnded: boolean;
   quotaTotal: number;
+  /** Kuota termasuk + top-up yang bisa dipakai sekarang. */
   quotaRemaining: number;
+  includedRemaining: number;
+  topupRemaining: number;
   trialDaysLeft: number;
 }
 
@@ -2313,27 +2344,37 @@ export function autopilotAccess(
 ): AutopilotAccess {
   const trial = sanitizeAutopilotTrial(record.trial);
   const trialClaimed = Boolean(trial);
+  const topupRemaining = Math.max(0, Math.floor(Number(record.topupBalance) || 0));
   if (planId === 'PRO' && !planExpired) {
+    const includedRemaining = autopilotQuotaRemaining(record, nowMs);
     return {
       kind: 'pro', active: true, trialActive: false, trialClaimed,
       trialEnded: Boolean(trial?.endedAtMs),
       quotaTotal: AUTOPILOT_QUOTA_PER_MONTH,
-      quotaRemaining: autopilotQuotaRemaining(record, nowMs),
+      quotaRemaining: includedRemaining + topupRemaining,
+      includedRemaining, topupRemaining,
       trialDaysLeft: 0,
     };
   }
+  const trialIncluded = trial ? Math.max(0, AUTOPILOT_TRIAL_DECISIONS - trial.quotaUsed) : 0;
+  // Trial yang berakhir karena kuota habis hidup lagi bila top-up
+  // masuk dan masa 7 hari belum lewat; berakhir karena waktu/paket
+  // tidak dihidupkan top-up (saldo tetap tersimpan untuk Pro nanti).
   const trialActive = Boolean(
-    trial && !trial.endedAtMs && planId === 'ADVANCED' && !planExpired &&
-    nowMs < trial.expiresAtMs && trial.quotaUsed < AUTOPILOT_TRIAL_DECISIONS
+    trial && planId === 'ADVANCED' && !planExpired &&
+    nowMs < trial.expiresAtMs &&
+    (!trial.endedAtMs || trial.endReason === 'quota_exhausted') &&
+    trialIncluded + topupRemaining > 0
   );
   return {
     kind: trialActive ? 'trial' : 'none',
     active: trialActive,
     trialActive,
     trialClaimed,
-    trialEnded: Boolean(trial && (trial.endedAtMs || !trialActive)),
+    trialEnded: Boolean(trial && !trialActive),
     quotaTotal: AUTOPILOT_TRIAL_DECISIONS,
-    quotaRemaining: trial ? Math.max(0, AUTOPILOT_TRIAL_DECISIONS - trial.quotaUsed) : 0,
+    quotaRemaining: trialIncluded + topupRemaining,
+    includedRemaining: trialIncluded, topupRemaining,
     trialDaysLeft: trial ? Math.max(0, Math.ceil((trial.expiresAtMs - nowMs) / (24 * 3_600_000))) : 0,
   };
 }
@@ -2350,7 +2391,8 @@ export function autopilotTrialEndReason(
   if (!trial || trial.endedAtMs) return null;
   if (planId === 'PRO' && !planExpired) return 'upgraded_pro';
   if (nowMs >= trial.expiresAtMs) return 'expired';
-  if (trial.quotaUsed >= AUTOPILOT_TRIAL_DECISIONS) return 'quota_exhausted';
+  if (trial.quotaUsed >= AUTOPILOT_TRIAL_DECISIONS &&
+      Math.max(0, Math.floor(Number(record.topupBalance) || 0)) <= 0) return 'quota_exhausted';
   if (planId !== 'ADVANCED' || planExpired) return 'plan_ended';
   return null;
 }
@@ -2405,6 +2447,45 @@ export function rollAutopilotQuota(record: AutopilotUserRecord, nowMs = Date.now
 export function autopilotQuotaRemaining(record: AutopilotUserRecord, nowMs = Date.now()): number {
   if (record.quotaMonth !== autopilotMonthKey(nowMs)) return AUTOPILOT_QUOTA_PER_MONTH;
   return Math.max(0, AUTOPILOT_QUOTA_PER_MONTH - record.quotaUsed);
+}
+
+/** Potong satu keputusan berhasil: kuota termasuk dulu, top-up
+ *  sesudahnya. Mengembalikan sumber potongan atau null bila habis. */
+export function chargeAutopilotQuota(
+  record: AutopilotUserRecord, kind: AutopilotAccessKind, nowMs = Date.now()
+): 'included' | 'topup' | null {
+  rollAutopilotQuota(record, nowMs);
+  if (kind === 'trial' && record.trial) {
+    if (record.trial.quotaUsed < AUTOPILOT_TRIAL_DECISIONS) {
+      record.trial.quotaUsed += 1; return 'included';
+    }
+  } else if (record.quotaUsed < AUTOPILOT_QUOTA_PER_MONTH) {
+    record.quotaUsed += 1; return 'included';
+  }
+  const bal = Math.max(0, Math.floor(Number(record.topupBalance) || 0));
+  if (bal > 0) { record.topupBalance = bal - 1; return 'topup'; }
+  return null;
+}
+
+/** Kredit top-up dari invoice lunas, idempoten per invoiceId:
+ *  webhook/polling/admin yang mengulang tidak menambah dua kali. */
+export function creditAutopilotTopup(
+  record: AutopilotUserRecord,
+  entry: AutopilotTopupHistoryEntry
+): boolean {
+  record.topupHistory = sanitizeAutopilotTopups(record.topupHistory);
+  if (!entry.invoiceId || entry.decisions <= 0) return false;
+  if (record.topupHistory.some((e) => e.invoiceId === entry.invoiceId)) return false;
+  record.topupHistory.push({ ...entry });
+  record.topupBalance = Math.max(0, Math.floor(Number(record.topupBalance) || 0)) + entry.decisions;
+  // Trial berakhir karena kuota habis + masa 7 hari masih jalan:
+  // top-up menghidupkannya lagi.
+  if (record.trial?.endedAtMs && record.trial.endReason === 'quota_exhausted' &&
+      entry.paidAtMs < record.trial.expiresAtMs) {
+    delete record.trial.endedAtMs;
+    delete record.trial.endReason;
+  }
+  return true;
 }
 
 /** Bot id deterministik: aktivasi ulang EA+pair yang sama tidak mendobel. */
@@ -2507,6 +2588,8 @@ export class AutopilotStore {
     record.weeklyReportEnabled = record.weeklyReportEnabled !== false;
     record.uiLanguage = record.uiLanguage === 'en' ? 'en' : 'id';
     record.trial = sanitizeAutopilotTrial(record.trial);
+    record.topupBalance = Math.max(0, Math.floor(Number(record.topupBalance) || 0));
+    record.topupHistory = sanitizeAutopilotTopups(record.topupHistory);
     return record;
   }
 

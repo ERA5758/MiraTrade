@@ -53,6 +53,10 @@ export interface QrisInvoiceRecord {
   promoApplied?: boolean;
   /** Invoice Advanced 1M memakai diskon 80% Mira Challenge (Rp118.000). */
   challengeDiscountApplied?: boolean;
+  /** Jenis invoice: langganan (default lama) atau Top Up Autopilot. */
+  kind?: 'subscription' | 'autopilot_topup';
+  /** Keputusan Astra yang dikreditkan sesudah lunas (top-up saja). */
+  topupDecisions?: number;
   /** ID mutasi GoPay Merchant yang melunaskan invoice (anti klaim dobel). */
   mutationId?: string;
   paidVia?: 'GOPAY_MERCHANT_MUTATION' | 'GOBIZ_MUTATION' | 'ADMIN_MANUAL' | 'MIRAPAY_HUB';
@@ -314,7 +318,7 @@ export class QrisInvoiceStore {
   /** Pengguna sudah pernah melunasi invoice Basic (promo tidak berlaku lagi). */
   hasPaidBasicInvoice(uid: string): boolean {
     return [...this.invoices.values()].some(
-      (inv) => inv.uid === uid && inv.planId === 'BASIC' && inv.status === 'PAID'
+      (inv) => inv.uid === uid && inv.planId === 'BASIC' && inv.status === 'PAID' && inv.kind !== 'autopilot_topup'
     );
   }
 

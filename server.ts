@@ -206,6 +206,10 @@ import {
   AUTOPILOT_TRIAL_SLOTS_PER_MONTH,
   autopilotAccess,
   autopilotTrialEndReason,
+  AUTOPILOT_TOPUP_PACKAGES,
+  autopilotTopupPackage,
+  chargeAutopilotQuota,
+  creditAutopilotTopup,
   sanitizeAutopilotTrial,
   AUTOPILOT_ASTRA_COOLDOWN_MS,
   AUTOPILOT_SCAN_RETRY_MS,
@@ -9175,6 +9179,16 @@ function challengePublicView(r: ChallengeRecord | null, nowMs = Date.now()) {
     depositRemainingMs: challengeDepositRemainingMs(r, nowMs),
     minBalance: challengeMinBalanceFor(r.currency),
     currentBalance: r.lastBalance ?? r.initialBalance,
+    // Kekurangan persis dari saldo terbaca (bukan ekuitas/floating):
+    // aktivasi dinilai dari saldo, jadi angka inilah yang harus
+    // didepositkan. 0 = sudah mencapai minimum.
+    shortfall: (() => { const min = challengeMinBalanceFor(r.currency);
+      const bal = r.lastBalance ?? r.initialBalance;
+      return min === null ? null : Math.max(0, Math.round((min - bal) * 100) / 100); })(),
+    currentEquity: r.lastEquity ?? null,
+    floatingPnl: r.lastFloating ?? null,
+    lastCheckedAtMs: r.lastCheckedAtMs ?? null,
+    balanceUnreadable: Boolean(r.balanceUnreadable),
     activatedAtMs: r.activatedAtMs ?? null,
     discountEntitled: Boolean(r.discountEntitled) &&
       !(r as ChallengeRecord & { discountUsedAtMs?: number }).discountUsedAtMs,
@@ -9224,15 +9238,23 @@ async function evaluatePendingChallengeRecord(r: ChallengeRecord): Promise<void>
   if (r.status !== 'PENDING_DEPOSIT') return;
   const session = challengeSessionFor(r.uid, r.accountLogin);
   let balance: number | null = null;
+  let equity: number | null = null;
   if (session && session.accountType === 'REAL') {
     const detail = await fetchTickerAllAccountDetail(
       session.tickerAllAccountId, session.apiToken, 12000).catch(() => null);
     if (detail?.info?.online && detail.isDemo !== true && detail.info.isDemo !== true &&
         (detail.info.currency || '').toUpperCase() === r.currency) {
       balance = detail.info.balance;
+      equity = Number.isFinite(detail.info.equity) ? detail.info.equity : null;
     }
   }
   const ev = evaluatePendingDeposit(r, { nowMs: Date.now(), balance });
+  ev.record.lastCheckedAtMs = Date.now();
+  ev.record.balanceUnreadable = balance === null;
+  if (equity !== null && balance !== null) {
+    ev.record.lastEquity = equity;
+    ev.record.lastFloating = Math.round((equity - balance) * 100) / 100;
+  }
   const idx = challengeStore.records.findIndex((x) => x.uid === r.uid);
   if (idx >= 0) challengeStore.records[idx] = ev.record;
   saveChallengeStore();
@@ -9374,7 +9396,8 @@ function autopilotTrialView(record: AutopilotUserRecord, planId: string, planExp
     expiresAtMs: trial?.expiresAtMs || null,
     daysLeft: access.trialDaysLeft,
     quotaUsed: trial?.quotaUsed || 0,
-    quotaRemaining: trial ? Math.max(0, AUTOPILOT_TRIAL_DECISIONS - trial.quotaUsed) : AUTOPILOT_TRIAL_DECISIONS,
+    quotaRemaining: access.quotaRemaining,
+    topupBalance: access.topupRemaining,
     endReason: trial?.endReason || null,
     summary,
   };
@@ -10238,6 +10261,10 @@ function autopilotPublicState(
     quota: apAccess(record).quotaTotal,
     quotaUsed: apAccess(record).kind === 'trial' ? (record.trial?.quotaUsed || 0) : record.quotaUsed,
     quotaRemaining: apAccess(record).quotaRemaining,
+    includedQuotaRemaining: apAccess(record).includedRemaining,
+    topupBalance: apAccess(record).topupRemaining,
+    topupPackages: AUTOPILOT_TOPUP_PACKAGES,
+    topupHistory: [...(record.topupHistory || [])].reverse().slice(0, 10),
     quotaMonth: record.quotaMonth,
     quotaPacing: autopilotQuotaPacing({
       quotaRemaining: apAccess(record).quotaRemaining,
@@ -10953,11 +10980,8 @@ async function runAutopilotDecision(
       // Satu panggilan Astra yang menghasilkan rekomendasi/tindakan =
       // satu keputusan kuota. Panggilan gagal total tanpa token tidak
       // memotong kuota.
-      if (apAccess(record, now).kind === 'trial' && record.trial) {
-        record.trial.quotaUsed += 1;
-      } else {
-        record.quotaUsed += 1;
-      }
+      // Kuota termasuk dulu, top-up sesudahnya (tidak kedaluwarsa).
+      chargeAutopilotQuota(record, apAccess(record, now).kind, now);
       quotaCharged = true;
       record.lastAstraAtMs = now;
       record.promptTokens += astra.promptTokens;
@@ -12291,6 +12315,64 @@ app.get('/api/challenge/status', async (req, res) => {
     minBalance: challengeMinBalanceFor(currency),
     minCurrencyNote: 'Modal minimum Rp500.000 untuk akun IDR, atau $32 untuk akun USD. Daftar dulu lalu deposit diperbolehkan: deposit maks 3 hari sesudah daftar, challenge dan gratis Advanced aktif sesudah saldo minimum terverifikasi.',
     discountPriceIdr: CHALLENGE_DISCOUNT_PRICE_IDR,
+    isAdmin: caller.isAdmin,
+  });
+});
+
+// Cek ulang eksplisit tombol "Sudah Deposit? Cek Saldo & Aktifkan":
+// benar-benar membaca saldo broker sekarang (bukan cache panel),
+// lalu aktivasi/kedaluwarsa dinilai dari bacaan itu.
+app.post('/api/challenge/recheck', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const mine = challengeForUid(caller.uid);
+  if (mine?.status === 'ACTIVE' || mine?.status === 'PENDING_DEPOSIT') {
+    await evaluateChallengeRecord(mine).catch(() => null);
+  }
+  const after = challengeForUid(caller.uid);
+  return res.json({
+    ok: true,
+    quotaTotal: CHALLENGE_QUOTA,
+    quotaUsed: CHALLENGE_QUOTA - challengeQuotaRemaining(challengeStore.records),
+    quotaRemaining: challengeQuotaRemaining(challengeStore.records),
+    challenge: challengePublicView(after),
+    isAdmin: caller.isAdmin,
+    message: after?.status === 'ACTIVE'
+      ? 'Saldo terverifikasi mencapai minimum. Mira Challenge 30 hari dan gratis Advanced aktif.'
+      : after?.status === 'PENDING_DEPOSIT'
+        ? (after.balanceUnreadable
+          ? 'Saldo belum terbaca dari broker (akun belum terhubung/online). Hubungkan ulang akun real lalu cek lagi; pendaftaran tetap tercatat.'
+          : 'Saldo terbaca belum mencapai minimum. Kekurangan persis tampil di panel; deposit kekurangannya lalu cek lagi.')
+        : after?.status === 'EXPIRED'
+          ? 'Pendaftaran kedaluwarsa dan kuota lepas. Hak gratis tidak terbakar, boleh daftar lagi.'
+          : 'Tidak ada pendaftaran challenge yang menunggu deposit.',
+  });
+});
+
+// Batalkan pendaftaran menunggu deposit: kuota lepas, hak gratis
+// tidak terbakar. Untuk yang salah daftar (mis. superadmin yang
+// Challenge LIVE-nya terpisah) supaya tidak terjebak status.
+app.post('/api/challenge/cancel-pending', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const mine = challengeForUid(caller.uid);
+  if (!mine || mine.status !== 'PENDING_DEPOSIT') {
+    return res.status(409).json({ ok: false, error: 'Tidak ada pendaftaran menunggu deposit yang bisa dibatalkan.' });
+  }
+  mine.status = 'EXPIRED';
+  mine.expiredAtMs = Date.now();
+  mine.freeAdvancedUntilMs = 0;
+  saveChallengeStore();
+  callerSubscriptionCache.delete(caller.uid);
+  console.log(`[challenge] pendaftaran menunggu deposit dibatalkan uid=${caller.uid.slice(0, 6)}… kuotaSisa=${challengeQuotaRemaining(challengeStore.records)}`);
+  return res.json({
+    ok: true,
+    quotaTotal: CHALLENGE_QUOTA,
+    quotaUsed: CHALLENGE_QUOTA - challengeQuotaRemaining(challengeStore.records),
+    quotaRemaining: challengeQuotaRemaining(challengeStore.records),
+    challenge: challengePublicView(mine),
+    isAdmin: caller.isAdmin,
+    message: 'Pendaftaran dibatalkan, kuota lepas, hak gratis tidak terbakar.',
   });
 });
 
@@ -14960,6 +15042,27 @@ const gopayMerchantClient = new GopayMerchantClient(demoDataDir);
 let qrisPollInFlight: Promise<void> | null = null;
 let qrisLastPollStartedMs = 0;
 
+/** Kredit Top Up Autopilot dari invoice lunas, tepat sekali per
+ *  invoice (idempoten webhook/polling/admin/status). Invoice pending
+ *  tidak menambah kuota apa pun. */
+function applyAutopilotTopupInvoice(inv: QrisInvoiceRecord | null): boolean {
+  if (!inv || inv.kind !== 'autopilot_topup' || inv.status !== 'PAID') return false;
+  const record = autopilotStore.get(inv.uid);
+  const credited = creditAutopilotTopup(record, {
+    invoiceId: inv.transactionId,
+    decisions: inv.topupDecisions || 0,
+    amountIdr: inv.baseAmountIdr,
+    paidAtMs: inv.paidAtMs || Date.now(),
+  });
+  if (credited) {
+    autopilotAudit(record, 'topup_kuota',
+      `Top Up Mira Autopilot lunas: +${inv.topupDecisions} keputusan Astra (saldo top-up ${record.topupBalance}). Kuota top-up tidak kedaluwarsa, dipakai sesudah kuota termasuk habis.`);
+    autopilotStore.save(record);
+    console.log(`[autopilot-topup] uid=${inv.uid.slice(0, 6)}… +${inv.topupDecisions} keputusan saldo=${record.topupBalance}`);
+  }
+  return credited;
+}
+
 async function qrisQrSvg(payload: string): Promise<string> {
   try {
     return await QRCode.toString(payload, { type: 'svg', margin: 1, width: 280 });
@@ -14987,6 +15090,8 @@ function qrisInvoiceResponse(inv: QrisInvoiceRecord, qrSvg = '') {
     activeUntilMs: inv.activeUntilMs ?? null,
     paidVia: inv.paidVia ?? null,
     promoApplied: inv.promoApplied ?? false,
+    kind: inv.kind ?? 'subscription',
+    topupDecisions: inv.topupDecisions ?? null,
   };
 }
 
@@ -15016,10 +15121,11 @@ async function pollGopayMerchantMutations(force = false): Promise<void> {
           m.timeMs <= inv.expiresAtMs + 10 * 60_000
       );
       if (!match) continue;
-      const activeUntilMs =
-        inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, match.timeMs);
+      const activeUntilMs = inv.kind === 'autopilot_topup' ? null
+        : inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, match.timeMs);
       const paidInv = qrisInvoiceStore.markPaidByMutation(inv.transactionId, match, activeUntilMs);
       if (paidInv?.challengeDiscountApplied) consumeChallengeDiscount(paidInv.uid);
+      applyAutopilotTopupInvoice(paidInv);
     }
   })().finally(() => {
     qrisPollInFlight = null;
@@ -15077,9 +15183,11 @@ function settleHubInvoice(inv: QrisInvoiceRecord, hub: HubInvoiceResponse): Qris
   if (hub.status !== 'paid') return null;
   if (hub.external_id !== inv.externalId || hub.amount_payable !== inv.amountIdr) return null;
   const paidAtMs = hub.paid_at ? Date.parse(hub.paid_at) || Date.now() : Date.now();
-  const activeUntilMs = inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, paidAtMs);
+  const activeUntilMs = inv.kind === 'autopilot_topup' ? null
+    : inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, paidAtMs);
   const paidInv = qrisInvoiceStore.markPaidByHub(inv.transactionId, hub.invoice_id, paidAtMs, activeUntilMs);
   if (paidInv?.challengeDiscountApplied) consumeChallengeDiscount(paidInv.uid);
+  applyAutopilotTopupInvoice(paidInv);
   return paidInv;
 }
 async function pollHubInvoices(): Promise<void> {
@@ -15323,6 +15431,7 @@ app.get('/api/billing/qris/status/:transactionId', async (req, res) => {
     qrisInvoiceStore.expireStale();
     inv = qrisInvoiceStore.get(transactionId) || inv;
   }
+  applyAutopilotTopupInvoice(inv);
   const qrSvg = inv.status === 'PENDING' ? await qrisQrSvg(inv.qrisPayload) : '';
   return res.json(qrisInvoiceResponse(inv, qrSvg));
 });
@@ -15337,6 +15446,135 @@ app.post('/api/billing/qris/cancel/:transactionId', async (req, res) => {
   }
   const updated = qrisInvoiceStore.markFailed(inv.transactionId) || inv;
   return res.json(qrisInvoiceResponse(updated));
+});
+
+// --- Top Up Mira Autopilot: paket keputusan Astra via QRIS GoPay
+// existing (hub MiraPay atau GoPay Merchant lokal, jalur yang sama
+// dengan langganan). Pro aktif dan Advanced trial berjalan (termasuk
+// trial berakhir karena kuota habis tetapi masa 7 hari belum lewat)
+// boleh top-up; Basic diarahkan Advanced/Pro. Kuota top-up terpisah,
+// tidak kedaluwarsa akhir bulan, dikreditkan tepat sekali sesudah
+// pembayaran terverifikasi (webhook payment.paid/polling mutasi).
+async function autopilotTopupEligibility(caller: VerifiedFirebaseUser) {
+  const sub = await fetchCallerSubscription(caller);
+  const record = autopilotStore.get(caller.uid);
+  record.planId = sub.planId;
+  record.planExpiresAtMs = sub.expiresAtMs;
+  const access = autopilotAccess(record, sub.planId, sub.status === 'EXPIRED');
+  const trial = sanitizeAutopilotTrial(record.trial);
+  const trialReviveable = Boolean(
+    sub.planId === 'ADVANCED' && sub.status !== 'EXPIRED' && trial &&
+    Date.now() < trial.expiresAtMs &&
+    (!trial.endedAtMs || trial.endReason === 'quota_exhausted')
+  );
+  return { sub, record, access, eligible: access.kind === 'pro' || trialReviveable };
+}
+
+app.get('/api/autopilot/topup', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const { sub, record, access, eligible } = await autopilotTopupEligibility(caller);
+  // Invoice top-up lunas yang belum terkredit (mis. webhook masuk
+  // saat server restart) dikreditkan idempoten di sini juga.
+  for (const inv of qrisInvoiceStore.list(200)) {
+    if (inv.uid === caller.uid) applyAutopilotTopupInvoice(inv);
+  }
+  const pending = qrisInvoiceStore.pendingInvoices()
+    .find((inv) => inv.uid === caller.uid && inv.kind === 'autopilot_topup') || null;
+  return res.json({
+    ok: true,
+    eligible,
+    planId: sub.planId,
+    accessKind: access.kind,
+    packages: AUTOPILOT_TOPUP_PACKAGES,
+    topupBalance: Math.max(0, Math.floor(Number(record.topupBalance) || 0)),
+    includedQuotaRemaining: access.includedRemaining,
+    quotaRemaining: access.quotaRemaining,
+    history: [...(record.topupHistory || [])].reverse().slice(0, 20),
+    pendingInvoice: pending ? qrisInvoiceResponse(pending, await qrisQrSvg(pending.qrisPayload)) : null,
+    note: 'Kuota top-up tidak kedaluwarsa akhir bulan dan dipakai sesudah kuota termasuk habis. Hanya keputusan Astra berhasil yang memotong kuota.',
+  });
+});
+
+app.post('/api/autopilot/topup/checkout', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'AUTH_REQUIRED', message: AUTH_REQUIRED_MESSAGE });
+  const pack = autopilotTopupPackage(req.body?.decisions);
+  if (!pack) {
+    return res.status(400).json({ ok: false, error: 'Paket top-up tidak dikenal. Pilihan: 30 keputusan Rp79.000, 60 keputusan Rp149.000, 120 keputusan Rp249.000.' });
+  }
+  const { sub, eligible } = await autopilotTopupEligibility(caller);
+  if (!eligible) {
+    return res.status(403).json({
+      ok: false, code: 'TOPUP_NOT_ELIGIBLE',
+      error: sub.planId === 'ADVANCED'
+        ? 'Top Up Mira Autopilot untuk paket Pro aktif atau trial Advanced yang sedang berjalan. Klaim dulu uji coba Advanced, atau lanjutkan ke Pro.'
+        : 'Top Up Mira Autopilot untuk paket Pro aktif atau trial Advanced. Upgrade ke Advanced untuk klaim uji coba, atau langsung Pro.',
+    });
+  }
+  const baseAmountIdr = pack.priceIdr;
+  const planId = (sub.planId === 'PRO' ? 'PRO' : 'ADVANCED') as QrisInvoiceRecord['planId'];
+  const nowMs = Date.now();
+  const uidTag = computeUidTag(caller.uid);
+  const externalId = `MIRA-${uidTag}-TOPUP${pack.decisions}-${nowMs.toString(36).toUpperCase()}`;
+  qrisInvoiceStore.expireStale();
+  if (paymentHubConfig()) {
+    let hubInvoice: HubInvoiceResponse;
+    try {
+      hubInvoice = await hubFetch('/v1/invoices', {
+        method: 'POST',
+        body: {
+          external_id: externalId,
+          amount: baseAmountIdr,
+          description: `Top Up Mira Autopilot ${pack.decisions} keputusan Astra`,
+          callback_url: hubCallbackUrl(),
+          expires_in_minutes: Math.round(QRIS_INVOICE_TTL_MS / 60_000),
+        },
+      });
+    } catch (hubError) {
+      return res.status(502).json({ ok: false, error: 'PAYMENT_HUB_ERROR', message: `Payment hub tidak bisa membuat invoice QRIS: ${(hubError as Error).message}` });
+    }
+    if (!hubInvoice.qris_payload) {
+      return res.status(502).json({ ok: false, error: 'PAYMENT_HUB_ERROR', message: 'Payment hub tidak mengembalikan payload QRIS.' });
+    }
+    const hubRecord: QrisInvoiceRecord = {
+      transactionId: newQrisTransactionId(), externalId, uid: caller.uid, uidTag,
+      userEmail: caller.email, planId, billingCycle: '1M', baseAmountIdr,
+      uniqueCode: hubInvoice.unique_code, amountIdr: hubInvoice.amount_payable,
+      status: 'PENDING', qrisPayload: hubInvoice.qris_payload,
+      hubInvoiceId: hubInvoice.invoice_id, kind: 'autopilot_topup',
+      topupDecisions: pack.decisions,
+      createdAtMs: nowMs, expiresAtMs: nowMs + QRIS_INVOICE_TTL_MS,
+    };
+    qrisInvoiceStore.create(hubRecord);
+    return res.status(201).json({ ok: true, ...qrisInvoiceResponse(hubRecord, await qrisQrSvg(hubRecord.qrisPayload)) });
+  }
+  const cfg = readGopayQrisConfig();
+  if (!cfg.configured || !gopayMerchantClient.hasSession()) {
+    return res.status(503).json({
+      ok: false, error: 'QRIS_NOT_CONFIGURED',
+      message: 'Pembayaran QRIS belum aktif. Admin perlu memasang env GOPAY_QRIS_STATIC dan GOPAY_MERCHANT_ID di Railway serta login sesi GoPay Merchant dari halaman admin.',
+      missing: cfg.missing, gopayMerchantSession: gopayMerchantClient.hasSession(),
+    });
+  }
+  const picked = pickUniqueAmount(baseAmountIdr, qrisInvoiceStore.activeAmounts());
+  if (!picked) {
+    return res.status(503).json({ ok: false, error: 'QRIS_AMOUNT_EXHAUSTED', message: 'Terlalu banyak invoice menunggu. Coba lagi beberapa menit.' });
+  }
+  const qrisPayload = buildDynamicQris(cfg.qrisStatic, picked.amountIdr);
+  if (!qrisPayload) {
+    return res.status(503).json({ ok: false, error: 'QRIS_STATIC_INVALID', message: 'QRIS statis merchant di server tidak valid. Admin perlu memeriksanya.' });
+  }
+  const invoice: QrisInvoiceRecord = {
+    transactionId: newQrisTransactionId(), externalId, uid: caller.uid, uidTag,
+    userEmail: caller.email, planId, billingCycle: '1M', baseAmountIdr,
+    uniqueCode: picked.uniqueCode, amountIdr: picked.amountIdr,
+    status: 'PENDING', qrisPayload, kind: 'autopilot_topup',
+    topupDecisions: pack.decisions,
+    createdAtMs: nowMs, expiresAtMs: nowMs + QRIS_INVOICE_TTL_MS,
+  };
+  qrisInvoiceStore.create(invoice);
+  return res.status(201).json({ ok: true, ...qrisInvoiceResponse(invoice, await qrisQrSvg(qrisPayload)) });
 });
 
 
@@ -15596,8 +15834,8 @@ app.post('/api/admin/billing/qris/invoices/:transactionId/mark-paid', async (req
   if (!note) {
     return res.status(400).json({ error: 'Catatan wajib diisi untuk tanda lunas manual.' });
   }
-  const activeUntilMs =
-    inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, Date.now());
+  const activeUntilMs = inv.kind === 'autopilot_topup' ? null
+    : inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, Date.now());
   const updated = qrisInvoiceStore.markPaidByAdmin(
     inv.transactionId,
     caller.email,
@@ -15606,6 +15844,7 @@ app.post('/api/admin/billing/qris/invoices/:transactionId/mark-paid', async (req
   );
   if (!updated) return res.status(409).json({ error: 'Invoice sudah tidak bisa ditandai lunas.' });
   if (updated.challengeDiscountApplied) consumeChallengeDiscount(updated.uid);
+  applyAutopilotTopupInvoice(updated);
   return res.json(qrisInvoiceResponse(updated));
 });
 

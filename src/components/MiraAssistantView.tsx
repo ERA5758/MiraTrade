@@ -142,7 +142,7 @@ interface AutopilotTrialView {
   trialDays: number; trialDecisions: number; trialMaxPositions: number;
   claimed: boolean; active: boolean; ended: boolean;
   claimedAtMs: number | null; expiresAtMs: number | null; daysLeft: number;
-  quotaUsed: number; quotaRemaining: number; endReason: string | null;
+  quotaUsed: number; quotaRemaining: number; topupBalance?: number; endReason: string | null;
   summary: { decisions: number; activations: number; holds: number; journalEvaluated: number } | null;
 }
 
@@ -159,6 +159,10 @@ interface AutopilotChatState {
   quota: number;
   quotaUsed?: number;
   quotaRemaining: number;
+  includedQuotaRemaining?: number;
+  topupBalance?: number;
+  topupPackages?: Array<{ decisions: number; priceIdr: number }>;
+  topupHistory?: Array<{ invoiceId: string; decisions: number; amountIdr: number; paidAtMs: number }>;
   quotaPacing?: {
     usedToday: number; dailyBudget: number; reserve: number;
     daysLeftInMonth: number; routineLeftToday: number; loose: boolean; note: string;
@@ -372,6 +376,10 @@ export function MiraAssistantView({
     try { return sessionStorage.getItem('miratrade-trial-welcome-dismissed') === '1'; } catch { return false; }
   });
   const [apBusy, setApBusy] = useState(false);
+  const [topupOpen, setTopupOpen] = useState(false);
+  const [topupBusy, setTopupBusy] = useState(false);
+  const [topupInvoice, setTopupInvoice] = useState<{ transactionId: string; amountIdr: number; baseAmountIdr: number; uniqueCode: number; status: string; qrSvg?: string; topupDecisions?: number; expiresAtMs?: number } | null>(null);
+  const [topupMsg, setTopupMsg] = useState<string | null>(null);
   const [apError, setApError] = useState<string | null>(null);
   const [apDecidedId, setApDecidedId] = useState<string | null>(null);
   // Kartu panel Autopilot di chat (pindahan dari Robot Saya):
@@ -525,6 +533,38 @@ export function MiraAssistantView({
       setApBusy(false);
     }
   }, [apBusy, authFetch, id]);
+
+  const buyAutopilotTopup = useCallback(async (decisions: number) => {
+    if (topupBusy) return;
+    setTopupBusy(true); setTopupMsg(null);
+    try {
+      const res = await authFetch('/api/autopilot/topup/checkout', { method: 'POST', body: JSON.stringify({ decisions }) });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || data?.message || `Server error (${res.status})`);
+      setTopupInvoice(data);
+      setTopupMsg(id ? 'Scan QRIS di bawah dengan nominal persis. Kuota masuk tepat sekali sesudah pembayaran terverifikasi.' : 'Scan the QRIS below with the exact amount. Quota is credited once after payment is verified.');
+    } catch (err) {
+      setTopupMsg(err instanceof Error ? err.message : 'Top-up gagal dibuat.');
+    } finally { setTopupBusy(false); }
+  }, [authFetch, id, topupBusy]);
+
+  const checkTopupInvoice = useCallback(async () => {
+    if (!topupInvoice || topupBusy) return;
+    setTopupBusy(true);
+    try {
+      const res = await authFetch(`/api/billing/qris/status/${encodeURIComponent(topupInvoice.transactionId)}`);
+      const data = await res.json().catch(() => null);
+      if (data) setTopupInvoice((prev) => prev ? { ...prev, ...data } : prev);
+      if (data?.paid) {
+        setTopupMsg(id ? `Pembayaran terverifikasi. +${data.topupDecisions ?? topupInvoice.topupDecisions ?? ''} keputusan Astra masuk saldo top-up.` : 'Payment verified. Top-up quota credited.');
+        await apCall('/api/autopilot/status').catch(() => null);
+      } else {
+        setTopupMsg(id ? 'Belum terdeteksi lunas. Bila sudah bayar, tunggu sebentar lalu cek lagi.' : 'Not detected as paid yet. Wait a moment and check again.');
+      }
+    } catch {
+      setTopupMsg(id ? 'Gagal cek pembayaran, coba lagi.' : 'Payment check failed, try again.');
+    } finally { setTopupBusy(false); }
+  }, [apCall, authFetch, id, topupBusy, topupInvoice]);
 
   const apAct = useCallback(
     async (fn: () => Promise<AutopilotChatState | null>): Promise<AutopilotChatState | null> => {
@@ -1188,6 +1228,51 @@ export function MiraAssistantView({
             {apError}
           </p>
         )}
+
+        {(planId === 'PRO' || apTrial?.active || apTrial?.ended) && topupOpen && (
+          <div className="mx-3 mt-2 shrink-0 rounded-2xl border border-cyan-400/35 bg-[#0B0F17] px-3 py-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[13px] font-black text-slate-50">{id ? 'Top Up Mira Autopilot' : 'Top Up Mira Autopilot'}</p>
+              <button type="button" onClick={() => setTopupOpen(false)} className="rounded-full border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300">{id ? 'Tutup' : 'Close'}</button>
+            </div>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+              {id
+                ? `Saldo top-up: ${apState?.topupBalance ?? apTrial?.topupBalance ?? 0} keputusan · kuota termasuk tersisa ${apState?.includedQuotaRemaining ?? apState?.quotaRemaining ?? '-'} · total bisa dipakai ${apState?.quotaRemaining ?? '-'}. Kuota top-up tidak kedaluwarsa akhir bulan, dipakai sesudah kuota termasuk habis, hanya keputusan Astra berhasil yang memotong.`
+                : `Top-up balance: ${apState?.topupBalance ?? 0} decisions. Top-up quota never expires at month end and is used after included quota.`}
+            </p>
+            <div className="mt-2 grid grid-cols-3 gap-1.5">
+              {(apState?.topupPackages || [{ decisions: 30, priceIdr: 79000 }, { decisions: 60, priceIdr: 149000 }, { decisions: 120, priceIdr: 249000 }]).map((pack) => (
+                <button key={pack.decisions} type="button" disabled={topupBusy} onClick={() => void buyAutopilotTopup(pack.decisions)} className="rounded-xl border border-amber-400/45 bg-amber-500/10 px-1.5 py-2 text-center disabled:opacity-50">
+                  <b className="block text-[13px] text-amber-100">{pack.decisions} {id ? 'keputusan' : 'decisions'}</b>
+                  <span className="block text-[11px] text-slate-300">Rp{pack.priceIdr.toLocaleString(getDisplayLocale())}</span>
+                </button>
+              ))}
+            </div>
+            {topupInvoice && (
+              <div className="mt-2 rounded-xl border border-slate-700 bg-slate-900/60 px-3 py-2.5 text-center">
+                <p className="text-[12px] font-bold text-slate-100">{id ? 'Bayar persis' : 'Pay exactly'} Rp{topupInvoice.amountIdr.toLocaleString(getDisplayLocale())} <span className="font-normal text-slate-400">(termasuk kode unik {topupInvoice.uniqueCode})</span></p>
+                {topupInvoice.qrSvg && topupInvoice.status !== 'PAID' && (
+                  <div className="mx-auto mt-2 w-[220px] max-w-full rounded-lg bg-white p-2" dangerouslySetInnerHTML={{ __html: topupInvoice.qrSvg }} />
+                )}
+                <p className="mt-1 text-[11px] text-slate-400">{id ? 'Status' : 'Status'}: {topupInvoice.status === 'PAID' ? (id ? 'Lunas, kuota masuk' : 'Paid, quota credited') : (id ? 'Menunggu pembayaran' : 'Waiting for payment')}</p>
+                {topupInvoice.status !== 'PAID' && (
+                  <button type="button" disabled={topupBusy} onClick={() => void checkTopupInvoice()} className="mt-2 w-full rounded-xl bg-amber-500 px-3 py-2 text-[12px] font-black text-black disabled:opacity-50">
+                    {id ? 'Sudah Bayar? Cek Pembayaran' : 'Paid? Check Payment'}
+                  </button>
+                )}
+              </div>
+            )}
+            {topupMsg && <p className="mt-2 text-[11px] leading-relaxed text-cyan-200">{topupMsg}</p>}
+            {(apState?.topupHistory?.length || 0) > 0 && (
+              <div className="mt-2 text-[11px] text-slate-400">
+                <p className="font-semibold text-slate-300">{id ? 'Riwayat top-up' : 'Top-up history'}</p>
+                {apState!.topupHistory!.slice(0, 5).map((h) => (
+                  <p key={h.invoiceId}>+{h.decisions} {id ? 'keputusan' : 'decisions'} · Rp{h.amountIdr.toLocaleString(getDisplayLocale())} · {wibDateTime(h.paidAtMs)}</p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {planId === 'ADVANCED' && apTrial && (apTrial.eligible && !apTrialDismissed || apTrial.active || apTrial.ended) && (
           <div className="mx-3 mt-2 shrink-0 overflow-hidden rounded-2xl border border-amber-400/45 bg-[#0B0F17]">
             <style>{AP_TRIAL_CSS}</style>
@@ -1266,6 +1351,9 @@ export function MiraAssistantView({
                   <button type="button" onClick={onOpenPlans} className="ap-trial-claim mt-2.5 w-full rounded-xl px-3 py-2.5 text-[13px] font-black text-black">
                     {id ? 'Lanjutkan di Pro · 120 keputusan/bulan' : 'Continue on Pro · 120 decisions/month'}
                   </button>
+                  <button type="button" onClick={() => setTopupOpen(true)} className="mt-1.5 w-full rounded-xl border border-cyan-400/50 px-3 py-2 text-[12px] font-bold text-cyan-200">
+                    {id ? 'Top Up Keputusan Astra' : 'Top Up Astra Decisions'}
+                  </button>
                 </>
               )}
               <p className="mt-2 text-center text-[10px] text-slate-500">{id ? 'Uang asli bisa rugi, bukan janji profit.' : 'Real money can lose; not a profit promise.'}</p>
@@ -1327,7 +1415,7 @@ export function MiraAssistantView({
                     {apState.quotaPacing && (
                       <span className="block">
                         {id
-                          ? `Pola ${apState.quotaPacing.patternLabel || 'Optimal'} · Anggaran Astra hari ini ${apState.quotaPacing.usedToday}/${apState.quotaPacing.dailyBudget} terpakai (target ~${apState.quotaPacing.targetPerDay ?? 4}/hari, cadangan ${apState.quotaPacing.reserve} momen penting; rutin tersisa ${apState.quotaPacing.routineLeftToday}). Kuota termasuk tetap ${apState.quota}/bulan, perkiraan habis ~${apState.quotaPacing.estimatedDaysLeft ?? '-'} hari pada laju pola ini. Top-up ${apState.quotaPacing.topUpDecisions ?? 60} keputusan Rp${(apState.quotaPacing.topUpPriceIdr ?? 149000).toLocaleString(getDisplayLocale())} (info, jalur top-up menyusul).`
+                          ? `Pola ${apState.quotaPacing.patternLabel || 'Optimal'} · Anggaran Astra hari ini ${apState.quotaPacing.usedToday}/${apState.quotaPacing.dailyBudget} terpakai (target ~${apState.quotaPacing.targetPerDay ?? 4}/hari, cadangan ${apState.quotaPacing.reserve} momen penting; rutin tersisa ${apState.quotaPacing.routineLeftToday}). Kuota termasuk tetap ${apState.quota}/bulan, perkiraan habis ~${apState.quotaPacing.estimatedDaysLeft ?? '-'} hari pada laju pola ini. Saldo top-up ${apState.topupBalance ?? 0} keputusan (tidak kedaluwarsa).`
                           : `Pattern ${apState.quotaPacing.patternLabel || 'Optimal'} · Today's Astra budget ${apState.quotaPacing.usedToday}/${apState.quotaPacing.dailyBudget} used (~${apState.quotaPacing.targetPerDay ?? 4}/day, ${apState.quotaPacing.reserve} reserved for key moments). Included quota stays ${apState.quota}/month, estimated ~${apState.quotaPacing.estimatedDaysLeft ?? '-'} days left at this pattern's pace.`}
                       </span>
                     )}
@@ -1336,6 +1424,11 @@ export function MiraAssistantView({
                         ? ' · Astra belum terkonfigurasi di server, engine berlabel dipakai'
                         : ' · Astra not configured, labelled engine used')}
                   </div>
+                  <button type="button" onClick={() => setTopupOpen(true)} className={`mt-1.5 w-full rounded-xl px-3 py-2 text-[12px] font-black ${apState.quotaRemaining <= 0 ? 'bg-rose-500 text-white' : 'border border-cyan-400/50 text-cyan-200'}`}>
+                    {apState.quotaRemaining <= 0
+                      ? (id ? 'Kuota Astra Habis · Top Up Sekarang' : 'Astra Quota Empty · Top Up Now')
+                      : (id ? `Top Up Keputusan Astra · saldo ${apState.topupBalance ?? 0}` : `Top Up Astra Decisions · balance ${apState.topupBalance ?? 0}`)}
+                  </button>
                   <div className="text-[10px] text-slate-400">
                     {id ? 'Batas rugi' : 'Loss limit'} {apMoney}
                     {(apState.dailyGuard?.lossLimit || 0).toLocaleString(getDisplayLocale())}
@@ -1398,7 +1491,7 @@ export function MiraAssistantView({
                         </div>
                         <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
                           {id
-                            ? 'Optimal ★ rekomendasi: seimbang peluang dan risiko, kuota 120/bulan pas. Konservatif jarang jalan, peluang paling bersih. Agresif lebih sering jalan, kuota habis lebih cepat (top-up 60 keputusan Rp149.000, info). Pola tidak mengubah batas rugi/keuntungan harian, pair, lot, atau jam kamu. Pola hanya rekomendasi posisi, kamu boleh menimpa di bawah. Pagar tetap: batas presetmu dan risk gate server.'
+                            ? 'Optimal ★ rekomendasi: seimbang peluang dan risiko, kuota 120/bulan pas. Konservatif jarang jalan, peluang paling bersih. Agresif lebih sering jalan, kuota habis lebih cepat (Top Up 30/60/120 keputusan tersedia di panel ini). Pola tidak mengubah batas rugi/keuntungan harian, pair, lot, atau jam kamu. Pola hanya rekomendasi posisi, kamu boleh menimpa di bawah. Pagar tetap: batas presetmu dan risk gate server.'
                             : 'Optimal ★ recommended. Pattern never changes your daily loss/profit limits, pairs, lot, or hours. Included quota stays 120/month; Aggressive uses it faster.'}
                         </p>
                       </div>

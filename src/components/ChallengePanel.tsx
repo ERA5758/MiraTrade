@@ -54,6 +54,11 @@ interface ChallengeInfo {
   depositRemainingMs?: number;
   minBalance?: number | null;
   currentBalance?: number;
+  shortfall?: number | null;
+  currentEquity?: number | null;
+  floatingPnl?: number | null;
+  lastCheckedAtMs?: number | null;
+  balanceUnreadable?: boolean;
   activatedAtMs?: number | null;
   report?: ChallengeReport | null;
 }
@@ -66,6 +71,7 @@ interface ChallengeStatusResponse {
   challenge?: ChallengeInfo | null;
   minBalance?: number;
   minCurrencyNote?: string;
+  isAdmin?: boolean;
   error?: string;
   message?: string;
 }
@@ -314,6 +320,56 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
     }
   };
 
+  const handleRecheck = async () => {
+    setLoading(true);
+    setJoinError(null);
+    try {
+      const token = await getTokenRef.current().catch(() => '');
+      const res = await fetch('/api/challenge/recheck', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({}),
+      });
+      const json = (await res.json().catch(() => null)) as ChallengeStatusResponse | null;
+      if (!res.ok || !json || json.ok === false) {
+        throw new Error(json?.error || json?.message || `Gagal cek saldo (${res.status}).`);
+      }
+      setData((prev) => ({ ...(prev ?? {}), ...json }));
+      if (json.message) onNotifyRef.current?.(json.message);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal cek saldo.';
+      setJoinError(msg);
+      onNotifyRef.current?.(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCancelPending = async () => {
+    setLoading(true);
+    setJoinError(null);
+    try {
+      const token = await getTokenRef.current().catch(() => '');
+      const res = await fetch('/api/challenge/cancel-pending', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({}),
+      });
+      const json = (await res.json().catch(() => null)) as ChallengeStatusResponse | null;
+      if (!res.ok || !json || json.ok === false) {
+        throw new Error(json?.error || json?.message || `Gagal membatalkan (${res.status}).`);
+      }
+      setData((prev) => ({ ...(prev ?? {}), ...json }));
+      if (json.message) onNotifyRef.current?.(json.message);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal membatalkan pendaftaran.';
+      setJoinError(msg);
+      onNotifyRef.current?.(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const discountPriceIdr = challenge?.discountPriceIdr ?? 118_000;
   const freeAdvancedUntil = formatDateId(challenge?.freeAdvancedUntilMs);
   const challengeEndDate = formatDateId(challenge?.endAtMs);
@@ -326,7 +382,7 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
   const statBox = (label: string, value: React.ReactNode, valueClass = 'text-zinc-50') => (
     <div className="rounded-lg border border-amber-500/20 bg-black/40 px-3 py-2.5 min-w-0">
       <div className="text-[11px] text-zinc-400">{label}</div>
-      <div className={`font-mono-num font-semibold text-sm mt-0.5 truncate ${valueClass}`}>
+      <div className={`font-mono-num font-semibold text-sm mt-0.5 break-words ${valueClass}`}>
         {value}
       </div>
     </div>
@@ -429,7 +485,7 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
             </span>
           </div>
 
-          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 space-y-1.5">
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 pr-16 space-y-1.5">
             <p className="text-sm leading-relaxed font-semibold text-amber-100">
               Pendaftaran tercatat dan kuota Anda terikat. Deposit sampai{' '}
               {formatMoney(challenge.minBalance ?? minBalance, { currency: challengeCurrency })}{' '}
@@ -439,6 +495,28 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
                 : ''}
               .
             </p>
+            {(challenge.shortfall ?? 0) > 0 && !challenge.balanceUnreadable && (
+              <p className="text-sm leading-relaxed font-bold text-amber-200">
+                Kekurangan persis:{' '}
+                {formatMoney(challenge.shortfall ?? 0, { currency: challengeCurrency })}{' '}
+                lagi dari saldo terbaca. Deposit sebesar itu (atau lebih), lalu cek saldo.
+              </p>
+            )}
+            {challenge.balanceUnreadable && (
+              <p className="text-xs leading-relaxed font-semibold text-rose-200">
+                Saldo belum terbaca dari broker pada cek terakhir (akun belum
+                terhubung/online). Angka saldo di bawah adalah bacaan terakhir,
+                bukan keadaan sekarang. Hubungkan ulang akun real lalu cek lagi.
+              </p>
+            )}
+            {data?.isAdmin && (
+              <p className="text-xs leading-relaxed text-cyan-100/90">
+                Catatan superadmin: ini pendaftaran Challenge pelanggan. Challenge
+                LIVE Modal Rp500 Ribu yang sedang berjalan itu terpisah dan tidak
+                berubah oleh status ini. Bila pendaftaran ini tidak sengaja, batalkan
+                di bawah supaya kuota peserta lepas.
+              </p>
+            )}
             <p className="text-xs leading-relaxed text-amber-100/90">
               Challenge 30 hari dan gratis Advanced aktif otomatis sesudah saldo minimum
               terverifikasi. Lewat batas 3 hari tanpa deposit terverifikasi, pendaftaran
@@ -455,18 +533,62 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
               'Target deposit',
               formatMoney(challenge.minBalance ?? minBalance, { currency: challengeCurrency }),
             )}
-            {statBox('Sisa waktu', formatRemainingId(challenge.depositRemainingMs))}
+            {statBox(
+              'Kekurangan',
+              (challenge.shortfall ?? 0) > 0
+                ? formatMoney(challenge.shortfall ?? 0, { currency: challengeCurrency })
+                : 'Sudah cukup',
+              (challenge.shortfall ?? 0) > 0 ? 'text-amber-300' : 'text-emerald-400',
+            )}
             {statBox('Kuota', 'Terikat untuk Anda')}
+            {statBox(
+              'Ekuitas terbaca',
+              challenge.currentEquity != null
+                ? formatMoney(challenge.currentEquity, { currency: challengeCurrency })
+                : '-',
+            )}
+            {statBox(
+              'Floating P/L',
+              challenge.floatingPnl != null
+                ? formatMoney(challenge.floatingPnl, { currency: challengeCurrency, signed: true })
+                : '-',
+              (challenge.floatingPnl ?? 0) < 0 ? 'text-rose-400' : 'text-emerald-400',
+            )}
+            {statBox('Sisa waktu', formatRemainingId(challenge.depositRemainingMs))}
+            {statBox(
+              'Dicek terakhir',
+              challenge.lastCheckedAtMs
+                ? `${formatDateTimeId(challenge.lastCheckedAtMs)} WIB`
+                : 'Belum dicek',
+            )}
           </div>
+          <p className="text-[11px] leading-relaxed text-zinc-500">
+            Aktivasi dinilai dari SALDO (bukan ekuitas/floating): saldo harus
+            mencapai target. Floating negatif tidak mengurangi saldo, tetapi
+            posisi yang ditutup rugi akan mengurangi saldo.
+          </p>
 
           <button
             type="button"
-            onClick={() => void loadStatus()}
+            onClick={() => void handleRecheck()}
             disabled={loading}
             className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-gradient-to-r from-amber-400 to-yellow-600 text-black text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
           >
             {loading && <RefreshCw className="w-4 h-4 animate-spin" />}
             <span>Sudah Deposit? Cek Saldo &amp; Aktifkan</span>
+          </button>
+          {joinError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-rose-200">
+              {joinError}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleCancelPending()}
+            disabled={loading}
+            className="w-full min-h-[40px] py-2 px-4 rounded-lg border border-zinc-600 text-zinc-200 text-xs font-semibold cursor-pointer disabled:opacity-40"
+          >
+            Batalkan Pendaftaran (kuota lepas, hak gratis tidak terbakar)
           </button>
           <p className="text-[11px] leading-relaxed text-zinc-500">
             Server juga memeriksa saldo berkala, jadi aktivasi berjalan otomatis tanpa
