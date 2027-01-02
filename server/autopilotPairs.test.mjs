@@ -34,22 +34,22 @@ assert.deepEqual(migratedRadar.symbols, AUTOPILOT_LEGACY_RADAR_SYMBOLS);
 const auto = sanitizeAutopilotPreset({
   pairMode: 'auto', symbols: ['BTCUSD', 'ETHUSD', 'SOLUSD', 'NGACO', 'ETHUSD'],
 });
-assert.deepEqual(auto.symbols, ['BTCUSD', 'ETHUSD', 'SOLUSD']);
-assert.deepEqual(autopilotPresetSymbols(auto), ['BTCUSD', 'ETHUSD', 'SOLUSD']);
+assert.deepEqual(auto.symbols, ['BTCUSD', 'ETHUSD'], 'SOL dinonaktifkan broker dibuang');
+assert.deepEqual(autopilotPresetSymbols(auto), ['BTCUSD', 'ETHUSD']);
 assert.deepEqual(sanitizeAutopilotPreset({ pairMode: 'auto', symbols: [] }).symbols, ['XAUUSD']);
 
 // Normalisasi simbol broker suffix m/c + USDT.
 assert.equal(normalizeAutopilotSymbol('ETHUSDm'), 'ETHUSD');
-assert.equal(normalizeAutopilotSymbol('SOLUSDc'), 'SOLUSD');
+assert.equal(normalizeAutopilotSymbol('SOLUSDc'), null);
 assert.equal(normalizeAutopilotSymbol('BTCUSDT'), 'BTCUSD');
 // Posisi/deals simbol USDT broker terpetakan ke label pengguna.
 assert.equal(normalizeAutopilotSymbol('BTCUSDTm'), 'BTCUSD');
 assert.equal(normalizeAutopilotSymbol('ETHUSDTm'), 'ETHUSD');
-assert.equal(normalizeAutopilotSymbol('BNBUSDTm'), 'BNBUSD');
-assert.equal(normalizeAutopilotSymbol('DOGEUSDTm'), null, 'DOGE diganti BNB 2 Jan 2027');
+assert.equal(normalizeAutopilotSymbol('BNBUSDTm'), null);
+assert.equal(normalizeAutopilotSymbol('DOGEUSDTm'), null, 'DOGE dinonaktifkan broker');
 assert.equal(normalizeAutopilotSymbol('BTCUSDm'), 'BTCUSD', 'posisi USD lama tetap dikenali');
-assert.equal(normalizeAutopilotSymbol('XRPUSDm'), 'XRPUSD');
-assert.equal(normalizeAutopilotSymbol('BNBUSD'), 'BNBUSD');
+assert.equal(normalizeAutopilotSymbol('XRPUSDm'), null);
+assert.equal(normalizeAutopilotSymbol('BNBUSD'), null);
 assert.equal(normalizeAutopilotSymbol('USOIL'), null);
 
 // Keputusan Astra pair baru valid, suffix dinormalisasi.
@@ -62,10 +62,10 @@ assert.equal(dec.symbol, 'ETHUSD');
 const night = Date.UTC(2027, 0, 2, 20, 0); // 03.00 WIB
 const preset = { ...migrated, startHourWib: 14, endHourWib: 22 };
 assert.equal(withinPresetHours(preset, night, 'ETHUSD'), true);
-assert.equal(withinPresetHours(preset, night, 'SOLUSD'), true);
+assert.equal(withinPresetHours(preset, night, 'SOLUSD'), false, 'SOL nonaktif bukan crypto aktif');
 assert.equal(withinPresetHours(preset, night, 'XAUUSD'), false);
 assert.equal(autopilotEaSupportsSymbol('LONDON_BREAKOUT', 'ETHUSD'), false);
-assert.equal(autopilotEaSupportsSymbol('NY_OPENING_RANGE', 'BNBUSD'), false);
+assert.equal(autopilotEaSupportsSymbol('NY_OPENING_RANGE', 'BTCUSD'), false);
 assert.equal(autopilotEaSupportsSymbol('RANGE_STOCHASTIC', 'ETHUSD'), true);
 
 // Cek spek: tidak terbaca = tahan jujur.
@@ -77,8 +77,8 @@ assert.match(unreadable.reason, /belum terbaca/);
 
 // Spek tidak lengkap (volume minimum kosong) = tahan.
 const incomplete = evaluateAutopilotSymbolSpec({
-  symbol: 'SOLUSD',
-  spec: { brokerSymbol: 'SOLUSDm', digits: 2, point: 0.01, contractSize: 10, volumeMin: null, volumeStep: null, tickValue: null, tickSize: null, spreadPrice: 0.02 },
+  symbol: 'ETHUSD',
+  spec: { brokerSymbol: 'ETHUSDm', digits: 2, point: 0.01, contractSize: 10, volumeMin: null, volumeStep: null, tickValue: null, tickSize: null, spreadPrice: 0.02 },
   presetLot: 0.01, lossLimit: 25000, currency: 'IDR',
 });
 assert.equal(incomplete.ok, false);
@@ -93,10 +93,10 @@ assert.equal(ethOk.ok, true);
 assert.equal(ethOk.effectiveLot, 0.01);
 assert.ok(ethOk.riskAmount < 25000);
 
-// XRP volume minimum besar: lot efektif naik dan risiko melewati batas = ditolak.
+// Volume minimum besar: lot efektif naik dan risiko melewati batas = ditolak.
 const xrpRisky = evaluateAutopilotSymbolSpec({
-  symbol: 'XRPUSD',
-  spec: { brokerSymbol: 'XRPUSDm', digits: 4, point: 0.0001, contractSize: 1000, volumeMin: 10, volumeStep: 1, tickValue: 1, tickSize: 0.0001, spreadPrice: 0.001 },
+  symbol: 'ETHUSD',
+  spec: { brokerSymbol: 'ETHUSDm', digits: 2, point: 0.01, contractSize: 1000, volumeMin: 10, volumeStep: 1, tickValue: 1, tickSize: 0.01, spreadPrice: 0.001 },
   presetLot: 0.01, lossLimit: 25000, currency: 'IDR', usdIdrRate: 18355,
 });
 assert.equal(xrpRisky.ok, false);
@@ -105,7 +105,7 @@ assert.match(xrpRisky.reason, /melewati batas rugi/);
 
 // Risk gate: Otomatis hanya dari centang; pair baru tanpa cek spek ditolak.
 const realChecked = validateAutopilotRealPreset({
-  pairMode: 'auto', symbols: ['BTCUSD', 'ETHUSD', 'SOLUSD'], symbol: 'BTCUSD',
+  pairMode: 'auto', symbols: ['BTCUSD', 'ETHUSD'], symbol: 'BTCUSD',
   maxLot: 0.01, maxPositions: 1, startHourWib: 0, endHourWib: 23,
   categories: ['BREAKOUT', 'SIDEWAYS', 'REVERSAL', 'PENERUSAN'], deadlineHours: 24,
 });
@@ -144,14 +144,14 @@ assert.equal(ethMinLot.ok, true, 'ETH lot efektif 0,1 lolos risiko Rp100rb');
 assert.equal(ethMinLot.effectiveLot, 0.1);
 assert.match(ethMinLot.reason, /LOLOS/);
 assert.match(ethMinLot.reason, /jangan ditolak hanya karena lot efektif/);
-// XRP/LTC pola sama: lot efektif besar, risiko kecil = lolos.
+// XRP dinonaktifkan broker: spek apa pun ditolak.
 const xrpMinLot = evaluateAutopilotSymbolSpec({
   symbol: 'XRPUSD', mode: 'real',
   spec: { brokerSymbol: 'XRPUSDTm', digits: 4, point: 0.0001, contractSize: 10, volumeMin: 10, volumeStep: 1, tickValue: null, tickSize: null, spreadPrice: 0.001 },
   presetLot: 0.01, lossLimit: 100000, currency: 'IDR', usdIdrRate: 18355,
 });
-assert.equal(xrpMinLot.ok, true);
-assert.equal(xrpMinLot.effectiveLot, 10);
+assert.equal(xrpMinLot.ok, false, 'XRP dinonaktifkan broker');
+assert.match(xrpMinLot.reason, /dinonaktifkan broker Exness/);
 // Risiko melewati batas = terkunci beralasan; pagar per pair Real juga.
 const ethRisky = evaluateAutopilotSymbolSpec({
   symbol: 'ETHUSD', mode: 'real',
@@ -166,7 +166,7 @@ const xrpOverCap = evaluateAutopilotSymbolSpec({
   presetLot: 0.01, lossLimit: 100000, currency: 'IDR', usdIdrRate: 18355,
 });
 assert.equal(xrpOverCap.ok, false);
-assert.match(xrpOverCap.reason, /pagar keras Real per pair/);
+assert.match(xrpOverCap.reason, /dinonaktifkan broker Exness/);
 // Konteks Astra menyebut lot efektif + risiko + larangan tolak lot>0,01.
 const ctx = buildAutopilotAllPairsContext([{
   symbol: 'ETHUSD', regimeLabel: 'Sideways', direction: 'NETRAL', confidenceScore: 50,
@@ -196,15 +196,15 @@ assert.match(usdFallback.reason, /Fallback USD: varian USDT BTCUSDT tidak ada/);
 
 console.log('autopilotPairs.test.mjs OK');
 
-// Migrasi DOGE -> BNB (2 Jan 2027): centang Otomatis pengguna tetap
-// 6 crypto, preset lain tidak berubah.
+// Migrasi 2 Jan 2027 21.28 WIB: centang 6 crypto -> BTC/ETH saja,
+// preset lain tidak berubah.
 const migratedDogeBnb = sanitizeAutopilotPreset({
   symbol: 'BTCUSD', pairMode: 'auto', maxLot: 0.01, maxPositions: 2,
   startHourWib: 0, endHourWib: 23, deadlineHours: 8,
   symbols: ['BTCUSD', 'ETHUSD', 'XRPUSD', 'SOLUSD', 'LTCUSD', 'DOGEUSD'],
 });
-assert.deepEqual(migratedDogeBnb.symbols, ['BTCUSD', 'ETHUSD', 'XRPUSD', 'SOLUSD', 'LTCUSD', 'BNBUSD']);
+assert.deepEqual(migratedDogeBnb.symbols, ['BTCUSD', 'ETHUSD']);
 assert.equal(migratedDogeBnb.maxPositions, 2);
 assert.equal(migratedDogeBnb.deadlineHours, 8);
-assert.equal(sanitizeAutopilotPreset({ symbol: 'DOGEUSD', pairMode: 'manual' }).symbol, 'BNBUSD');
-console.log('autopilotPairs migrasi DOGE->BNB OK');
+assert.equal(sanitizeAutopilotPreset({ symbol: 'DOGEUSD', pairMode: 'manual' }).symbol, 'BTCUSD');
+console.log('autopilotPairs migrasi BTC/ETH OK');

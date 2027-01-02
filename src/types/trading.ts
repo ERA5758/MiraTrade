@@ -348,7 +348,7 @@ export interface MarketQuote {
   /** Simbol persis di broker, mis. XAUUSDm, bila source broker_tickerall. */
   brokerSymbol?: string;
   marketOpen?: boolean;
-  marketStatus?: 'OPEN' | 'OPEN_24_7' | 'WEEKEND' | 'DAILY_BREAK' | 'AFTER_HOURS';
+  marketStatus?: 'OPEN' | 'OPEN_24_7' | 'WEEKEND' | 'DAILY_BREAK' | 'AFTER_HOURS' | 'BROKER_DISABLED';
   nextOpenAtMs?: number | null;
 }
 

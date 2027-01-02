@@ -124,7 +124,11 @@ export function buildBotHumanStatus(input: BotHumanStatusInput): string {
   // 1) Pasar tutup: keadaan paling menentukan, order lama tetap terbuka.
   if (!marketOpen) {
     const closed =
-      marketReason === 'WEEKEND'
+      marketReason === 'BROKER_DISABLED'
+        ? language === 'id'
+          ? `Pair ${symbol} dinonaktifkan broker Exness, hanya BTC/ETH yang bisa. Bot dijeda dan tidak membuka order baru; hapus bot ini atau buat bot BTC/ETH.`
+          : `${symbol} is disabled by the Exness broker; only BTC/ETH are available. The bot is paused and will not open new orders; delete this bot or create a BTC/ETH bot.`
+        : marketReason === 'WEEKEND'
         ? language === 'id'
           ? `Pasar ${symbol} tutup akhir pekan, bot lanjut otomatis saat pasar buka.`
           : `The ${symbol} market is closed for the weekend; the bot resumes automatically when it opens.`

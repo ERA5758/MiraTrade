@@ -9,6 +9,7 @@
 // keputusan server menjadi tampilan akhir yang jujur; tidak ada sukses
 // palsu dan nama EA hanya muncul sesudah keputusan asli datang.
 
+import { isDisabledCryptoSymbol } from '../engine/marketScanPairs';
 import { formatPairPrice } from '../utils/priceFormat.ts';
 
 export type CommandDeckPhase = 'scan' | 'astra' | 'gate' | 'done' | 'error' | 'timeout';
@@ -311,9 +312,7 @@ export function commandDeckTimeoutOutcome(language: 'id' | 'en' = 'id'): Command
 // pair tercentang bergantian menyala emas lalu centang hijau.
 // Daftar mengikuti centang preset asli, bukan hardcode. ---
 
-const COMMAND_DECK_CRYPTO = new Set([
-  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
-]);
+const COMMAND_DECK_CRYPTO = new Set(['BTCUSD', 'ETHUSD']);
 
 /** Label panel: crypto memakai simbol USDT broker, emas/forex tetap. */
 export function commandDeckPairLabel(symbol: string): string {
@@ -381,7 +380,7 @@ export function buildCommandDeckScanPairs(input: {
   const symbols: string[] = [];
   for (const s of raw) {
     const sym = String(s || '').toUpperCase();
-    if (sym && !seen.has(sym)) {
+    if (sym && !seen.has(sym) && !isDisabledCryptoSymbol(sym)) {
       seen.add(sym);
       symbols.push(sym);
     }

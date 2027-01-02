@@ -41,7 +41,7 @@ assert.match(corrected.decision.reason, /89\/100 melewati ambang 70/);
 
 // Skor 67 di bawah ambang 70: hold tetap hold.
 const low = correctAutopilotHoldWhenCandidateQualifies(
-  hold, [scan({ symbol: 'XRPUSD', activationScore: 67 })], preset, []
+  hold, [scan({ symbol: 'ETHUSD', activationScore: 67 })], preset, []
 );
 assert.equal(low.corrected, false);
 assert.equal(low.decision.action, 'hold');
@@ -60,14 +60,16 @@ const noCat = correctAutopilotHoldWhenCandidateQualifies(
 );
 assert.equal(noCat.corrected, false);
 
-// SOL candle basi: label tertinggal berumur, bukan pasar tutup.
+// BTC candle basi label tertinggal; SOL/BNB dinonaktifkan broker.
 const ctx = buildAutopilotAllPairsContext([
+  { symbol: 'BTCUSD', marketClosed: true, dataAgeMinutes: 47 },
   { symbol: 'SOLUSD', marketClosed: true, dataAgeMinutes: 47 },
   { symbol: 'BNBUSD', marketClosed: true, dataAgeMinutes: 52 },
   { symbol: 'XAUUSD', marketClosed: true },
 ]);
-assert.match(ctx, /SOLUSD: candle broker tertinggal\/belum terbaca \(candle terakhir 47 menit lalu\), crypto 24\/7 bukan pasar tutup/);
-assert.match(ctx, /BNBUSD: candle broker tertinggal/);
+assert.match(ctx, /BTCUSD: candle broker tertinggal\/belum terbaca \(candle terakhir 47 menit lalu\), crypto 24\/7 bukan pasar tutup/);
+assert.match(ctx, /SOLUSD: dinonaktifkan broker Exness/);
+assert.match(ctx, /BNBUSD: dinonaktifkan broker Exness/);
 assert.match(ctx, /XAUUSD: pasar tutup/);
 assert.doesNotMatch(sanitizeAutopilotReason('SOLUSD dan BNBUSD pasar tutup.', 'real'), /pasar tutup/);
 

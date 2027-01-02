@@ -28,7 +28,8 @@ import {
 // beserta nilainya, kategori EA yang cocok/dihindari, sesi, volatilitas,
 // dan masa berlaku hasil 1 jam. Bukan sinyal buy/sell, bukan janji profit.
 
-// 11 pair: 6 crypto 24/7 label USDT + emas/forex (2 Jan 2027).
+// 7 pair: crypto BTC/ETH saja (pair crypto lain dinonaktifkan broker
+// Exness, 2 Jan 2027 21.28 WIB) label USDT + emas/forex.
 const PAIRS: readonly string[] = MARKET_SCAN_SYMBOLS;
 
 export interface ScanPairResult {
@@ -323,7 +324,7 @@ export const MarketScanPanel: React.FC<MarketScanPanelProps> = ({
           disabled={loading}
           className="flex-1 rounded-md border border-amber-500/60 px-3 py-2 text-[11px] font-bold text-amber-600 transition-colors hover:bg-amber-500/10 disabled:opacity-50 dark:text-amber-300"
         >
-          {id ? 'Scan Semua (11 pair)' : 'Scan All (11 pairs)'}
+          {id ? `Scan Semua (${MARKET_SCAN_SYMBOLS.length} pair)` : `Scan All (${MARKET_SCAN_SYMBOLS.length} pairs)`}
         </button>
       </div>
 

@@ -87,20 +87,21 @@ interface AutopilotDecisionView {
   activationScoreMissing?: string[];
 }
 
+// Crypto Exness hanya BTC/ETH (2 Jan 2027 21.28 WIB); SOL/XRP/LTC/
+// BNB/DOGE dinonaktifkan broker, tidak ditawarkan sebagai pilihan.
 const AUTOPILOT_PAIRS = [
-  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
+  'BTCUSD', 'ETHUSD',
   'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
 ];
 const AUTOPILOT_PAIR_GROUPS: Array<[string, string[]]> = [
-  ['CRYPTO · 24/7', ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD']],
+  ['CRYPTO · 24/7 · BTC/ETH SAJA', ['BTCUSD', 'ETHUSD']],
   ['EMAS + FOREX · SESI PASAR', ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD']],
 ];
 const AUTOPILOT_PAIR_LABEL: Record<string, string> = {
-  BTCUSD: 'Bitcoin', ETHUSD: 'Ethereum · baru', SOLUSD: 'Solana · baru',
-  XRPUSD: 'Ripple · cek spek', LTCUSD: 'Litecoin · cek spek', BNBUSD: 'BNB · cek spek',
+  BTCUSD: 'Bitcoin', ETHUSD: 'Ethereum',
   XAUUSD: 'Emas', EURUSD: 'Euro', GBPUSD: 'Pound', USDJPY: 'Yen', AUDUSD: 'Aussie',
 };
-const AUTOPILOT_SPEC_CHECK_PAIRS = ['XRPUSD', 'LTCUSD', 'BNBUSD'];
+const AUTOPILOT_SPEC_CHECK_PAIRS: string[] = [];
 const AUTOPILOT_CATEGORIES: Array<[string, string]> = [
   ['BREAKOUT', 'Breakout'],
   ['SIDEWAYS', 'Sideways'],
@@ -473,7 +474,7 @@ export function MiraAssistantView({
     if (apPresetJson) setApPresetDraft(JSON.parse(apPresetJson) as AutopilotPresetView);
   }, [apPresetJson]);
 
-  // Spek pair baru dari akun broker: XRP/LTC/BNB terkunci di formulir
+  // Spek pair baru dari akun broker terkunci di formulir
   // sampai spek terbaca + risiko lot minimum masuk batas preset.
   useEffect(() => {
     if (!apPresetFormOpen || apLocked) return;
@@ -1204,7 +1205,7 @@ export function MiraAssistantView({
                   if (next) {
                     pushMiraMessage(
                       id
-                        ? `Pair Manual autopilot diganti ke ${pair}${['BTCUSD','ETHUSD','SOLUSD','XRPUSD','LTCUSD','BNBUSD'].includes(pair) ? ' (crypto buka 24 jam)' : ''}. Keputusan berikutnya memakai pair ini; ganti pair tidak memotong kuota Astra.`
+                        ? `Pair Manual autopilot diganti ke ${pair}${['BTCUSD','ETHUSD'].includes(pair) ? ' (crypto buka 24 jam)' : ''}. Keputusan berikutnya memakai pair ini; ganti pair tidak memotong kuota Astra.`
                         : `Autopilot pair set to ${pair}. The next decision will use it; changing pair uses no Astra quota.`
                     );
                   }
@@ -1936,8 +1937,8 @@ export function MiraAssistantView({
                       ) : (
                         <div className="text-slate-400">
                           {id
-                            ? 'Pilih Otomatis di Atur Preset dan centang pair-nya (termasuk crypto ETH/SOL) bila mau Mira memilih pair terbaik. Pagar lot/posisi/batas tetap sama.'
-                            : 'Choose Automatic in Edit Preset and tick pairs (incl. ETH/SOL crypto) to let Mira pick the best. Guards stay the same.'}
+                            ? 'Pilih Otomatis di Atur Preset dan centang pair-nya (crypto BTC/ETH saja, pair crypto lain dinonaktifkan broker Exness) bila mau Mira memilih pair terbaik. Pagar lot/posisi/batas tetap sama.'
+                            : 'Choose Automatic in Edit Preset and tick pairs (BTC/ETH crypto only, other crypto pairs are disabled by the Exness broker) to let Mira pick the best. Guards stay the same.'}
                         </div>
                       )}
                     </div>

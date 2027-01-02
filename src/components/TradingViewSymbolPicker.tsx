@@ -12,6 +12,7 @@ import {
 } from '../types/trading';
 import { t } from '../i18n/translations';
 import { getMarketSessionStatus } from '../utils/marketHours';
+import { isDisabledCryptoSymbol } from '../engine/marketScanPairs';
 
 interface TradingViewSymbolPickerProps {
   isOpen: boolean;
@@ -211,6 +212,7 @@ export const TradingViewSymbolPicker: React.FC<TradingViewSymbolPickerProps> = (
                 <button
                   key={item.symbol}
                   type="button"
+                  disabled={isDisabledCryptoSymbol(item.symbol)}
                   onClick={() => handlePickCatalog(item.symbol)}
                   className={`w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left transition-colors ${
                     selected
@@ -229,6 +231,10 @@ export const TradingViewSymbolPicker: React.FC<TradingViewSymbolPickerProps> = (
                       {mktStatus.reason === 'OPEN_24_7' ? (
                         <span className="text-[10px] font-mono-num font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
                           {t(language, 'marketOpen247')}
+                        </span>
+                      ) : mktStatus.reason === 'BROKER_DISABLED' ? (
+                        <span className="text-[10px] font-mono-num font-semibold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                          {language === 'id' ? 'Dinonaktifkan broker Exness' : 'Disabled by Exness broker'}
                         </span>
                       ) : !isOpen ? (
                         <span className="text-[10px] font-mono-num font-semibold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400">

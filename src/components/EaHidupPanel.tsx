@@ -39,7 +39,7 @@ interface ThesisView {
   lastCheckedAtMs: number | null;
 }
 
-const CRYPTO = ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD'];
+const CRYPTO = ['BTCUSD', 'ETHUSD'];
 const pairLabel = (symbol: string) =>
   CRYPTO.includes(symbol) ? symbol.replace(/USD$/, 'USDT') : symbol;
 

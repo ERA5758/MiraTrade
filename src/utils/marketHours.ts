@@ -1,11 +1,13 @@
 import { getSymbolMeta, type AssetClass, type Language } from '../types/trading.ts';
+import { isDisabledCryptoSymbol } from '../engine/marketScanPairs.ts';
 
 export type MarketSessionReason =
   | 'OPEN'
   | 'OPEN_24_7'
   | 'WEEKEND'
   | 'DAILY_BREAK'
-  | 'AFTER_HOURS';
+  | 'AFTER_HOURS'
+  | 'BROKER_DISABLED';
 
 export interface MarketSessionStatus {
   isOpen: boolean;
@@ -179,6 +181,25 @@ export function getMarketSessionStatus(
   symbol: string,
   nowMs: number = Date.now()
 ): MarketSessionStatus {
+  // Crypto selain BTC/ETH dinonaktifkan broker Exness (2 Jan 2027
+  // 21.28 WIB): bukan tutup akhir pekan, bot existing dijeda berlabel
+  // jujur dan setup baru ditolak.
+  if (isDisabledCryptoSymbol(symbol)) {
+    return {
+      isOpen: false,
+      assetClass: 'CRYPTO',
+      reason: 'BROKER_DISABLED',
+      labelId: 'Dinonaktifkan broker Exness · hanya BTC/ETH',
+      labelEn: 'Disabled by Exness broker · BTC/ETH only',
+      nextOpenAtMs: null,
+      lastCloseAtMs: null,
+    };
+  }
+  // BTC/ETH bentuk USD katalog bot juga crypto 24/7.
+  const clean = String(symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(M|C|Z)$/, '');
+  if (clean === 'BTCUSD' || clean === 'ETHUSD' || clean === 'BTCUSDT' || clean === 'ETHUSDT') {
+    return getAssetClassMarketStatus('CRYPTO', nowMs);
+  }
   const meta = getSymbolMeta(symbol);
   return getAssetClassMarketStatus(meta.assetClass, nowMs);
 }

@@ -104,13 +104,10 @@ test('scan semua pair: Otomatis mengikuti centang asli, label crypto USDT', asyn
   const { buildCommandDeckScanPairs, commandDeckPairLabel } = await import('./commandDeck.ts');
   const pairs = buildCommandDeckScanPairs({
     pairMode: 'auto',
-    symbols: ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD'],
+    symbols: ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD'],
     symbol: 'BTCUSD',
   });
-  assert.deepEqual(
-    pairs.map((p) => p.label),
-    ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'LTCUSDT', 'BNBUSDT']
-  );
+  assert.deepEqual(pairs.map((p) => p.label), ['BTCUSDT', 'ETHUSDT']);
   // Sebelum hasil scan server: rezim tidak dikarang.
   assert.ok(pairs.every((p) => !p.regimeLabel && !p.skippedReason));
   assert.equal(commandDeckPairLabel('XAUUSD'), 'XAUUSD');
@@ -122,8 +119,8 @@ test('scan semua pair: Otomatis mengikuti centang asli, label crypto USDT', asyn
     ['ETHUSD']
   );
   assert.deepEqual(
-    buildCommandDeckScanPairs({ pairMode: 'auto', symbols: ['SOLUSD', 'BTCUSD', 'SOLUSD'] }).map((p) => p.symbol),
-    ['SOLUSD', 'BTCUSD']
+    buildCommandDeckScanPairs({ pairMode: 'auto', symbols: ['SOLUSD', 'BTCUSD', 'BTCUSD'] }).map((p) => p.symbol),
+    ['BTCUSD']
   );
 });
 
@@ -131,10 +128,10 @@ test('rezim asli dan alasan dilewati dari radar server masuk panel', async () =>
   const { buildCommandDeckScanPairs } = await import('./commandDeck.ts');
   const pairs = buildCommandDeckScanPairs({
     pairMode: 'auto',
-    symbols: ['BTCUSD', 'BNBUSD', 'XAUUSD'],
+    symbols: ['BTCUSD', 'ETHUSD', 'XAUUSD'],
     radarPairs: [
       { symbol: 'BTCUSD', regimeLabel: 'Sideways / Range', best: true },
-      { symbol: 'BNBUSD', error: 'candle broker kurang (12/220)' },
+      { symbol: 'ETHUSD', error: 'candle broker kurang (12/220)' },
       { symbol: 'XAUUSD', marketClosed: true },
     ],
   });
@@ -154,7 +151,7 @@ test('urutan animasi scan dan label fase per pair', async () => {
   } = await import('./commandDeck.ts');
   const pairs = buildCommandDeckScanPairs({
     pairMode: 'auto',
-    symbols: ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD'],
+    symbols: ['BTCUSD', 'ETHUSD', 'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'SOLUSD'],
   });
   assert.equal(commandDeckActiveScanIndex(0, 6), 0);
   assert.equal(commandDeckActiveScanIndex(COMMAND_DECK_SCAN_STEP_MS, 6), 1);
@@ -162,7 +159,8 @@ test('urutan animasi scan dan label fase per pair', async () => {
   assert.equal(commandDeckScanDurationMs(6), COMMAND_DECK_SCAN_STEP_MS * 6);
   assert.ok(commandDeckScanDurationMs(11) < COMMAND_DECK_TIMEOUT_MS);
   assert.equal(commandDeckScanDurationMs(1), 1100);
-  assert.equal(commandDeckScanPhaseLabel('scan', pairs, 2), 'AUTO SCAN · SOLUSDT');
+  assert.equal(pairs.length, 6, 'SOL nonaktif disaring');
+  assert.equal(commandDeckScanPhaseLabel('scan', pairs, 1), 'AUTO SCAN · ETHUSDT');
   assert.equal(commandDeckScanPhaseLabel('astra', pairs, -1), 'ASTRA BERPIKIR · 6 PAIR DINILAI');
   assert.equal(commandDeckScanPhaseLabel('scan', pairs.slice(0, 1), 0), null);
 });

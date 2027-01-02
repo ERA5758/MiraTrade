@@ -1,13 +1,36 @@
-// Daftar pair Scan Pasar Mira (perbaikan 2 Jan 2027: pengguna meminta
-// crypto ditambah dan scan langsung banyak). Satu sumber untuk panel
-// frontend + endpoint server: 6 crypto 24/7 (label USDT, simbol broker
-// USDT diprioritaskan server) + emas/forex sesi pasar = 11 pair.
+// Daftar pair Scan Pasar Mira. Koreksi pengguna 2 Jan 2027 21.28 WIB:
+// crypto Exness tidak bisa semua, dinonaktifkan broker, hanya BTC dan
+// ETH yang bisa. Satu sumber untuk panel frontend + endpoint server:
+// 2 crypto 24/7 (label USDT, simbol broker USDT diprioritaskan server)
+// + emas/forex sesi pasar = 7 pair.
 // Nilai internal tetap bentuk USD (BTCUSD dst) supaya preset/jurnal
 // autopilot tidak berubah nama; label tampilan crypto memakai USDT.
 
-export const MARKET_SCAN_CRYPTO_SYMBOLS = [
-  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
+export const MARKET_SCAN_CRYPTO_SYMBOLS = ['BTCUSD', 'ETHUSD'] as const;
+/** Crypto yang dinonaktifkan broker Exness (fakta pengguna 2 Jan 2027
+ *  21.28 WIB): jangan ditawarkan/di-scan/dieksekusi, alasan jujur
+ *  bukan pasar tutup/candle tertinggal. Bentuk internal USD. */
+export const DISABLED_CRYPTO_SYMBOLS = [
+  'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD', 'DOGEUSD',
 ] as const;
+export const DISABLED_CRYPTO_REASON_ID =
+  'dinonaktifkan broker Exness, hanya BTC/ETH yang bisa';
+export const DISABLED_CRYPTO_REASON_EN =
+  'disabled by the Exness broker, only BTC/ETH are available';
+/** Normalisasi nama pair apa pun (SOLUSDTm -> SOLUSD) untuk cek nonaktif. */
+export function disabledCryptoSymbol(raw: unknown): string | null {
+  let clean = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  clean = clean.replace(/(M|C|Z)$/, '');
+  if (clean.endsWith('USDT')) clean = `${clean.slice(0, -4)}USD`;
+  if ((DISABLED_CRYPTO_SYMBOLS as readonly string[]).includes(clean)) return clean;
+  // Crypto katalog lain (ADA/AVAX/dst bentuk USDT) juga bukan BTC/ETH.
+  if (String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(M|C|Z)$/, '').endsWith('USDT')
+    && clean !== 'BTCUSD' && clean !== 'ETHUSD') return clean;
+  return null;
+}
+export function isDisabledCryptoSymbol(raw: unknown): boolean {
+  return disabledCryptoSymbol(raw) !== null;
+}
 export const MARKET_SCAN_FOREX_SYMBOLS = [
   'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
 ] as const;

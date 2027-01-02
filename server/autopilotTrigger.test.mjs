@@ -36,7 +36,7 @@ assert.equal(ok.ok, true);
 assert.equal(ok.trigger.level, 43568);
 assert.equal(ok.trigger.levelLabel, 'Support H1');
 assert.match(autopilotTriggerText({ ...ok.trigger, status: 'waiting', mode: 'real', id: 'x', createdAtMs: now, expiresAtMs: now + 1 }), /Menunggu harga 43\.568 · BTCUSDT/);
-assert.match(autopilotTriggerText({ kind: 'price', symbol: 'SOLUSD', level: 57.78229230769231, levelLabel: 'Trendline M15' }), /Menunggu harga 57,78 · SOLUSDT \(Trendline M15\)/);
+assert.match(autopilotTriggerText({ kind: 'price', symbol: 'ETHUSD', level: 1543.123456, levelLabel: 'Trendline M15' }), /Menunggu harga 1\.543,12 · ETHUSDT \(Trendline M15\)/);
 
 // Level karangan jauh dari level asli: ditolak.
 assert.equal(validateNextScanTrigger(

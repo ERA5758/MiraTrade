@@ -31,6 +31,12 @@ import {
 } from '../src/engine/scalping.ts';
 import { EA_CATEGORY_BY_STRATEGY, type EaCategoryId } from '../src/engine/eaCategories.ts';
 import { formatPairPrice } from '../src/utils/priceFormat.ts';
+import {
+  DISABLED_CRYPTO_REASON_ID,
+  DISABLED_CRYPTO_SYMBOLS,
+  isDisabledCryptoSymbol,
+} from '../src/engine/marketScanPairs.ts';
+export { DISABLED_CRYPTO_REASON_ID, DISABLED_CRYPTO_SYMBOLS, isDisabledCryptoSymbol };
 import type { PlanId, ScalpingStrategyId } from '../src/types/trading.ts';
 import type {
   AutopilotJournalEntry,
@@ -123,8 +129,10 @@ export const AUTOPILOT_TRIGGER_MAX_VALID_MS = 24 * 3_600_000;
 export const AUTOPILOT_TRIGGER_MIN_DISTANCE_PCT = 0.15;
 export const AUTOPILOT_TRIGGER_LEVEL_TOLERANCE_PCT = 0.1;
 export const AUTOPILOT_TRIGGER_MAX_WAITING = 6;
+// Koreksi pengguna 2 Jan 2027 21.28 WIB: crypto Exness hanya BTC/ETH,
+// SOL/XRP/LTC/BNB/DOGE dinonaktifkan broker (DISABLED_CRYPTO_SYMBOLS).
 export const AUTOPILOT_SYMBOLS = [
-  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
+  'BTCUSD', 'ETHUSD',
   'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
 ] as const;
 export type AutopilotSymbol = (typeof AUTOPILOT_SYMBOLS)[number];
@@ -133,16 +141,12 @@ export const AUTOPILOT_LEGACY_RADAR_SYMBOLS: AutopilotSymbol[] = [
   'XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD',
 ];
 /** Crypto jalan 24/7: jam preset tidak menahan, EA range sesi ditahan. */
-export const AUTOPILOT_CRYPTO_SYMBOLS: AutopilotSymbol[] = [
-  'BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
-];
+export const AUTOPILOT_CRYPTO_SYMBOLS: AutopilotSymbol[] = ['BTCUSD', 'ETHUSD'];
 /** Pair baru: aktivasi EA wajib cek spesifikasi simbol akun broker dulu. */
-export const AUTOPILOT_SPEC_REQUIRED_SYMBOLS: AutopilotSymbol[] = [
-  'ETHUSD', 'SOLUSD', 'XRPUSD', 'LTCUSD', 'BNBUSD',
-];
+export const AUTOPILOT_SPEC_REQUIRED_SYMBOLS: AutopilotSymbol[] = ['ETHUSD'];
 /** Pair "cek spek": hanya boleh dicentang bila spek terbaca + risiko
  *  lot minimum masuk batas rugi harian preset. */
-export const AUTOPILOT_SPEC_CHECK_SYMBOLS: AutopilotSymbol[] = ['XRPUSD', 'LTCUSD', 'BNBUSD'];
+export const AUTOPILOT_SPEC_CHECK_SYMBOLS: AutopilotSymbol[] = [];
 export type AutopilotPairMode = 'manual' | 'auto';
 
 export function isAutopilotCryptoSymbol(raw: unknown): boolean {
@@ -158,10 +162,10 @@ export function isAutopilotCryptoSymbol(raw: unknown): boolean {
  * deals BTCUSDTm, ETHUSDTm, dst wajib terpetakan ke BTCUSD/ETHUSD;
  * varian USD lama (BTCUSDm) tetap dikenali untuk posisi lama.
  */
-/** Pair preset lama yang diganti: DOGEUSD -> BNBUSD (2 Jan 2027). */
+/** Pair crypto nonaktif tidak dimigrasi ke pair lain: normalize
+ *  mengembalikan null sehingga centang lama dibuang dari preset. */
 export function migrateLegacyAutopilotSymbol(raw: unknown): unknown {
-  const clean = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(M|C|Z)$/, '');
-  return clean === 'DOGEUSD' || clean === 'DOGEUSDT' ? 'BNBUSD' : raw;
+  return raw;
 }
 
 export function normalizeAutopilotSymbol(raw: unknown): AutopilotSymbol | null {
@@ -298,12 +302,12 @@ function clamp(v: unknown, min: number, max: number, fallback: number): number {
 
 export function sanitizeAutopilotPreset(raw: unknown): AutopilotPreset {
   const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  // Migrasi 2 Jan 2027: DOGEUSD candle broker kosong terus di akun
-  // pengguna, diganti BNBUSD (terbukti quote+candle broker asli).
-  // Centang/pair Manual DOGE lama otomatis jadi BNB, preset lain
-  // (maks posisi, batas, jam, deadline) tidak berubah. Jurnal lama
-  // tetap menampilkan DOGE apa adanya (string historis).
-  const symbol = normalizeAutopilotSymbol(migrateLegacyAutopilotSymbol(p.symbol)) || DEFAULT_AUTOPILOT_PRESET.symbol;
+  // Migrasi 2 Jan 2027 21.28 WIB: crypto hanya BTC/ETH, pair nonaktif
+  // (SOL/XRP/LTC/BNB/DOGE) dibuang dari centang; Manual nonaktif jatuh
+  // ke BTCUSD. Lot/batas/target/GRID/pola/jam/deadline tidak berubah.
+  // Jurnal lama tetap menampilkan pair lama apa adanya (historis).
+  const symbol = normalizeAutopilotSymbol(migrateLegacyAutopilotSymbol(p.symbol))
+    || (isDisabledCryptoSymbol(p.symbol) ? 'BTCUSD' : DEFAULT_AUTOPILOT_PRESET.symbol);
   const catsRaw = Array.isArray(p.categories) ? p.categories : DEFAULT_AUTOPILOT_PRESET.categories;
   const categories = CATEGORY_IDS.filter((c) => catsRaw.includes(c));
   // Migrasi aman model lama radarMode: radar mati -> Manual pair preset
@@ -899,12 +903,18 @@ export function sanitizeScanTriggers(raw: unknown): AutopilotScanTrigger[] {
     if (!r || typeof r !== 'object') continue;
     const t = r as Record<string, unknown>;
     const symbol = normalizeAutopilotSymbol(t.symbol);
-    if (!symbol || (t.kind !== 'price' && t.kind !== 'time')) continue;
+    if (t.kind !== 'price' && t.kind !== 'time') continue;
+    // Trigger menunggu pair crypto nonaktif dibatalkan beralasan broker
+    // (2 Jan 2027 21.28 WIB), tidak memicu scan sia-sia; riwayat
+    // terpicu/kedaluwarsa lama tetap apa adanya.
+    if (!symbol && !isDisabledCryptoSymbol(t.symbol)) continue;
+    const disabled = !symbol;
+    const symbolName = symbol || String(t.symbol).toUpperCase().replace(/USDTM?$/, 'USD');
     if (typeof t.id !== 'string' || !Number.isFinite(Number(t.createdAtMs))) continue;
     out.push({
       id: t.id,
       kind: t.kind,
-      symbol,
+      symbol: symbolName,
       level: Number(t.level) > 0 ? Number(t.level) : undefined,
       direction: t.direction === 'from_below' ? 'from_below' : t.direction === 'from_above' ? 'from_above' : undefined,
       atMs: Number(t.atMs) > 0 ? Number(t.atMs) : undefined,
@@ -912,15 +922,19 @@ export function sanitizeScanTriggers(raw: unknown): AutopilotScanTrigger[] {
       reason: String(t.reason || '').slice(0, 240),
       levelLabel: typeof t.levelLabel === 'string' ? t.levelLabel.slice(0, 80) : undefined,
       mode: (['copilot', 'demo', 'real'].includes(String(t.mode)) ? t.mode : 'demo') as AutopilotMode,
-      status: (['waiting', 'triggered', 'expired', 'cancelled'].includes(String(t.status))
-        ? t.status
-        : 'waiting') as AutopilotScanTrigger['status'],
+      status: (disabled && (t.status === 'waiting' || !t.status)
+        ? 'cancelled'
+        : ['waiting', 'triggered', 'expired', 'cancelled'].includes(String(t.status))
+          ? t.status
+          : 'waiting') as AutopilotScanTrigger['status'],
       createdAtMs: Number(t.createdAtMs),
       expiresAtMs: Number(t.expiresAtMs) || Number(t.createdAtMs) + AUTOPILOT_TRIGGER_MAX_VALID_MS,
       decisionId: typeof t.decisionId === 'string' ? t.decisionId : undefined,
       lastPrice: Number(t.lastPrice) > 0 ? Number(t.lastPrice) : undefined,
       triggeredAtMs: Number(t.triggeredAtMs) > 0 ? Number(t.triggeredAtMs) : undefined,
-      outcomeNote: typeof t.outcomeNote === 'string' ? t.outcomeNote.slice(0, 300) : undefined,
+      outcomeNote: disabled && (t.status === 'waiting' || !t.status)
+        ? `Dibatalkan: pair ${DISABLED_CRYPTO_REASON_ID}.`
+        : typeof t.outcomeNote === 'string' ? t.outcomeNote.slice(0, 300) : undefined,
       lastCheckedAtMs: Number(t.lastCheckedAtMs) > 0 ? Number(t.lastCheckedAtMs) : undefined,
       lastCheckError: typeof t.lastCheckError === 'string' ? t.lastCheckError.slice(0, 240) : undefined,
       lastCheckErrorAtMs: Number(t.lastCheckErrorAtMs) > 0 ? Number(t.lastCheckErrorAtMs) : undefined,
@@ -975,8 +989,11 @@ export function sanitizeAutopilotReason(
   const cleaned = String(reason || '')
     // Crypto jalan 24/7: candle tertinggal bukan pasar tutup (bug
     // SOL/BNB disebut pasar tutup 2 Jan 2027).
-    .replace(/\b(BTC|ETH|SOL|XRP|LTC|BNB)USD(T)?\b([^.;]*?)\bpasar tutup\b/gi, '$1USD$3candle broker tertinggal')
-    .replace(/\bpasar tutup\b([^.;]*?)\b(BTC|ETH|SOL|XRP|LTC|BNB)USD(T)?\b/gi, 'candle broker tertinggal$1$2USD')
+    .replace(/\b(BTC|ETH)USD(T)?\b([^.;]*?)\bpasar tutup\b/gi, '$1USD$3candle broker tertinggal')
+    .replace(/\bpasar tutup\b([^.;]*?)\b(BTC|ETH)USD(T)?\b/gi, 'candle broker tertinggal$1$2USD')
+    // Pair crypto nonaktif bukan pasar tutup/candle tertinggal.
+    .replace(/\b(SOL|XRP|LTC|BNB|DOGE)USD(T)?\b([^.;]*?)\b(pasar tutup|candle[^.;]*?tertinggal|belum terbaca)\b/gi,
+      '$1USD$3dinonaktifkan broker Exness')
     .replace(/\s*(dan|serta)?\s*waktu pembaruan data belum jelas/gi, '')
     .replace(/\s*(dan|serta)?\s*pembaruan data belum jelas/gi, '');
   const segments = cleaned
@@ -1179,8 +1196,7 @@ export interface AutopilotSymbolSpecCheck {
  * Maksimal Loss harian server.
  */
 export const AUTOPILOT_SL_DISTANCE_PRICE: Record<AutopilotSymbol, number> = {
-  BTCUSD: 190, ETHUSD: 13.5, SOLUSD: 0.75, XRPUSD: 0.013, LTCUSD: 0.75,
-  BNBUSD: 4, XAUUSD: 6, EURUSD: 0.0035, GBPUSD: 0.0042,
+  BTCUSD: 190, ETHUSD: 13.5, XAUUSD: 6, EURUSD: 0.0035, GBPUSD: 0.0042,
   USDJPY: 0.42, AUDUSD: 0.003,
 };
 
@@ -1195,8 +1211,7 @@ export const AUTOPILOT_SL_DISTANCE_PRICE: Record<AutopilotSymbol, number> = {
  * tidak melewati pagar per pair ini (pagar naik mengikuti lot preset pengguna).
  */
 export const AUTOPILOT_REAL_MAX_EFFECTIVE_LOT: Record<AutopilotSymbol, number> = {
-  BTCUSD: 0.01, ETHUSD: 0.5, SOLUSD: 5, XRPUSD: 50, LTCUSD: 0.5,
-  BNBUSD: 0.5, XAUUSD: 0.01, EURUSD: 0.01, GBPUSD: 0.01,
+  BTCUSD: 0.01, ETHUSD: 0.5, XAUUSD: 0.01, EURUSD: 0.01, GBPUSD: 0.01,
   USDJPY: 0.01, AUDUSD: 0.01,
 };
 
@@ -1230,6 +1245,12 @@ export function evaluateAutopilotSymbolSpec(input: {
 }): AutopilotSymbolSpecCheck {
   const symbol = normalizeAutopilotSymbol(input.symbol) || String(input.symbol || '').toUpperCase();
   const currency = String(input.currency || 'USD').toUpperCase();
+  if (isDisabledCryptoSymbol(input.symbol)) {
+    return {
+      ok: false, symbol, currency,
+      reason: `Pair ${symbol} ${DISABLED_CRYPTO_REASON_ID}; aktivasi ditolak.`,
+    };
+  }
   const fmt = (n: number) =>
     currency === 'IDR' ? `Rp${Math.round(n).toLocaleString('id-ID')}` : `$${n.toFixed(2)}`;
   if (!input.spec) {
@@ -1357,6 +1378,9 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
     ? Math.min(autopilotEffectiveMaxPositions(preset), AUTOPILOT_TRIAL_MAX_POSITIONS)
     : autopilotEffectiveMaxPositions(preset);
   if (!input.enabled) reasons.push('Autopilot sedang mati.');
+  if (isDisabledCryptoSymbol(decision.symbol)) {
+    reasons.push(`Pair ${decision.symbol} ${DISABLED_CRYPTO_REASON_ID}; aktivasi ditolak.`);
+  }
   if (input.mode === 'real') {
     if (!input.realPresetConfigured) {
       reasons.push('Preset Autopilot Real belum diatur; atur preset Real dulu lalu Simpan & Nyalakan.');
@@ -1759,6 +1783,7 @@ export function buildAutopilotAllPairsContext(
 ): string {
   const lines = pairs.map((x) => {
     if (x.error && !x.regime) return `- ${x.symbol}: DILEWATI (${x.error})`;
+    if (isDisabledCryptoSymbol(x.symbol)) return `- ${x.symbol}: ${DISABLED_CRYPTO_REASON_ID}, dilewati`;
     if (x.marketClosed) return isAutopilotCryptoSymbol(x.symbol)
       ? `- ${x.symbol}: candle broker tertinggal/belum terbaca${x.dataAgeMinutes != null ? ` (candle terakhir ${Math.round(x.dataAgeMinutes)} menit lalu)` : ''}, crypto 24/7 bukan pasar tutup, dilewati`
       : `- ${x.symbol}: pasar tutup, dilewati`;
@@ -2881,7 +2906,7 @@ export function buildAutopilotLiveView(
   runningBots: AutopilotLiveRunningBot[],
   nowMs = Date.now()
 ) {
-  const preset = record.mode === 'real' ? record.realPreset : record.preset;
+  const preset = sanitizeAutopilotPreset(record.mode === 'real' ? record.realPreset : record.preset);
   const scan = record.mode === 'real' ? record.realAutoScan : record.autoScan;
   const note = String(scan.note || '');
   const fingerprintVerdict = scan.astraCalled
@@ -2923,6 +2948,7 @@ export function buildAutopilotLiveView(
     maxPositions: preset.maxPositions, // posisi terbuka bersamaan, bukan per hari
     activationThreshold: autopilotEffectiveScoreThreshold(preset),
     activationScores: Object.entries(scan.activationScores || {})
+      .filter(([symbol]) => !isDisabledCryptoSymbol(symbol))
       .map(([symbol, v]) => ({ symbol, score: v.score, missing: v.missing, atMs: v.atMs }))
       .sort((a, b) => b.score - a.score)
       .slice(0, 11),

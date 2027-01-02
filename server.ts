@@ -186,6 +186,8 @@ import {
   parseBrokerSymbolNames,
 } from './server/brokerCandles.ts';
 import {
+  DISABLED_CRYPTO_REASON_ID,
+  isDisabledCryptoSymbol,
   marketScanPairLabel,
   normalizeMarketScanSymbols,
   pickBestMarketScanPair,
@@ -5505,7 +5507,11 @@ async function runMarketScanForUid(
 > {
   const normalized = normalizeMarketScanSymbols(symbolRaw)[0];
   if (!normalized) {
-    return { error: 'Pair tidak didukung Scan Pasar.' };
+    return {
+      error: isDisabledCryptoSymbol(symbolRaw)
+        ? `Pair ${symbolRaw} ${DISABLED_CRYPTO_REASON_ID}; Scan Pasar ditolak.`
+        : 'Pair tidak didukung Scan Pasar.',
+    };
   }
   symbolRaw = normalized;
   const cacheKey = `${uid}|${symbolRaw}`;
@@ -5638,7 +5644,13 @@ app.post('/api/market/scan', async (req, res) => {
   if (Array.isArray(req.body?.symbols)) {
     const symbols = normalizeMarketScanSymbols(req.body.symbols);
     if (!symbols.length) {
-      return res.status(400).json({ ok: false, error: 'Pilih minimal satu pair Scan Pasar.' });
+      const disabled = (req.body.symbols as unknown[]).find((s) => isDisabledCryptoSymbol(s));
+      return res.status(400).json({
+        ok: false,
+        error: disabled
+          ? `Pair ${String(disabled)} ${DISABLED_CRYPTO_REASON_ID}; Scan Pasar ditolak.`
+          : 'Pilih minimal satu pair Scan Pasar.',
+      });
     }
     const results: Array<Record<string, unknown>> = [];
     // Concurrency terbatas supaya TickerAll tidak dihantam 11 pair sekaligus.
@@ -5694,7 +5706,12 @@ app.post('/api/market/scan', async (req, res) => {
   }
   const symbolRaw = normalizeMarketScanSymbols(req.body?.symbol || 'XAUUSD')[0];
   if (!symbolRaw) {
-    return res.status(400).json({ ok: false, error: 'Pair tidak didukung Scan Pasar.' });
+    return res.status(400).json({
+      ok: false,
+      error: isDisabledCryptoSymbol(req.body?.symbol)
+        ? `Pair ${String(req.body.symbol)} ${DISABLED_CRYPTO_REASON_ID}; Scan Pasar ditolak.`
+        : 'Pair tidak didukung Scan Pasar.',
+    });
   }
   const result = await runMarketScanForUid(caller.uid, symbolRaw);
   if ('error' in result) {
@@ -11310,9 +11327,9 @@ app.post('/api/autopilot/settings', async (req, res) => {
     if (!checked.ok) return res.status(400).json({ ok: false, code: 'AUTOPILOT_REAL_PRESET_INVALID', error: checked.error });
     realPresetChecked = checked.preset;
   }
-  // Pair "cek spek" (XRP/LTC/BNB) hanya boleh dicentang/dipilih bila
+  // Pair baru wajib cek spek hanya boleh dicentang/dipilih bila
   // spesifikasi akun broker terbaca dan risiko lot efektif masuk
-  // batas rugi preset. Pair baru lain (ETH/SOL) boleh dicentang saat
+  // batas rugi preset. ETH boleh dicentang saat
   // spek belum terbaca, tetapi pair yang risiko lot efektifnya
   // TERBUKTI melewati batas/pagar terkunci sebelum dicentang
   // (2 Jan 2027: jangan centang pair yang tidak akan pernah jalan).
@@ -11427,7 +11444,9 @@ app.post('/api/autopilot/settings', async (req, res) => {
     if (!symbol) {
       return res.status(400).json({
         ok: false,
-        error: `Pair autopilot hanya ${AUTOPILOT_SYMBOLS.join(', ')}.`,
+        error: isDisabledCryptoSymbol(req.body.symbol)
+          ? `Pair ${String(req.body.symbol)} dinonaktifkan broker Exness, hanya BTC/ETH yang bisa.`
+          : `Pair autopilot hanya ${AUTOPILOT_SYMBOLS.join(', ')}.`,
       });
     }
     if (AUTOPILOT_SPEC_CHECK_SYMBOLS.includes(symbol)) {

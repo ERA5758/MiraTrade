@@ -100,6 +100,7 @@ import { StrategyLibrary } from './StrategyLibrary';
 import { HelpTip } from './HelpTip';
 import { HELP_TOPICS } from './helpContent';
 import { formatTimeUntilOpen, getMarketSessionStatus } from '../utils/marketHours';
+import { isDisabledCryptoSymbol } from '../engine/marketScanPairs';
 import {
   botDeadlinePassed,
   botDeadlineRemainingMs,
@@ -667,12 +668,24 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               onChange={(e) => handleSymbolChange(e.target.value as SymbolCode)}
               className={inputBase}
             >
-              {Object.values(SYMBOL_CATALOG).map((m) => (
-                <option key={m.symbol} value={m.symbol}>
-                  {m.symbol} ({m.assetClass})
-                </option>
-              ))}
+              {Object.values(SYMBOL_CATALOG).map((m) => {
+                const disabledCrypto = isDisabledCryptoSymbol(m.symbol);
+                return (
+                  <option key={m.symbol} value={m.symbol} disabled={disabledCrypto}>
+                    {m.symbol} ({m.assetClass}){disabledCrypto
+                      ? language === 'id' ? ' · dinonaktifkan broker Exness' : ' · disabled by Exness broker'
+                      : ''}
+                  </option>
+                );
+              })}
             </select>
+            {isDisabledCryptoSymbol(config.symbol) && (
+              <p className="mt-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300 leading-snug">
+                {language === 'id'
+                  ? `Pair ${config.symbol} dinonaktifkan broker Exness, hanya BTC/ETH yang bisa. Pilih BTCUSDT/ETHUSDT atau pair lain untuk membuat bot baru.`
+                  : `${config.symbol} is disabled by the Exness broker; only BTC/ETH are available. Pick BTCUSDT/ETHUSDT or another pair to create a new bot.`}
+              </p>
+            )}
           </div>
         </div>
 
@@ -2295,6 +2308,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
 
           <button
             onClick={onLaunchDraftBot}
+            disabled={isDisabledCryptoSymbol(draftConfig.symbol)}
             className={`w-full py-2.5 px-4 rounded-lg font-medium text-xs flex items-center justify-center gap-2 transition-colors ${
               botLimitReached
                 ? 'bg-slate-300 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-400/70 dark:hover:bg-slate-700'
@@ -2922,7 +2936,7 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
               </div>
             </button>
 
-            <div className="mx-4 mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5">
+            <div className="mx-4 mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 pl-3 pr-16 py-2.5">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
                 {language === 'id' ? 'Bot sedang apa?' : 'What is the bot doing?'}
               </div>
