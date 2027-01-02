@@ -43,6 +43,14 @@ import {
 } from './autopilotThesis.ts';
 
 export const AUTOPILOT_QUOTA_PER_MONTH = 120;
+/** Trial Advanced Mira Autopilot (ide pengguna 2 Jan 2027, mockup
+ *  animasi disetujui): Advanced boleh klaim uji coba Autopilot Pro
+ *  termasuk Real, slot terbatas per bulan WIB siapa cepat, sekali
+ *  per akun selamanya. Kuota trial TERPISAH dari kuota Pro 120. */
+export const AUTOPILOT_TRIAL_SLOTS_PER_MONTH = 50;
+export const AUTOPILOT_TRIAL_DAYS = 7;
+export const AUTOPILOT_TRIAL_DECISIONS = 30;
+export const AUTOPILOT_TRIAL_MAX_POSITIONS = 2;
 /** Paket hemat kuota (persetujuan pengguna 2 Jan 2027): 120/bulan
  *  dipacing ~4 keputusan/hari; 1 cadangan harian hanya untuk momen
  *  penting (trigger berubah bermakna / rezim besar / EA hilang). */
@@ -1295,6 +1303,11 @@ export interface AutopilotGateInput {
    *  selalu mengisinya dari scan terakhir. */
   activationScore?: number | null;
   activationScoreMissing?: string[];
+  /** Trial Advanced aktif: gerbang paket lolos walau bukan Pro,
+   *  maks posisi bersamaan dikunci ${AUTOPILOT_TRIAL_MAX_POSITIONS}. */
+  trialActive?: boolean;
+  /** Batas rugi harian penjaga existing; Real trial wajib > 0. */
+  dailyLossLimit?: number | null;
   /** Rezim scan pair tujuan (untuk pagar GRID sideways saja). */
   scanRegime?: string | null;
 }
@@ -1312,9 +1325,12 @@ export interface AutopilotGateResult {
 export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotGateResult {
   const reasons: string[] = [];
   const { decision, preset } = input;
-  if (input.planId !== 'PRO' || input.planExpired) {
-    reasons.push('Mira Autopilot hanya untuk paket Pro aktif.');
+  if (input.planExpired || (input.planId !== 'PRO' && !input.trialActive)) {
+    reasons.push('Mira Autopilot hanya untuk paket Pro aktif atau trial Advanced yang sedang berjalan.');
   }
+  const maxPositionsCap = input.trialActive
+    ? Math.min(autopilotEffectiveMaxPositions(preset), AUTOPILOT_TRIAL_MAX_POSITIONS)
+    : autopilotEffectiveMaxPositions(preset);
   if (!input.enabled) reasons.push('Autopilot sedang mati.');
   if (input.mode === 'real') {
     if (!input.realPresetConfigured) {
@@ -1331,6 +1347,9 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
     }
     if (preset.maxPositions < AUTOPILOT_REAL_MIN_POSITIONS || preset.maxPositions > AUTOPILOT_REAL_MAX_POSITIONS) {
       reasons.push('Maksimal posisi terbuka bersamaan preset Real di luar rentang 1-10.');
+    }
+    if (input.trialActive && !(Number(input.dailyLossLimit) > 0)) {
+      reasons.push('Trial Advanced mode Real wajib batas rugi harian lebih dari 0 di preset; atur batas rugi dulu lalu Simpan & Nyalakan.');
     }
   } else if (!input.demoVerified) {
     reasons.push('Akun demo belum terverifikasi server.');
@@ -1400,13 +1419,13 @@ export function evaluateAutopilotRiskGate(input: AutopilotGateInput): AutopilotG
     if (input.mode === 'real') {
       if (input.openRealPositions === null || input.openRealPositions === undefined) {
         reasons.push('Posisi terbuka akun real belum terbaca; aktivasi ditahan sampai terbaca.');
-      } else if (input.openRealPositions >= autopilotEffectiveMaxPositions(preset)) {
+      } else if (input.openRealPositions >= maxPositionsCap) {
         reasons.push(
-          `Posisi terbuka gabungan akun real sudah ${input.openRealPositions} (termasuk EA manual), mencapai batas preset Real ${autopilotEffectiveMaxPositions(preset)} posisi terbuka bersamaan.`
+          `Posisi terbuka gabungan akun real sudah ${input.openRealPositions} (termasuk EA manual), mencapai batas ${input.trialActive ? `trial Advanced maks ${AUTOPILOT_TRIAL_MAX_POSITIONS}` : `preset Real ${maxPositionsCap}`} posisi terbuka bersamaan.`
         );
       }
-    } else if (input.openDemoPositions >= autopilotEffectiveMaxPositions(preset)) {
-      reasons.push(`Posisi demo terbuka sudah ${input.openDemoPositions}, mencapai batas preset ${autopilotEffectiveMaxPositions(preset)} posisi terbuka bersamaan.`);
+    } else if (input.openDemoPositions >= maxPositionsCap) {
+      reasons.push(`Posisi demo terbuka sudah ${input.openDemoPositions}, mencapai batas ${input.trialActive ? `trial Advanced maks ${AUTOPILOT_TRIAL_MAX_POSITIONS}` : `preset ${maxPositionsCap}`} posisi terbuka bersamaan.`);
     }
     if (input.guardLocked) {
       reasons.push('Penjaga Maksimal Loss/Profit sedang mengunci hari ini.');
@@ -1938,6 +1957,10 @@ export function autopilotQuotaPacing(input: {
   usedToday: number;
   nowMs?: number;
   pattern?: AutopilotPattern;
+  /** Trial Advanced: sisa hari trial (bukan sisa hari bulan) dan
+   *  total kuota trial, pacing menyesuaikan 30 keputusan/7 hari. */
+  trialDaysLeft?: number;
+  trialQuotaTotal?: number;
 }): AutopilotQuotaPacing {
   const patternDef = AUTOPILOT_PATTERNS[input.pattern || 'optimal'] || AUTOPILOT_PATTERNS.optimal;
   const nowMs = input.nowMs ?? Date.now();
@@ -1947,7 +1970,9 @@ export function autopilotQuotaPacing(input: {
   const get = (t: string) => Number(parts.find((x) => x.type === t)?.value || 0);
   const year = get('year'); const month = get('month'); const day = get('day');
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const daysLeftInMonth = Math.max(1, daysInMonth - day + 1);
+  const daysLeftInMonth = input.trialDaysLeft !== undefined
+    ? Math.max(1, Math.ceil(input.trialDaysLeft))
+    : Math.max(1, daysInMonth - day + 1);
   const remaining = Math.max(0, Math.floor(input.quotaRemaining));
   const allowancePerDay = remaining / daysLeftInMonth;
   const dailyBudget = remaining === 0 ? 0
@@ -1968,7 +1993,9 @@ export function autopilotQuotaPacing(input: {
     targetPerDay: patternDef.decisionsPerDay,
     estimatedDaysLeft: remaining === 0 ? 0 : Math.ceil(remaining / patternDef.decisionsPerDay),
     topUpDecisions: AUTOPILOT_TOPUP_DECISIONS, topUpPriceIdr: AUTOPILOT_TOPUP_PRICE_IDR,
-    note: `Anggaran Astra hari ini ${usedToday}/${dailyBudget} terpakai (pola ${patternDef.label} target ~${patternDef.decisionsPerDay}/hari dari ${AUTOPILOT_QUOTA_PER_MONTH}/bulan, sisa ${remaining} untuk ${daysLeftInMonth} hari, perkiraan habis ~${remaining === 0 ? 0 : Math.ceil(remaining / patternDef.decisionsPerDay)} hari pada laju pola ini, cadangan ${reserve} momen penting).`,
+    note: input.trialQuotaTotal !== undefined
+      ? `Anggaran Astra trial hari ini ${usedToday}/${dailyBudget} terpakai (trial ${input.trialQuotaTotal} keputusan/${AUTOPILOT_TRIAL_DAYS} hari, sisa ${remaining} untuk ${daysLeftInMonth} hari trial, cadangan ${reserve} momen penting; Minta Keputusan manual tetap boleh).`
+      : `Anggaran Astra hari ini ${usedToday}/${dailyBudget} terpakai (pola ${patternDef.label} target ~${patternDef.decisionsPerDay}/hari dari ${AUTOPILOT_QUOTA_PER_MONTH}/bulan, sisa ${remaining} untuk ${daysLeftInMonth} hari, perkiraan habis ~${remaining === 0 ? 0 : Math.ceil(remaining / patternDef.decisionsPerDay)} hari pada laju pola ini, cadangan ${reserve} momen penting).`,
   };
 }
 
@@ -2229,9 +2256,103 @@ export interface AutopilotUserRecord {
   weeklyReportEnabled: boolean;
   /** Bahasa tampilan pilihan pengguna; alasan Astra mengikuti ini. */
   uiLanguage?: 'id' | 'en';
+  /** Trial Advanced sekali seumur akun (klaim slot bulanan). */
+  trial?: AutopilotTrialState;
   /** Kunci Senin terakhir laporan mingguan diproses (idempoten). */
   lastWeeklyReportKey?: string;
   updatedAtMs: number;
+}
+
+export interface AutopilotTrialState {
+  claimedAtMs: number;
+  expiresAtMs: number;
+  /** Bulan WIB slot yang dipakai klaim ini (YYYY-MM). */
+  slotMonth: string;
+  quotaUsed: number;
+  endedAtMs?: number;
+  endReason?: 'expired' | 'quota_exhausted' | 'plan_ended' | 'upgraded_pro';
+}
+
+export function sanitizeAutopilotTrial(raw: unknown): AutopilotTrialState | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const t = raw as Partial<AutopilotTrialState>;
+  const claimedAtMs = Number(t.claimedAtMs) || 0;
+  if (!claimedAtMs) return undefined;
+  return {
+    claimedAtMs,
+    expiresAtMs: Number(t.expiresAtMs) || claimedAtMs + AUTOPILOT_TRIAL_DAYS * 24 * 3_600_000,
+    slotMonth: typeof t.slotMonth === 'string' && t.slotMonth ? t.slotMonth : autopilotMonthKey(claimedAtMs),
+    quotaUsed: Math.max(0, Math.min(AUTOPILOT_TRIAL_DECISIONS, Math.floor(Number(t.quotaUsed) || 0))),
+    ...(Number(t.endedAtMs) ? { endedAtMs: Number(t.endedAtMs) } : {}),
+    ...(t.endReason ? { endReason: t.endReason } : {}),
+  };
+}
+
+export type AutopilotAccessKind = 'pro' | 'trial' | 'none';
+export interface AutopilotAccess {
+  kind: AutopilotAccessKind;
+  /** Boleh memakai Autopilot sekarang (Pro aktif / trial berjalan). */
+  active: boolean;
+  trialActive: boolean;
+  trialClaimed: boolean;
+  trialEnded: boolean;
+  quotaTotal: number;
+  quotaRemaining: number;
+  trialDaysLeft: number;
+}
+
+/** Akses Autopilot: Pro aktif menang; selain itu trial Advanced yang
+ *  masih berjalan (belum 7 hari, kuota trial belum habis, paket
+ *  Advanced belum berakhir). Upgrade Pro di tengah trial beralih ke
+ *  kuota Pro tanpa dobel (trial tidak lagi dihitung). */
+export function autopilotAccess(
+  record: AutopilotUserRecord,
+  planId: PlanId,
+  planExpired: boolean,
+  nowMs = Date.now()
+): AutopilotAccess {
+  const trial = sanitizeAutopilotTrial(record.trial);
+  const trialClaimed = Boolean(trial);
+  if (planId === 'PRO' && !planExpired) {
+    return {
+      kind: 'pro', active: true, trialActive: false, trialClaimed,
+      trialEnded: Boolean(trial?.endedAtMs),
+      quotaTotal: AUTOPILOT_QUOTA_PER_MONTH,
+      quotaRemaining: autopilotQuotaRemaining(record, nowMs),
+      trialDaysLeft: 0,
+    };
+  }
+  const trialActive = Boolean(
+    trial && !trial.endedAtMs && planId === 'ADVANCED' && !planExpired &&
+    nowMs < trial.expiresAtMs && trial.quotaUsed < AUTOPILOT_TRIAL_DECISIONS
+  );
+  return {
+    kind: trialActive ? 'trial' : 'none',
+    active: trialActive,
+    trialActive,
+    trialClaimed,
+    trialEnded: Boolean(trial && (trial.endedAtMs || !trialActive)),
+    quotaTotal: AUTOPILOT_TRIAL_DECISIONS,
+    quotaRemaining: trial ? Math.max(0, AUTOPILOT_TRIAL_DECISIONS - trial.quotaUsed) : 0,
+    trialDaysLeft: trial ? Math.max(0, Math.ceil((trial.expiresAtMs - nowMs) / (24 * 3_600_000))) : 0,
+  };
+}
+
+/** Alasan trial harus berakhir sekarang, atau null bila masih jalan.
+ *  Paket berakhir hanya dinilai bila planId/expired diketahui segar. */
+export function autopilotTrialEndReason(
+  record: AutopilotUserRecord,
+  planId: PlanId,
+  planExpired: boolean,
+  nowMs = Date.now()
+): AutopilotTrialState['endReason'] | null {
+  const trial = sanitizeAutopilotTrial(record.trial);
+  if (!trial || trial.endedAtMs) return null;
+  if (planId === 'PRO' && !planExpired) return 'upgraded_pro';
+  if (nowMs >= trial.expiresAtMs) return 'expired';
+  if (trial.quotaUsed >= AUTOPILOT_TRIAL_DECISIONS) return 'quota_exhausted';
+  if (planId !== 'ADVANCED' || planExpired) return 'plan_ended';
+  return null;
 }
 
 export function emptyAutopilotRecord(uid: string, nowMs = Date.now()): AutopilotUserRecord {
@@ -2385,6 +2506,7 @@ export class AutopilotStore {
     record.theses = sanitizeAutopilotTheses(record.theses);
     record.weeklyReportEnabled = record.weeklyReportEnabled !== false;
     record.uiLanguage = record.uiLanguage === 'en' ? 'en' : 'id';
+    record.trial = sanitizeAutopilotTrial(record.trial);
     return record;
   }
 
@@ -2421,6 +2543,60 @@ export class AutopilotStore {
     const entries = Object.values(this.data.sharedViews).sort((a, b) => b.atMs - a.atMs).slice(0, 50);
     this.data.sharedViews = Object.fromEntries(entries.map((v) => [v.key, v]));
     this.persist();
+  }
+
+  /** Slot trial terpakai bulan WIB ini (klaim tercatat). */
+  trialSlotsUsed(monthKey = autopilotMonthKey()): number {
+    return Object.values(this.data.users).filter(
+      (r) => sanitizeAutopilotTrial(r.trial)?.slotMonth === monthKey
+    ).length;
+  }
+
+  trialSlotsRemaining(nowMs = Date.now()): number {
+    return Math.max(0, AUTOPILOT_TRIAL_SLOTS_PER_MONTH - this.trialSlotsUsed(autopilotMonthKey(nowMs)));
+  }
+
+  /** Klaim trial atomik: cek sekali-seumur-akun + slot bulan ini +
+   *  tulis + persist dalam satu langkah sinkron (proses server satu,
+   *  tidak ada await di antaranya) sehingga dua klaim bersamaan tidak
+   *  bisa sama-sama lolos melewati slot terakhir. Klaim gagal tidak
+   *  mengurangi slot. */
+  claimTrial(uid: string, nowMs = Date.now()):
+    | { ok: true; record: AutopilotUserRecord }
+    | { ok: false; code: 'already_claimed' | 'slots_full'; record: AutopilotUserRecord } {
+    const record = this.get(uid);
+    if (sanitizeAutopilotTrial(record.trial)) {
+      return { ok: false, code: 'already_claimed', record };
+    }
+    if (this.trialSlotsUsed(autopilotMonthKey(nowMs)) >= AUTOPILOT_TRIAL_SLOTS_PER_MONTH) {
+      return { ok: false, code: 'slots_full', record };
+    }
+    record.trial = {
+      claimedAtMs: nowMs,
+      expiresAtMs: nowMs + AUTOPILOT_TRIAL_DAYS * 24 * 3_600_000,
+      slotMonth: autopilotMonthKey(nowMs),
+      quotaUsed: 0,
+    };
+    this.save(record);
+    return { ok: true, record };
+  }
+
+  /** Ringkasan trial untuk superadmin (tanpa token/biaya pelanggan). */
+  adminTrialSummary(nowMs = Date.now()): {
+    slotsPerMonth: number; slotsUsedThisMonth: number; slotsRemaining: number;
+    trialActive: number; trialClaimedTotal: number;
+  } {
+    const records = Object.values(this.data.users);
+    return {
+      slotsPerMonth: AUTOPILOT_TRIAL_SLOTS_PER_MONTH,
+      slotsUsedThisMonth: this.trialSlotsUsed(autopilotMonthKey(nowMs)),
+      slotsRemaining: this.trialSlotsRemaining(nowMs),
+      trialActive: records.filter((r) => {
+        const t = sanitizeAutopilotTrial(r.trial);
+        return Boolean(t && !t.endedAtMs && nowMs < t.expiresAtMs && t.quotaUsed < AUTOPILOT_TRIAL_DECISIONS);
+      }).length,
+      trialClaimedTotal: records.filter((r) => sanitizeAutopilotTrial(r.trial)).length,
+    };
   }
 
   /** Ringkasan biaya internal, hanya untuk superadmin. */

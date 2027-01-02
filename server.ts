@@ -200,6 +200,13 @@ import {
   normalizeAutopilotSymbol,
   AUTOPILOT_DECISION_TOOL,
   AUTOPILOT_QUOTA_PER_MONTH,
+  AUTOPILOT_TRIAL_DAYS,
+  AUTOPILOT_TRIAL_DECISIONS,
+  AUTOPILOT_TRIAL_MAX_POSITIONS,
+  AUTOPILOT_TRIAL_SLOTS_PER_MONTH,
+  autopilotAccess,
+  autopilotTrialEndReason,
+  sanitizeAutopilotTrial,
   AUTOPILOT_ASTRA_COOLDOWN_MS,
   AUTOPILOT_SCAN_RETRY_MS,
   AUTOPILOT_SCAN_VALIDITY_MS,
@@ -6671,8 +6678,9 @@ app.delete('/api/mira-assistant/history', async (req, res) => {
  * non-Pro null (pertanyaan fitur tetap dijawab pengetahuan).
  */
 function miraAutopilotStatusText(uid: string, planId: string): string | null {
-  if (planId !== 'PRO') return null;
   const record = autopilotStore.get(uid);
+  const access = autopilotAccess(record, planId as never, false);
+  if (!access.active && !access.trialClaimed) return null;
   const preset = apPreset(record);
   const scan = apScanState(record);
   const wib = (ms?: number | null) =>
@@ -6687,7 +6695,9 @@ function miraAutopilotStatusText(uid: string, planId: string): string | null {
   return [
     `Autopilot kamu ${record.enabled ? 'AKTIF' : 'mati'}, mode ${modeLabel}, pair ${pairText}, lot maks ${preset.maxLot}, maks ${preset.maxPositions} posisi.`,
     `Auto scan terakhir ${wib(scan.lastScanAtMs)}${scan.fingerprint ? ` (${scan.fingerprint.symbol} rezim ${scan.fingerprint.regimeLabel})` : ''}, scan berikutnya ${wib(scan.nextScanAtMs)}.`,
-    `Kuota Astra tersisa ${autopilotQuotaRemaining(record)}/${AUTOPILOT_QUOTA_PER_MONTH} keputusan bulan ini.`,
+    access.kind === 'trial'
+      ? `Trial Advanced Mira Autopilot: kuota Astra tersisa ${access.quotaRemaining}/${access.quotaTotal} keputusan, sisa ${access.trialDaysLeft} hari trial.`
+      : `Kuota Astra tersisa ${autopilotQuotaRemaining(record)}/${AUTOPILOT_QUOTA_PER_MONTH} keputusan bulan ini.`,
     last
       ? `Keputusan terakhir: ${last.decision.action} ${last.decision.symbol}${last.decision.strategyId ? ` ${last.decision.strategyId}` : ''} — ${last.decision.reason}`
       : 'Belum ada keputusan Autopilot tercatat.',
@@ -9333,6 +9343,105 @@ function apLabel(record: AutopilotUserRecord): string {
   return record.mode === 'real' ? 'AKUN REAL' : 'akun demo';
 }
 
+/** Akses Autopilot dari paket terakhir terverifikasi di record. */
+function apAccess(record: AutopilotUserRecord, nowMs = Date.now()) {
+  const planExpired = Boolean(record.planExpiresAtMs && nowMs > record.planExpiresAtMs);
+  return autopilotAccess(record, record.planId, planExpired, nowMs);
+}
+
+function autopilotTrialView(record: AutopilotUserRecord, planId: string, planExpired: boolean) {
+  const trial = sanitizeAutopilotTrial(record.trial);
+  const access = autopilotAccess(record, planId as never, planExpired);
+  const summary = trial ? {
+    decisions: record.decisions.filter((d) => d.atMs >= trial.claimedAtMs && d.quotaCharged).length,
+    activations: record.decisions.filter((d) => d.atMs >= trial.claimedAtMs && d.decision.action === 'activate' && (d.status === 'executed' || d.status === 'approved_executed')).length,
+    holds: record.decisions.filter((d) => d.atMs >= trial.claimedAtMs && d.decision.action === 'hold').length,
+    journalEvaluated: record.journal.filter((j) => j.atMs >= trial.claimedAtMs && j.verdict && j.verdict !== 'waiting').length,
+  } : null;
+  return {
+    planId,
+    eligible: planId === 'ADVANCED' && !planExpired && !trial,
+    slotsPerMonth: AUTOPILOT_TRIAL_SLOTS_PER_MONTH,
+    slotsRemaining: autopilotStore.trialSlotsRemaining(),
+    slotsUsedThisMonth: autopilotStore.trialSlotsUsed(),
+    trialDays: AUTOPILOT_TRIAL_DAYS,
+    trialDecisions: AUTOPILOT_TRIAL_DECISIONS,
+    trialMaxPositions: AUTOPILOT_TRIAL_MAX_POSITIONS,
+    claimed: Boolean(trial),
+    active: access.trialActive,
+    ended: access.trialEnded,
+    claimedAtMs: trial?.claimedAtMs || null,
+    expiresAtMs: trial?.expiresAtMs || null,
+    daysLeft: access.trialDaysLeft,
+    quotaUsed: trial?.quotaUsed || 0,
+    quotaRemaining: trial ? Math.max(0, AUTOPILOT_TRIAL_DECISIONS - trial.quotaUsed) : AUTOPILOT_TRIAL_DECISIONS,
+    endReason: trial?.endReason || null,
+    summary,
+  };
+}
+
+/** Hentikan EA autopilot (kill-switch/trial berakhir): desired dicabut,
+ *  pending bot dibatalkan terverifikasi, posisi terbuka TIDAK ditutup
+ *  paksa, bot manual tidak disentuh. */
+async function stopAutopilotBots(record: AutopilotUserRecord, note: string): Promise<string[]> {
+  record.enabled = false;
+  cancelWaitingAutopilotTriggers(record, note);
+  const demoState = demoEngine.getState(record.uid);
+  const stopped: string[] = [];
+  for (const botId of [...record.autopilotBotIds]) {
+    if ((demoState?.bots || []).some((b) => b.id === botId)) {
+      demoEngine.removeBot(record.uid, botId);
+      stopped.push(botId);
+    }
+  }
+  record.autopilotBotIds = [];
+  record.autoScan.knownBotIds = [];
+  record.autoScan.nextScanAtMs = 0;
+  const realBots = [...record.realBots];
+  record.realBots = [];
+  record.realAutoScan.knownBotIds = [];
+  record.realAutoScan.nextScanAtMs = 0;
+  const realNote = realBots.length ? await cancelAutopilotRealPending(record, realBots) : '';
+  for (const bot of realBots) stopped.push(bot.botId);
+  for (const botId of stopped) finishAutopilotThesis(record, botId, `${note} Posisi terbuka tidak ditutup paksa.`);
+  for (const entry of record.decisions) {
+    if (entry.status === 'pending_approval') entry.status = 'expired';
+  }
+  if (realNote) autopilotAudit(record, 'pending_dibatalkan', `[AKUN REAL] ${realNote}`);
+  return stopped;
+}
+
+/** Akhiri trial bila waktunya (7 hari/30 keputusan/paket berakhir):
+ *  autopilot dimatikan server. Upgrade Pro: trial ditutup sebagai
+ *  upgraded_pro TANPA mematikan autopilot (lanjut kuota Pro). */
+async function endAutopilotTrialIfNeeded(
+  record: AutopilotUserRecord,
+  planId: string,
+  planExpired: boolean,
+  nowMs = Date.now()
+): Promise<boolean> {
+  const reason = autopilotTrialEndReason(record, planId as never, planExpired, nowMs);
+  if (!reason || !record.trial) return false;
+  record.trial.endedAtMs = nowMs;
+  record.trial.endReason = reason;
+  if (reason === 'upgraded_pro') {
+    autopilotAudit(record, 'trial_upgrade_pro', 'Trial Advanced selesai karena upgrade ke Pro; Autopilot lanjut memakai kuota Pro 120/bulan, tidak dobel.');
+    autopilotStore.save(record);
+    return true;
+  }
+  const label = reason === 'expired' ? `masa trial ${AUTOPILOT_TRIAL_DAYS} hari habis`
+    : reason === 'quota_exhausted' ? `kuota trial ${AUTOPILOT_TRIAL_DECISIONS} keputusan Astra habis`
+    : 'paket Advanced berakhir/berubah';
+  const stopped = await stopAutopilotBots(record, `Trial Advanced berakhir (${label}); trigger menunggu dibatalkan.`);
+  autopilotAudit(record, 'trial_berakhir',
+    `Trial Advanced Mira Autopilot berakhir: ${label}. Autopilot dimatikan server, ${stopped.length} EA autopilot dihentikan, pending bot dibatalkan terverifikasi, posisi terbuka tidak ditutup paksa, bot manual tidak disentuh. Lanjutkan di Pro (${AUTOPILOT_QUOTA_PER_MONTH} keputusan/bulan).`);
+  autopilotStore.save(record);
+  notifyAutopilotWa(record,
+    `Trial Advanced Mira Autopilot berakhir (${label}). Autopilot dimatikan, pending bot dibatalkan, posisi terbuka tidak ditutup paksa. Ringkasan trial ada di chat Mira; lanjutkan di Pro untuk ${AUTOPILOT_QUOTA_PER_MONTH} keputusan/bulan.`,
+    `autopilot-trial-ended-${record.trial.claimedAtMs}`);
+  return true;
+}
+
 /** Tahap 4 Mira Belajar: jurnal keputusan dinilai sesudah 24 jam,
  *  skor + pelajaran deterministik, radar multi-pair (default mati),
  *  laporan WA mingguan. Tidak mengubah preset/posisi pengguna. */
@@ -9343,8 +9452,13 @@ function ensureAutopilotJournal(record: AutopilotUserRecord): void {
 function autopilotLearningView(record: AutopilotUserRecord) {
   ensureAutopilotJournal(record);
   const now = Date.now();
+  const access = apAccess(record, now);
   return {
-    score: scoreJournal(record.journal, now, record.quotaUsed, AUTOPILOT_QUOTA_PER_MONTH),
+    score: scoreJournal(
+      record.journal, now,
+      access.kind === 'trial' ? (record.trial?.quotaUsed || 0) : record.quotaUsed,
+      access.quotaTotal
+    ),
     journal: [...record.journal].reverse().slice(0, 10),
     lessons: lessonsFromJournal(record.journal),
     weeklyReportEnabled: record.weeklyReportEnabled !== false,
@@ -10119,14 +10233,19 @@ function autopilotPublicState(
     realAccountLogin: record.realAccountLogin || null,
     realDesiredBots: record.realBots.filter((b) => b.deadlineMs > Date.now()),
     dailyGuard: autopilotDailyGuardView(record, accountLogin, currency),
-    quota: AUTOPILOT_QUOTA_PER_MONTH,
-    quotaUsed: record.quotaUsed,
-    quotaRemaining: autopilotQuotaRemaining(record),
+    accessKind: apAccess(record).kind,
+    trial: autopilotTrialView(record, record.planId, Boolean(record.planExpiresAtMs && Date.now() > record.planExpiresAtMs)),
+    quota: apAccess(record).quotaTotal,
+    quotaUsed: apAccess(record).kind === 'trial' ? (record.trial?.quotaUsed || 0) : record.quotaUsed,
+    quotaRemaining: apAccess(record).quotaRemaining,
     quotaMonth: record.quotaMonth,
     quotaPacing: autopilotQuotaPacing({
-      quotaRemaining: autopilotQuotaRemaining(record),
+      quotaRemaining: apAccess(record).quotaRemaining,
       usedToday: autopilotQuotaUsedToday(record.decisions),
       pattern: apPreset(record).pattern,
+      ...(apAccess(record).kind === 'trial'
+        ? { trialDaysLeft: apAccess(record).trialDaysLeft, trialQuotaTotal: AUTOPILOT_TRIAL_DECISIONS }
+        : {}),
     }),
     pattern: apPreset(record).pattern || 'optimal',
     patternLabel: autopilotPatternDef(apPreset(record)).label,
@@ -10164,15 +10283,17 @@ function autopilotPublicState(
     lastDecisionAtMs: record.lastDecisionAtMs || null,
     decisions: [...record.decisions].reverse().slice(0, 20),
     audit: [...record.audit].reverse().slice(0, 30),
-    disclaimer:
-      'Mira Autopilot: Co-pilot dan Autopilot Demo di akun demo; Autopilot Real (lot pilihanmu 0,01-0,10, maks 1-10 posisi terbuka bersamaan, peringatan wajib di atas lot 0,01/2 posisi) di AKUN REAL sesudah preset + persetujuan risiko kamu. Bukan janji profit, uang asli bisa rugi.',
+    disclaimer: apAccess(record).kind === 'trial'
+      ? `Trial Advanced Mira Autopilot ${AUTOPILOT_TRIAL_DAYS} hari/${AUTOPILOT_TRIAL_DECISIONS} keputusan Astra termasuk Real: maks ${AUTOPILOT_TRIAL_MAX_POSITIONS} posisi terbuka bersamaan, preset + persetujuan AKUN REAL + batas rugi harian wajib. Bukan janji profit, uang asli bisa rugi.`
+      : 'Mira Autopilot: Co-pilot dan Autopilot Demo di akun demo; Autopilot Real (lot pilihanmu 0,01-0,10, maks 1-10 posisi terbuka bersamaan, peringatan wajib di atas lot 0,01/2 posisi) di AKUN REAL sesudah preset + persetujuan risiko kamu. Bukan janji profit, uang asli bisa rugi.',
     serverTime: Date.now(),
   };
 }
 
 async function requireAutopilotProCaller(
   req: express.Request,
-  res: express.Response
+  res: express.Response,
+  opts: { allowEndedTrialRead?: boolean } = {}
 ): Promise<{ caller: VerifiedFirebaseUser; record: AutopilotUserRecord } | null> {
   const caller = await verifyFirebaseCaller(req);
   if (!caller) {
@@ -10183,17 +10304,24 @@ async function requireAutopilotProCaller(
   const record = autopilotStore.get(caller.uid);
   record.planId = sub.planId;
   record.planExpiresAtMs = sub.expiresAtMs;
-  if (sub.planId !== 'PRO' || sub.status === 'EXPIRED') {
-    autopilotStore.save(record);
-    res.status(403).json({
-      ok: false,
-      code: 'AUTOPILOT_PRO_ONLY',
-      error: 'Mira Autopilot hanya untuk paket Pro. Upgrade ke Pro untuk membuka Co-pilot, Autopilot Demo, dan Autopilot Real preset kecil.',
-      planId: sub.planId,
-    });
-    return null;
-  }
-  return { caller, record };
+  await endAutopilotTrialIfNeeded(record, sub.planId, sub.status === 'EXPIRED');
+  const access = autopilotAccess(record, sub.planId, sub.status === 'EXPIRED');
+  if (access.active) return { caller, record };
+  if (opts.allowEndedTrialRead && access.trialClaimed) return { caller, record };
+  autopilotStore.save(record);
+  const trial = autopilotTrialView(record, sub.planId, sub.status === 'EXPIRED');
+  res.status(403).json({
+    ok: false,
+    code: trial.eligible ? 'AUTOPILOT_TRIAL_AVAILABLE' : 'AUTOPILOT_PRO_ONLY',
+    error: trial.eligible
+      ? `Paket Advanced kamu bisa klaim uji coba Mira Autopilot Pro termasuk Real: ${AUTOPILOT_TRIAL_DAYS} hari, ${AUTOPILOT_TRIAL_DECISIONS} keputusan Astra, slot bulan ini tersisa ${trial.slotsRemaining}/${AUTOPILOT_TRIAL_SLOTS_PER_MONTH}.`
+      : access.trialClaimed
+        ? 'Trial Advanced Mira Autopilot sudah selesai. Lanjutkan di Pro untuk 120 keputusan Astra/bulan.'
+        : 'Mira Autopilot untuk paket Pro, atau uji coba terbatas slot untuk paket Advanced. Upgrade paket untuk membuka Co-pilot, Autopilot Demo, dan Autopilot Real.',
+    planId: sub.planId,
+    trial,
+  });
+  return null;
 }
 
 function autopilotGuardLocked(uid: string): boolean {
@@ -10229,7 +10357,10 @@ async function autopilotGateFor(
     apScanState(record).fingerprint?.regime || null;
   const storedScore = apScanState(record).activationScores?.[decision.symbol.toUpperCase()];
   const freshScore = storedScore && nowMs - storedScore.atMs < 2 * 3_600_000 ? storedScore : null;
+  const access = apAccess(record, nowMs);
   return evaluateAutopilotRiskGate({
+    trialActive: access.trialActive,
+    dailyLossLimit: autopilotDailyGuardView(record, record.realAccountLogin || '').lossLimit,
     activationScore: scoreOverride?.score ?? freshScore?.score ?? null,
     activationScoreMissing: scoreOverride?.missing ?? freshScore?.missing ?? [],
     scanRegime,
@@ -10386,7 +10517,7 @@ async function executeAutopilotDecision(
         symbol: decision.symbol,
         lot: effectiveLot,
         ...(decision.strategyId === AUTOPILOT_GRID_STRATEGY_ID
-          ? { gridLevels: autopilotGridMaxLayers(preset) }
+          ? { gridLevels: apAccess(record).trialActive ? Math.min(autopilotGridMaxLayers(preset), AUTOPILOT_TRIAL_MAX_POSITIONS) : autopilotGridMaxLayers(preset) }
           : {}),
         deadlineMs,
         accountLogin: session?.accountLogin || record.realAccountLogin || '',
@@ -10440,7 +10571,7 @@ async function executeAutopilotDecision(
     baseVolumeLot: demoLot,
     orderPerLevelLot: demoLot,
     ...(decision.strategyId === AUTOPILOT_GRID_STRATEGY_ID
-      ? { gridLevels: autopilotGridMaxLayers(preset) }
+      ? { gridLevels: apAccess(record).trialActive ? Math.min(autopilotGridMaxLayers(preset), AUTOPILOT_TRIAL_MAX_POSITIONS) : autopilotGridMaxLayers(preset) }
       : {}),
     scannerEnabled: true,
     activeUntilMs: deadlineMs,
@@ -10679,10 +10810,13 @@ async function runAutopilotAutoScan(
     eaRemoved,
     autopilotEaRunning: activeBefore.length > 0,
     pacing: autopilotQuotaPacing({
-      quotaRemaining: autopilotQuotaRemaining(record, now),
+      quotaRemaining: apAccess(record, now).quotaRemaining,
       usedToday: autopilotQuotaUsedToday(record.decisions, now),
       nowMs: now,
       pattern: apPreset(record).pattern,
+      ...(apAccess(record, now).kind === 'trial'
+        ? { trialDaysLeft: apAccess(record, now).trialDaysLeft, trialQuotaTotal: AUTOPILOT_TRIAL_DECISIONS }
+        : {}),
     }),
     triggerKind: trigger,
     cooldownMs: autopilotPatternDef(apPreset(record)).cooldownMs,
@@ -10813,13 +10947,17 @@ async function runAutopilotDecision(
     // karena tidak ada panggilan Astra baru untuknya.
     decision = shared.decision;
     source = 'astra_shared';
-  } else if (autopilotQuotaRemaining(record, now) > 0) {
+  } else if (apAccess(record, now).quotaRemaining > 0) {
     const astra = await callAutopilotAstra(record, scan, demoSummary, scanResult.summaries);
     if (astra.promptTokens > 0 || astra.completionTokens > 0 || astra.decision) {
       // Satu panggilan Astra yang menghasilkan rekomendasi/tindakan =
       // satu keputusan kuota. Panggilan gagal total tanpa token tidak
       // memotong kuota.
-      record.quotaUsed += 1;
+      if (apAccess(record, now).kind === 'trial' && record.trial) {
+        record.trial.quotaUsed += 1;
+      } else {
+        record.quotaUsed += 1;
+      }
       quotaCharged = true;
       record.lastAstraAtMs = now;
       record.promptTokens += astra.promptTokens;
@@ -10848,10 +10986,19 @@ async function runAutopilotDecision(
   } else if (record.mode === 'real') {
     decision = {
       action: 'hold', symbol: scan.symbol,
-      reason: 'Kuota 120 keputusan Astra bulan ini habis. Di AKUN REAL engine tidak mengaktifkan EA sendiri; tahan dulu sampai kuota pulih atau top-up.',
+      reason: apAccess(record, now).kind === 'trial'
+        ? `Kuota trial ${AUTOPILOT_TRIAL_DECISIONS} keputusan Astra habis. Di AKUN REAL engine tidak mengaktifkan EA sendiri; trial berakhir, lanjutkan di Pro.`
+        : 'Kuota 120 keputusan Astra bulan ini habis. Di AKUN REAL engine tidak mengaktifkan EA sendiri; tahan dulu sampai kuota pulih atau top-up.',
     };
     source = 'engine';
     autopilotAudit(record, 'kuota_habis', '[AKUN REAL] Kuota Astra habis; tahan, engine tidak eksekusi real.');
+  } else if (apAccess(record, now).kind === 'trial') {
+    decision = {
+      action: 'hold', symbol: scan.symbol,
+      reason: `Kuota trial ${AUTOPILOT_TRIAL_DECISIONS} keputusan Astra habis; trial berakhir dan engine tidak mengaktifkan EA. Lanjutkan di Pro.`,
+    };
+    source = 'engine';
+    autopilotAudit(record, 'kuota_habis', 'Kuota trial Astra habis; tahan, trial berakhir.');
   } else {
     decision =
       apPreset(record).pairMode === 'auto'
@@ -11023,11 +11170,67 @@ async function runAutopilotDecision(
   apScanState(record).sourceLabel = scan.sourceLabel;
   apScanState(record).knownBotIds = autopilotActiveBotIds(record, now);
   autopilotStore.save(record);
+  // Keputusan ke-30 trial / lewat 7 hari: trial berakhir sekarang juga.
+  await endAutopilotTrialIfNeeded(
+    record, record.planId,
+    Boolean(record.planExpiresAtMs && Date.now() > record.planExpiresAtMs)
+  );
   return entry;
 }
 
+app.get('/api/autopilot/trial', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const sub = await fetchCallerSubscription(caller);
+  const record = autopilotStore.get(caller.uid);
+  record.planId = sub.planId;
+  record.planExpiresAtMs = sub.expiresAtMs;
+  await endAutopilotTrialIfNeeded(record, sub.planId, sub.status === 'EXPIRED');
+  autopilotStore.save(record);
+  return res.json({
+    ok: true,
+    trial: autopilotTrialView(record, sub.planId, sub.status === 'EXPIRED'),
+    serverTime: Date.now(),
+  });
+});
+
+app.post('/api/autopilot/trial/claim', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  const sub = await fetchCallerSubscription(caller);
+  const record = autopilotStore.get(caller.uid);
+  record.planId = sub.planId;
+  record.planExpiresAtMs = sub.expiresAtMs;
+  if (sub.planId === 'PRO' && sub.status !== 'EXPIRED') {
+    return res.status(409).json({ ok: false, code: 'AUTOPILOT_TRIAL_NOT_NEEDED', error: 'Paket Pro sudah termasuk Mira Autopilot 120 keputusan Astra/bulan; trial tidak perlu diklaim.' });
+  }
+  if (sub.planId !== 'ADVANCED' || sub.status === 'EXPIRED') {
+    return res.status(403).json({ ok: false, code: 'AUTOPILOT_TRIAL_ADVANCED_ONLY', error: 'Uji coba Mira Autopilot hanya untuk paket Advanced aktif. Basic tidak bisa klaim; upgrade ke Advanced atau Pro.' });
+  }
+  const claimed = autopilotStore.claimTrial(caller.uid);
+  if (!claimed.ok) {
+    return res.status(409).json({
+      ok: false,
+      code: claimed.code === 'already_claimed' ? 'AUTOPILOT_TRIAL_ALREADY_CLAIMED' : 'AUTOPILOT_TRIAL_SLOTS_FULL',
+      error: claimed.code === 'already_claimed'
+        ? 'Trial Advanced Mira Autopilot hanya sekali per akun dan sudah pernah diklaim.'
+        : `Slot uji coba bulan ini habis (${AUTOPILOT_TRIAL_SLOTS_PER_MONTH} slot). Coba lagi bulan berikutnya, atau lanjut langsung di Pro.`,
+      trial: autopilotTrialView(claimed.record, sub.planId, false),
+    });
+  }
+  claimed.record.planId = sub.planId;
+  claimed.record.planExpiresAtMs = sub.expiresAtMs;
+  autopilotAudit(claimed.record, 'trial_klaim',
+    `Trial Advanced Mira Autopilot diklaim: ${AUTOPILOT_TRIAL_DAYS} hari, ${AUTOPILOT_TRIAL_DECISIONS} keputusan Astra, termasuk Real maks ${AUTOPILOT_TRIAL_MAX_POSITIONS} posisi bersamaan. Slot bulan ini tersisa ${autopilotStore.trialSlotsRemaining()}/${AUTOPILOT_TRIAL_SLOTS_PER_MONTH}.`);
+  autopilotStore.save(claimed.record);
+  return res.json({
+    ...autopilotPublicState(claimed.record),
+    trial: autopilotTrialView(claimed.record, sub.planId, false),
+  });
+});
+
 app.get('/api/autopilot/status', async (req, res) => {
-  const ctx = await requireAutopilotProCaller(req, res);
+  const ctx = await requireAutopilotProCaller(req, res, { allowEndedTrialRead: true });
   if (!ctx) return;
   autopilotStore.save(ctx.record);
   return res.json(
@@ -11126,6 +11329,18 @@ app.post('/api/autopilot/settings', async (req, res) => {
         code: 'AUTOPILOT_REAL_CONSENT_REQUIRED',
         error: 'Centang persetujuan risiko AKUN REAL dulu sebelum Autopilot Real menyala.',
       });
+    }
+    if (apAccess(record).trialActive) {
+      const guardLoss = req.body?.dailyGuard !== undefined
+        ? Number((req.body.dailyGuard as { lossLimit?: unknown })?.lossLimit) || 0
+        : autopilotDailyGuardView(record, String(req.body?.accountLogin || record.realAccountLogin || '')).lossLimit;
+      if (!(guardLoss > 0)) {
+        return res.status(409).json({
+          ok: false,
+          code: 'AUTOPILOT_TRIAL_LOSS_LIMIT_REQUIRED',
+          error: 'Trial Advanced mode Real wajib batas rugi harian lebih dari 0. Isi batas rugi di preset, lalu Simpan & Nyalakan.',
+        });
+      }
     }
     const login = String(req.body?.accountLogin || '').replace(/[^0-9]/g, '').slice(0, 20);
     const ensured = await ensureAutopilotRealSession(record, {
@@ -11349,47 +11564,21 @@ app.post('/api/autopilot/reject', async (req, res) => {
 });
 
 app.post('/api/autopilot/kill-switch', async (req, res) => {
-  const ctx = await requireAutopilotProCaller(req, res);
+  const ctx = await requireAutopilotProCaller(req, res, { allowEndedTrialRead: true });
   if (!ctx) return;
   const { record } = ctx;
   const wasReal = record.mode === 'real';
-  record.enabled = false;
-  cancelWaitingAutopilotTriggers(record, 'Autopilot dimatikan (kill-switch); trigger menunggu dibatalkan.');
-  const demoState = demoEngine.getState(record.uid);
-  const stopped: string[] = [];
-  for (const botId of [...record.autopilotBotIds]) {
-    if ((demoState?.bots || []).some((b) => b.id === botId)) {
-      demoEngine.removeBot(record.uid, botId);
-      stopped.push(botId);
-    }
-  }
-  record.autopilotBotIds = [];
-  record.autoScan.knownBotIds = [];
-  record.autoScan.nextScanAtMs = 0;
-  // Real: desired bot dihapus, pending broker dibatalkan terverifikasi,
-  // tombstone supaya aplikasi berhenti entry. Posisi terbuka tidak
-  // ditutup paksa; EA/posisi manual pengguna tidak disentuh.
-  const realBots = [...record.realBots];
-  record.realBots = [];
-  record.realAutoScan.knownBotIds = [];
-  record.realAutoScan.nextScanAtMs = 0;
-  const realNote = realBots.length
-    ? await cancelAutopilotRealPending(record, realBots)
-    : '';
-  for (const bot of realBots) stopped.push(bot.botId);
-  for (const botId of stopped) finishAutopilotThesis(record, botId, 'Autopilot dimatikan (kill-switch); tesis selesai, posisi terbuka tidak ditutup paksa.');
-  for (const entry of record.decisions) {
-    if (entry.status === 'pending_approval') entry.status = 'expired';
-  }
+  const realCount = record.realBots.length;
+  const stopped = await stopAutopilotBots(record, 'Autopilot dimatikan (kill-switch); trigger menunggu dibatalkan.');
   autopilotAudit(
     record, 'kill_switch',
-    `${wasReal || realBots.length ? '[AKUN REAL] ' : ''}Autopilot dimatikan. ${stopped.length} EA autopilot dihentikan${realNote ? ` (${realNote})` : ''}; posisi terbuka tidak ditutup paksa, bot manual tidak disentuh.`
+    `${wasReal || realCount ? '[AKUN REAL] ' : ''}Autopilot dimatikan. ${stopped.length} EA autopilot dihentikan; pending bot dibatalkan terverifikasi, posisi terbuka tidak ditutup paksa, bot manual tidak disentuh.`
   );
   autopilotStore.save(record);
   notifyAutopilotWa(
     record,
-    wasReal || realBots.length
-      ? `Mira Autopilot AKUN REAL dimatikan (kill-switch). ${realBots.length} EA autopilot Real dihentikan, pending dibatalkan (${realNote || 'tidak ada'}). Posisi terbuka tidak ditutup paksa.`
+    wasReal || realCount
+      ? `Mira Autopilot AKUN REAL dimatikan (kill-switch). ${realCount} EA autopilot Real dihentikan, pending dibatalkan. Posisi terbuka tidak ditutup paksa.`
       : `Mira Autopilot dimatikan (kill-switch). ${stopped.length} EA autopilot dihentikan di akun demo. Posisi terbuka tidak ditutup paksa.`,
     `autopilot-kill-${Date.now()}`
   );
@@ -11403,6 +11592,7 @@ app.get('/api/admin/autopilot/usage', async (req, res) => {
   return res.json({
     ok: true,
     quotaPerMonth: AUTOPILOT_QUOTA_PER_MONTH,
+    trial: autopilotStore.adminTrialSummary(),
     model: (process.env.OPENAI_AUTOPILOT_MODEL || 'gpt-6-astra').trim() || 'gpt-6-astra',
     ...autopilotStore.adminUsageSummary(),
   });
@@ -11425,7 +11615,15 @@ async function runAutopilotCycle(): Promise<void> {
     // Mira Belajar: nilai jurnal lewat 24 jam + laporan WA mingguan
     // jalan walau autopilot mati (keputusan lama tetap dinilai).
     for (const record of autopilotStore.listAll()) {
-      if (record.planId !== 'PRO') continue;
+      // Trial berakhir (7 hari/kuota/paket) dimatikan server walau
+      // aplikasi tertutup; upgrade Pro menutup trial tanpa mematikan.
+      if (record.trial && !record.trial.endedAtMs && !autopilotInFlight.has(record.uid)) {
+        await endAutopilotTrialIfNeeded(
+          record, record.planId,
+          Boolean(record.planExpiresAtMs && now > record.planExpiresAtMs), now
+        ).catch(() => false);
+      }
+      if (!apAccess(record, now).active && !apAccess(record, now).trialClaimed) continue;
       if (autopilotInFlight.has(record.uid)) continue;
       try {
         const changed = await evaluateAutopilotJournal(record);
@@ -11437,8 +11635,7 @@ async function runAutopilotCycle(): Promise<void> {
     }
     for (const record of autopilotStore.listEnabled()) {
       if (autopilotInFlight.has(record.uid)) continue;
-      if (record.planId !== 'PRO') continue;
-      if (record.planExpiresAtMs && now > record.planExpiresAtMs) continue;
+      if (!apAccess(record, now).active) continue;
       if (apPreset(record).pairMode !== 'auto' && !withinPresetHours(apPreset(record), now)) continue;
       const activeBotIds = autopilotActiveBotIds(record, now);
       const known = apScanState(record).knownBotIds.length
@@ -11483,7 +11680,7 @@ async function runAutopilotProfitTargetCycle(): Promise<void> {
   autopilotTargetCycleRunning = true;
   try {
     for (const record of autopilotStore.listEnabled()) {
-      if (record.planId !== 'PRO') continue;
+      if (!apAccess(record).active) continue;
       const preset = apPreset(record);
       const target = Number(preset.profitTargetPerPosition) || 0;
       if (target <= 0) continue;
@@ -11715,8 +11912,7 @@ async function runAutopilotThesisCycle(): Promise<void> {
   autopilotThesisCycleRunning = true;
   try {
     for (const record of autopilotStore.listEnabled()) {
-      if (record.planId !== 'PRO') continue;
-      if (record.planExpiresAtMs && Date.now() > record.planExpiresAtMs) continue;
+      if (!apAccess(record).active) continue;
       if (autopilotInFlight.has(record.uid)) continue;
       try {
         const now = Date.now();
@@ -11935,8 +12131,7 @@ async function runAutopilotTriggerCycle(): Promise<void> {
   try {
     const now = Date.now();
     for (const record of autopilotStore.listEnabled()) {
-      if (record.planId !== 'PRO') continue;
-      if (record.planExpiresAtMs && now > record.planExpiresAtMs) continue;
+      if (!apAccess(record, now).active) continue;
       if (autopilotInFlight.has(record.uid)) continue;
       record.scanTriggers = sanitizeScanTriggers(record.scanTriggers);
       const waiting = record.scanTriggers.filter(

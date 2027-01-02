@@ -2738,7 +2738,9 @@ export default function App() {
   const brokerAccountsRef = useRef(brokerAccounts);
   brokerAccountsRef.current = brokerAccounts;
   useEffect(() => {
-    if (!user || planId !== 'PRO') return;
+    // Pro + Advanced (trial aktif menjalankan desired Real yang sama;
+    // tanpa trial status 403 dan tidak ada bot dibuat).
+    if (!user || (planId !== 'PRO' && planId !== 'ADVANCED')) return;
     let alive = true;
     const sync = async () => {
       try {

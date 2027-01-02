@@ -56,9 +56,10 @@ export const EaHidupPanel: React.FC<{
   const id = language === 'id';
   const [theses, setTheses] = React.useState<ThesisView[] | null>(null);
   const [loadError, setLoadError] = React.useState('');
+  const [hasAccess, setHasAccess] = React.useState(planId === 'PRO');
 
   React.useEffect(() => {
-    if (planId !== 'PRO') return;
+    if (planId !== 'PRO' && planId !== 'ADVANCED') return;
     let alive = true;
     const load = async () => {
       try {
@@ -72,6 +73,7 @@ export const EaHidupPanel: React.FC<{
         const data = await res.json().catch(() => null);
         if (!alive) return;
         if (res.ok && data?.ok && data.eaHidup) {
+          setHasAccess(data.accessKind === 'pro' || data.accessKind === 'trial' || Boolean(data.trial?.active));
           setTheses(Array.isArray(data.eaHidup.theses) ? data.eaHidup.theses : []);
           setLoadError('');
         } else if (res.status !== 403) {
@@ -123,10 +125,12 @@ export const EaHidupPanel: React.FC<{
         </span>
       </div>
 
-      {planId !== 'PRO' ? (
+      {!hasAccess ? (
         <p className="mt-3 text-xs leading-relaxed text-slate-300">
           {id
-            ? 'Mira Insting Hidup — Mira memilih, EA menunggu, tesis menjaga — adalah metode Mira Autopilot khusus paket Pro. Panel ini terkunci dan hanya membaca; tidak ada yang bisa diubah dari sini.'
+            ? planId === 'ADVANCED'
+              ? 'Mira Insting Hidup — Mira memilih, EA menunggu, tesis menjaga. Paket Advanced bisa klaim uji coba Mira Autopilot termasuk Real di chat Mira (slot terbatas, 7 hari, 30 keputusan). Panel ini terkunci dan hanya membaca.'
+              : 'Mira Insting Hidup — Mira memilih, EA menunggu, tesis menjaga — adalah metode Mira Autopilot paket Pro (Advanced bisa klaim trial terbatas). Panel ini terkunci dan hanya membaca; tidak ada yang bisa diubah dari sini.'
             : 'Mira Insting Hidup is the Mira Autopilot method for the Pro plan. This panel is locked and read-only.'}
         </p>
       ) : loadError && theses === null ? (

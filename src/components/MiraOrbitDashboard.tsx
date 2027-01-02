@@ -154,7 +154,7 @@ export const MiraOrbitDashboard: React.FC<MiraOrbitDashboardProps> = ({
   // runningBots), bukan hanya bot lokal/posisi. Gagal baca = data
   // server terakhir dipertahankan, tidak dikarang off.
   React.useEffect(() => {
-    if (planId !== 'PRO') return;
+    if (planId !== 'PRO' && planId !== 'ADVANCED') return;
     let alive = true;
     const load = async () => {
       try {

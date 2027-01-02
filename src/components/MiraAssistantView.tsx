@@ -136,8 +136,20 @@ interface AutopilotPresetView {
 // sekarang tinggal di chat Mira (dipindahkan dari Robot Saya,
 // 1 Jan 2027), satu sumber kebenaran yang sama untuk switch header,
 // pill mode, chip pair, dan kartu panel di bawahnya.
+interface AutopilotTrialView {
+  planId: string; eligible: boolean;
+  slotsPerMonth: number; slotsRemaining: number; slotsUsedThisMonth: number;
+  trialDays: number; trialDecisions: number; trialMaxPositions: number;
+  claimed: boolean; active: boolean; ended: boolean;
+  claimedAtMs: number | null; expiresAtMs: number | null; daysLeft: number;
+  quotaUsed: number; quotaRemaining: number; endReason: string | null;
+  summary: { decisions: number; activations: number; holds: number; journalEvaluated: number } | null;
+}
+
 interface AutopilotChatState {
   enabled: boolean;
+  accessKind?: 'pro' | 'trial' | 'none';
+  trial?: AutopilotTrialView;
   mode: 'copilot' | 'demo' | 'real';
   preset?: AutopilotPresetView;
   realPreset?: AutopilotPresetView;
@@ -213,6 +225,23 @@ const wibDateTime = (ms: number) =>
     timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short',
     hour: '2-digit', minute: '2-digit',
   }).format(new Date(ms)) + ' WIB';
+
+const AP_TRIAL_CSS = `
+@keyframes ap-trial-spin { to { transform: rotate(360deg); } }
+@keyframes ap-trial-pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.1); } }
+@keyframes ap-trial-draw { to { stroke-dashoffset: 0; } }
+@keyframes ap-trial-shimmer { to { background-position: 200% 0; } }
+.ap-trial-orbit { position: relative; }
+.ap-trial-ring { position:absolute; inset:0; border:2px dashed rgba(103,232,249,.65); border-radius:50%; animation: ap-trial-spin 9s linear infinite; }
+.ap-trial-ring2 { position:absolute; inset:10px; border:2px solid rgba(245,179,1,.55); border-top-color:#f5b301; border-radius:50%; animation: ap-trial-spin 4s linear infinite reverse; }
+.ap-trial-core { position:relative; display:flex; align-items:center; justify-content:center; width:42px; height:42px; border-radius:50%; border:2px solid #67e8f9; background:radial-gradient(circle,#164e63,#0b0b10 72%); color:#f5b301; font-weight:900; font-size:20px; animation: ap-trial-pulse 2s ease-in-out infinite; }
+.ap-trial-line { stroke-dasharray: 500; stroke-dashoffset: 500; animation: ap-trial-draw 2.4s ease forwards; }
+.ap-trial-claim { background: linear-gradient(110deg,#b45309,#facc15,#fff7cc,#f59e0b); background-size:200% 100%; animation: ap-trial-shimmer 2.2s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .ap-trial-ring,.ap-trial-ring2,.ap-trial-core,.ap-trial-line,.ap-trial-claim { animation: none !important; }
+  .ap-trial-line { stroke-dashoffset: 0 !important; }
+}
+`;
 
 interface MiraStatus {
   configured: boolean;
@@ -337,7 +366,11 @@ export function MiraAssistantView({
   // Mira Autopilot tinggal di chat: switch header + pill mode +
   // chip pair + kartu panel, satu sumber kebenaran di server.
   const [apState, setApState] = useState<AutopilotChatState | null>(null);
-  const [apLocked, setApLocked] = useState(planId !== 'PRO');
+  const [apLocked, setApLocked] = useState(planId === 'BASIC');
+  const [apTrial, setApTrial] = useState<AutopilotTrialView | null>(null);
+  const [apTrialDismissed, setApTrialDismissed] = useState(() => {
+    try { return sessionStorage.getItem('miratrade-trial-welcome-dismissed') === '1'; } catch { return false; }
+  });
   const [apBusy, setApBusy] = useState(false);
   const [apError, setApError] = useState<string | null>(null);
   const [apDecidedId, setApDecidedId] = useState<string | null>(null);
@@ -358,7 +391,7 @@ export function MiraAssistantView({
   // sekali per sesi aplikasi, khusus Pro, status asli server,
   // tidak memotong kuota / tidak memicu keputusan (1 Jan 2027).
   const autopilotSplash = useMiraAutopilotSplash(
-    planId,
+    planId === 'PRO' || apTrial?.active ? 'PRO' : planId,
     id ? 'id' : 'en',
     apState,
     Boolean(apError) && !apState,
@@ -395,9 +428,10 @@ export function MiraAssistantView({
         ...(body === undefined ? {} : { body: JSON.stringify(payload) }),
       });
       const data = await res.json().catch(() => null);
-      if (res.status === 403 && data?.code === 'AUTOPILOT_PRO_ONLY') {
+      if (res.status === 403 && (data?.code === 'AUTOPILOT_PRO_ONLY' || data?.code === 'AUTOPILOT_TRIAL_AVAILABLE')) {
         setApLocked(true);
         setApState(null);
+        if (data?.trial) setApTrial(data.trial as AutopilotTrialView);
         return null;
       }
       if (!res.ok || !data?.ok) {
@@ -405,6 +439,7 @@ export function MiraAssistantView({
       }
       setApLocked(false);
       setApError(null);
+      if ((data as AutopilotChatState).trial) setApTrial((data as AutopilotChatState).trial as AutopilotTrialView);
       setApState(data as AutopilotChatState);
       return data as AutopilotChatState;
     },
@@ -457,6 +492,39 @@ export function MiraAssistantView({
       alive = false;
     };
   }, [apCall, planId]);
+
+  // Sambutan trial Advanced: sisa slot asli dari server.
+  useEffect(() => {
+    if (planId !== 'ADVANCED') return;
+    let alive = true;
+    authFetch('/api/autopilot/trial')
+      .then((r) => r.json().catch(() => null))
+      .then((data) => { if (alive && data?.ok && data.trial) setApTrial(data.trial as AutopilotTrialView); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [authFetch, planId]);
+
+  const claimAutopilotTrial = useCallback(async () => {
+    if (apBusy) return;
+    setApBusy(true);
+    setApError(null);
+    try {
+      const res = await authFetch('/api/autopilot/trial/claim', { method: 'POST', body: JSON.stringify({}) });
+      const data = await res.json().catch(() => null);
+      if (data?.trial) setApTrial(data.trial as AutopilotTrialView);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `Server error (${res.status})`);
+      setApLocked(false);
+      setApState(data as AutopilotChatState);
+      setApPanelOpen(true);
+      setMessages((prev) => [...prev, { id: newMessageId(), ts: Date.now(), role: 'assistant' as const, text: id
+        ? 'Trial Advanced Mira Autopilot aktif: 7 hari, 30 keputusan Astra, termasuk Real maks 2 posisi bersamaan. Atur preset dulu, lalu nyalakan switch Autopilot.'
+        : 'Advanced Autopilot trial is active: 7 days, 30 Astra decisions, REAL included (max 2 simultaneous positions). Set your preset, then turn Autopilot on.' }]);
+    } catch (err) {
+      setApError(friendlyAutopilotError(err, id ? 'id' : 'en'));
+    } finally {
+      setApBusy(false);
+    }
+  }, [apBusy, authFetch, id]);
 
   const apAct = useCallback(
     async (fn: () => Promise<AutopilotChatState | null>): Promise<AutopilotChatState | null> => {
@@ -514,7 +582,7 @@ export function MiraAssistantView({
           run: async () => {
             try {
               latest = await apCall('/api/autopilot/settings', settingsBody);
-              if (!latest) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
+              if (!latest) throw new Error(id ? 'Autopilot belum terbuka untuk paketmu.' : 'Autopilot is not open for your plan yet.');
               // Server menjalankan auto scan saat autopilot dinyalakan /
               // pindah ke Demo: bila scan baru saja jalan, keputusan
               // (atau tahan tanpa Astra) sudah dari sana, jangan dobel.
@@ -532,7 +600,7 @@ export function MiraAssistantView({
               }
               if (shouldStartDecision(lastAtMs)) {
                 latest = await apCall('/api/autopilot/decide', {});
-                if (!latest) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
+                if (!latest) throw new Error(id ? 'Autopilot belum terbuka untuk paketmu.' : 'Autopilot is not open for your plan yet.');
                 return {
                   outcome: commandDeckOutcome(latest.lastDecision, latest.mode, id ? 'id' : 'en'),
                   scanPairs: deckScanPairs(latest, true),
@@ -572,7 +640,7 @@ export function MiraAssistantView({
         run: async () => {
           try {
             latest = await apCall('/api/autopilot/decide', {});
-            if (!latest) throw new Error(id ? 'Autopilot khusus Pro.' : 'Autopilot is Pro-only.');
+            if (!latest) throw new Error(id ? 'Autopilot belum terbuka untuk paketmu.' : 'Autopilot is not open for your plan yet.');
             return {
               outcome: commandDeckOutcome(latest.lastDecision, latest.mode, id ? 'id' : 'en'),
               scanPairs: deckScanPairs(latest, true),
@@ -691,7 +759,7 @@ export function MiraAssistantView({
       if (apLocked) {
         pushMiraMessage(
           id
-            ? 'Mira Autopilot khusus paket Pro (120 keputusan Astra/bulan, Co-pilot + Demo + Real preset kecil). Upgrade ke Pro untuk menyalakannya.'
+            ? planId === 'ADVANCED' ? 'Klaim dulu uji coba Mira Autopilot di kartu sambutan Advanced (7 hari, 30 keputusan Astra, termasuk Real maks 2 posisi), lalu nyalakan switch-nya.' : 'Mira Autopilot paket Pro (120 keputusan Astra/bulan) atau trial terbatas Advanced. Upgrade paket untuk menyalakannya.'
             : 'Mira Autopilot is Pro-only. Upgrade to Pro to turn it on.'
         );
         return;
@@ -948,7 +1016,7 @@ export function MiraAssistantView({
               {apLocked ? (
                 <>
                   <Lock className="mr-1 inline h-3 w-3 text-amber-300" />
-                  {id ? 'Autopilot khusus Pro' : 'Autopilot is Pro-only'}
+                  {planId === 'ADVANCED' && apTrial?.eligible ? (id ? 'Klaim uji coba Autopilot' : 'Claim Autopilot trial') : apTrial?.ended ? (id ? 'Trial selesai · lanjut Pro' : 'Trial ended · go Pro') : id ? 'Autopilot Pro / trial Advanced' : 'Autopilot Pro / Advanced trial'}
                 </>
               ) : apState ? (
                 <>
@@ -1065,9 +1133,13 @@ export function MiraAssistantView({
           ))}
           <span className="ml-auto text-[11px] text-slate-400">
             {apLocked
-              ? id
-                ? '120 keputusan/bulan di Pro'
-                : '120 decisions/mo on Pro'
+              ? planId === 'ADVANCED' && apTrial
+                ? id
+                  ? `Trial ${apTrial.trialDays} hari · ${apTrial.trialDecisions} keputusan`
+                  : `Trial ${apTrial.trialDays} days · ${apTrial.trialDecisions} decisions`
+                : id
+                  ? '120 keputusan/bulan di Pro'
+                  : '120 decisions/mo on Pro'
               : apState
                 ? `Astra ${apState.quotaRemaining}/${apState.quota}`
                 : 'Astra …'}
@@ -1115,6 +1187,90 @@ export function MiraAssistantView({
           <p className="mx-3 mt-2 shrink-0 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
             {apError}
           </p>
+        )}
+        {planId === 'ADVANCED' && apTrial && (apTrial.eligible && !apTrialDismissed || apTrial.active || apTrial.ended) && (
+          <div className="mx-3 mt-2 shrink-0 overflow-hidden rounded-2xl border border-amber-400/45 bg-[#0B0F17]">
+            <style>{AP_TRIAL_CSS}</style>
+            <div className="relative px-3 py-3" style={{ background: 'radial-gradient(circle at 50% 0, rgba(245,179,1,.18), transparent 58%)' }}>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-[10px] font-extrabold tracking-[0.14em] text-amber-300">MIRATRADE · PAKET ADVANCED</p>
+                  <p className="mt-0.5 text-[15px] font-black text-slate-50">
+                    {apTrial.active
+                      ? id ? `Uji coba aktif · hari tersisa ${apTrial.daysLeft}` : `Trial active · ${apTrial.daysLeft} days left`
+                      : apTrial.ended
+                        ? id ? 'Uji coba selesai' : 'Trial finished'
+                        : id ? 'Selamat datang di Advanced' : 'Welcome to Advanced'}
+                  </p>
+                </div>
+                <span className="rounded-full border border-rose-500/70 bg-rose-950/60 px-2 py-0.5 text-[10px] font-extrabold text-rose-200">AKUN REAL</span>
+              </div>
+              <div className="ap-trial-orbit mx-auto my-1 flex h-[76px] w-[76px] items-center justify-center">
+                <span className="ap-trial-ring" aria-hidden="true" />
+                <span className="ap-trial-ring2" aria-hidden="true" />
+                <span className="ap-trial-core">M</span>
+              </div>
+              <p className="text-center text-[13px] font-extrabold text-cyan-300">MIRA INSTING HIDUP</p>
+              <p className="text-center text-[11px] text-slate-300">{id ? 'Mira memilih · EA menunggu · tesis menjaga' : 'Mira chooses · EA waits · thesis guards'}</p>
+              <svg viewBox="0 0 320 56" className="mt-1 h-10 w-full" aria-hidden="true">
+                <path d="M0 44 H320 M0 28 H320 M0 12 H320" stroke="#334155" strokeDasharray="4 5" />
+                <path className="ap-trial-line" d="M4 46 L42 38 L72 42 L104 26 L136 33 L168 17 L202 24 L236 11 L270 19 L316 6" fill="none" stroke="#22d3ee" strokeWidth="3" strokeLinecap="round" />
+                <circle cx="236" cy="11" r="5" fill="#f5b301" />
+              </svg>
+              {apTrial.eligible && !apTrial.claimed && (
+                <>
+                  <div className="flex items-center justify-between text-[11px] text-slate-300">
+                    <span>{id ? 'Slot uji coba bulan ini' : 'Trial slots this month'}</span>
+                    <b className="text-amber-200">{apTrial.slotsRemaining}/{apTrial.slotsPerMonth} {id ? 'tersisa' : 'left'}</b>
+                  </div>
+                  <div className="mt-1 h-2 overflow-hidden rounded-full bg-slate-800">
+                    <div className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-amber-400 transition-all duration-700" style={{ width: `${Math.max(0, Math.min(100, (apTrial.slotsRemaining / apTrial.slotsPerMonth) * 100))}%` }} />
+                  </div>
+                  <p className="mt-2 text-center text-[11px] leading-relaxed text-slate-300">
+                    {apTrial.slotsRemaining > 0
+                      ? id
+                        ? `${apTrial.trialDays} hari · ${apTrial.trialDecisions} keputusan Astra · Co-pilot, Demo, dan Real (maks ${apTrial.trialMaxPositions} posisi bersamaan). Sekali klaim per akun; preset + persetujuan AKUN REAL wajib.`
+                        : `${apTrial.trialDays} days · ${apTrial.trialDecisions} Astra decisions · Co-pilot, Demo, and REAL (max ${apTrial.trialMaxPositions} simultaneous positions). One claim per account.`
+                      : id
+                        ? 'Slot uji coba bulan ini habis. Coba lagi bulan berikutnya, atau lanjut langsung di Pro.'
+                        : 'This month’s trial slots are full. Try next month, or go straight to Pro.'}
+                  </p>
+                  {apTrial.slotsRemaining > 0 ? (
+                    <button type="button" disabled={apBusy} onClick={() => void claimAutopilotTrial()} className="ap-trial-claim mt-2.5 w-full rounded-xl px-3 py-2.5 text-[13px] font-black text-black disabled:opacity-50">
+                      {id ? 'Klaim Uji Coba Autopilot Pro' : 'Claim Autopilot Pro Trial'}
+                    </button>
+                  ) : (
+                    <button type="button" onClick={onOpenPlans} className="mt-2.5 w-full rounded-xl bg-amber-500 px-3 py-2.5 text-[13px] font-black text-black">
+                      {id ? 'Lihat Paket Pro' : 'See Pro Plan'}
+                    </button>
+                  )}
+                  <button type="button" onClick={() => { setApTrialDismissed(true); try { sessionStorage.setItem('miratrade-trial-welcome-dismissed', '1'); } catch { /* abaikan */ } }} className="mt-1.5 w-full rounded-xl border border-slate-700 px-3 py-2 text-[12px] font-semibold text-slate-300">
+                    {id ? 'Nanti saja' : 'Later'}
+                  </button>
+                </>
+              )}
+              {apTrial.active && (
+                <p className="mt-1 text-center text-[11px] leading-relaxed text-slate-300">
+                  {id
+                    ? `Keputusan Astra trial tersisa ${apTrial.quotaRemaining}/${apTrial.trialDecisions} · maks ${apTrial.trialMaxPositions} posisi bersamaan · berakhir ${apTrial.expiresAtMs ? wibDateTime(apTrial.expiresAtMs) : ''}.`
+                    : `Trial Astra decisions left ${apTrial.quotaRemaining}/${apTrial.trialDecisions} · max ${apTrial.trialMaxPositions} simultaneous positions.`}
+                </p>
+              )}
+              {apTrial.ended && (
+                <>
+                  <p className="mt-1 text-center text-[11px] leading-relaxed text-slate-300">
+                    {id
+                      ? `Ringkasan trial dari jurnal asli: ${apTrial.summary?.decisions ?? 0} keputusan Astra, ${apTrial.summary?.activations ?? 0} EA diaktifkan, ${apTrial.summary?.holds ?? 0} tahan, ${apTrial.summary?.journalEvaluated ?? 0} jurnal dinilai. EA autopilot dimatikan dan pending dibatalkan; posisi terbuka tidak ditutup paksa.`
+                      : `Trial summary: ${apTrial.summary?.decisions ?? 0} Astra decisions, ${apTrial.summary?.activations ?? 0} EA activations.`}
+                  </p>
+                  <button type="button" onClick={onOpenPlans} className="ap-trial-claim mt-2.5 w-full rounded-xl px-3 py-2.5 text-[13px] font-black text-black">
+                    {id ? 'Lanjutkan di Pro · 120 keputusan/bulan' : 'Continue on Pro · 120 decisions/month'}
+                  </button>
+                </>
+              )}
+              <p className="mt-2 text-center text-[10px] text-slate-500">{id ? 'Uang asli bisa rugi, bukan janji profit.' : 'Real money can lose; not a profit promise.'}</p>
+            </div>
+          </div>
         )}
         {/* Kartu panel Mira Autopilot: dipindahkan dari Robot Saya
             ke chat (1 Jan 2027). Header switch + pill mode + chip
