@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { getDisplayLocale } from '../i18n/language';
 import { Bot, Check, Copy, Lock, Send, Sparkles, Trash2, X } from 'lucide-react';
 import { MIRA_VIDEOS } from './miraVideos';
 import type { Language, PlanId } from '../types/trading';
@@ -198,7 +199,7 @@ interface AutopilotChatState {
 }
 
 const wibDateTime = (ms: number) =>
-  new Intl.DateTimeFormat('id-ID', {
+  new Intl.DateTimeFormat(getDisplayLocale(), {
     timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short',
     hour: '2-digit', minute: '2-digit',
   }).format(new Date(ms)) + ' WIB';
@@ -639,14 +640,14 @@ export function MiraAssistantView({
         if (started) {
           pushMiraMessage(
             id
-              ? `Preset tersimpan dan autopilot menyala (${started.mode === 'copilot' ? 'Co-pilot' : started.mode === 'real' ? 'Autopilot AKUN REAL' : 'Autopilot Demo'}, ${apPresetDraft.symbol}, batas rugi ${apMoney}${lossLimit.toLocaleString('id-ID')}/hari, batas keuntungan ${apMoney}${profitLimit.toLocaleString('id-ID')}/hari).`
+              ? `Preset tersimpan dan autopilot menyala (${started.mode === 'copilot' ? 'Co-pilot' : started.mode === 'real' ? 'Autopilot AKUN REAL' : 'Autopilot Demo'}, ${apPresetDraft.symbol}, batas rugi ${apMoney}${lossLimit.toLocaleString(getDisplayLocale())}/hari, batas keuntungan ${apMoney}${profitLimit.toLocaleString(getDisplayLocale())}/hari).`
               : 'Preset saved and autopilot is on.'
           );
         }
       } else {
         pushMiraMessage(
           id
-            ? `Preset tersimpan: ${apPresetDraft.symbol}, lot maks ${apPresetDraft.maxLot}, maks ${apPresetDraft.maxPositions} posisi, batas rugi ${apMoney}${lossLimit.toLocaleString('id-ID')}/hari, batas keuntungan ${apMoney}${profitLimit.toLocaleString('id-ID')}/hari. Berlaku untuk keputusan berikutnya.`
+            ? `Preset tersimpan: ${apPresetDraft.symbol}, lot maks ${apPresetDraft.maxLot}, maks ${apPresetDraft.maxPositions} posisi, batas rugi ${apMoney}${lossLimit.toLocaleString(getDisplayLocale())}/hari, batas keuntungan ${apMoney}${profitLimit.toLocaleString(getDisplayLocale())}/hari. Berlaku untuk keputusan berikutnya.`
             : 'Preset saved. It applies to the next decision.'
         );
       }
@@ -807,7 +808,7 @@ export function MiraAssistantView({
     try {
       const res = await authFetch('/api/mira-assistant/chat', {
         method: 'POST',
-        body: JSON.stringify({ text: question, history: [] }),
+        body: JSON.stringify({ text: question, history: [], language }),
       });
       const data = await res.json().catch(() => ({}));
       setFaqAnswer(data?.ok ? String(data.reply || '') : (data?.error || 'Mira belum bisa menjawab.'));
@@ -835,7 +836,7 @@ export function MiraAssistantView({
     try {
       const res = await authFetch('/api/mira-assistant/chat', {
         method: 'POST',
-        body: JSON.stringify({ text, history }),
+        body: JSON.stringify({ text, history, language }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
@@ -1165,10 +1166,10 @@ export function MiraAssistantView({
                   </div>
                   <div className="text-[10px] text-slate-400">
                     {id ? 'Batas rugi' : 'Loss limit'} {apMoney}
-                    {(apState.dailyGuard?.lossLimit || 0).toLocaleString('id-ID')}
+                    {(apState.dailyGuard?.lossLimit || 0).toLocaleString(getDisplayLocale())}
                     {id ? '/hari · batas keuntungan ' : '/day · profit limit '}
                     {apMoney}
-                    {(apState.dailyGuard?.profitLimit || 0).toLocaleString('id-ID')}
+                    {(apState.dailyGuard?.profitLimit || 0).toLocaleString(getDisplayLocale())}
                     {id ? '/hari (penjaga server)' : '/day (server guard)'}
                   </div>
                 </div>
@@ -1252,7 +1253,7 @@ export function MiraAssistantView({
                                 const specLabel = specInfo?.effectiveLot !== undefined
                                   ? `${specInfo.brokerSymbol ? `${specInfo.brokerSymbol}${specInfo.usdtFallback ? (id ? ' · fallback USD' : ' · USD fallback') : ''} · ` : ''}${id ? 'lot efektif' : 'effective lot'} ${specInfo.effectiveLot}` +
                                     (specInfo.riskAmount !== undefined
-                                      ? ` · ${id ? 'risiko' : 'risk'} ±${specInfo.currency === 'IDR' ? `Rp${Math.round(specInfo.riskAmount).toLocaleString('id-ID')}` : `$${specInfo.riskAmount.toFixed(2)}`}`
+                                      ? ` · ${id ? 'risiko' : 'risk'} ±${specInfo.currency === 'IDR' ? `Rp${Math.round(specInfo.riskAmount).toLocaleString(getDisplayLocale())}` : `$${specInfo.riskAmount.toFixed(2)}`}`
                                       : '')
                                   : null;
                                 return (
@@ -1502,7 +1503,7 @@ export function MiraAssistantView({
                       <div key={cur} className={net >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
                         {id ? 'Hasil bersih EA pilihan Mira (7 hari): ' : 'Net result of Mira-chosen EAs (7 days): '}
                         {net >= 0 ? '+' : '-'}{cur === 'IDR' ? 'Rp' : cur === 'USD' ? '$' : `${cur} `}
-                        {Math.abs(net).toLocaleString('id-ID')}
+                        {Math.abs(net).toLocaleString(getDisplayLocale())}
                       </div>
                     ))}
                     {apState.learning.journal.length > 0 && (
@@ -1537,7 +1538,7 @@ export function MiraAssistantView({
                               {typeof j.netResult === 'number' && (
                                 <span className="block text-right">
                                   {j.netResult >= 0 ? '+' : '-'}{j.netCurrency === 'IDR' ? 'Rp' : j.netCurrency === 'USD' ? '$' : `${j.netCurrency || ''} `}
-                                  {Math.abs(j.netResult).toLocaleString('id-ID')}
+                                  {Math.abs(j.netResult).toLocaleString(getDisplayLocale())}
                                 </span>
                               )}
                             </span>
@@ -1798,6 +1799,7 @@ export function MiraAssistantView({
               {messages.map((m, i) => (
                 <div
                   key={i}
+                  {...(m.role === 'user' ? { 'data-no-translate': true } : {})}
                   className={`max-w-[88%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
                     m.role === 'user'
                       ? 'self-end bg-amber-400 font-medium text-black'

@@ -1,4 +1,5 @@
 import React from 'react';
+import { getDisplayLocale } from '../i18n/language';
 import { formatMoney } from '../utils/money';
 import { Lock, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type {
@@ -657,7 +658,7 @@ export const ScannerJournal: React.FC<{
             </div>
             <div className="text-[11px] text-slate-400">
               {e.strategyName} · {e.executionMode === 'demo' ? 'Demo' : 'Real'} ·{' '}
-              {new Date(e.createdAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB
+              {new Date(e.createdAt).toLocaleString(getDisplayLocale(), { timeZone: 'Asia/Jakarta' })} WIB
               {e.outcomePnl !== undefined
                 ? ` · hasil ${formatMoney(e.outcomePnl, { signed: true, currency: 'USD' })}`
                 : ''}

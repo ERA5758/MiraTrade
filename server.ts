@@ -6683,14 +6683,18 @@ function miraAutopilotStatusText(uid: string, planId: string): string | null {
 }
 
 app.post('/api/mira-assistant/chat', async (req, res) => {
+  // Bahasa tampilan pilihan pengguna: jawaban Mira + pesan error
+  // mengikuti bahasa ini (default Indonesia).
+  const chatLang = req.body?.language === 'en' ? 'en' : 'id';
+  const chatErr = (idText: string, enText: string) => (chatLang === 'en' ? enText : idText);
   const caller = await verifyFirebaseCaller(req);
-  if (!caller) return res.status(401).json({ ok: false, error: 'Login diperlukan.' });
+  if (!caller) return res.status(401).json({ ok: false, error: chatErr('Login diperlukan.', 'Sign-in required.') });
   const text = String(req.body?.text || '').trim().slice(0, 2000);
-  if (!text) return res.status(400).json({ ok: false, error: 'Pesan kosong.' });
+  if (!text) return res.status(400).json({ ok: false, error: chatErr('Pesan kosong.', 'Empty message.') });
   if (miraAssistantRateLimited(caller.uid)) {
     return res
       .status(429)
-      .json({ ok: false, error: 'Terlalu banyak pesan. Tunggu sebentar lalu coba lagi.' });
+      .json({ ok: false, error: chatErr('Terlalu banyak pesan. Tunggu sebentar lalu coba lagi.', 'Too many messages. Please wait a moment and try again.') });
   }
   const sub = await fetchCallerSubscription(caller);
   // Pertanyaan fitur dijawab deterministik dari sumber kebenaran
@@ -6724,8 +6728,10 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
     return res.status(403).json({
       ok: false,
       code: 'MIRA_ASSISTANT_LOCKED',
-      error:
+      error: chatErr(
         'Asisten Mira AI hanya untuk paket Advanced dan Pro. Paket Basic — termasuk masa promo — belum termasuk. Upgrade paket untuk membuka Asisten Mira.',
+        'Mira AI Assistant is only for Advanced and Pro plans. The Basic plan — including the promo period — does not include it. Upgrade your plan to unlock Mira Assistant.'
+      ),
       planId: sub.planId,
       quota: 0,
       used: 0,
@@ -6738,7 +6744,10 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
     return res.status(403).json({
       ok: false,
       code: 'MIRA_ASSISTANT_QUOTA_EXHAUSTED',
-      error: `Kuota Asisten Mira bulan ini habis (${quota} balasan). Kuota terisi lagi bulan depan, atau upgrade paket untuk kuota lebih besar.`,
+      error: chatErr(
+        `Kuota Asisten Mira bulan ini habis (${quota} balasan). Kuota terisi lagi bulan depan, atau upgrade paket untuk kuota lebih besar.`,
+        `This month's Mira Assistant quota is exhausted (${quota} replies). It refills next month, or upgrade your plan for a larger quota.`
+      ),
       planId: sub.planId,
       quota,
       used: usage.repliesUsed,
@@ -6750,8 +6759,10 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
     return res.status(503).json({
       ok: false,
       code: 'AI_NOT_CONFIGURED',
-      error:
+      error: chatErr(
         'Asisten Mira belum aktif di server (env OPENAI_API_KEY belum diisi pengelola di Railway).',
+        'Mira Assistant is not active on the server yet (the OPENAI_API_KEY env has not been set by the operator in Railway).'
+      ),
     });
   }
   const historyRaw = Array.isArray(req.body?.history) ? req.body.history.slice(-8) : [];
@@ -6775,12 +6786,12 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
     if (sub.planId !== 'PRO' || sub.status === 'EXPIRED') {
       return res.status(403).json({
         ok: false,
-        error: 'Analisis Mira AI Scanner hanya untuk paket Pro.',
+        error: chatErr('Analisis Mira AI Scanner hanya untuk paket Pro.', 'Mira AI Scanner analysis is only for the Pro plan.'),
       });
     }
     scannerEntry = normalizeScannerJournalEntry(req.body?.scannerEntry);
     if (!scannerEntry || scannerEntry.candles.length < 5) {
-      return res.status(400).json({ ok: false, error: 'Data scanner tidak lengkap.' });
+      return res.status(400).json({ ok: false, error: chatErr('Data scanner tidak lengkap.', 'Scanner data is incomplete.') });
     }
   }
   const callModel = async (withImage: boolean, effort: string) => {
@@ -6810,8 +6821,10 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
           {
             role: 'system',
             content: scannerEntry
-              ? 'Kamu Mira, asisten MiraTrade. Jelaskan hasil Mira AI Scanner Pro dengan bahasa Indonesia awam. Keputusan lolos/tahan, skor kualitas sinyal, pola, trendline, support/resistance, Entry/SL/TP dari data terstruktur adalah final dari engine aturan: jangan mengubahnya, jangan menyebut skor sebagai peluang menang, jangan mengarang pola/garis di luar data terstruktur, jangan janji profit. Gambar snapshot hanya bahan bantu membaca data yang sama. Sebut risiko utama dan hal yang perlu diperhatikan.'
-              : buildMiraSystemPrompt(miraUserSummary(caller, sub), miraAutopilotStatusText(caller.uid, sub.planId)),
+              ? chatLang === 'en'
+                ? 'You are Mira, the MiraTrade assistant. Explain the Mira AI Scanner Pro result in plain English. The pass/hold decision, signal quality score, patterns, trendlines, support/resistance, and Entry/SL/TP from the structured data are final from the rules engine: do not change them, do not call the score a win probability, do not invent patterns/lines outside the structured data, and do not promise profit. The snapshot image is only a visual aid for the same data. State the main risk and what to watch. This is education, not investment advice.'
+                : 'Kamu Mira, asisten MiraTrade. Jelaskan hasil Mira AI Scanner Pro dengan bahasa Indonesia awam. Keputusan lolos/tahan, skor kualitas sinyal, pola, trendline, support/resistance, Entry/SL/TP dari data terstruktur adalah final dari engine aturan: jangan mengubahnya, jangan menyebut skor sebagai peluang menang, jangan mengarang pola/garis di luar data terstruktur, jangan janji profit. Gambar snapshot hanya bahan bantu membaca data yang sama. Sebut risiko utama dan hal yang perlu diperhatikan.'
+              : buildMiraSystemPrompt(miraUserSummary(caller, sub), miraAutopilotStatusText(caller.uid, sub.planId), chatLang),
           },
           ...(scannerEntry ? [] : history),
           { role: 'user', content: userContent },
@@ -6837,19 +6850,19 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
       aiRes = await callModel(false, 'low');
     }
     if (!aiRes) {
-      return res.status(502).json({ ok: false, error: 'Asisten Mira sedang tidak bisa menjawab. Coba lagi sebentar.' });
+      return res.status(502).json({ ok: false, error: chatErr('Asisten Mira sedang tidak bisa menjawab. Coba lagi sebentar.', 'Mira Assistant cannot answer right now. Please try again shortly.') });
     }
     if (!aiRes.ok) {
       console.error('Asisten Mira OpenAI error status:', aiRes.status);
       return res
         .status(502)
-        .json({ ok: false, error: 'Asisten Mira sedang tidak bisa menjawab. Coba lagi sebentar.' });
+        .json({ ok: false, error: chatErr('Asisten Mira sedang tidak bisa menjawab. Coba lagi sebentar.', 'Mira Assistant cannot answer right now. Please try again shortly.') });
     }
     const parsed = parseMiraChatResponse(await aiRes.json(), sub.planId);
     if (!parsed.text) {
       return res
         .status(502)
-        .json({ ok: false, error: 'Asisten Mira tidak memberi jawaban. Coba lagi.' });
+        .json({ ok: false, error: chatErr('Asisten Mira tidak memberi jawaban. Coba lagi.', 'Mira Assistant gave no answer. Please try again.') });
     }
     usage.repliesUsed += 1;
     usage.promptTokens += parsed.promptTokens;
@@ -6871,7 +6884,7 @@ app.post('/api/mira-assistant/chat', async (req, res) => {
     console.error('Asisten Mira error:', err instanceof Error ? err.message : err);
     return res
       .status(502)
-      .json({ ok: false, error: 'Asisten Mira sedang tidak bisa menjawab. Coba lagi sebentar.' });
+      .json({ ok: false, error: chatErr('Asisten Mira sedang tidak bisa menjawab. Coba lagi sebentar.', 'Mira Assistant cannot answer right now. Please try again shortly.') });
   }
 });
 
@@ -10455,7 +10468,7 @@ async function callAutopilotAstra(
       body: JSON.stringify(
         buildAstraResponsesPayload({
           model,
-          systemPrompt: buildAutopilotSystemPrompt(record.mode, preset.pairMode),
+          systemPrompt: buildAutopilotSystemPrompt(record.mode, preset.pairMode, record.uiLanguage === 'en' ? 'en' : 'id'),
           userText,
           minimal,
         })
@@ -11039,6 +11052,10 @@ app.post('/api/autopilot/settings', async (req, res) => {
   }
   if (typeof req.body?.weeklyReportEnabled === 'boolean') {
     record.weeklyReportEnabled = req.body.weeklyReportEnabled;
+  }
+  // Bahasa tampilan saja: tidak menyentuh preset/mode/status nyala.
+  if (req.body?.language === 'id' || req.body?.language === 'en') {
+    record.uiLanguage = req.body.language;
   }
   const wasEnabled = record.enabled;
   const wasMode = record.mode;

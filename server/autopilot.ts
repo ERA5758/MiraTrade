@@ -2010,6 +2010,8 @@ export interface AutopilotUserRecord {
   journal: AutopilotJournalEntry[];
   /** Laporan WA mingguan Senin 08.00 WIB; master WA tetap gerbangnya. */
   weeklyReportEnabled: boolean;
+  /** Bahasa tampilan pilihan pengguna; alasan Astra mengikuti ini. */
+  uiLanguage?: 'id' | 'en';
   /** Kunci Senin terakhir laporan mingguan diproses (idempoten). */
   lastWeeklyReportKey?: string;
   updatedAtMs: number;
@@ -2043,6 +2045,7 @@ export function emptyAutopilotRecord(uid: string, nowMs = Date.now()): Autopilot
     scanTriggers: [],
     journal: [],
     weeklyReportEnabled: true,
+    uiLanguage: 'id',
     updatedAtMs: nowMs,
   };
 }
@@ -2162,6 +2165,7 @@ export class AutopilotStore {
     record.scanTriggers = sanitizeScanTriggers(record.scanTriggers);
     record.journal = Array.isArray(record.journal) ? record.journal : [];
     record.weeklyReportEnabled = record.weeklyReportEnabled !== false;
+    record.uiLanguage = record.uiLanguage === 'en' ? 'en' : 'id';
     return record;
   }
 
@@ -2288,7 +2292,8 @@ export const AUTOPILOT_DECISION_TOOL = {
 
 export function buildAutopilotSystemPrompt(
   mode: AutopilotMode = 'demo',
-  pairMode: AutopilotPairMode = 'manual'
+  pairMode: AutopilotPairMode = 'manual',
+  language: 'id' | 'en' = 'id'
 ): string {
   const eaList = ACTIVE_SCALPING_PRESETS.filter((p) => !p.forwardTestOnly).map(
     (p) => `${p.id} (${p.name}, kategori ${EA_CATEGORY_BY_STRATEGY[p.id]}, risiko ${p.riskLabel})`
@@ -2313,7 +2318,9 @@ export function buildAutopilotSystemPrompt(
           'Mode Otomatis: nilai SEMUA pair tercentang pengguna yang diringkas di pesan, bukan hanya pair terbaik menurut engine. Kamu boleh memilih EA di pair centang mana pun yang speknya lolos, dan hanya boleh hold sesudah menilai semuanya. Alasan wajib menyebut pair terpilih dan kenapa pair lain dilewati secara ringkas.',
         ]
       : []),
-    'Alasan bahasa Indonesia awam, jujur, tanpa janji profit/winrate, tanpa menyebut skor scan sebagai peluang menang.',
+    language === 'en'
+      ? 'Write the reason in plain English, honestly, with no profit/winrate promise, and never call the scan score a win probability. This overrides any Indonesian wording in the tool description.'
+      : 'Alasan bahasa Indonesia awam, jujur, tanpa janji profit/winrate, tanpa menyebut skor scan sebagai peluang menang.',
     'Alasan 1-3 kalimat ringkas dan HANYA soal pasar + pagar preset mode ini: sebut rezim, posisi harga/indikator, kategori EA yang cocok atau tidak cocok, dan risikonya.',
     mode === 'real'
       ? 'Mode ini AKUN REAL: JANGAN menyebut demo, uji demo, akun demo, trial, atau konfirmasi uji apa pun di alasan — itu bukan bagian keputusan ini.'

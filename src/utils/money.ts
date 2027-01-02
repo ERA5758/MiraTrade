@@ -13,6 +13,23 @@
  */
 let activeAccountCurrency = 'USD';
 
+/**
+ * Bahasa tampilan untuk pemisah ribuan/desimal nominal. Mata uang
+ * tetap mengikuti akun aktif (IDR tetap Rp, USD tetap $); yang
+ * berubah hanya format angkanya: ID Rp500.000 / $10.185,43,
+ * EN Rp500,000 / $10,185.43. Ditetapkan App saat bahasa berubah.
+ */
+// null = belum ditetapkan App: pakai gaya mata uangnya (perilaku lama).
+let moneyDisplayLocale: string | null = null;
+
+function moneyLocale(currency: string): string {
+  return moneyDisplayLocale ?? (currency === 'IDR' ? 'id-ID' : 'en-US');
+}
+
+export function setMoneyDisplayLanguage(language: 'id' | 'en'): void {
+  moneyDisplayLocale = language === 'en' ? 'en-US' : 'id-ID';
+}
+
 export function normalizeAccountCurrency(currency?: string | null): string {
   const c = String(currency || '').trim().toUpperCase();
   return c || 'USD';
@@ -48,9 +65,9 @@ function moneyDecimals(abs: number): number {
 export function formatMoneyAmount(value: number, currency?: string | null): string {
   const c = normalizeAccountCurrency(currency ?? activeAccountCurrency);
   if (!Number.isFinite(value)) return c === 'IDR' ? '0' : '0.00';
-  if (c === 'IDR') return Math.round(value).toLocaleString('id-ID');
+  if (c === 'IDR') return Math.round(value).toLocaleString(moneyLocale(c));
   const decimals = moneyDecimals(Math.abs(value));
-  return value.toLocaleString('en-US', {
+  return value.toLocaleString(moneyLocale(c), {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   });
@@ -83,7 +100,7 @@ export function formatAccountMoney(
 /** Harga paket rupiah: Rp 590.000 (tanpa desimal, pemisah ribuan titik). */
 export function formatRupiah(amount: number): string {
   if (!Number.isFinite(amount)) return 'Rp 0';
-  return `Rp ${Math.round(amount).toLocaleString('id-ID')}`;
+  return `Rp ${Math.round(amount).toLocaleString(moneyLocale('IDR'))}`;
 }
 
 /** Nomor akun tampil hanya 4 digit terakhir: ••••6782. */

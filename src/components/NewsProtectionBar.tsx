@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { getDisplayLocale } from '../i18n/language';
 import { accountCurrencySymbol, formatMoney } from '../utils/money';
 import { ShieldCheck, ShieldAlert, Clock, Zap, Target, SlidersHorizontal } from 'lucide-react';
 import type {
@@ -441,7 +442,7 @@ export const NewsProtectionBar: React.FC<NewsProtectionBarProps> = ({
                     ? `${language === 'id' ? 'TERKUNCI hari ini' : 'LOCKED today'} · ${serverGuard.hit === 'LOSS' ? 'Maksimal Loss' : serverGuard.hit === 'PROFIT' ? 'Maksimal Profit' : ''}${serverGuard.lockLimit ? ` ${formatMoney(serverGuard.lockLimit)}` : ''}${serverGuard.lockPnl != null ? ` · P&L saat kunci ${formatMoney(serverGuard.lockPnl, { signed: true })}` : ''} · ${language === 'id' ? 'batas server sekarang' : 'server limits now'} profit ${formatMoney(serverGuard.profitLimit ?? 0)} / loss ${formatMoney(serverGuard.lossLimit ?? 0)} · P&L bot ${formatMoney(serverGuard.dailyPnl ?? 0, { signed: true })}`
                     : serverGuard.active
                       ? serverGuard.readable
-                        ? `${language === 'id' ? 'aktif' : 'active'} · P&L ${formatMoney(serverGuard.dailyPnl ?? 0, { signed: true })} · ${language === 'id' ? 'cek terakhir' : 'last check'} ${serverGuard.lastCheckAt ? new Date(serverGuard.lastCheckAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '-'}`
+                        ? `${language === 'id' ? 'aktif' : 'active'} · P&L ${formatMoney(serverGuard.dailyPnl ?? 0, { signed: true })} · ${language === 'id' ? 'cek terakhir' : 'last check'} ${serverGuard.lastCheckAt ? new Date(serverGuard.lastCheckAt).toLocaleTimeString(getDisplayLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '-'}`
                         : (language === 'id' ? 'aktif, belum bisa membaca data akun' : 'active, cannot read account data yet')
                       : (language === 'id' ? 'nonaktif' : 'inactive')
                   : (language === 'id' ? 'menyinkronkan…' : 'syncing…')}

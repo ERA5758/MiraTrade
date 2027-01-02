@@ -6,6 +6,7 @@ import {
   setActiveAccountCurrency,
   setUsdToActiveAccountRate,
   accountMoneyToUsd,
+  setMoneyDisplayLanguage,
 } from './money.ts';
 
 // USD tetap seperti semula
@@ -36,6 +37,17 @@ assert.equal(accountMoneyToUsd(500000), 31.25);
 setUsdToActiveAccountRate(0);
 assert.equal(formatUsdInAccountMoney(3.13), '$3.13');
 assert.equal(accountMoneyToUsd(500000), null);
+
+// Bahasa tampilan mengubah pemisah, mata uang tetap akun aktif.
+setMoneyDisplayLanguage('en');
+setActiveAccountCurrency('IDR');
+assert.equal(formatMoney(500000), 'Rp500,000');
+setActiveAccountCurrency('USD');
+assert.equal(formatMoney(10185.43), '$10,185.43');
+setMoneyDisplayLanguage('id');
+assert.equal(formatMoney(10185.43), '$10.185,43');
+setActiveAccountCurrency('IDR');
+assert.equal(formatMoney(500000), 'Rp500.000');
 
 setActiveAccountCurrency('USD');
 console.log('money.test: semua tes lolos');

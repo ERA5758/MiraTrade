@@ -1,4 +1,5 @@
 import React from 'react';
+import { getDisplayLocale } from '../i18n/language';
 import {
   accountCurrencySymbol,
   accountMoneyToUsd,
@@ -1481,7 +1482,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
                 }
               />
               <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-1">
-                = {config.takeProfitPoints.toLocaleString('id-ID')} {t(language, 'points')} · +
+                = {config.takeProfitPoints.toLocaleString(getDisplayLocale())} {t(language, 'points')} · +
                 {tpOffsetDetail}
               </div>
             </div>
@@ -1506,7 +1507,7 @@ export const ConfigFields: React.FC<ConfigFieldsProps> = ({
               />
               <div className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 mt-1">
                 {config.stopLossPoints > 0
-                  ? `= ${config.stopLossPoints.toLocaleString('id-ID')} ${t(language, 'points')} · -${slOffsetDetail}`
+                  ? `= ${config.stopLossPoints.toLocaleString(getDisplayLocale())} ${t(language, 'points')} · -${slOffsetDetail}`
                   : t(language, 'slDisabledHint')}
               </div>
             </div>
@@ -3053,9 +3054,9 @@ export const GridConfigPanel: React.FC<GridConfigPanelProps> = ({
                       )
                     : 'OFF'}
                   <span className="block text-[10px] font-normal text-slate-500 dark:text-slate-400">
-                    +{bot.config.takeProfitPoints.toLocaleString('id-ID')} /{' '}
+                    +{bot.config.takeProfitPoints.toLocaleString(getDisplayLocale())} /{' '}
                     {bot.config.stopLossPoints > 0
-                      ? `-${bot.config.stopLossPoints.toLocaleString('id-ID')}`
+                      ? `-${bot.config.stopLossPoints.toLocaleString(getDisplayLocale())}`
                       : 'OFF'}{' '}
                     {t(language, 'points')} · +
                     {formatPointsUnitDetail(bot.config.symbol, bot.config.takeProfitPoints)}

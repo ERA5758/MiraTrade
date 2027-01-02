@@ -65,6 +65,12 @@ const prompt = buildMiraSystemPrompt({
   realAccounts: 1,
 });
 assert.match(prompt, /Halo, saya Mira/);
+const promptEn = buildMiraSystemPrompt({
+  planId: 'ADVANCED', subscriptionStatus: 'ACTIVE', expiresAtMs: null,
+  connectedAccounts: 2, demoAccounts: 1, realAccounts: 1,
+}, null, 'en');
+assert.match(promptEn, /Hello, I am Mira/);
+assert.match(promptEn, /Reply in friendly, concise, practical English/);
 assert.match(prompt, /Rp49\.000/);
 assert.match(prompt, /Rp990\.000/);
 assert.match(prompt, /bukan janji/);

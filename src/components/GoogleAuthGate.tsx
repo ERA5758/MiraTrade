@@ -134,9 +134,11 @@ export const GoogleAuthGate: React.FC<GoogleAuthGateProps> = ({
         <button
           type="button"
           onClick={onToggleLanguage}
-          className="min-h-[40px] px-3.5 py-2 rounded-full bg-black/50 hover:bg-black/70 backdrop-blur-md border border-white/15 text-xs font-mono-num font-medium text-slate-200 transition-colors whitespace-nowrap"
+          aria-label={isId ? 'Bahasa: Indonesia. Ketuk untuk English' : 'Language: English. Tap for Indonesia'}
+          className="min-h-[40px] inline-flex items-center rounded-full bg-black/50 hover:bg-black/70 backdrop-blur-md border border-white/15 overflow-hidden text-xs font-mono-num font-semibold whitespace-nowrap"
         >
-          {isId ? 'ID' : 'EN'}
+          <span className={isId ? 'px-3 py-2 bg-amber-500/90 text-slate-950' : 'px-3 py-2 text-slate-400'}>ID</span>
+          <span className={!isId ? 'px-3 py-2 bg-amber-500/90 text-slate-950' : 'px-3 py-2 text-slate-400'}>EN</span>
         </button>
       </div>
 

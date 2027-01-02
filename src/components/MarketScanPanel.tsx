@@ -1,4 +1,5 @@
 import React from 'react';
+import { getDisplayLocale } from '../i18n/language';
 import { auth } from '../firebase';
 import type { ActiveBot, Language } from '../types/trading';
 import { eaCategoryLabel } from '../engine/eaCategories';
@@ -79,7 +80,7 @@ export interface ScanResult {
 }
 
 const wibTime = (ms: number) =>
-  new Intl.DateTimeFormat('id-ID', {
+  new Intl.DateTimeFormat(getDisplayLocale(), {
     timeZone: 'Asia/Jakarta',
     hour: '2-digit',
     minute: '2-digit',

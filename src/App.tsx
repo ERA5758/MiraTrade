@@ -4,6 +4,7 @@ import {
   formatUsdInAccountMoney,
   maskAccountLogin,
   setActiveAccountCurrency,
+  setMoneyDisplayLanguage,
   setUsdToActiveAccountRate,
 } from './utils/money';
 import {
@@ -214,6 +215,13 @@ import { SplashScreen } from './components/SplashScreen';
 import { GuidedTour, type TourTab } from './components/GuidedTour';
 import { GoogleAuthGate } from './components/GoogleAuthGate';
 import { HelpTip } from './components/HelpTip';
+import {
+  hasManualLanguage,
+  initialLanguage,
+  saveManualLanguage,
+  setDisplayLocale,
+} from './i18n/language';
+import { installEnglishDomTranslator } from './i18n/domTranslator';
 import { HELP_TOPICS } from './components/helpContent';
 import {
   dispatchSystemOrderNotification,
@@ -282,10 +290,9 @@ export default function App() {
     const saved = localStorage.getItem('aurum_theme');
     return saved === 'light' ? 'light' : 'dark';
   });
-  const [language, setLanguage] = useState<Language>(() => {
-    const saved = localStorage.getItem('aurum_lang');
-    return saved === 'en' ? 'en' : 'id';
-  });
+  // Bahasa: pilihan manual tersimpan menang; pertama dibuka mengikuti
+  // bahasa browser/HP (id -> Indonesia, selain itu Inggris).
+  const [language, setLanguage] = useState<Language>(() => initialLanguage());
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     return localStorage.getItem('aurum_first_bot') === '1' ? 'terminal' : 'exness';
   });
@@ -1158,6 +1165,7 @@ export default function App() {
           body: JSON.stringify({
             text: 'Analisis mendalam hasil Mira AI Scanner Pro ini: jelaskan dengan bahasa awam kenapa engine memberi keputusan dan skor itu, risiko utamanya, dan apa yang perlu diperhatikan sebelum entry. Jangan mengubah keputusan/skor dan jangan mengarang pola di luar data terstruktur.',
             history: [],
+            language: document.documentElement.lang === 'en' ? 'en' : 'id',
             scannerDepth: 'deep',
             scannerEntry: entry,
           }),
@@ -1186,7 +1194,12 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.lang = language;
-    localStorage.setItem('aurum_lang', language);
+    setDisplayLocale(language);
+    setMoneyDisplayLanguage(language);
+    // Pilihan manual saja yang disimpan (di handleToggleLanguage);
+    // hasil deteksi tidak ditulis agar tidak mengunci bahasa.
+    if (language !== 'en') return;
+    return installEnglishDomTranslator();
   }, [language]);
 
   useEffect(() => {
@@ -1517,7 +1530,7 @@ export default function App() {
           const profile = await fetchUserProfile(fbUser.uid);
           if (profile) {
             setTheme(profile.theme);
-            setLanguage(profile.language);
+            if (!hasManualLanguage()) setLanguage(profile.language);
             setDemoBalance(profile.demoBalance);
             setPlanId(profile.planId);
             setBillingCycle(profile.billingCycle);
@@ -5631,7 +5644,29 @@ export default function App() {
   const handleToggleLanguage = () => {
     const next: Language = language === 'id' ? 'en' : 'id';
     setLanguage(next);
+    saveManualLanguage(next);
     syncUserProfile({ language: next });
+    // Penjelasan Autopilot/Astra mengikuti bahasa pilihan. Hanya
+    // field language yang dikirim; preset & status nyala tidak diubah.
+    void (async () => {
+      try {
+        const token =
+          firebaseTokenRef.current ||
+          (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
+        if (!token) return;
+        await fetch('/api/autopilot/settings', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ language: next }),
+        });
+      } catch {
+        // Non-Pro / offline: bahasa UI tetap berlaku, server menyusul
+        // pada pilihan berikutnya.
+      }
+    })();
   };
 
   const handleToggleOrderSound = () => {
@@ -7254,10 +7289,14 @@ export default function App() {
             <PWAInstallButton language={language} variant="compact" />
 
             <button
+              type="button"
               onClick={handleToggleLanguage}
-              className="px-2 sm:px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-mono-num font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+              aria-label={language === 'id' ? 'Bahasa: Indonesia. Ketuk untuk English' : 'Language: English. Tap for Indonesia'}
+              title={language === 'id' ? 'Bahasa / Language' : 'Language / Bahasa'}
+              className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden text-xs font-mono-num font-semibold whitespace-nowrap"
             >
-              {language === 'id' ? 'ID' : 'EN'}
+              <span className={language === 'id' ? 'px-2 py-1.5 bg-amber-500/90 text-slate-950' : 'px-2 py-1.5 text-slate-500 dark:text-slate-400'}>ID</span>
+              <span className={language === 'en' ? 'px-2 py-1.5 bg-amber-500/90 text-slate-950' : 'px-2 py-1.5 text-slate-500 dark:text-slate-400'}>EN</span>
             </button>
 
             <button

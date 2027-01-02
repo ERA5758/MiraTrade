@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { getDisplayLocale } from '../i18n/language';
 import { AlertCircle, CheckCircle2, Link2, OctagonX, RefreshCw } from 'lucide-react';
 import { auth } from '../firebase';
 import { ADMIN_EMAIL, type Language } from '../types/trading';
@@ -188,7 +189,7 @@ export const AdminScannerChannelView: React.FC<{
   const history = (data?.posts || []).filter((p) => p.status !== 'pending_approval');
   const fmtTime = (ms?: number) =>
     ms
-      ? new Date(ms).toLocaleString('id-ID', {
+      ? new Date(ms).toLocaleString(getDisplayLocale(), {
           timeZone: 'Asia/Jakarta',
           day: '2-digit',
           month: 'short',

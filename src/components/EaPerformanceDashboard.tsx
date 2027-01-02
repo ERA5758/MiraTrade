@@ -8,6 +8,7 @@
 // dari shadow outcome simulasi harga sesudah sinyal.
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { getDisplayLocale } from '../i18n/language';
 import type { Language, PlanId, ScannerJournalEntry } from '../types/trading';
 import { formatMoney } from '../utils/money';
 import {
@@ -52,7 +53,7 @@ interface DashboardResponse {
 const fmtUsd = (v: number) => formatMoney(v, { signed: true, currency: 'USD' });
 const fmtWhen = (ms: number | null) =>
   ms
-    ? new Date(ms).toLocaleString('id-ID', {
+    ? new Date(ms).toLocaleString(getDisplayLocale(), {
         timeZone: 'Asia/Jakarta',
         day: '2-digit',
         month: 'short',

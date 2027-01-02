@@ -4,6 +4,7 @@
 // approval; real berlabel merah + centang risiko). Bukan saran investasi.
 
 import React from 'react';
+import { getDisplayLocale } from '../i18n/language';
 import { ChevronDown, Hourglass, Lock, Play, RefreshCw, Save, ShieldCheck, ShieldX, SkipForward, Trash2, X, Zap } from 'lucide-react';
 import type { LiveAnalysis, TimeframeAnalysis } from '../engine/daytradeAnalysis';
 import type { DayTradeCandle } from '../engine/daytrade';
@@ -94,10 +95,10 @@ interface TimeMachineResponse {
 }
 
 const fmt = (v: number, decimals = 2) =>
-  v.toLocaleString('id-ID', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  v.toLocaleString(getDisplayLocale(), { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 const fmtDate = (ms: number) =>
   ms
-    ? new Date(ms).toLocaleDateString('id-ID', {
+    ? new Date(ms).toLocaleDateString(getDisplayLocale(), {
         day: 'numeric',
         month: 'short',
         year: 'numeric',
@@ -1124,7 +1125,7 @@ export const DayTradeView: React.FC<{
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {id
-                  ? `Benang: ${result.threads?.length ?? 0} jalur sampel dari ${result.replays.toLocaleString('id-ID')} replay; peluang di bawah dari replay penuh.`
+                  ? `Benang: ${result.threads?.length ?? 0} jalur sampel dari ${result.replays.toLocaleString(getDisplayLocale())} replay; peluang di bawah dari replay penuh.`
                   : `Threads: ${result.threads?.length ?? 0} sampled paths of ${result.replays.toLocaleString('en-US')} replays; odds below use the full replay.`}
               </p>
               {result.flatByAdjusted && (
@@ -1181,7 +1182,7 @@ export const DayTradeView: React.FC<{
             <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
               {id ? 'Rata-rata' : 'Average'} {result.avgR >= 0 ? '+' : ''}
               {String(result.avgR).replace('.', ',')}R · seed {result.seed} ·{' '}
-              {result.replays.toLocaleString('id-ID')} replay
+              {result.replays.toLocaleString(getDisplayLocale())} replay
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               {id ? 'Historis setup sama' : 'Same-setup history'}: {result.history.fired}x{' '}
@@ -1196,7 +1197,7 @@ export const DayTradeView: React.FC<{
             className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400"
             style={{ opacity: drawFrac(tmReveal, 0.88, 1) }}
           >
-            {id ? 'Data' : 'Data'}: {tm.candleCoverage?.candles.toLocaleString('id-ID')} candle M5,{' '}
+            {id ? 'Data' : 'Data'}: {tm.candleCoverage?.candles.toLocaleString(getDisplayLocale())} candle M5,{' '}
             {fmtDate(tm.candleCoverage?.fromMs || 0)} – {fmtDate(tm.candleCoverage?.toMs || 0)},{' '}
             {result.coverage.sessionsUsed} {id ? 'sesi lengkap terpakai' : 'complete sessions used'}.{' '}
             {tm.sourceLabel} {tm.disclaimer}
@@ -1486,7 +1487,7 @@ export const DayTradeView: React.FC<{
                   )}
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {id ? 'Data candle tertutup terakhir' : 'Last closed candle data'}{' '}
-                    {new Date(a.dataTimeMs).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} WIB ·{' '}
+                    {new Date(a.dataTimeMs).toLocaleString(getDisplayLocale(), { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} WIB ·{' '}
                     {live.sourceLabel}
                   </p>
                   <ul className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1946,7 +1947,7 @@ export const DayTradeView: React.FC<{
                         ? `Dieksekusi akun ${e.execution.accountKind === 'real' ? 'real' : 'demo'}`
                         : `Executed on ${e.execution.accountKind === 'real' ? 'real' : 'demo'} account`}
                       {e.execution.executedAtMs
-                        ? ` · ${new Date(e.execution.executedAtMs).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} WIB`
+                        ? ` · ${new Date(e.execution.executedAtMs).toLocaleString(getDisplayLocale(), { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} WIB`
                         : ''}
                       {e.execution.fillPrice ? ` · ${id ? 'terisi' : 'filled'} ${fmt(e.execution.fillPrice, dayTradeSymbolSpec(e.symbol).decimals)}` : ''}
                       {e.execution.ticket ? ` · ticket ${e.execution.ticket}` : ''}

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { getDisplayLocale } from '../i18n/language';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -123,7 +124,7 @@ function statusLabelId(status?: string): string {
 
 function formatDateId(ms?: number): string | null {
   if (!ms || !Number.isFinite(ms) || ms <= 0) return null;
-  return new Date(ms).toLocaleDateString('id-ID', {
+  return new Date(ms).toLocaleDateString(getDisplayLocale(), {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
@@ -132,7 +133,7 @@ function formatDateId(ms?: number): string | null {
 
 function formatDateTimeId(ms?: number | null): string | null {
   if (!ms || !Number.isFinite(ms) || ms <= 0) return null;
-  return new Date(ms).toLocaleString('id-ID', {
+  return new Date(ms).toLocaleString(getDisplayLocale(), {
     day: 'numeric', month: 'long', year: 'numeric',
     hour: '2-digit', minute: '2-digit',
   });
@@ -151,7 +152,7 @@ function formatRemainingId(ms?: number): string {
 function formatPct(value?: number, signed = false): string {
   const v = Number.isFinite(value) ? (value as number) : 0;
   const sign = v < 0 ? '-' : signed ? '+' : '';
-  const num = Math.abs(v).toLocaleString('id-ID', { maximumFractionDigits: 1 });
+  const num = Math.abs(v).toLocaleString(getDisplayLocale(), { maximumFractionDigits: 1 });
   return `${sign}${num}%`;
 }
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import { getDisplayLocale } from '../i18n/language';
 import { MIRA_COMMAND_DECK_IMG } from './miraCommandDeckAsset';
 import {
   COMMAND_DECK_TIMEOUT_MS,
@@ -269,7 +270,7 @@ const CANDLES: Array<[number, number, boolean, number]> = [
 
 
 const fmtPrice = (v: number, dec: number) =>
-  v.toLocaleString('id-ID', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  v.toLocaleString(getDisplayLocale(), { minimumFractionDigits: dec, maximumFractionDigits: dec });
 
 /** Mini chart Analisis Live: garis harga broker asli digambar
  *  progresif, S/R berlabel, trendline, Fibonacci zona disorot.

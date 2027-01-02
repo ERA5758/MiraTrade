@@ -425,6 +425,10 @@ assert.match(
 assert.match(sanitizeAutopilotReason('Uji demo belum dikonfirmasi.', 'real'), /pagar preset AKUN REAL/);
 // Prompt per mode melarang singgungan mode lain + frasa basi kabur.
 assert.match(buildAutopilotSystemPrompt('real'), /JANGAN menyebut demo/);
+// Bahasa tampilan EN: alasan Astra diminta Inggris, pagar Real tetap.
+assert.match(buildAutopilotSystemPrompt('real', 'auto', 'en'), /plain English/);
+assert.match(buildAutopilotSystemPrompt('real', 'auto', 'en'), /JANGAN menyebut demo/);
+assert.doesNotMatch(buildAutopilotSystemPrompt('real', 'auto', 'id'), /plain English/);
 assert.match(buildAutopilotSystemPrompt('demo'), /JANGAN menyebut akun real/);
 assert.match(buildAutopilotSystemPrompt('real'), /waktu pembaruan data belum jelas/);
 assert.match(buildAutopilotSystemPrompt('real'), /candle broker Exness via TickerAll/);
