@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { formatRupiah } from '../utils/money';
 import {
   Check,
@@ -10,15 +10,19 @@ import {
   Clock,
   CheckCircle2,
   AlertCircle,
+  Copy,
 } from 'lucide-react';
 import {
   EXNESS_PARTNER_REGISTER_URL,
   PLAN_QUOTAS,
+  USDT_PLAN_PRICING_USD,
   planAccountLimitText,
   type BillingCycle,
   type Language,
   type PlanId,
   type SubscriptionInvoice,
+  type UsdtInvoice,
+  type UsdtNetwork,
 } from '../types/trading';
 import { t } from '../i18n/translations';
 import { evaluatePlanValidity } from '../utils/planValidity';
@@ -45,6 +49,13 @@ interface UsagePlanViewProps {
   /** Promo Basic Rp49.000 bulan pertama, hanya pengguna baru. */
   basicPromoEligible?: boolean;
   onClearActiveInvoice: () => void;
+  /** Checkout USDT pasar luar negeri (tampil saat bahasa Inggris). */
+  activeUsdtInvoice: UsdtInvoice | null;
+  usdtInvoices: UsdtInvoice[];
+  usdtCheckoutLoadingPlan: PlanId | null;
+  onSelectPlanUsdt: (id: PlanId, network: UsdtNetwork) => void;
+  onVerifyUsdtInvoice: (transactionId: string) => void;
+  onClearUsdtInvoice: () => void;
   onOpenLiveConnect?: () => void;
 }
 
@@ -97,8 +108,25 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
   onVerifyInvoice,
   basicPromoEligible = true,
   onClearActiveInvoice,
+  activeUsdtInvoice,
+  usdtInvoices,
+  usdtCheckoutLoadingPlan,
+  onSelectPlanUsdt,
+  onVerifyUsdtInvoice,
+  onClearUsdtInvoice,
   onOpenLiveConnect,
 }) => {
+  const [usdtNetworkPlan, setUsdtNetworkPlan] = useState<PlanId | null>(null);
+  const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
+  const copyText = async (label: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLabel(label);
+      window.setTimeout(() => setCopiedLabel(null), 2000);
+    } catch {
+      setCopiedLabel(null);
+    }
+  };
   const isId = language === 'id';
   const activeQuota = PLAN_QUOTAS[planId];
   const planValidity = evaluatePlanValidity({
@@ -395,12 +423,154 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
         </div>
       )}
 
+      {/* Panel checkout USDT (pasar luar negeri) */}
+      {activeUsdtInvoice && (
+        <div className="rounded-xl border border-amber-500/40 bg-white dark:bg-[#111827] p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-xs text-amber-600 dark:text-amber-400 font-semibold">
+                <CreditCard className="w-4 h-4" />
+                <span>USDT Invoice · {activeUsdtInvoice.network === 'BEP20' ? 'BNB Smart Chain (BEP20)' : 'Tron (TRC20)'}</span>
+              </div>
+              <div className="font-display font-bold text-base text-slate-900 dark:text-white">
+                {activeUsdtInvoice.kind === 'test'
+                  ? 'Test invoice (no plan activation)'
+                  : `${PLAN_QUOTAS[activeUsdtInvoice.planId].name} Plan · ${activeUsdtInvoice.billingCycle === '12M' ? '12 months' : '1 month'}`}
+              </div>
+              <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                ID: {activeUsdtInvoice.transactionId}
+              </div>
+            </div>
+            <div className="text-right space-y-1">
+              <div className="font-mono-num font-bold text-lg text-slate-900 dark:text-white">
+                {activeUsdtInvoice.amountUsdt} USDT
+              </div>
+              <div className="inline-flex items-center gap-1.5 text-xs font-medium">
+                {activeUsdtInvoice.status === 'PAID' ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                    <span className="text-emerald-600 dark:text-emerald-400">Payment confirmed</span>
+                  </>
+                ) : activeUsdtInvoice.status === 'REVIEW' ? (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-500" />
+                    <span className="text-amber-600 dark:text-amber-400">Under manual review</span>
+                  </>
+                ) : activeUsdtInvoice.status === 'EXPIRED' || activeUsdtInvoice.status === 'FAILED' ? (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
+                    <span className="text-rose-500">{activeUsdtInvoice.status}</span>
+                  </>
+                ) : (
+                  <>
+                    <Clock className="w-3.5 h-3.5 text-amber-500" />
+                    <span className="text-amber-600 dark:text-amber-400">Awaiting payment confirmation</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {activeUsdtInvoice.status === 'REVIEW' && activeUsdtInvoice.reviewReason && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+              {activeUsdtInvoice.reviewReason} Our admin will review this payment manually.
+            </div>
+          )}
+
+          {activeUsdtInvoice.status === 'PENDING' && (
+            <>
+              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs font-medium text-rose-700 dark:text-rose-300 leading-relaxed">
+                Send USDT only on the {activeUsdtInvoice.network === 'BEP20' ? 'BNB Smart Chain (BEP20)' : 'Tron (TRC20)'} network
+                to the address below. Sending on the wrong network can permanently lose your funds.
+                Pay the exact amount including the unique code, otherwise your plan cannot activate automatically.
+              </div>
+              <div className="flex flex-col items-center gap-3 py-1">
+                {activeUsdtInvoice.qrSvg && (
+                  <div
+                    className="bg-white p-3 rounded-xl [&>svg]:w-[220px] [&>svg]:h-[220px]"
+                    dangerouslySetInnerHTML={{ __html: activeUsdtInvoice.qrSvg }}
+                  />
+                )}
+                <div className="w-full space-y-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-slate-500 dark:text-slate-400">Receiving address ({activeUsdtInvoice.network})</div>
+                      <div className="font-mono-num break-all text-slate-900 dark:text-white">{activeUsdtInvoice.address}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void copyText('address', activeUsdtInvoice.address)}
+                      className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      {copiedLabel === 'address' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-slate-500 dark:text-slate-400">Exact amount</div>
+                      <div className="font-mono-num font-bold text-slate-900 dark:text-white">{activeUsdtInvoice.amountUsdt} USDT</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void copyText('amount', activeUsdtInvoice.amountUsdt)}
+                      className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      {copiedLabel === 'amount' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                  Valid until {formatDateTime(activeUsdtInvoice.expiresAtMs, language)}. Your plan activates
+                  automatically after the network confirms the payment.
+                </p>
+              </div>
+            </>
+          )}
+
+          {activeUsdtInvoice.status === 'PAID' && activeUsdtInvoice.explorerUrl && (
+            <a
+              href={activeUsdtInvoice.explorerUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 underline"
+            >
+              View transaction on explorer <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => onVerifyUsdtInvoice(activeUsdtInvoice.transactionId)}
+              disabled={verifyingTransactionId === activeUsdtInvoice.transactionId}
+              className="min-h-[44px] px-4 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${verifyingTransactionId === activeUsdtInvoice.transactionId ? 'animate-spin' : ''}`} />
+              <span>{verifyingTransactionId === activeUsdtInvoice.transactionId ? 'Checking...' : 'Check payment status'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClearUsdtInvoice}
+              className="min-h-[44px] px-3 py-2 rounded-lg text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            Crypto payments are final and non-refundable. This is a subscription for education and
+            simulation software, not a trading deposit, and it does not promise profit.
+          </p>
+        </div>
+      )}
+
       {/* 3 Plan Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-stretch">
         {(['BASIC', 'ADVANCED', 'PRO'] as PlanId[]).map((id) => {
           const plan = PLAN_QUOTAS[id];
           const isCurrent = planId === id;
-          const isFreePromo = id === 'BASIC' && billingCycle === '1M' && basicPromoEligible;
+          const isFreePromo = isId && id === 'BASIC' && billingCycle === '1M' && basicPromoEligible;
           const monthlyRate =
             billingCycle === '12M'
               ? plan.price12MIdr
@@ -446,11 +616,30 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
 
                   <div className="text-right">
                     <div className="font-mono-num font-bold text-base text-slate-900 dark:text-white">
-                      {formatIdr(monthlyRate)}
-                      <span className="text-xs font-normal text-slate-500 ml-1">
-                        {t(language, 'perMonth')}
-                      </span>
+                      {isId ? (
+                        <>
+                          {formatIdr(monthlyRate)}
+                          <span className="text-xs font-normal text-slate-500 ml-1">
+                            {t(language, 'perMonth')}
+                          </span>
+                        </>
+                      ) : billingCycle === '12M' ? (
+                        <>
+                          ${USDT_PLAN_PRICING_USD[id]['12M']}
+                          <span className="text-xs font-normal text-slate-500 ml-1">/12 months</span>
+                        </>
+                      ) : (
+                        <>
+                          ${USDT_PLAN_PRICING_USD[id]['1M']}
+                          <span className="text-xs font-normal text-slate-500 ml-1">/month</span>
+                        </>
+                      )}
                     </div>
+                    {!isId && billingCycle === '12M' && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Pay 10 months, get 12
+                      </div>
+                    )}
                     {isFreePromo && (
                       <div className="text-[11px] font-mono-num text-slate-400 line-through">
                         {formatIdr(plan.regularPrice1MIdr)}
@@ -481,8 +670,8 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                         </>
                       ) : (
                         <>
-                          <span className="block">New-user promo: Rp49,000 first month (1 demo + 1 real).</span>
-                          <span className="block">Then regular Basic Rp309,000/month, renewable.</span>
+                          <span className="block">International price: $19/month (1 demo + 1 real account).</span>
+                          <span className="block">Pay with USDT on BEP20 or TRC20.</span>
                         </>
                       )}
                     </span>
@@ -623,6 +812,65 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                 </ul>
               </div>
 
+              {!isId ? (
+                <div className="mt-6 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setUsdtNetworkPlan(usdtNetworkPlan === id ? null : id)}
+                    disabled={usdtCheckoutLoadingPlan !== null}
+                    className="w-full min-h-[44px] py-2.5 px-4 rounded-lg text-xs font-medium transition-colors inline-flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-900 cursor-pointer disabled:opacity-60"
+                  >
+                    {usdtCheckoutLoadingPlan === id && (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    )}
+                    <span>
+                      {usdtCheckoutLoadingPlan === id
+                        ? 'Creating USDT invoice...'
+                        : isCurrent
+                          ? 'Renew with USDT'
+                          : 'Pay with USDT'}
+                    </span>
+                  </button>
+                  {usdtNetworkPlan === id && (
+                    <div className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+                      <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                        Choose the network you will send from. It must match exactly.
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={usdtCheckoutLoadingPlan !== null}
+                          onClick={() => onSelectPlanUsdt(id, 'BEP20')}
+                          className="min-h-[44px] px-3 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium cursor-pointer disabled:opacity-60"
+                        >
+                          BNB Smart Chain (BEP20)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={usdtCheckoutLoadingPlan !== null}
+                          onClick={() => onSelectPlanUsdt(id, 'TRC20')}
+                          className="min-h-[44px] px-3 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium cursor-pointer disabled:opacity-60"
+                        >
+                          Tron (TRC20)
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        ${USDT_PLAN_PRICING_USD[id][billingCycle]} for{' '}
+                        {billingCycle === '12M' ? '12 months (pay 10)' : '1 month'} plus a small
+                        unique code. Crypto payments are final and non-refundable.
+                      </p>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onSelectPlan(id)}
+                    disabled={checkoutLoadingPlan !== null}
+                    className="w-full min-h-[44px] py-2 px-4 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                  >
+                    {isCurrent ? 'Renew via QRIS (Indonesia)' : 'Pay via GoPay QRIS (Indonesia)'}
+                  </button>
+                </div>
+              ) : (
               <button
                 type="button"
                 onClick={() => onSelectPlan(id)}
@@ -650,6 +898,7 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
                           : 'Pay via GoPay QRIS'}
                 </span>
               </button>
+              )}
             </div>
           );
         })}
@@ -739,13 +988,53 @@ export const UsagePlanView: React.FC<UsagePlanViewProps> = ({
         </div>
       )}
 
+      {/* Riwayat tagihan USDT */}
+      {usdtInvoices.length > 0 && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-3">
+          <h2 className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+            USDT Billing History
+          </h2>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {usdtInvoices.map((inv) => (
+              <div key={inv.transactionId} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-medium text-slate-900 dark:text-slate-100">
+                    {inv.kind === 'test' ? 'Test invoice' : `${PLAN_QUOTAS[inv.planId].name} · ${inv.billingCycle === '12M' ? '12 months' : '1 month'}`}{' '}
+                    · USDT {inv.network}
+                  </div>
+                  <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 break-all">
+                    {formatDateTime(inv.createdAtMs, language)}
+                    {inv.txHash ? ` · tx ${inv.txHash}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <div className="text-right">
+                    <div className="font-mono-num font-semibold text-slate-900 dark:text-white">
+                      {inv.amountUsdt} USDT
+                    </div>
+                    <div className={`text-[11px] font-medium ${inv.status === 'PAID' ? 'text-emerald-600 dark:text-emerald-400' : inv.status === 'PENDING' || inv.status === 'REVIEW' ? 'text-amber-600 dark:text-amber-400' : 'text-rose-500'}`}>
+                      {inv.status === 'PAID' ? 'Paid' : inv.status === 'PENDING' ? 'Pending' : inv.status === 'REVIEW' ? 'Manual review' : inv.status}
+                    </div>
+                  </div>
+                  {inv.explorerUrl && (
+                    <a href={inv.explorerUrl} target="_blank" rel="noopener noreferrer" className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 underline">
+                      Explorer
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Verified Payment Notice */}
       <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
         <CreditCard className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
         <span>
           {isId
             ? 'QRIS ke GoPay Merchant MiraTrade. Paket aktif otomatis.'
-            : 'QRIS to MiraTrade GoPay Merchant. Plan activates automatically.'}
+            : 'Pay with USDT (BEP20/TRC20) or QRIS for Indonesia. Your plan activates automatically after confirmation.'}
         </span>
         <HelpTip topic={HELP_TOPICS.usagePlanPayment} />
       </div>

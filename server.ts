@@ -163,6 +163,30 @@ import {
   QRIS_INVOICE_TTL_MS,
   type QrisInvoiceRecord,
 } from './server/gopayQris.ts';
+import {
+  addressToTopic,
+  isValidBep20Address,
+  isValidTrc20Address,
+  newUsdtTransactionId,
+  parseEvmTransferLogs,
+  parseRoutescanTransfers,
+  parseTronGridTransfers,
+  pickUsdtUniqueCode,
+  TRANSFER_TOPIC,
+  USDT_BEP20_CONTRACT,
+  USDT_ERC20_CONTRACT,
+  USDT_INVOICE_TTL_MS,
+  USDT_MATCH_EARLY_MS,
+  USDT_PLAN_PRICING_USD,
+  USDT_TEST_BASE_USD,
+  USDT_TRC20_CONTRACT,
+  usdtAmountBaseUnits,
+  usdtExplorerTxUrl,
+  UsdtInvoiceStore,
+  type UsdtInvoiceRecord,
+  type UsdtNetwork,
+  type UsdtTransfer,
+} from './server/usdtPayment.ts';
 import { PRIVACY_PAGE_HTML } from './server/privacyPage.ts';
 import { MIRA_CHAT_BUTTON_ASSETS } from './server/miraChatButtonAssets.ts';
 import {
@@ -15465,6 +15489,493 @@ app.post('/api/billing/qris/cancel/:transactionId', async (req, res) => {
   }
   const updated = qrisInvoiceStore.markFailed(inv.transactionId) || inv;
   return res.json(qrisInvoiceResponse(updated));
+});
+
+
+// ---------------------------------------------------------------------------
+// Pembayaran langganan USDT pasar luar negeri (keputusan pengguna
+// 2 Jan 2027 malam: Basic $19, Advanced $39, Pro $69, tahunan bayar
+// 10 bulan). Pola sama dengan QRIS: invoice nominal unik (harga +
+// kode/100000 USDT), backend memantau blockchain (BEP20 via RPC publik
+// BSC eth_getLogs >= 3 konfirmasi, TRC20 via TronGrid only_confirmed),
+// status PAID mengaktifkan langganan lewat jalur yang sama dengan QRIS.
+// USDT ERC20 yang nyasar ditandai review manual, tidak melunaskan.
+// Alamat penerima wallet khusus MiraTrade; env USDT_BEP20_ADDRESS /
+// USDT_TRC20_ADDRESS menang atas settings panel admin. Tanpa API key
+// berbayar; TRONGRID_API_KEY opsional menaikkan rate limit TronGrid.
+// ---------------------------------------------------------------------------
+
+const usdtInvoiceStore = new UsdtInvoiceStore(demoDataDir);
+let usdtPollInFlight: Promise<void> | null = null;
+let usdtLastPollStartedMs = 0;
+let usdtNextPollAfterMs = 0;
+let usdtPollFailures = 0;
+let usdtLastPollError = '';
+let usdtLastPollAtMs = 0;
+
+function usdtInvoiceResponse(inv: UsdtInvoiceRecord, qrSvg = '') {
+  return {
+    transactionId: inv.transactionId,
+    externalId: inv.externalId,
+    planId: inv.planId,
+    billingCycle: inv.billingCycle,
+    kind: inv.kind,
+    network: inv.network,
+    baseAmountUsd: inv.baseAmountUsd,
+    uniqueCode: inv.uniqueCode,
+    amountUsdt: inv.amountUsdt,
+    address: inv.address,
+    status: inv.status,
+    paid: inv.status === 'PAID',
+    qrSvg,
+    createdAtMs: inv.createdAtMs,
+    expiresAtMs: inv.expiresAtMs,
+    paidAtMs: inv.paidAtMs ?? null,
+    activeUntilMs: inv.activeUntilMs ?? null,
+    txHash: inv.txHash ?? null,
+    explorerUrl: inv.txHash ? usdtExplorerTxUrl(inv.network, inv.txHash) : null,
+    paidVia: inv.paidVia ?? null,
+    reviewReason: inv.reviewReason ?? null,
+  };
+}
+
+async function usdtQrSvg(address: string): Promise<string> {
+  try {
+    return await QRCode.toString(address, { type: 'svg', margin: 1, width: 280 });
+  } catch {
+    return '';
+  }
+}
+
+function usdtActiveUntilFor(inv: UsdtInvoiceRecord, paidAtMs: number): number | null {
+  if (inv.kind === 'test') return null;
+  return inv.activeUntilMs || computeActiveUntilMs(inv.billingCycle, paidAtMs);
+}
+
+const BSC_RPC_ENDPOINTS = (
+  process.env.USDT_BSC_RPC_URLS ||
+  'https://rpc-bsc.48.club,https://1rpc.io/bnb,https://bsc-dataseed.binance.org'
+).split(',').map((s) => s.trim()).filter(Boolean);
+
+async function evmRpcCall(
+  endpoints: string[],
+  method: string,
+  params: unknown[]
+): Promise<unknown> {
+  let lastError: Error | null = null;
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        signal: AbortSignal.timeout(12_000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      });
+      if (!res.ok) throw new Error(`RPC HTTP ${res.status}`);
+      const data = (await res.json()) as { result?: unknown; error?: { message?: string } };
+      if (data.error) throw new Error(data.error.message || 'RPC error');
+      return data.result;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+    }
+  }
+  throw lastError || new Error('RPC tidak tersedia');
+}
+
+/**
+ * Pindai Transfer USDT ke alamat penerima pada satu rantai EVM sejak
+ * kursor terakhir, hanya blok >= 3 konfirmasi. Kursor maju sesudah
+ * pindai berhasil; rentang dibatasi per poll agar RPC publik sopan.
+ */
+async function scanEvmUsdtTransfers(
+  chain: 'BEP20' | 'ERC20',
+  receiveAddress: string
+): Promise<UsdtTransfer[]> {
+  const endpoints = BSC_RPC_ENDPOINTS;
+  const contract = chain === 'BEP20' ? USDT_BEP20_CONTRACT : USDT_ERC20_CONTRACT;
+  const headHex = (await evmRpcCall(endpoints, 'eth_blockNumber', [])) as string;
+  const head = Number(BigInt(headHex));
+  const safeHead = head - 3;
+  if (safeHead <= 0) return [];
+  let cursor = usdtInvoiceStore.evmCursors[chain];
+  // RPC publik BSC hanya melayani getLogs rentang kecil (48.club:
+  // 250 blok terakhir). Polling 25 detik menjaga kursor tetap segar;
+  // celah downtime panjang ditutup review/approve manual admin.
+  const maxLookback = 200;
+  if (!cursor || cursor < safeHead - maxLookback) cursor = safeHead - maxLookback;
+  if (cursor >= safeHead) {
+    usdtInvoiceStore.evmCursors[chain] = safeHead;
+    return [];
+  }
+  const transfers: UsdtTransfer[] = [];
+  const chunkSize = 200;
+  let from = cursor + 1;
+  let chunks = 0;
+  while (from <= safeHead && chunks < 2) {
+    const to = Math.min(safeHead, from + chunkSize - 1);
+    const logs = await evmRpcCall(endpoints, 'eth_getLogs', [
+      {
+        address: contract,
+        fromBlock: `0x${from.toString(16)}`,
+        toBlock: `0x${to.toString(16)}`,
+        topics: [TRANSFER_TOPIC, null, addressToTopic(receiveAddress)],
+      },
+    ]);
+    // Waktu blok hanya diambil untuk log yang benar-benar cocok.
+    const preliminary = parseEvmTransferLogs(logs, chain, contract, receiveAddress, () => 0);
+    const blockTimes = new Map<number, number>();
+    for (const transfer of preliminary) {
+      const blockNumber = transfer.blockNumber || 0;
+      if (!blockTimes.has(blockNumber)) {
+        const block = (await evmRpcCall(endpoints, 'eth_getBlockByNumber', [
+          `0x${blockNumber.toString(16)}`,
+          false,
+        ])) as { timestamp?: string } | null;
+        blockTimes.set(
+          blockNumber,
+          block?.timestamp ? Number(BigInt(block.timestamp)) * 1000 : Date.now()
+        );
+      }
+      transfer.timeMs = blockTimes.get(blockNumber) || Date.now();
+      transfers.push(transfer);
+    }
+    usdtInvoiceStore.evmCursors[chain] = to;
+    from = to + 1;
+    chunks += 1;
+  }
+  usdtInvoiceStore.saveCursors();
+  return transfers;
+}
+
+async function fetchTronUsdtTransfers(
+  receiveAddress: string,
+  sinceMs: number
+): Promise<UsdtTransfer[]> {
+  const params = new URLSearchParams({
+    only_confirmed: 'true',
+    only_to: 'true',
+    contract_address: USDT_TRC20_CONTRACT,
+    min_timestamp: String(Math.max(0, sinceMs)),
+    limit: '100',
+    order_by: 'block_timestamp,asc',
+  });
+  const apiKey = String(process.env.TRONGRID_API_KEY || '').trim();
+  const res = await fetch(
+    `https://api.trongrid.io/v1/accounts/${encodeURIComponent(receiveAddress)}/transactions/trc20?${params}`,
+    {
+      signal: AbortSignal.timeout(12_000),
+      headers: {
+        Accept: 'application/json',
+        ...(apiKey ? { 'TRON-PRO-API-KEY': apiKey } : {}),
+      },
+    }
+  );
+  if (!res.ok) throw new Error(`TronGrid HTTP ${res.status}`);
+  return parseTronGridTransfers(await res.json(), receiveAddress);
+}
+
+/**
+ * Polling blockchain backend: jalan sendiri tiap 25 detik selama ada
+ * invoice yang dipantau, tidak bergantung tab pengguna. Gagal RPC ->
+ * backoff bertahap maks 5 menit, tidak spam endpoint publik.
+ */
+async function fetchErc20UsdtTransfers(receiveAddress: string): Promise<UsdtTransfer[]> {
+  const params = new URLSearchParams({
+    module: 'account',
+    action: 'tokentx',
+    contractaddress: USDT_ERC20_CONTRACT,
+    address: receiveAddress,
+    sort: 'desc',
+  });
+  const res = await fetch(
+    `https://api.routescan.io/v2/network/mainnet/evm/1/etherscan/api?${params}`,
+    { signal: AbortSignal.timeout(12_000), headers: { Accept: 'application/json' } }
+  );
+  if (!res.ok) throw new Error(`Routescan HTTP ${res.status}`);
+  return parseRoutescanTransfers(await res.json(), receiveAddress);
+}
+
+async function pollUsdtPayments(force = false): Promise<void> {
+  const now = Date.now();
+  usdtInvoiceStore.expireStale(now);
+  const watching = usdtInvoiceStore.watchInvoices(now);
+  if (watching.length === 0) return;
+  if (usdtPollInFlight) return usdtPollInFlight;
+  if (!force && (now - usdtLastPollStartedMs < 20_000 || now < usdtNextPollAfterMs)) return;
+  usdtLastPollStartedMs = now;
+  usdtPollInFlight = (async () => {
+    const addresses = usdtInvoiceStore.receiveAddresses();
+    const sinceMs =
+      Math.min(...watching.map((inv) => inv.createdAtMs)) - USDT_MATCH_EARLY_MS;
+    const batches = await Promise.allSettled([
+      scanEvmUsdtTransfers('BEP20', addresses.bep20),
+      fetchTronUsdtTransfers(addresses.trc20, sinceMs),
+      fetchErc20UsdtTransfers(addresses.bep20),
+    ]);
+    const errors: string[] = [];
+    for (const batch of batches) {
+      if (batch.status === 'rejected') {
+        errors.push(batch.reason instanceof Error ? batch.reason.message : String(batch.reason));
+        continue;
+      }
+      for (const transfer of batch.value) {
+        usdtInvoiceStore.applyTransfer(transfer, usdtActiveUntilFor);
+      }
+    }
+    usdtLastPollAtMs = Date.now();
+    if (errors.length === batches.length) {
+      usdtPollFailures += 1;
+      usdtLastPollError = errors.join('; ').slice(0, 300);
+      usdtNextPollAfterMs =
+        Date.now() + Math.min(300_000, 25_000 * 2 ** Math.min(usdtPollFailures, 4));
+    } else {
+      usdtPollFailures = 0;
+      usdtLastPollError = errors.join('; ').slice(0, 300);
+      usdtNextPollAfterMs = 0;
+    }
+    usdtInvoiceStore.expireStale();
+  })().finally(() => {
+    usdtPollInFlight = null;
+  });
+  return usdtPollInFlight;
+}
+
+const usdtPollTimer = setInterval(() => {
+  void pollUsdtPayments().catch(() => undefined);
+}, 25_000);
+usdtPollTimer.unref?.();
+
+app.get('/api/billing/usdt/config', (_req, res) => {
+  const addresses = usdtInvoiceStore.receiveAddresses();
+  res.json({
+    configured: true,
+    pricingUsd: USDT_PLAN_PRICING_USD,
+    networks: [
+      { id: 'BEP20', label: 'BNB Smart Chain (BEP20)', address: addresses.bep20 },
+      { id: 'TRC20', label: 'Tron (TRC20)', address: addresses.trc20 },
+    ],
+    invoiceTtlMinutes: Math.round(USDT_INVOICE_TTL_MS / 60_000),
+  });
+});
+
+app.post('/api/billing/usdt/checkout', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) {
+    return res.status(401).json({ error: 'AUTH_REQUIRED', message: AUTH_REQUIRED_MESSAGE });
+  }
+  const rawPlan = String(req.body?.planId || '').toUpperCase();
+  const rawCycle = String(req.body?.billingCycle || '').toUpperCase();
+  const rawNetwork = String(req.body?.network || '').toUpperCase();
+  if (rawPlan !== 'BASIC' && rawPlan !== 'ADVANCED' && rawPlan !== 'PRO') {
+    return res.status(400).json({ error: 'Invalid subscription plan' });
+  }
+  if (rawCycle !== '1M' && rawCycle !== '12M') {
+    return res.status(400).json({ error: 'Invalid billing cycle' });
+  }
+  if (rawNetwork !== 'BEP20' && rawNetwork !== 'TRC20') {
+    return res.status(400).json({ error: 'Invalid network. Choose BEP20 or TRC20.' });
+  }
+  const planId = rawPlan as UsdtInvoiceRecord['planId'];
+  const billingCycle = rawCycle as UsdtInvoiceRecord['billingCycle'];
+  const network = rawNetwork as UsdtNetwork;
+  const baseAmountUsd = USDT_PLAN_PRICING_USD[planId][billingCycle];
+  usdtInvoiceStore.expireStale();
+  const picked = pickUsdtUniqueCode(
+    baseAmountUsd,
+    usdtInvoiceStore.activeAmountTexts(network)
+  );
+  if (!picked) {
+    return res.status(503).json({
+      error: 'USDT_AMOUNT_EXHAUSTED',
+      message: 'Too many pending invoices. Please try again in a few minutes.',
+    });
+  }
+  // Perpanjangan paket yang sama menumpuk dari tanggal habis berjalan,
+  // sama seperti checkout QRIS.
+  const subState = await fetchCallerSubscription(caller).catch(() => null);
+  const plannedActiveUntilMs =
+    subState &&
+    subState.planId === planId &&
+    subState.status === 'ACTIVE' &&
+    subState.expiresAtMs &&
+    subState.expiresAtMs > Date.now()
+      ? computeActiveUntilMs(billingCycle, subState.expiresAtMs)
+      : undefined;
+  const addresses = usdtInvoiceStore.receiveAddresses();
+  const nowMs = Date.now();
+  const uidTag = computeUidTag(caller.uid);
+  const invoice: UsdtInvoiceRecord = {
+    transactionId: newUsdtTransactionId(),
+    externalId: `MIRA-${uidTag}-${planId}-${billingCycle}-USDT-${nowMs.toString(36).toUpperCase()}`,
+    uid: caller.uid,
+    uidTag,
+    userEmail: caller.email,
+    planId,
+    billingCycle,
+    kind: 'subscription',
+    network,
+    baseAmountUsd,
+    uniqueCode: picked.uniqueCode,
+    amountUsdt: picked.amountUsdt,
+    amountBaseUnits: usdtAmountBaseUnits(picked.amountUsdt, network).toString(),
+    address: network === 'BEP20' ? addresses.bep20 : addresses.trc20,
+    status: 'PENDING',
+    createdAtMs: nowMs,
+    expiresAtMs: nowMs + USDT_INVOICE_TTL_MS,
+    ...(plannedActiveUntilMs ? { activeUntilMs: plannedActiveUntilMs } : {}),
+  };
+  usdtInvoiceStore.create(invoice);
+  return res.status(201).json(usdtInvoiceResponse(invoice, await usdtQrSvg(invoice.address)));
+});
+
+app.get('/api/billing/usdt/invoices', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ error: 'Authentication required' });
+  usdtInvoiceStore.expireStale();
+  return res.json({
+    invoices: usdtInvoiceStore.listForUid(caller.uid).map((inv) => usdtInvoiceResponse(inv)),
+  });
+});
+
+app.get('/api/billing/usdt/status/:transactionId', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ error: 'Authentication required' });
+  const transactionId = String(req.params.transactionId || '').trim();
+  let inv = usdtInvoiceStore.get(transactionId);
+  if (!inv) return res.status(404).json({ error: 'Invoice not found' });
+  if (inv.uid !== caller.uid && !caller.isAdmin) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  if (inv.status === 'PENDING' || inv.status === 'EXPIRED') {
+    await pollUsdtPayments().catch(() => undefined);
+    usdtInvoiceStore.expireStale();
+    inv = usdtInvoiceStore.get(transactionId) || inv;
+  }
+  const qrSvg = inv.status === 'PENDING' ? await usdtQrSvg(inv.address) : '';
+  return res.json(usdtInvoiceResponse(inv, qrSvg));
+});
+
+app.post('/api/billing/usdt/cancel/:transactionId', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller) return res.status(401).json({ error: 'Authentication required' });
+  const inv = usdtInvoiceStore.get(String(req.params.transactionId || '').trim());
+  if (!inv) return res.status(404).json({ error: 'Invoice not found' });
+  if (inv.uid !== caller.uid && !caller.isAdmin) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  const updated = usdtInvoiceStore.markFailed(inv.transactionId) || inv;
+  return res.json(usdtInvoiceResponse(updated));
+});
+
+// --- Admin USDT: daftar invoice, review manual, invoice tes, alamat ---
+app.get('/api/admin/billing/usdt/invoices', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  usdtInvoiceStore.expireStale();
+  const addresses = usdtInvoiceStore.receiveAddresses();
+  return res.json({
+    addresses,
+    pricingUsd: USDT_PLAN_PRICING_USD,
+    lastPollAtMs: usdtLastPollAtMs || null,
+    lastPollError: usdtLastPollError,
+    invoices: usdtInvoiceStore.list(100).map((inv) => ({
+      ...usdtInvoiceResponse(inv),
+      userEmail: inv.userEmail,
+      reviewTxHash: inv.reviewTxHash ?? null,
+      reviewAmountUsdt: inv.reviewAmountUsdt ?? null,
+      reviewNetwork: inv.reviewNetwork ?? null,
+      reviewExplorerUrl: inv.reviewTxHash
+        ? usdtExplorerTxUrl(
+            (inv.reviewNetwork as UsdtNetwork | 'ERC20') || inv.network,
+            inv.reviewTxHash
+          )
+        : null,
+      adminNote: inv.adminNote ?? '',
+      reviewedByEmail: inv.reviewedByEmail ?? '',
+    })),
+    reviewTransfers: usdtInvoiceStore.reviewTransferList(50).map((r) => ({
+      ...r,
+      explorerUrl: usdtExplorerTxUrl(r.network, r.txHash),
+    })),
+  });
+});
+
+app.post('/api/admin/billing/usdt/invoices/:transactionId/approve', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  const inv = usdtInvoiceStore.get(String(req.params.transactionId || '').trim());
+  if (!inv) return res.status(404).json({ error: 'Invoice tidak ditemukan' });
+  if (inv.status === 'PAID') {
+    return res.json({ ...usdtInvoiceResponse(inv), alreadyPaid: true });
+  }
+  const note = String(req.body?.note || '').trim();
+  if (!note) {
+    return res.status(400).json({ error: 'Catatan wajib diisi untuk persetujuan manual.' });
+  }
+  const activeUntilMs = usdtActiveUntilFor(inv, Date.now());
+  const updated = usdtInvoiceStore.approveByAdmin(
+    inv.transactionId,
+    caller.email,
+    note,
+    activeUntilMs
+  );
+  if (!updated) return res.status(409).json({ error: 'Invoice sudah tidak bisa disetujui.' });
+  return res.json(usdtInvoiceResponse(updated));
+});
+
+app.post('/api/admin/billing/usdt/test-invoice', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  const rawNetwork = String(req.body?.network || '').toUpperCase();
+  if (rawNetwork !== 'BEP20' && rawNetwork !== 'TRC20') {
+    return res.status(400).json({ error: 'Jaringan harus BEP20 atau TRC20.' });
+  }
+  const network = rawNetwork as UsdtNetwork;
+  usdtInvoiceStore.expireStale();
+  const picked = pickUsdtUniqueCode(
+    USDT_TEST_BASE_USD,
+    usdtInvoiceStore.activeAmountTexts(network)
+  );
+  if (!picked) return res.status(503).json({ error: 'Nominal unik habis, coba lagi.' });
+  const addresses = usdtInvoiceStore.receiveAddresses();
+  const nowMs = Date.now();
+  const invoice: UsdtInvoiceRecord = {
+    transactionId: newUsdtTransactionId(),
+    externalId: `MIRA-TEST-USDT-${network}-${nowMs.toString(36).toUpperCase()}`,
+    uid: caller.uid,
+    uidTag: computeUidTag(caller.uid),
+    userEmail: caller.email,
+    planId: 'ADVANCED',
+    billingCycle: '1M',
+    kind: 'test',
+    network,
+    baseAmountUsd: USDT_TEST_BASE_USD,
+    uniqueCode: picked.uniqueCode,
+    amountUsdt: picked.amountUsdt,
+    amountBaseUnits: usdtAmountBaseUnits(picked.amountUsdt, network).toString(),
+    address: network === 'BEP20' ? addresses.bep20 : addresses.trc20,
+    status: 'PENDING',
+    createdAtMs: nowMs,
+    expiresAtMs: nowMs + USDT_INVOICE_TTL_MS,
+  };
+  usdtInvoiceStore.create(invoice);
+  return res.status(201).json(usdtInvoiceResponse(invoice, await usdtQrSvg(invoice.address)));
+});
+
+app.post('/api/admin/billing/usdt/addresses', async (req, res) => {
+  const caller = await verifyFirebaseCaller(req);
+  if (!caller?.isAdmin) return res.status(403).json({ error: 'Admin only' });
+  const bep20 = String(req.body?.bep20 || '').trim();
+  const trc20 = String(req.body?.trc20 || '').trim();
+  if (!isValidBep20Address(bep20)) {
+    return res.status(400).json({ error: 'Alamat BEP20 tidak valid (harus 0x + 40 hex).' });
+  }
+  if (!isValidTrc20Address(trc20)) {
+    return res.status(400).json({ error: 'Alamat TRC20 tidak valid (harus diawali T, 34 karakter).' });
+  }
+  const result = usdtInvoiceStore.setAddresses(bep20, trc20);
+  if (!result.ok) return res.status(400).json({ error: result.error });
+  return res.json({ ok: true, addresses: usdtInvoiceStore.receiveAddresses() });
 });
 
 // --- Top Up Mira Autopilot: paket keputusan Astra via QRIS GoPay

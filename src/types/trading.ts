@@ -555,6 +555,40 @@ export interface SubscriptionInvoice {
   qrSvg?: string;
 }
 
+/** Harga internasional USD (checkout USDT), dikunci pengguna 2 Jan 2027. */
+export const USDT_PLAN_PRICING_USD: Record<PlanId, Record<BillingCycle, number>> = {
+  BASIC: { '1M': 19, '12M': 190 },
+  ADVANCED: { '1M': 39, '12M': 390 },
+  PRO: { '1M': 69, '12M': 690 },
+};
+
+export type UsdtNetwork = 'BEP20' | 'TRC20';
+
+export interface UsdtInvoice {
+  transactionId: string;
+  externalId: string;
+  planId: PlanId;
+  billingCycle: BillingCycle;
+  kind: 'subscription' | 'test';
+  network: UsdtNetwork;
+  baseAmountUsd: number;
+  uniqueCode: number;
+  /** Nominal persis yang harus dibayar, mis. "39.00123". */
+  amountUsdt: string;
+  address: string;
+  status: 'PENDING' | 'PAID' | 'EXPIRED' | 'FAILED' | 'REVIEW';
+  paid: boolean;
+  qrSvg?: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  paidAtMs?: number | null;
+  activeUntilMs?: number | null;
+  txHash?: string | null;
+  explorerUrl?: string | null;
+  paidVia?: string | null;
+  reviewReason?: string | null;
+}
+
 export interface FintarGatewayConfig {
   configured: boolean;
   mode: 'live' | 'unconfigured';

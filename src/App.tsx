@@ -122,6 +122,8 @@ import {
   type ScannerJournalEntry,
   type ServerReferralCheckResponse,
   type SubscriptionInvoice,
+  type UsdtInvoice,
+  type UsdtNetwork,
   type ThemeMode,
   type Timeframe,
   resolveBotTimeframe,
@@ -209,6 +211,7 @@ import { SettingsView } from './components/SettingsView';
 import { BotProfileView } from './components/BotProfileView';
 import { AdminReferralView } from './components/AdminReferralView';
 import { AdminQrisView } from './components/AdminQrisView';
+import { AdminUsdtView } from './components/AdminUsdtView';
 import { AdminScannerChannelView } from './components/AdminScannerChannelView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -489,6 +492,9 @@ export default function App() {
   const [basicRegularPaidAtMs, setBasicRegularPaidAtMs] = useState<number | null>(null);
   const [subscriptionInvoices, setSubscriptionInvoices] = useState<SubscriptionInvoice[]>([]);
   const [activeInvoice, setActiveInvoice] = useState<SubscriptionInvoice | null>(null);
+  const [activeUsdtInvoice, setActiveUsdtInvoice] = useState<UsdtInvoice | null>(null);
+  const [usdtInvoices, setUsdtInvoices] = useState<UsdtInvoice[]>([]);
+  const [usdtCheckoutLoadingPlan, setUsdtCheckoutLoadingPlan] = useState<PlanId | null>(null);
   const [checkoutLoadingPlan, setCheckoutLoadingPlan] = useState<PlanId | null>(null);
   const [verifyingTransactionId, setVerifyingTransactionId] = useState<string | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
@@ -6113,6 +6119,192 @@ export default function App() {
     }
   };
 
+
+  // --- Checkout USDT pasar luar negeri (BEP20/TRC20) ---
+  // Deteksi pembayaran di backend; status PAID mengaktifkan paket lewat
+  // jalur yang sama dengan QRIS (profil langganan diperbarui di sini).
+  const applyPaidUsdtInvoice = useCallback(
+    (inv: UsdtInvoice) => {
+      if (inv.kind === 'test' || inv.status !== 'PAID') return;
+      const nextPlan = inv.planId;
+      const nextCycle = inv.billingCycle;
+      const regularPaidAtMs = nextPlan === 'BASIC' ? Date.now() : undefined;
+      if (regularPaidAtMs) setBasicRegularPaidAtMs(regularPaidAtMs);
+      setPlanId(nextPlan);
+      setBillingCycle(nextCycle);
+      setHasSelectedPlan(true);
+      localStorage.setItem('aurum_selected_plan', '1');
+      if (firstLiveConnectedAtMs !== null && firstLiveConnectedAtMs > 0) {
+        const baseStartMs =
+          subscriptionExpiresAtMs &&
+          subscriptionExpiresAtMs > Date.now() &&
+          planId === nextPlan
+            ? subscriptionExpiresAtMs
+            : Date.now();
+        const expiresAt =
+          typeof inv.activeUntilMs === 'number' && inv.activeUntilMs > Date.now()
+            ? inv.activeUntilMs
+            : computeSubscriptionExpiryMs(baseStartMs, nextCycle);
+        setSubscriptionExpiresAtMs(expiresAt);
+        localStorage.setItem('miratrade_sub_expires', String(expiresAt));
+        syncUserProfile({
+          planId: nextPlan,
+          billingCycle: nextCycle,
+          subscriptionExpiresAtMs: expiresAt,
+          firstLiveConnectedAtMs,
+          ...(regularPaidAtMs ? { basicRegularPaidAtMs: regularPaidAtMs } : {}),
+        });
+        showToast(
+          `USDT payment confirmed! ${PLAN_QUOTAS[nextPlan].name} active until ${formatValidityDate(expiresAt, language)}.`
+        );
+      } else {
+        setSubscriptionExpiresAtMs(null);
+        localStorage.removeItem('miratrade_sub_expires');
+        syncUserProfile({
+          planId: nextPlan,
+          billingCycle: nextCycle,
+          ...(regularPaidAtMs ? { basicRegularPaidAtMs: regularPaidAtMs } : {}),
+        });
+        showToast(
+          `USDT payment confirmed! ${PLAN_QUOTAS[nextPlan].name} (${getPlanDurationDays(nextCycle)} days) starts when your first live account connects.`
+        );
+      }
+    },
+    [
+      firstLiveConnectedAtMs,
+      language,
+      planId,
+      showToast,
+      subscriptionExpiresAtMs,
+      syncUserProfile,
+    ]
+  );
+
+  const handleVerifyUsdtInvoice = useCallback(
+    async (transactionId: string, silent = false) => {
+      if (!auth.currentUser) return;
+      setVerifyingTransactionId(transactionId);
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        const res = await fetch(
+          `/api/billing/usdt/status/${encodeURIComponent(transactionId)}`,
+          { headers: { Authorization: `Bearer ${idToken}` } }
+        );
+        const data = (await res.json().catch(() => null)) as UsdtInvoice | null;
+        if (!res.ok || !data?.transactionId) {
+          if (!silent) showToast('Failed to check USDT payment status.');
+          return;
+        }
+        const wasPaid =
+          activeUsdtInvoice?.transactionId === data.transactionId &&
+          activeUsdtInvoice?.status === 'PAID';
+        setActiveUsdtInvoice((prev) =>
+          prev && prev.transactionId === data.transactionId ? data : prev
+        );
+        setUsdtInvoices((prev) => {
+          const exists = prev.some((inv) => inv.transactionId === data.transactionId);
+          if (!exists) return [data, ...prev].slice(0, 25);
+          return prev.map((inv) =>
+            inv.transactionId === data.transactionId ? { ...inv, ...data } : inv
+          );
+        });
+        if (data.status === 'PAID' && !wasPaid) {
+          applyPaidUsdtInvoice(data);
+        } else if (!silent) {
+          showToast(`Transaction status: ${data.status}`);
+        }
+      } catch {
+        if (!silent) showToast('Unable to reach USDT payment server.');
+      } finally {
+        setVerifyingTransactionId(null);
+      }
+    },
+    [activeUsdtInvoice, applyPaidUsdtInvoice, showToast]
+  );
+
+  useEffect(() => {
+    if (activeTab !== 'plans' || !activeUsdtInvoice || activeUsdtInvoice.status !== 'PENDING') return;
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      if (attempts > 100) {
+        clearInterval(timer);
+        return;
+      }
+      void handleVerifyUsdtInvoice(activeUsdtInvoice.transactionId, true);
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [activeTab, activeUsdtInvoice, handleVerifyUsdtInvoice]);
+
+  const handleSelectPlanUsdt = async (nextPlan: PlanId, network: UsdtNetwork) => {
+    setPaymentError(null);
+    if (!auth.currentUser) {
+      showToast('Sign in to your MiraTrade account first (Google or email/password) to subscribe.');
+      return;
+    }
+    setUsdtCheckoutLoadingPlan(nextPlan);
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const res = await fetch('/api/billing/usdt/checkout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ planId: nextPlan, billingCycle, network }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | (UsdtInvoice & { error?: string; message?: string })
+        | null;
+      if (!res.ok || !data?.transactionId) {
+        const msg = data?.message || data?.error || 'Failed to create USDT invoice.';
+        setPaymentError(msg);
+        showToast(msg);
+        return;
+      }
+      setActiveUsdtInvoice(data);
+      setUsdtInvoices((prev) => [data, ...prev].slice(0, 25));
+      showToast(
+        `USDT invoice ready — send exactly ${data.amountUsdt} USDT on ${network === 'BEP20' ? 'BNB Smart Chain (BEP20)' : 'Tron (TRC20)'}.`
+      );
+    } catch {
+      const msg = 'Unable to contact USDT billing server.';
+      setPaymentError(msg);
+      showToast(msg);
+    } finally {
+      setUsdtCheckoutLoadingPlan(null);
+    }
+  };
+
+  // Riwayat invoice USDT pengguna (termasuk yang lunas saat tab tertutup).
+  useEffect(() => {
+    if (activeTab !== 'plans' || !auth.currentUser) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const idToken = await auth.currentUser!.getIdToken();
+        const res = await fetch('/api/billing/usdt/invoices', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        const data = (await res.json().catch(() => null)) as {
+          invoices?: UsdtInvoice[];
+        } | null;
+        if (!cancelled && res.ok && Array.isArray(data?.invoices)) {
+          setUsdtInvoices(data.invoices);
+          const pending = data.invoices.find((inv) => inv.status === 'PENDING');
+          if (pending) {
+            setActiveUsdtInvoice((prev) => prev || pending);
+          }
+        }
+      } catch {
+        // Riwayat gagal dimuat tidak menghalangi checkout baru.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, user]);
+
   const handleChangeBillingCycle = (cycle: BillingCycle) => {
     setBillingCycle(cycle);
     syncUserProfile({ billingCycle: cycle });
@@ -7931,6 +8123,7 @@ export default function App() {
               </div>
               <AdminReferralView language={language} onNotify={showToast} />
               <AdminQrisView language={language} onNotify={showToast} />
+              <AdminUsdtView language={language} onNotify={showToast} />
               <AdminScannerChannelView language={language} onNotify={showToast} />
             </div>
           )}
@@ -7970,6 +8163,16 @@ export default function App() {
                 void handleVerifyInvoice(txId);
               }}
               onClearActiveInvoice={() => setActiveInvoice(null)}
+              activeUsdtInvoice={activeUsdtInvoice}
+              usdtInvoices={usdtInvoices}
+              usdtCheckoutLoadingPlan={usdtCheckoutLoadingPlan}
+              onSelectPlanUsdt={(id, network) => {
+                void handleSelectPlanUsdt(id, network);
+              }}
+              onVerifyUsdtInvoice={(txId) => {
+                void handleVerifyUsdtInvoice(txId);
+              }}
+              onClearUsdtInvoice={() => setActiveUsdtInvoice(null)}
               basicPromoEligible={
                 !basicPromoUsedAtMs &&
                 !subscriptionExpiresAtMs &&
